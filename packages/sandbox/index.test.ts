@@ -150,7 +150,13 @@ describe.skipIf(!image || !socket)("real isolated Docker worker", () => {
 				),
 			),
 		).rejects.toThrow("Unfinished descendants");
-		const result = await run(policy, task("printf complete >/stage/0 & wait"));
+		await expect(
+			run(policy, task('printf partial >/stage/0; (false | true) & wait "$!"')),
+		).rejects.toThrow("Pipeline failed");
+		const result = await run(
+			policy,
+			task('printf complete >/stage/0 & wait "$!"'),
+		);
 		expect(result.outputs[0]).toEqual(Buffer.from("complete"));
 	}, 30000);
 	test("A8: collect private regular files and reject non-regular exports", async () => {

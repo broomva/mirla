@@ -23,10 +23,13 @@ Keep the Docker daemon, policy, workspace execution and broker handles private.
 - Read ordered files at /input/0, /input/1 and so on. Work in /scratch and
   write requested regular files at /stage/0 onward. All mounts are disposable
   tmpfs. Bash starts with errexit, nounset and pipefail. Each script must
-  wait for all background jobs before exiting. Linux subreaper support and
-  Python ctypes are required. Use files for results
-  and diagnostics. Process output is discarded. No worker survives between
-  invocations. A watchdog also bounds a lost client connection.
+  save each background job's PID from `$!` and propagate its exit status
+  with `wait "$pid" || exit "$?"`. Bare `wait` hides job failures. The
+  supervisor rejects unfinished jobs but cannot recover a status the script
+  discards. Linux subreaper support and Python ctypes are required.
+  Use files for results and diagnostics. Process output is discarded.
+  No worker survives between invocations. A watchdog also bounds a lost
+  client connection.
 - Each invocation allows up to 32 inputs and eight installers sharing 12 MiB,
   128 KiB of code, 32 MiB of scratch, 256 MiB of memory, one CPU, 48 processes,
   at most 60 seconds shared across installs and execution, and up to 16 exports
