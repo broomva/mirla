@@ -2,6 +2,8 @@
 
 Apply `migrations/002_billing.sql` once and construct `Billing` with a Bun PostgreSQL client. Keep the client and all ledger methods behind trusted server code. The caller verifies identity, current grants, limits, resource bounds and reconciliation evidence. Only authorized administrators should call `setLimit`. Inspection returns aggregate balances for both accounts and receipts for the specified goal across revisions.
 
+Use nonblank identifiers of at most 768 UTF-8 bytes each. This keeps the combined person, workspace and goal key indexable for cancellation on standard PostgreSQL pages.
+
 Each reservation covers one resource. Configure both ceilings in the same integer units, using one accounting currency for monetary amounts. For work with several costs, obtain every required reservation before dispatch. The ledger provides atomicity per reservation. It has no automatic period reset.
 
 1. Supply a globally unique stable operation ID per resource. The requested maximum is reserved in full or denied. A replay returns the current receipt.

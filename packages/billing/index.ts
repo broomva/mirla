@@ -58,6 +58,7 @@ function identifier(value: string) {
 	if (
 		typeof value !== "string" ||
 		!value.trim() ||
+		Buffer.byteLength(value, "utf8") > 768 ||
 		/[\uD800-\uDFFF]/u.test(value) ||
 		value.includes("\0")
 	)

@@ -1,12 +1,15 @@
+-- Three keys share the cancellation index entry on standard 8 KiB pages.
+CREATE DOMAIN billing_key AS text CHECK (octet_length(VALUE) BETWEEN 1 AND 768);
+
 CREATE TABLE billing_accounts (
     kind text NOT NULL CHECK (kind IN ('person', 'workspace')),
-    owner_id text NOT NULL CHECK (length(owner_id) > 0),
+    owner_id billing_key NOT NULL,
     PRIMARY KEY (kind, owner_id)
 );
 
 CREATE TABLE billing_limits (
     kind text NOT NULL,
-    owner_id text NOT NULL,
+    owner_id billing_key NOT NULL,
     resource text NOT NULL CHECK (resource IN
         ('tokens', 'providerMicros', 'toolCalls', 'runtimeMs', 'storageBytes', 'externalMicros')),
     ceiling bigint NOT NULL CHECK (ceiling BETWEEN 0 AND 9007199254740991),
@@ -15,22 +18,22 @@ CREATE TABLE billing_limits (
 );
 
 CREATE TABLE billing_cancellations (
-    person_id text NOT NULL,
-    workspace_id text NOT NULL,
-    goal_id text NOT NULL,
+    person_id billing_key NOT NULL,
+    workspace_id billing_key NOT NULL,
+    goal_id billing_key NOT NULL,
     PRIMARY KEY (person_id, workspace_id, goal_id)
 );
 
 CREATE TABLE billing_receipts (
-    operation_id text PRIMARY KEY CHECK (length(operation_id) > 0),
-    person_id text NOT NULL CHECK (length(person_id) > 0),
-    workspace_id text NOT NULL CHECK (length(workspace_id) > 0),
-    goal_id text NOT NULL CHECK (length(goal_id) > 0),
-    grant_revision text NOT NULL CHECK (length(grant_revision) > 0),
+    operation_id billing_key PRIMARY KEY,
+    person_id billing_key NOT NULL,
+    workspace_id billing_key NOT NULL,
+    goal_id billing_key NOT NULL,
+    grant_revision billing_key NOT NULL,
     resource text NOT NULL CHECK (resource IN
         ('tokens', 'providerMicros', 'toolCalls', 'runtimeMs', 'storageBytes', 'externalMicros')),
     maximum bigint NOT NULL CHECK (maximum BETWEEN 1 AND 9007199254740991),
-    parent_id text REFERENCES billing_receipts,
+    parent_id billing_key REFERENCES billing_receipts,
     state text NOT NULL CHECK (state IN
         ('pool', 'closed', 'reserved', 'started', 'pending', 'settled', 'cancelled')),
     spent bigint CHECK (spent BETWEEN 0 AND maximum),

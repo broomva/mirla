@@ -253,6 +253,34 @@ describe.skipIf(!port)("PA-11 disposable PostgreSQL", () => {
 		expect((await b.inspect(p)).blocked).toBe(false);
 	});
 
+	test("A26: oversized identifiers cannot create uncancellable reservations", async () => {
+		const p = scope("wide");
+		await fund(p, 1);
+		const wide = {
+			...p,
+			goalId: Buffer.from(
+				crypto.getRandomValues(new Uint8Array(7680)),
+			).toString("base64"),
+		};
+		for (const goalId of [wide.goalId, "é".repeat(385)]) {
+			await expect(
+				a.reserve({ ...p, goalId }, request("oversized")),
+			).rejects.toThrow("identifier");
+		}
+		const boundary = {
+			...p,
+			personId: "p".repeat(768),
+			workspaceId: "w".repeat(768),
+			goalId: "é".repeat(384),
+		};
+		await fund(boundary, 1);
+		await a.reserve(boundary, request("boundary"));
+		await a.cancel(boundary);
+		const result = await a.inspect(boundary);
+		expect(result.cancelled).toBe(true);
+		expect(result.balances.map((row) => row.available)).toEqual([1, 1]);
+	});
+
 	test("missing ceilings, unbounded requests and scope mismatches fail closed", async () => {
 		const p = scope("limits");
 		await a.setLimit("person", p.personId, "tokens", 10);
