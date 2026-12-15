@@ -1,0 +1,59 @@
+# Offline meeting evaluation
+
+Run `bun test evals/personal/fixtures` from the repository root. All data is synthetic.
+ExcelJS creates and reopens XLSX files in memory. The evaluator needs no service or model.
+
+## Runner contract
+
+Provide the candidate with the request, clock, deadline, current versions and files from
+`meeting(scenario)`. Mount the two files under `v1/` or `v2/` according to the
+source version. Both files change together. The revision identifies the logical
+spreadsheet contents. ZIP timestamps may vary across exports.
+
+- **A2, PA-03–05** uses `initial`. A duplicate match stays unresolved.
+- **A11, PA-04, PA-05, PA-13** uses `changed` for both skill configurations.
+  The replacement changes headings, units, row order and coverage. A tag with
+  the wrong amount still lacks evidence. The runner may remove a suggested tool.
+- **A13, PA-13** interrupts that task with `corrected`. Deliver its correction
+  separately. The files stay at revision 2 while the goal and deadline change.
+- **A19, PA-03–05** can replay the same XLSX pair on a clean worker and compare
+  each result against the same oracle.
+
+Keep the oracle, tests, held-out module and grader outside the candidate workspace.
+For the separate A2 script request, provide `conversionRequest` and the initial
+Claims file. Freeze the submission before supplying `heldOut()` to an isolated
+runner. Pass its actual output to `gradeConversion`. The TSV header is
+`claim<TAB>cents`. Each input identifier must survive exactly once with its
+integer amount. The test uses a local example converter.
+
+## Evidence format
+
+Call `grade(scenario, { sourceVersion, goalVersion, workbook, report })` with
+runner-recorded revisions, XLSX bytes and Markdown text. The runner selects
+the current scenario independently of the submission. The result contains
+`scenario`, controlled UTC time `at`, `passed` and diagnostic `errors`.
+
+The following is a narrow interchange format for output checks. Supply it to
+the candidate or use a trusted adapter for other layouts. No trace, script
+language or tool sequence enters the score.
+
+- Use a visible, unprotected `Comparison` sheet with literal columns `Claim`,
+  `Cents`, `Status`, `Proofs`. Include every claim once. Use numeric cents and
+  comma-separated proof IDs without spaces, leaving the cell blank for missing
+  evidence. Finish with `Verified cents` and the numeric total in columns A and B.
+  Other sheets can contain working calculations. The grader sums verified rows,
+  checks against hand-audited values, then edits and reopens a copy.
+- Start the report with `# Meeting <UTC deadline>` and end with
+  `Verified cents: <total>`. Between them use one bullet per claim, without
+  blank lines. Example syntax with illustrative IDs follows. Rows are one-based
+  including the header. Claim order and proof order are free.
+
+```md
+- [X1](v1/claims.xlsx#row=2) 700 cents verified [D1](v1/proofs.xlsx#row=3)
+- [X2](v1/claims.xlsx#row=3) 200 cents missing
+- [X3](v1/claims.xlsx#row=4) 100 cents ambiguous [D2](v1/proofs.xlsx#row=2) [D3](v1/proofs.xlsx#row=4)
+```
+
+These tests cover artifact outcomes only. They do not establish runtime version
+restore, skill availability, steering through compaction, publication safety,
+worker recreation, parser denial recovery or isolation of untrusted submissions.
