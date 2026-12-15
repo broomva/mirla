@@ -32,8 +32,11 @@ if [[ $mode == fast ]]; then
 fi
 
 phase="PostgreSQL setup"
-if command -v pg_config >/dev/null; then
-  pg_bin=$(pg_config --bindir)
+server_tools_available() {
+  command -v initdb >/dev/null && command -v pg_ctl >/dev/null && command -v postgres >/dev/null
+}
+if ! server_tools_available && command -v pg_config >/dev/null; then
+  pg_bin=$(pg_config --bindir) || fail "Cannot locate PostgreSQL server tools. Add their bin directory to PATH."
   [[ $pg_bin == /* && $pg_bin != *:* && -d $pg_bin ]] || fail "Invalid pg_config output. Check your PostgreSQL installation."
   PATH="$pg_bin:$PATH"
 fi
