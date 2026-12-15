@@ -59,6 +59,14 @@ function valid(...values: unknown[]) {
 	);
 }
 
+function validConsent(settings: Consent) {
+	return (
+		typeof settings?.work === "boolean" &&
+		typeof settings.notify === "boolean" &&
+		typeof settings.initiative === "boolean"
+	);
+}
+
 const fields = `a.role,a.state,a.paused,a.expires_at as "expiresAt",a.work,a.notify,a.initiative`;
 const active = `a.state='active' and not a.paused and a.expires_at > clock_timestamp()`;
 const revision = "concat_ws('/',a.revision,s.revision)";
@@ -154,11 +162,24 @@ export function createIdentity(
 		async inspect(origin: Origin, scope: Scope) {
 			const args = await context(origin, scope);
 			if (!args) return null;
-			const { rows } = await db.query<Authority & { revision: string }>(
-				`select ${fields},a.revision from identity_authority a where ${scoped}`,
+			const { rows } = await db.query<
+				Authority & { revision: string; configured: Consent }
+			>(
+				`select ${fields},a.revision,a.configured from identity_authority a where ${scoped}`,
 				args,
 			);
-			return rows[0] ?? null;
+			const row = rows[0];
+			if (!row) return null;
+			const { revision, configured, ...effective } = row;
+			return {
+				revision,
+				effective,
+				settings: {
+					...configured,
+					state: effective.state,
+					expiresAt: effective.expiresAt,
+				},
+			};
 		},
 		async changeGoal(
 			origin: Origin,
@@ -166,6 +187,13 @@ export function createIdentity(
 			revision: string,
 			settings: Consent & { state: Authority["state"]; expiresAt: Date },
 		) {
+			if (
+				!validConsent(settings) ||
+				!["active", "paused", "revoked"].includes(settings.state) ||
+				!(settings.expiresAt instanceof Date) ||
+				!Number.isFinite(settings.expiresAt.getTime())
+			)
+				return false;
 			const args = await context(origin, scope);
 			if (!args) return false;
 			const { rowCount } = await db.query(
@@ -202,6 +230,8 @@ export function createIdentity(
 			expectedRevision: string,
 			settings: Consent & { paused: boolean },
 		) {
+			if (!validConsent(settings) || typeof settings.paused !== "boolean")
+				return false;
 			const actor = await web(headers);
 			if (!actor) return false;
 			const { rowCount } = await db.query(

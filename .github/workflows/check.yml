@@ -13,10 +13,12 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Check with disposable PostgreSQL
         run: |
-          export PATH="$(pg_config --bindir):$PATH"
-          export MIRLA_TEST_SOCKET="$(mktemp -d)"
+          pg_bin="$(pg_config --bindir)"
+          export PATH="$pg_bin:$PATH"
+          MIRLA_TEST_SOCKET="$(mktemp -d)"
+          export MIRLA_TEST_SOCKET
           data="$MIRLA_TEST_SOCKET/data"
           initdb -D "$data" -U synthetic --auth-local=trust --auth-host=reject
-          pg_ctl -D "$data" -o "-k $MIRLA_TEST_SOCKET -c listen_addresses=''" -w start
+          pg_ctl -D "$data" -o "-k '$MIRLA_TEST_SOCKET' -c listen_addresses=''" -w start
           trap 'pg_ctl -D "$data" -m fast -w stop' EXIT
           bun run check

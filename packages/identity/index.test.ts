@@ -141,7 +141,7 @@ describe.skipIf(!host)("PA-01 / PA-02 local PostgreSQL", () => {
 		if (!viewer) throw Error("No viewer");
 		expect(
 			await service.changeGoal(alice, scope, viewer.revision, {
-				...viewer,
+				...viewer.settings,
 				...yes,
 			}),
 		).toBe(false);
@@ -212,6 +212,57 @@ describe.skipIf(!host)("PA-01 / PA-02 local PostgreSQL", () => {
 		expect(await service.recheck(fresh)).toBeNull();
 		expect(await service.admit(alice, scope)).toBeNull();
 	});
+	test("A6: verification loss permanently invalidates prior executions", async () => {
+		expect(await service.link(alice.headers, proof)).toBe(true);
+		const prior = await admit(chat);
+		for (const verified of [false, true]) {
+			await db.query('update "user" set "emailVerified"=$1 where id=$2', [
+				verified,
+				alice.id,
+			]);
+			expect(await service.recheck(prior)).toBeNull();
+		}
+		expect((await service.recheck(await admit(chat)))?.work).toBe(true);
+	});
+
+	test("A6: reject coercible strings in consent settings", async () => {
+		const person = await service.personal(alice.headers);
+		const goal = await service.inspect(alice, scope);
+		if (!person || !goal) throw Error("Missing settings");
+		const malformed = JSON.parse(
+			'{"work":"yes","notify":"1","initiative":"on"}',
+		);
+		expect(
+			await service.setPersonal(alice.headers, person.revision, {
+				...person,
+				...malformed,
+			}),
+		).toBe(false);
+		expect(
+			await service.changeGoal(alice, scope, goal.revision, {
+				...goal.settings,
+				...malformed,
+			}),
+		).toBe(false);
+		expect(await service.personal(alice.headers)).toEqual(person);
+		expect(await service.inspect(alice, scope)).toEqual(goal);
+	});
+
+	test("A22: a deadline edit preserves temporarily restricted goal consent", async () => {
+		await db.query("update identity_workspace set notify=false");
+		const goal = await service.inspect(alice, scope);
+		if (!goal) throw Error("Missing goal");
+		expect(goal.effective.notify).toBe(false);
+		expect(
+			await service.changeGoal(alice, scope, goal.revision, {
+				...goal.settings,
+				expiresAt: new Date(Date.now() + 60000),
+			}),
+		).toBe(true);
+		await db.query("update identity_workspace set notify=true");
+		expect((await service.recheck(await admit()))?.notify).toBe(true);
+	});
+
 	test("A20: disconnect only the selected source and reject substitution", async () => {
 		const a = await admit(alice, "a");
 		const b = await admit(alice, "b");
@@ -235,7 +286,7 @@ describe.skipIf(!host)("PA-01 / PA-02 local PostgreSQL", () => {
 		const original = await service.inspect(alice, scope);
 		if (!original) throw Error("No goal");
 		const edit = {
-			...original,
+			...original.settings,
 			expiresAt: new Date(Date.now() + 60000),
 			notify: false,
 		};
@@ -243,12 +294,17 @@ describe.skipIf(!host)("PA-01 / PA-02 local PostgreSQL", () => {
 			await service.changeGoal(alice, scope, original.revision, edit),
 		).toBe(true);
 		expect(
-			await service.changeGoal(alice, scope, original.revision, original),
+			await service.changeGoal(
+				alice,
+				scope,
+				original.revision,
+				original.settings,
+			),
 		).toBe(false);
 		expect(await service.recheck(child)).toBeNull();
 		const changed = await service.inspect(chat, scope);
 		if (!changed) throw Error("No goal");
-		expect(changed.expiresAt).toEqual(edit.expiresAt);
+		expect(changed.settings.expiresAt).toEqual(edit.expiresAt);
 		const wake = await admit();
 		expect(await service.recheck(wake)).toMatchObject({
 			...yes,
@@ -256,7 +312,7 @@ describe.skipIf(!host)("PA-01 / PA-02 local PostgreSQL", () => {
 		});
 		expect(
 			await service.changeGoal(chat, scope, changed.revision, {
-				...changed,
+				...changed.settings,
 				state: "revoked",
 			}),
 		).toBe(true);

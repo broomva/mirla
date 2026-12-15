@@ -102,11 +102,23 @@ create trigger rotate before insert or update on identity_member for each row ex
 create trigger rotate before insert or update on identity_goal for each row execute function identity_rotate();
 create trigger rotate before insert or update on identity_source for each row execute function identity_rotate();
 
+-- A verification change must invalidate grants even after reverification.
+create function identity_account_changed() returns trigger language plpgsql as $$
+begin
+    update identity_person set revision = default where person_id = new.id;
+    return new;
+end $$;
+create trigger rotate_identity after update of email, "emailVerified" on "user"
+    for each row when (old.email is distinct from new.email
+        or old."emailVerified" is distinct from new."emailVerified")
+    execute function identity_account_changed();
+
 create view identity_authority as
 select person_id, workspace_id, goal_id, m.role, g.state, p.paused, g.expires_at,
        p.work and w.work and g.work and m.role <> 'viewer' as work,
        p.notify and w.notify and g.notify and m.role <> 'viewer' as notify,
        p.initiative and w.initiative and g.initiative and m.role <> 'viewer' as initiative,
+       jsonb_build_object('work', g.work, 'notify', g.notify, 'initiative', g.initiative) as configured,
        g.revision as goal_revision,
        concat_ws('/',p.revision,w.revision,m.revision,g.revision) as revision
 from identity_person p
