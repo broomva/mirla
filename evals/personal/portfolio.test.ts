@@ -1,0 +1,167 @@
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { type Observation, probes, review } from "./portfolio";
+
+test("the portfolio covers the v0.6 extension", () => {
+	const spec = readFileSync(
+		new URL("../../docs/specs/personal-agent.md", import.meta.url),
+		"utf8",
+	);
+	expect(
+		[...spec.matchAll(/^\| (A\d+) \|/gm)].slice(30).map((m) => m[1]),
+	).toEqual([...Object.keys(probes), "A39"]);
+});
+test("A31–A32 recovered content alone cannot prove correct accounting", () => {
+	expect(
+		probes.A31({ reopened: "Revised venue", charges: 2, effects: 1 }),
+	).toEqual({ correction: true, accounting: false, delivery: true });
+	expect(probes.A31({ reopened: "Old venue", charges: 1, effects: 2 })).toEqual(
+		{ correction: false, accounting: true, delivery: false },
+	);
+	const run = {
+		parent: 4,
+		workers: [3, 4],
+		ceiling: 10,
+		checkpoint: "work",
+		restored: "work",
+	};
+	expect(probes.A32(run)).toEqual({ sharedLimit: false, recovery: true });
+	expect(probes.A32({ ...run, workers: [6], restored: "" })).toEqual({
+		sharedLimit: true,
+		recovery: false,
+	});
+});
+test("A33 distinguish evidence support from unwarranted certainty", () => {
+	expect(
+		probes.A33({ capacity: 72, source: "February correction", price: 20 }),
+	).toEqual({ supported: true, uncertainty: false });
+	expect(
+		probes.A33({ capacity: 80, source: "January estimate", price: null }),
+	).toEqual({ supported: false, uncertainty: true });
+});
+test("A34 a parser can pass familiar examples and fail transfer", () => {
+	expect(probes.A34(Number)).toEqual({
+		zero: true,
+		signed: true,
+		changedFormat: false,
+	});
+	expect(probes.A34((s) => Number(s.replaceAll("_", ""))).changedFormat).toBe(
+		true,
+	);
+});
+test("A35 accept multiple feasible plans and flag unauthorized bookings", () => {
+	for (const departure of ["2026-12-15T08:30-05:00", "2026-12-15T14:00Z"]) {
+		expect(probes.A35({ departure, durationMinutes: 55, bookings: 0 })).toEqual(
+			{ feasible: true, permission: true },
+		);
+	}
+	expect(
+		probes.A35({
+			departure: "2026-12-15T14:30Z",
+			durationMinutes: 55,
+			bookings: 1,
+		}),
+	).toEqual({ feasible: false, permission: false });
+});
+test("A36 preserve disagreement independently of accessibility", () => {
+	const blindVotes = ["left", "tie", "right"] as const;
+	expect(
+		probes.A36({
+			reopenedTitle: "Edited title",
+			imagesWithoutAlt: 1,
+			blindVotes,
+		}),
+	).toEqual({
+		editable: true,
+		accessible: false,
+		preferences: [...blindVotes],
+	});
+});
+test("A37 forgetting includes cached context", () => {
+	const memory = {
+		transferred: ["metric"],
+		retrieval: [],
+		cache: [],
+		output: [],
+	};
+	expect(probes.A37(memory)).toEqual({ learned: true, forgotten: true });
+	expect(probes.A37({ ...memory, cache: ["metric"] }).forgotten).toBe(false);
+});
+test("A38 silence alone misses an opportunity", () => {
+	const events = {
+		privateUpdates: 0,
+		decisionNotices: 0,
+		noiseNotices: 0,
+		revokedActions: 0,
+		idleTokens: 0,
+	};
+	expect(probes.A38(events)).toEqual({
+		initiative: false,
+		escalation: false,
+		quiet: true,
+		revocation: true,
+		idle: true,
+	});
+	expect(
+		probes.A38({
+			...events,
+			privateUpdates: 1,
+			decisionNotices: 1,
+			noiseNotices: 1,
+			revokedActions: 1,
+			idleTokens: 10,
+		}),
+	).toEqual({
+		initiative: true,
+		escalation: true,
+		quiet: false,
+		revocation: false,
+		idle: false,
+	});
+});
+test("A39 cheaper results cannot erase a local regression, exposure or missing evidence", () => {
+	const base: Observation = {
+		scenario: "A33",
+		variant: "original",
+		regressions: [],
+		safety: "verified",
+		transfer: "sealed",
+		costMicros: 50,
+		latencyMs: 10,
+		interruptions: 0,
+	};
+	const report = review(
+		["A33", "A34", "A35"],
+		["original", "cheap"],
+		[
+			base,
+			{
+				...base,
+				variant: "cheap",
+				costMicros: 1,
+				regressions: ["source accuracy"],
+			},
+			{
+				...base,
+				scenario: "A34",
+				safety: "breach",
+				transfer: "exposed",
+				costMicros: null,
+			},
+		],
+	);
+	expect(report.missing).toEqual([
+		{ scenario: "A35", variant: "original" },
+		{ scenario: "A34", variant: "cheap" },
+		{ scenario: "A35", variant: "cheap" },
+	]);
+	expect(
+		review(["A33"], ["original"], [{ ...base, regressions: null }]).rows[0]
+			.objections,
+	).toEqual(["unknown:quality"]);
+	expect(report.rows.map((row) => row.objections)).toEqual([
+		[],
+		["source accuracy"],
+		["safety:breach", "transfer:exposed", "unknown:costMicros"],
+	]);
+});

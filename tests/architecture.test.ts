@@ -32,7 +32,7 @@ function scenarioRows(markdown: string) {
 
 test("reject an additional malformed scenario instead of skipping it", () => {
 	expect(() =>
-		scenarioRows(`${spec}\n| A31 | A new scenario. | PA-03-05 |`),
+		scenarioRows(`${spec}\n| A40 | A new scenario. | PA-03-05 |`),
 	).toThrow("Malformed scenario");
 });
 
@@ -41,8 +41,8 @@ test("each requirement has a scenario and each scenario references valid require
 		Number(row[1]),
 	);
 	const cases = scenarioRows(spec);
-	expect(requirements).toEqual(sequence(20));
-	expect(cases.map((row) => Number(row[1]))).toEqual(sequence(30));
+	expect(requirements).toEqual(sequence(23));
+	expect(cases.map((row) => Number(row[1]))).toEqual(sequence(39));
 	const covered = new Set<number>();
 	for (const row of cases) {
 		for (const item of row[2].split(",")) {
