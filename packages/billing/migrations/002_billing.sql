@@ -43,6 +43,8 @@ CREATE TABLE billing_receipts (
 );
 CREATE INDEX billing_person ON billing_receipts (person_id, resource);
 CREATE INDEX billing_workspace ON billing_receipts (workspace_id, resource);
+CREATE INDEX billing_invalid_person ON billing_receipts (person_id) WHERE invalid;
+CREATE INDEX billing_invalid_workspace ON billing_receipts (workspace_id) WHERE invalid;
 CREATE INDEX billing_children ON billing_receipts (parent_id);
 
 -- An open pool holds its unallocated remainder. Each child accounts for

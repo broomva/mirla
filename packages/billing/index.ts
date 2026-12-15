@@ -16,7 +16,7 @@ const resources = [
 	"externalMicros",
 ] as const;
 export type Resource = (typeof resources)[number];
-type Kind = "person" | "workspace";
+export type Kind = "person" | "workspace";
 export interface Reservation {
 	operationId: string;
 	resource: Resource;
@@ -45,7 +45,7 @@ export interface Receipt extends Principal {
 	invalid: boolean;
 }
 
-interface Balance {
+export interface Balance {
 	kind: Kind;
 	resource: Resource;
 	ceiling: number;
