@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import ts from "typescript";
 
 const root = resolve(import.meta.dir, "..");
 const spec = readFileSync(
@@ -60,27 +61,75 @@ const coreFiles = new Bun.Glob(
 	"{apps,packages}/**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts,json}",
 );
 
-function integrationReference(source: string, names: Set<string>) {
-	for (const match of source.matchAll(
-		/["'`](?:npm:|workspace:)?((?:@[^/"'`\s]+\/)?[^/@\s"'`]+)(?=["'`/@])/g,
-	)) {
-		if (names.has(match[1])) return match[1];
+function integrationReference(
+	path: string,
+	source: string,
+	names: Set<string>,
+) {
+	if (!names.size) return;
+	const references = new Set<string>();
+	if (/(^|\/)package\.json$/.test(path)) {
+		const manifest = JSON.parse(source);
+		for (const field of [
+			"dependencies",
+			"devDependencies",
+			"peerDependencies",
+			"optionalDependencies",
+			"overrides",
+			"resolutions",
+		]) {
+			for (const [name, version] of Object.entries(manifest[field] ?? {})) {
+				references.add(name);
+				if (typeof version === "string")
+					references.add(version.replace(/^(?:npm|workspace):/, ""));
+			}
+		}
+		for (const command of Object.values<string>(manifest.scripts ?? {})) {
+			for (const token of command.split(/[\s"'\x60=;&|()]+/))
+				references.add(token);
+		}
+	} else if (!path.endsWith(".json")) {
+		for (const entry of ts.preProcessFile(source, true, true).importedFiles)
+			references.add(entry.fileName);
+	}
+	for (const name of names) {
+		for (const reference of references) {
+			if (
+				reference === name ||
+				reference.startsWith(`${name}/`) ||
+				reference.startsWith(`${name}@`)
+			)
+				return name;
+		}
 	}
 }
 
-test("catch adapters by workspace name, including subpaths and manifest entries", () => {
+test("recognize package references without treating ordinary source strings as dependencies", () => {
 	const names = new Set(["@mirla/records", "archive"]);
 	for (const text of [
 		'import "@mirla/records"',
 		'import("archive/subpath")',
-		'"@mirla/records": "workspace:*"',
-		'"alias": "npm:@mirla/records@1"',
+		'require("archive")',
+		'export * from "archive"',
 	]) {
-		expect(integrationReference(text, names)).toBeDefined();
+		expect(integrationReference("index.ts", text, names)).toBeDefined();
 	}
-	expect(
-		integrationReference('import "@mirla/records-extra"', names),
-	).toBeUndefined();
+	for (const text of [
+		'import "@mirla/records-extra"',
+		'const action = "archive"',
+	]) {
+		expect(integrationReference("index.ts", text, names)).toBeUndefined();
+	}
+	for (const manifest of [
+		{ dependencies: { "@mirla/records": "workspace:*" } },
+		{ dependencies: { alias: "npm:@mirla/records@1" } },
+		{ scripts: { start: "bun run --filter @mirla/records start" } },
+		{ scripts: { start: 'bun --filter="@mirla/records" start' } },
+	]) {
+		expect(
+			integrationReference("package.json", JSON.stringify(manifest), names),
+		).toBe("@mirla/records");
+	}
 });
 
 function* corePaths() {
@@ -93,7 +142,11 @@ function scanSource(path: string, text: string) {
 	if (!/(^|\/)package\.json$/.test(path)) return text;
 	const manifest = JSON.parse(text);
 	// Workspace discovery alone grants no access to the registered adapters.
-	if (path === "package.json") delete manifest.workspaces;
+	if (path === "package.json" && Array.isArray(manifest.workspaces)) {
+		manifest.workspaces = manifest.workspaces.filter(
+			(entry: unknown) => entry !== "integrations/*",
+		);
+	}
 	return JSON.stringify(manifest);
 }
 
@@ -102,6 +155,12 @@ test("workspace discovery is allowed but aliased provider paths are dependencies
 	expect(scanSource("package.json", JSON.stringify(discovery))).not.toMatch(
 		domainReference,
 	);
+	for (const entry of ["../control-vivo", "integrations/records"]) {
+		const text = JSON.stringify({
+			workspaces: [...discovery.workspaces, entry],
+		});
+		expect(scanSource("package.json", text)).toMatch(domainReference);
+	}
 	for (const alias of [
 		"file:integrations/records",
 		"link:integrations/records",
@@ -145,7 +204,7 @@ test("detect provider imports and procurement vocabulary in core source", async 
 	for (const path of corePaths()) {
 		if (/(^|\/)(node_modules|dist)\//.test(path)) continue;
 		const source = scanSource(path, readFileSync(resolve(root, path), "utf8"));
-		expect(integrationReference(source, names), path).toBeUndefined();
+		expect(integrationReference(path, source, names), path).toBeUndefined();
 		expect(source, path).not.toMatch(domainReference);
 	}
 });

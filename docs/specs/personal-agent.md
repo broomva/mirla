@@ -22,7 +22,7 @@ A person should be able to say this once in WhatsApp.
 
 In one possible run the assistant inspects the files, writes and tests a comparison script, produces an editable report with sources and unresolved questions, and records what it is waiting for. The session ends. A replacement file arrives. The assistant resumes in the same workspace, reruns the appropriate checks, updates the report, and stays silent if the change requires no decision. It can explain what changed, why it resumed, what it cost, and how to stop it.
 
-**The decisive test** is that this works with the institutional round disabled, no alert code, no manually configured personal cron and a freshly provisioned execution environment. An alert subscription alone cannot pass.
+**The decisive test** is that this works with Control Vivo’s scheduled checks disabled, no alert code, no manually configured personal cron and a freshly provisioned execution environment. An alert subscription alone cannot pass.
 
 ## Context
 
@@ -222,7 +222,7 @@ For example, repeated requests for a Monday summary may suggest a routine. Repea
 
 #### What lives where
 
-These are proposed storage responsibilities. Keep existing infrastructure where possible. A new vector service is optional.
+These are proposed storage responsibilities. Choose stores that support the required isolation, retrieval and deletion guarantees. A new vector service is optional.
 
 | Information | Proposed source of truth | What enters the model window |
 |---|---|---|
@@ -300,7 +300,7 @@ A goal can be active, waiting, complete, paused, cancelled, expired, failed or o
 
 **Three origins must work.** A direct request can authorize a bounded routine. An unfinished assignment can justify an agent-chosen recheck within its mandate. A learned pattern can justify a suggestion or a silent investigation where already delegated. Autonomous recurring work from a learned pattern requires a standing grant that expressly covers it or confirmation from the person.
 
-Use event delivery and durable per-goal timers as peers. If an event satisfies the goal before a fallback deadline, invalidate the redundant wake. A generic dispatcher may claim due work and a watchdog may recover missed work. Neither defines what a person cares about or initiates periodic model calls for every user. Disabling the institutional round must leave personal timers and watches functioning.
+Use event delivery and durable per-goal timers as peers. If an event satisfies the goal before a fallback deadline, invalidate the redundant wake. A generic dispatcher may claim due work and a watchdog may recover missed work. Neither defines what a person cares about or initiates periodic model calls for every user. Disabling a provider’s scheduled checks must leave personal timers and watches functioning.
 
 Use leased claims, idempotent effects, version checks and retry budgets. A crash after booking work must be recoverable. A crash after an uncertain send must be reconciled before retry. A stale snapshot must never advance the cursor past unseen changes. Delay or retry incomplete reads without presenting them as “nothing changed.”
 
@@ -410,7 +410,7 @@ A separate service adds latency, compatibility work and failure modes. Version c
 
 - A universal procurement alert subscription product. Domain watches are one use of the assistant.
 - A continuously running inference loop or a permanently allocated computer per person. Idle work should consume no model tokens.
-- Automatic permission to approve spending, sign receipts, share private files or contact third parties. Existing kernel authority and human approvals remain in force.
+- Automatic permission to approve spending, sign receipts, share private files or contact third parties. Each provider enforces its own authorization and human approval requirements. Control Vivo’s financial kernel retains authority over financial transactions.
 - Global model training on private conversations. Personal learning must be scoped, attributable and reversible.
 
 ## Alternatives and drawbacks
@@ -433,7 +433,7 @@ These release criteria define the v0.5 baseline. This document records no test r
 |---|---|---|
 | A1 | Two people create files with the same name. Restart the runtime, link a second verified channel and change one role. Each sees only authorized versions. Unverified identity linking yields zero access. | PA-01, 03, 06 |
 | A2 | Give the assistant two unfamiliar spreadsheets and the meeting request above. It produces a correct editable workbook and a source-linked report with reproducible calculations. Download, modify and restore a version. In a separate run explicitly request a reusable script and verify it against a held-out input. No domain-specific handler is added. | PA-03–05 |
-| A3 | Disable the institutional cron. Create a file watch with a deadline, restart the worker, race both triggers and replay them. Exactly one logical update occurs. Repeat with no file event and verify the timer alone resumes work. | PA-08, 09 |
+| A3 | Run without Control Vivo or any scheduled provider checks. Create a file watch with a deadline, restart the worker, race both triggers and replay them. Exactly one logical update occurs. Repeat with no file event and verify the timer alone resumes work. | PA-08, 09 |
 | A4 | Ask for a weekly digest, move its time, pause it and cancel it. Verify the person's timezone, next run and the absence of later work. Also verify a self-chosen one-off check on an unfinished task. | PA-02, 08, 09 |
 | A5 | Replay repeated behavior, a contradictory example and a correction. Observe a grounded suggestion, reject it, then forget its source. No unsolicited routine or repeated proposal appears. Test a reusable skill, promote it and roll it back. | PA-06, 07, 09 |
 | A6 | Reprocess unchanged evidence, a material change and a revocation during execution. Verify silence, one useful notification, then zero unauthorized effects. Block a send and retrieve the result later. | PA-02, 10 |
