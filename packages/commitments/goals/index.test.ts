@@ -1,0 +1,337 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { SQL } from "bun";
+import { Billing } from "../../billing";
+import type { Execution } from "../../identity";
+import { Goals } from "./index";
+
+const socket = process.env.MIRLA_TEST_SOCKET;
+if (socket && !socket.startsWith("/")) throw Error("Local socket required");
+const database = `goals_${crypto.randomUUID().replaceAll("-", "")}`;
+const options = { path: socket, database, username: "synthetic", port: 5432 };
+let admin: SQL, db: SQL, goals: Goals;
+const mandate = {
+	outcome: "Review inputs",
+	success: "Verified result",
+	audience: "owner",
+	stop: "Stop on resolution",
+	inputs: { sheet: "v1" },
+	capabilities: ["compute", "publish", "notify"],
+};
+const progress = {
+	progress: "Validated",
+	evidence: ["source-v1"],
+	artifacts: ["draft"],
+	questions: ["Missing input"],
+};
+const deadline = new Date(Date.now() + 3600000);
+async function fixture(goalId: string) {
+	await db`insert into identity_goal(person_id,workspace_id,goal_id,work,expires_at) values('owner','space',${goalId},true,now()+interval '1 day')`;
+	const [web, chat] =
+		await db`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id,link_id)
+ select person_id,workspace_id,goal_id,revision,case when n=1 then 'session' end,
+ case when n=2 then (select link_id from identity_link) end from identity_authority cross join generate_series(1,2) n
+ where goal_id=${goalId} order by n returning execution_id as "executionId",person_id as "personId",workspace_id as "workspaceId",goal_id as "goalId",grant_revision as "grantRevision",source_id as "sourceId"`;
+	const e: Execution = web;
+	const root = await goals.create(e, mandate, deadline, "tokens", 10);
+	const claim = await goals.claim(e, root, 1, 60000);
+	if (!claim) throw Error("Missing lease");
+	return { e, chat: chat as Execution, root, l: claim.lease };
+}
+async function expire(task: string) {
+	await db`update commitment_task set lease_end=clock_timestamp()-interval '1 second' where id=${task}`;
+}
+describe.skipIf(!socket)("PA-08 / PA-16 disposable PostgreSQL", () => {
+	beforeAll(async () => {
+		admin = new SQL({ ...options, database: "postgres" });
+		await admin`create database ${admin(database)}`.simple();
+		db = new SQL(options);
+		goals = new Goals(db);
+		for (const file of [
+			"../../identity/migrations/001_identity.sql",
+			"../../billing/migrations/002_billing.sql",
+			"migrations/005_goals.sql",
+		])
+			await db.file(`${import.meta.dir}/${file}`);
+		await db
+			.unsafe(`insert into "user"(id,name,email,"emailVerified") values('owner','Owner','owner@example.test',true);
+ insert into "session"(id,"expiresAt",token,"updatedAt","userId") values('session',now()+interval '1 day','synthetic',now(),'owner');
+ insert into identity_person(person_id,work) values('owner',true);
+ insert into identity_workspace(workspace_id,work) values('space',true);
+ insert into identity_member(person_id,workspace_id,role) values('owner','space','owner');
+ insert into identity_link(person_id,channel,subject,proof_id) values('owner','chat','test','proof');
+ create table synthetic_destination(operation_id text,actual int);`)
+			.simple();
+		const billing = new Billing(db);
+		await billing.setLimit("person", "owner", "tokens", 100);
+		await billing.setLimit("workspace", "space", "tokens", 100);
+	});
+	afterAll(async () => {
+		await db.close();
+		await admin`drop database ${admin(database)}`.simple();
+		await admin.close();
+	});
+	test("A13 immediate answer, durable correction and silent event wait", async () => {
+		const direct = await fixture("direct");
+		await goals.checkpoint(direct.e, direct.l, progress, "complete");
+		expect((await goals.inspect(direct.e)).effects).toHaveLength(0);
+		const { e, l, chat, root } = await fixture("correction");
+		await goals.checkpoint(e, l, progress);
+		await goals.steer(chat, 1, { outcome: "Corrected", deadline });
+		await expect(goals.publish(e, l, "report", null, "old")).rejects.toThrow(
+			"Stale",
+		);
+		const restarted = new Goals(db);
+		const run = await restarted.claim(e, root, 2, 60000);
+		expect(run).toMatchObject({
+			assignment: { outcome: "Corrected" },
+			checkpoint: progress,
+		});
+		if (!run) throw Error();
+		await restarted.checkpoint(e, run.lease, progress, {
+			reason: "Need evidence",
+			at: null,
+		});
+		expect(await goals.claim(e, root, 2, 60000)).toBeNull();
+		expect(await goals.wake(e, root, 2, "change")).toBe(true);
+		const resumed = await goals.claim(e, root, 2, 60000);
+		if (!resumed) throw Error();
+		await goals.checkpoint(e, resumed.lease, progress, {
+			reason: "Waiting",
+			at: new Date(Date.now() + 60000),
+		});
+		expect(await goals.wake(e, root, 2, "change")).toBe(false);
+		expect(await goals.claim(e, root, 2, 60000)).toBeNull();
+	});
+	test("A21 bounded shares, lease replacement and independent resource versions", async () => {
+		const { e, l, root } = await fixture("race");
+		await expect(
+			goals.delegate(e, l, { ...mandate, capabilities: ["extra"] }, 1),
+		).rejects.toThrow("scope");
+		const race = await Promise.allSettled([
+			goals.delegate(e, l, mandate, 7),
+			goals.delegate(e, l, mandate, 7),
+		]);
+		expect(race.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+		await expect(goals.start(e, l, "too-much", "compute", 4)).rejects.toThrow(
+			"Share",
+		);
+		const original = await goals.edit(e, "sheet", null, "original");
+		await expire(root);
+		const [a, b, edit] = await Promise.all([
+			goals.claim(e, root, 1, 60000),
+			goals.claim(e, root, 1, 60000),
+			goals.edit(e, "sheet", original.version, "user"),
+		]);
+		const run = a ?? b;
+		if (!run || (a && b)) throw Error("Expected one winner");
+		await expect(goals.start(e, l, "stale", "compute", 1)).rejects.toThrow(
+			"Stale",
+		);
+		await expect(
+			goals.publish(e, l, "sheet", original.version, "stale"),
+		).rejects.toThrow("Stale");
+		expect(
+			await goals.publish(e, run.lease, "sheet", original.version, "proposal"),
+		).toMatchObject({ conflict: true, current: edit.version });
+		expect(
+			(await goals.publish(e, run.lease, "other", null, "report")).conflict,
+		).toBe(false);
+		const view = await goals.inspect(e);
+		expect(
+			view.artifacts.map((a: { artifact: string }) => a.artifact).sort(),
+		).toEqual(["original", "proposal", "report", "user"]);
+		expect(view.effects).toHaveLength(0);
+	});
+	test("A22 steering fences descendants and cancellation leaves another goal active", async () => {
+		const { e, l, chat, root } = await fixture("steer");
+		const other = await fixture("other");
+		const child = await goals.delegate(e, l, mandate, 4);
+		const worker = await goals.claim(e, child, 1, 60000);
+		if (!worker) throw Error();
+		await goals.steer(chat, 1, {
+			outcome: "Later",
+			deadline: new Date(deadline.getTime() + 10000),
+		});
+		expect(await goals.claim(e, root, 1, 60000)).toBeNull();
+		await expect(goals.checkpoint(e, worker.lease, progress)).rejects.toThrow(
+			"Stale",
+		);
+		const run = await goals.claim(e, root, 2, 60000);
+		if (!run) throw Error();
+		const next = await goals.delegate(e, run.lease, mandate, 3);
+		const active = await goals.claim(e, next, 2, 60000);
+		if (!active) throw Error();
+		expect(await goals.start(e, active.lease, "flight", "compute", 2)).toBe(
+			true,
+		);
+		await goals.steer(e, 2, "cancel");
+		await expect(
+			goals.start(e, active.lease, "after", "compute", 1),
+		).rejects.toThrow("Stale");
+		expect(
+			await goals.recover("flight", async () => ({
+				actual: 1,
+				evidence: "done",
+			})),
+		).toBe("done");
+		const view = await goals.inspect(chat);
+		expect(view.history.map((h: { channel: string }) => h.channel)).toEqual([
+			"web",
+			"chat",
+			"web",
+		]);
+		expect(view.status).toBe("cancelled");
+		expect(view.history).toEqual((await goals.inspect(e)).history);
+		expect(
+			(await goals.publish(other.e, other.l, "file", null, "ok")).conflict,
+		).toBe(false);
+	});
+	test("A7 kill after submission, race replacements and reconcile by ID", async () => {
+		const { e, l, root } = await fixture("crash");
+		await goals.checkpoint(e, l, progress);
+		const worker = Bun.spawn(
+			[
+				process.execPath,
+				`${import.meta.dir}/crash-worker.ts`,
+				JSON.stringify({ database, e, l }),
+			],
+			{ stdout: "pipe", stderr: "inherit" },
+		);
+		try {
+			const { value } = await worker.stdout.getReader().read();
+			expect(new TextDecoder().decode(value).trim()).toBe("submitted");
+		} finally {
+			worker.kill("SIGKILL");
+			await worker.exited;
+		}
+		expect(worker.signalCode).toBe("SIGKILL");
+		await expire(root);
+		const race = await Promise.all([
+			goals.claim(e, root, 1, 60000),
+			new Goals(db).claim(e, root, 1, 60000),
+		]);
+		const winners = race.filter((x) => x !== null);
+		expect(winners).toHaveLength(1);
+		const run = winners[0];
+		expect(run.checkpoint).toEqual(progress);
+		expect(run.remaining).toBe(2);
+		expect(await goals.recover("submit", async () => null)).toBeNull();
+		expect((await goals.inspect(e)).effects[0]).toMatchObject({
+			state: "pending",
+			held: 8,
+		});
+		expect(await goals.start(e, run.lease, "retry", "compute", 1)).toBe(false);
+		const lookup = async (id: string) => {
+			const [row] =
+				await db`select actual from synthetic_destination where operation_id=${id}`;
+			return row
+				? { actual: row.actual, evidence: "destination-confirmed" }
+				: null;
+		};
+		expect(
+			await Promise.all([
+				goals.recover("submit", lookup),
+				goals.recover("submit", lookup),
+			]),
+		).toEqual(["destination-confirmed", "destination-confirmed"]);
+		expect(await goals.start(e, run.lease, "submit", "compute", 1)).toBe(false);
+		expect(await db`select * from synthetic_destination`).toHaveLength(1);
+		expect((await goals.inspect(e)).remaining).toBe(7);
+		expect(await goals.start(e, run.lease, "followup", "compute", 7)).toBe(
+			true,
+		);
+		await expect(
+			goals.recover("followup", async () => ({
+				actual: 8,
+				evidence: "invalid",
+			})),
+		).rejects.toThrow("reconciliation");
+		expect((await new Billing(db).inspect(e)).blocked).toBe(true);
+		await goals.recover("followup", async () => ({
+			actual: 7,
+			evidence: "verified",
+		}));
+		await expect(
+			goals.start(e, run.lease, "excess", "compute", 1),
+		).rejects.toThrow("Share");
+	});
+	test("Revoked grants and disabled notification consent deny effects", async () => {
+		const { e, l } = await fixture("revoked");
+		await expect(goals.start(e, l, "denied", "notify", 1)).rejects.toThrow(
+			"Capability",
+		);
+		await db`update identity_goal set work=false where goal_id=${e.goalId}`;
+		await expect(goals.start(e, l, "revoked", "compute", 1)).rejects.toThrow(
+			"access",
+		);
+		await expect(goals.publish(e, l, "file", null, "blocked")).rejects.toThrow(
+			"access",
+		);
+		expect((await new Billing(db).inspect(e)).receipts).toHaveLength(0);
+	});
+	test("Child evidence resumes the parent and returns only unused effort", async () => {
+		const { e, l, root } = await fixture("delegated");
+		const child = await goals.delegate(
+			e,
+			l,
+			{ ...mandate, capabilities: ["compute"] },
+			6,
+		);
+		await goals.checkpoint(e, l, progress, {
+			reason: "Waiting on child",
+			at: null,
+		});
+		const run = await goals.claim(e, child, 1, 60000);
+		if (!run) throw Error();
+		await expect(goals.delegate(e, run.lease, mandate, 1)).rejects.toThrow(
+			"scope",
+		);
+		await expect(
+			goals.publish(e, run.lease, "sheet", null, "child"),
+		).rejects.toThrow("denied");
+		await expect(
+			goals.start(e, run.lease, "oversize", "compute", 7),
+		).rejects.toThrow("Share");
+		expect(await goals.start(e, run.lease, "measure", "compute", 6)).toBe(true);
+		await goals.recover("measure", async () => ({
+			actual: 2,
+			evidence: "verified",
+		}));
+		await goals.checkpoint(e, run.lease, progress, "complete");
+		const parent = await goals.claim(e, root, 1, 60000);
+		if (!parent) throw Error();
+		expect(parent.remaining).toBe(8);
+		expect(parent.results[0].checkpoint).toEqual(progress);
+		expect(await goals.wake(e, root, 1, "late")).toBe(true);
+		await goals.checkpoint(e, parent.lease, progress, "complete");
+		const late = await goals.claim(e, root, 1, 60000);
+		if (!late) throw Error();
+		expect(late.events).toEqual(["late"]);
+		await expire(root);
+		const replacement = await goals.claim(e, root, 1, 60000);
+		if (!replacement) throw Error();
+		expect(replacement.events).toEqual(["late"]);
+		await goals.checkpoint(e, replacement.lease, progress, {
+			reason: "Timer",
+			at: new Date(Date.now() - 1000),
+		});
+		const timed = await goals.claim(e, root, 1, 60000);
+		expect(timed?.events).toEqual([]);
+		expect(timed?.reason).toBe("Timer");
+	});
+	test("A21 lease expiry during a blocked reservation rolls back the entire dispatch", async () => {
+		const { e, root } = await fixture("blocked");
+		await expire(root);
+		let pending: Promise<boolean> | undefined;
+		await db.begin(async (tx) => {
+			await tx`select from billing_accounts where kind='person' and owner_id='owner' for update`;
+			const run = await goals.claim(e, root, 1, 150);
+			if (!run) throw Error();
+			pending = goals.start(e, run.lease, "delayed", "compute", 5);
+			await Bun.sleep(220);
+		});
+		await expect(pending).rejects.toThrow("Stale");
+		expect((await new Billing(db).inspect(e)).receipts).toHaveLength(0);
+		expect((await goals.inspect(e)).effects).toHaveLength(0);
+	});
+});
