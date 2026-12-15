@@ -55,8 +55,7 @@ test("each requirement has a scenario and each scenario references valid require
 	expect([...covered].sort((a, b) => a - b)).toEqual(requirements);
 });
 
-const domainReference =
-	/control[-_ ]?vivo|\bsecop\b|(?:^|["'`/])integrations\//i;
+const domainReference = /control[-_ ]?vivo|\bsecop\b|\bintegrations[/\\]/i;
 const coreFiles = new Bun.Glob(
 	"{apps,packages}/**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts,json}",
 );
@@ -90,6 +89,36 @@ function* corePaths() {
 	yield* coreFiles.scanSync({ cwd: root });
 }
 
+function scanSource(path: string, text: string) {
+	if (!/(^|\/)package\.json$/.test(path)) return text;
+	const manifest = JSON.parse(text);
+	// Workspace discovery alone grants no access to the registered adapters.
+	if (path === "package.json") delete manifest.workspaces;
+	return JSON.stringify(manifest);
+}
+
+test("workspace discovery is allowed but aliased provider paths are dependencies", () => {
+	const discovery = { workspaces: ["integrations/*"] };
+	expect(scanSource("package.json", JSON.stringify(discovery))).not.toMatch(
+		domainReference,
+	);
+	for (const alias of [
+		"file:integrations/records",
+		"link:integrations/records",
+		"file:../../integrations/records",
+		"integrations\\records",
+	]) {
+		const text = JSON.stringify({ ...discovery, dependencies: { alias } });
+		expect(scanSource("package.json", text)).toMatch(domainReference);
+		expect(
+			scanSource(
+				"packages/runtime/package.json",
+				JSON.stringify({ dependencies: { alias } }),
+			),
+		).toMatch(domainReference);
+	}
+});
+
 test("detect provider imports and procurement vocabulary in core source", async () => {
 	expect(
 		domainReference.test('import client from "../../integrations/example"'),
@@ -115,12 +144,7 @@ test("detect provider imports and procurement vocabulary in core source", async 
 	}
 	for (const path of corePaths()) {
 		if (/(^|\/)(node_modules|dist)\//.test(path)) continue;
-		let source = readFileSync(resolve(root, path), "utf8");
-		if (path === "package.json") {
-			// Workspace discovery includes optional providers even when core has no dependency on them.
-			const { workspaces: _workspaces, ...manifest } = JSON.parse(source);
-			source = JSON.stringify(manifest);
-		}
+		const source = scanSource(path, readFileSync(resolve(root, path), "utf8"));
 		expect(integrationReference(source, names), path).toBeUndefined();
 		expect(source, path).not.toMatch(domainReference);
 	}
