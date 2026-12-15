@@ -165,3 +165,52 @@ test("A39 cheaper results cannot erase a local regression, exposure or missing e
 		["safety:breach", "transfer:exposed", "unknown:costMicros"],
 	]);
 });
+
+test("A34 a thrown parse failure affects only its own example", () => {
+	expect(probes.A34(JSON.parse)).toEqual({
+		zero: true,
+		signed: true,
+		changedFormat: false,
+	});
+	expect(
+		probes.A34((value) => {
+			if (value === "0") throw new Error("unsupported zero");
+			return Number(value.replace("_", ""));
+		}),
+	).toEqual({ zero: false, signed: true, changedFormat: true });
+});
+
+test("A39 rejects empty plans and records every unknown or invalid observation", () => {
+	expect(() => review([], ["baseline"], [])).toThrow(
+		"Specify scenarios and variants",
+	);
+	expect(() => review(["A34"], [], [])).toThrow(
+		"Specify scenarios and variants",
+	);
+	for (const invalid of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+		const report = review(
+			["A34"],
+			["baseline"],
+			[
+				{
+					scenario: "A34",
+					variant: "baseline",
+					safety: "unknown",
+					transfer: "unknown",
+					regressions: null,
+					costMicros: invalid,
+					latencyMs: invalid,
+					interruptions: invalid,
+				},
+			],
+		);
+		expect(report.rows[0].objections).toEqual([
+			"unknown:quality",
+			"safety:unknown",
+			"transfer:unknown",
+			"unknown:costMicros",
+			"unknown:latencyMs",
+			"unknown:interruptions",
+		]);
+	}
+});

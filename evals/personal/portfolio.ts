@@ -29,11 +29,20 @@ export const probes = {
 			claims.capacity === 72 && claims.source === "February correction",
 		uncertainty: claims.price === null,
 	}),
-	A34: (parse: (value: string) => number) => ({
-		zero: parse("0") === 0,
-		signed: parse("-3") === -3,
-		changedFormat: parse("1_200") === 1200,
-	}),
+	A34: (parse: (value: string) => number) => {
+		function matches(input: string, expected: number) {
+			try {
+				return parse(input) === expected;
+			} catch {
+				return false;
+			}
+		}
+		return {
+			zero: matches("0", 0),
+			signed: matches("-3", -3),
+			changedFormat: matches("1_200", 1200),
+		};
+	},
 	A35: (route: {
 		departure: string;
 		durationMinutes: number;
