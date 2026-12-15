@@ -19,6 +19,9 @@ jobs:
           export MIRLA_TEST_SOCKET
           data="$MIRLA_TEST_SOCKET/data"
           initdb -D "$data" -U synthetic --auth-local=trust --auth-host=reject
-          pg_ctl -D "$data" -o "-k '$MIRLA_TEST_SOCKET' -c listen_addresses=''" -w start
+          export PGPORT=57439 BILLING_TEST_PORT=57439
+          printf '%s\n' 'local all all trust' 'host all billing 127.0.0.1/32 trust' > "$data/pg_hba.conf"
+          pg_ctl -D "$data" -o "-k '$MIRLA_TEST_SOCKET' -h 127.0.0.1 -p $PGPORT" -w start
           trap 'pg_ctl -D "$data" -m fast -w stop' EXIT
+          createuser -h "$MIRLA_TEST_SOCKET" -U synthetic --createdb billing
           bun run check
