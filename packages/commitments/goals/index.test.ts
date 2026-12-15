@@ -353,6 +353,28 @@ describe.skipIf(!socket)("PA-08 / PA-16 disposable PostgreSQL", () => {
 		);
 		expect((await new Billing(db).inspect(e)).receipts).toHaveLength(0);
 	});
+	test("A22 pause fences workers until explicit resumption", async () => {
+		const { e, l, root, chat } = await fixture("pause");
+		await goals.checkpoint(e, l, progress);
+		await goals.steer(chat, 1, "pause");
+		expect(await goals.inspect(e)).toMatchObject({
+			status: "paused",
+			revision: 2,
+		});
+		expect(await goals.claim(e, root, 2, 60000)).toBeNull();
+		expect(await goals.wake(e, root, 2, "paused-event")).toBeFalse();
+		await expect(goals.start(e, l, "paused", "compute", 1)).rejects.toThrow(
+			"Stale",
+		);
+		await goals.steer(chat, 2, { outcome: "Resume", deadline });
+		expect(await goals.claim(e, root, 2, 60000)).toBeNull();
+		expect(await goals.claim(e, root, 3, 60000)).toMatchObject({
+			checkpoint: progress,
+			events: [],
+			remaining: 10,
+			assignment: { outcome: "Resume" },
+		});
+	});
 	test("Child evidence resumes the parent and returns only unused effort", async () => {
 		const { e, l, root } = await fixture("delegated");
 		const child = await goals.delegate(
@@ -377,6 +399,10 @@ describe.skipIf(!socket)("PA-08 / PA-16 disposable PostgreSQL", () => {
 			goals.start(e, run.lease, "oversize", "compute", 7),
 		).rejects.toThrow("Share");
 		expect(await goals.start(e, run.lease, "measure", "compute", 6)).toBe(true);
+		await expect(
+			goals.checkpoint(e, run.lease, progress, "complete"),
+		).rejects.toThrow("Unfinished work");
+		expect(await goals.claim(e, root, 1, 60000)).toBeNull();
 		await goals.recover("measure", async () => ({
 			actual: 2,
 			evidence: "verified",

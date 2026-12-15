@@ -361,6 +361,9 @@ export class Goals {
 				return;
 			}
 			if (step === "complete" && t.parent) {
+				const [pending] =
+					await tx`select from commitment_effect where task=${t.id} and evidence is null limit 1`;
+				if (pending) throw Error("Unfinished work");
 				const eventId = `child/${t.id}`;
 				await tx`insert into commitment_event(task,revision,event_id) values(${t.parent},${g.revision},${eventId})`;
 				await tx`update commitment_task set state='ready',reason=${eventId},wake_at=null where id=${t.parent} and state='waiting'`;
