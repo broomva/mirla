@@ -20,6 +20,22 @@ type Policy = (
 ) => Promise<boolean>;
 const denied = "Replay unavailable";
 
+function snapshot(messages: Conversation): Conversation | null {
+	if (!Array.isArray(messages) || !messages.length) return null;
+	const result: Conversation = [];
+	for (const message of messages) {
+		if (!message) return null;
+		const { role, body } = message;
+		if (
+			(role !== "inbound" && role !== "outbound" && role !== "tool") ||
+			typeof body !== "string"
+		)
+			return null;
+		result.push({ role, body });
+	}
+	return result;
+}
+
 function aad(a: Access, expires: number) {
 	return Buffer.from(
 		JSON.stringify([
@@ -100,22 +116,22 @@ export class ReplayStore {
 		expiresMs: number,
 		consent = false,
 	) {
+		// Bind the approved content before the first asynchronous policy check.
+		const messages =
+			this.captureEnabled === true &&
+			consent === true &&
+			Number.isSafeInteger(expiresMs)
+				? snapshot(conversation)
+				: null;
 		return this.access(
 			input,
 			"capture",
 			async (tx, a) => {
-				if (
-					this.captureEnabled !== true ||
-					consent !== true ||
-					!Number.isSafeInteger(expiresMs)
-				)
-					return null;
+				if (!messages) return null;
 				const nonce = randomBytes(12);
 				const cipher = createCipheriv("aes-256-gcm", this.#key, nonce);
 				cipher.setAAD(aad(a, expiresMs));
-				const body = JSON.stringify(
-					conversation.map(({ role, body }) => ({ role, body })),
-				);
+				const body = JSON.stringify(messages);
 				const ciphertext = Buffer.concat([
 					cipher.update(body),
 					cipher.final(),

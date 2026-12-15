@@ -209,6 +209,27 @@ describe.skipIf(!socket)("PA-11/12 disposable PostgreSQL", () => {
 			expires: Date.now() + 60000,
 		};
 	}
+	test("A9 capture binds consent to the submitted messages", async () => {
+		const { access, store, expires } = await fixture("snapshot", "trigger");
+		const submitted = structuredClone(conversation);
+		const pending = store.capture(access, submitted, expires, true);
+		submitted[0].body = "later edit";
+		submitted.push({ role: "tool", body: "unapproved" });
+		await pending;
+		expect(await store.replay(access)).toEqual(conversation);
+	});
+	test("A9 malformed messages cannot be captured", async () => {
+		const { access, store, expires } = await fixture("invalid", "trigger");
+		for (const message of [
+			{ role: "other", body: "text" },
+			{ role: "tool", body: { secret: canary } },
+		]) {
+			await expect(
+				store.capture(access, [message] as Conversation, expires, true),
+			).rejects.toThrow("Replay unavailable");
+		}
+		await expect(store.replay(access)).rejects.toThrow("Replay unavailable");
+	});
 	test("A9 explicit consent, scoped evaluator, protected export, audits and permanent deletion", async () => {
 		const { access, store, expires } = await fixture("conversation", "trigger");
 		const disabled = new ReplayStore(db, key, allowed);
