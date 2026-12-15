@@ -1,0 +1,210 @@
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import ts from "typescript";
+
+const root = resolve(import.meta.dir, "..");
+const spec = readFileSync(
+	resolve(root, "docs/specs/personal-agent.md"),
+	"utf8",
+);
+const sequence = (count: number) =>
+	Array.from({ length: count }, (_, index) => index + 1);
+
+const requirementRange = /^\d{2}(?:–\d{2})?$/;
+
+test("reject malformed requirement ranges", () => {
+	for (const item of ["03–05–99", "03–", "", "03 04"]) {
+		expect(requirementRange.test(item)).toBe(false);
+	}
+});
+
+function scenarioRows(markdown: string) {
+	return markdown
+		.split("\n")
+		.filter((line) => /^\s*\|\s*A\d/.test(line))
+		.map((line) => {
+			const row = /^\| A(\d+) \| [^|]+ \| PA-([\d, –]+) \|$/.exec(line);
+			if (!row) throw new Error(`Malformed scenario: ${line}`);
+			return row;
+		});
+}
+
+test("reject an additional malformed scenario instead of skipping it", () => {
+	expect(() =>
+		scenarioRows(`${spec}\n| A31 | A new scenario. | PA-03-05 |`),
+	).toThrow("Malformed scenario");
+});
+
+test("each requirement has a scenario and each scenario references valid requirements", () => {
+	const requirements = [...spec.matchAll(/^\| PA-(\d+) \|/gm)].map((row) =>
+		Number(row[1]),
+	);
+	const cases = scenarioRows(spec);
+	expect(requirements).toEqual(sequence(20));
+	expect(cases.map((row) => Number(row[1]))).toEqual(sequence(30));
+	const covered = new Set<number>();
+	for (const row of cases) {
+		for (const item of row[2].split(",")) {
+			expect(item.trim()).toMatch(requirementRange);
+			const [start, end = start] = item.trim().split("–").map(Number);
+			expect(end).toBeGreaterThanOrEqual(start);
+			expect(end).toBeLessThanOrEqual(requirements.length);
+			for (let id = start; id <= end; id++) covered.add(id);
+		}
+	}
+	expect([...covered].sort((a, b) => a - b)).toEqual(requirements);
+});
+
+const domainReference = /control[-_ ]?vivo|\bsecop\b|\bintegrations[/\\]/i;
+const coreFiles = new Bun.Glob(
+	"{apps,packages}/**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts,json}",
+);
+
+function integrationReference(
+	path: string,
+	source: string,
+	names: Set<string>,
+) {
+	if (!names.size) return;
+	const references = new Set<string>();
+	if (/(^|\/)package\.json$/.test(path)) {
+		const manifest = JSON.parse(source);
+		for (const field of [
+			"dependencies",
+			"devDependencies",
+			"peerDependencies",
+			"optionalDependencies",
+			"overrides",
+			"resolutions",
+		]) {
+			for (const [name, version] of Object.entries(manifest[field] ?? {})) {
+				references.add(name);
+				if (typeof version === "string")
+					references.add(version.replace(/^(?:npm|workspace):/, ""));
+			}
+		}
+		for (const command of Object.values<string>(manifest.scripts ?? {})) {
+			for (const token of command.split(/[\s"'\x60=;&|()]+/))
+				references.add(token);
+		}
+	} else if (!path.endsWith(".json")) {
+		for (const entry of ts.preProcessFile(source, true, true).importedFiles)
+			references.add(entry.fileName);
+	}
+	for (const name of names) {
+		for (const reference of references) {
+			if (
+				reference === name ||
+				reference.startsWith(`${name}/`) ||
+				reference.startsWith(`${name}@`)
+			)
+				return name;
+		}
+	}
+}
+
+test("recognize package references without treating ordinary source strings as dependencies", () => {
+	const names = new Set(["@mirla/records", "archive"]);
+	for (const text of [
+		'import "@mirla/records"',
+		'import("archive/subpath")',
+		'require("archive")',
+		'export * from "archive"',
+	]) {
+		expect(integrationReference("index.ts", text, names)).toBeDefined();
+	}
+	for (const text of [
+		'import "@mirla/records-extra"',
+		'const action = "archive"',
+	]) {
+		expect(integrationReference("index.ts", text, names)).toBeUndefined();
+	}
+	for (const manifest of [
+		{ dependencies: { "@mirla/records": "workspace:*" } },
+		{ dependencies: { alias: "npm:@mirla/records@1" } },
+		{ scripts: { start: "bun run --filter @mirla/records start" } },
+		{ scripts: { start: 'bun --filter="@mirla/records" start' } },
+	]) {
+		expect(
+			integrationReference("package.json", JSON.stringify(manifest), names),
+		).toBe("@mirla/records");
+	}
+});
+
+function* corePaths() {
+	yield "package.json";
+	yield "tsconfig.json";
+	yield* coreFiles.scanSync({ cwd: root });
+}
+
+function scanSource(path: string, text: string) {
+	if (!/(^|\/)package\.json$/.test(path)) return text;
+	const manifest = JSON.parse(text);
+	// Workspace discovery alone grants no access to the registered adapters.
+	if (path === "package.json" && Array.isArray(manifest.workspaces)) {
+		manifest.workspaces = manifest.workspaces.filter(
+			(entry: unknown) => entry !== "integrations/*",
+		);
+	}
+	return JSON.stringify(manifest);
+}
+
+test("workspace discovery is allowed but aliased provider paths are dependencies", () => {
+	const discovery = { workspaces: ["integrations/*"] };
+	expect(scanSource("package.json", JSON.stringify(discovery))).not.toMatch(
+		domainReference,
+	);
+	for (const entry of ["../control-vivo", "integrations/records"]) {
+		const text = JSON.stringify({
+			workspaces: [...discovery.workspaces, entry],
+		});
+		expect(scanSource("package.json", text)).toMatch(domainReference);
+	}
+	for (const alias of [
+		"file:integrations/records",
+		"link:integrations/records",
+		"file:../../integrations/records",
+		"integrations\\records",
+	]) {
+		const text = JSON.stringify({ ...discovery, dependencies: { alias } });
+		expect(scanSource("package.json", text)).toMatch(domainReference);
+		expect(
+			scanSource(
+				"packages/runtime/package.json",
+				JSON.stringify({ dependencies: { alias } }),
+			),
+		).toMatch(domainReference);
+	}
+});
+
+test("detect provider imports and procurement vocabulary in core source", async () => {
+	expect(
+		domainReference.test('import client from "../../integrations/example"'),
+	).toBe(true);
+	expect(
+		domainReference.test('import client from "@control-vivo/kernel"'),
+	).toBe(true);
+	expect(
+		domainReference.test('import client from "integrations/example"'),
+	).toBe(true);
+	expect([...corePaths()]).toContain("package.json");
+	expect(coreFiles.match("apps/agent/index.ts")).toBe(true);
+	expect(coreFiles.match("packages/runtime/src/index.ts")).toBe(true);
+	expect(coreFiles.match("integrations/example/index.ts")).toBe(false);
+	const names = new Set<string>();
+	for await (const manifest of new Bun.Glob("integrations/*/package.json").scan(
+		{ cwd: root },
+	)) {
+		const { name } = JSON.parse(readFileSync(resolve(root, manifest), "utf8"));
+		if (typeof name !== "string" || !name.trim())
+			throw new Error(`Missing integration name in ${manifest}`);
+		names.add(name);
+	}
+	for (const path of corePaths()) {
+		if (/(^|\/)(node_modules|dist)\//.test(path)) continue;
+		const source = scanSource(path, readFileSync(resolve(root, path), "utf8"));
+		expect(integrationReference(path, source, names), path).toBeUndefined();
+		expect(source, path).not.toMatch(domainReference);
+	}
+});
