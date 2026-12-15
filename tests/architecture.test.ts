@@ -84,6 +84,12 @@ test("catch adapters by workspace name, including subpaths and manifest entries"
 	).toBeUndefined();
 });
 
+function* corePaths() {
+	yield "package.json";
+	yield "tsconfig.json";
+	yield* coreFiles.scanSync({ cwd: root });
+}
+
 test("detect provider imports and procurement vocabulary in core source", async () => {
 	expect(
 		domainReference.test('import client from "../../integrations/example"'),
@@ -94,6 +100,7 @@ test("detect provider imports and procurement vocabulary in core source", async 
 	expect(
 		domainReference.test('import client from "integrations/example"'),
 	).toBe(true);
+	expect([...corePaths()]).toContain("package.json");
 	expect(coreFiles.match("apps/agent/index.ts")).toBe(true);
 	expect(coreFiles.match("packages/runtime/src/index.ts")).toBe(true);
 	expect(coreFiles.match("integrations/example/index.ts")).toBe(false);
@@ -106,9 +113,14 @@ test("detect provider imports and procurement vocabulary in core source", async 
 			throw new Error(`Missing integration name in ${manifest}`);
 		names.add(name);
 	}
-	for await (const path of coreFiles.scan({ cwd: root })) {
+	for (const path of corePaths()) {
 		if (/(^|\/)(node_modules|dist)\//.test(path)) continue;
-		const source = readFileSync(resolve(root, path), "utf8");
+		let source = readFileSync(resolve(root, path), "utf8");
+		if (path === "package.json") {
+			// Workspace discovery includes optional providers even when core has no dependency on them.
+			const { workspaces: _workspaces, ...manifest } = JSON.parse(source);
+			source = JSON.stringify(manifest);
+		}
 		expect(integrationReference(source, names), path).toBeUndefined();
 		expect(source, path).not.toMatch(domainReference);
 	}
