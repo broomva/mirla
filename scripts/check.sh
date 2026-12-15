@@ -7,7 +7,8 @@ fail() {
   exit 1
 }
 trap 'fail "See the error above and rerun the same command."' ERR
-mode=${1:?Expected fast or full}
+mode=${1:-}
+[[ $mode == fast || $mode == full ]] || fail "Expected fast or full. Run bun run check or bun run check:fast."
 shift
 for tool in biome tsc; do
   [[ -x node_modules/.bin/$tool ]] || fail "Missing $tool. Run bun install --frozen-lockfile."
@@ -22,7 +23,7 @@ node_modules/.bin/tsc --noEmit
 
 # Never inherit a developer's database target, service file or credentials.
 for key in ${!PG@}; do unset "$key"; done
-unset MIRLA_TEST_SOCKET BILLING_TEST_PORT DATABASE_URL
+unset MIRLA_TEST_SOCKET DATABASE_URL
 if [[ $mode == fast ]]; then
   phase="service-free tests"
   echo "Running service-free tests (PostgreSQL suites skipped)"
@@ -32,9 +33,11 @@ fi
 
 phase="PostgreSQL setup"
 if command -v pg_config >/dev/null; then
-  PATH="$(pg_config --bindir):$PATH"
+  pg_bin=$(pg_config --bindir)
+  [[ $pg_bin == /* && $pg_bin != *:* && -d $pg_bin ]] || fail "Invalid pg_config output. Check your PostgreSQL installation."
+  PATH="$pg_bin:$PATH"
 fi
-for tool in initdb pg_ctl postgres createuser; do
+for tool in initdb pg_ctl postgres; do
   command -v "$tool" >/dev/null || fail "Missing $tool. Install PostgreSQL server tools and add their bin directory to PATH."
 done
 [[ $EUID != 0 ]] || fail "Run as an unprivileged user."
@@ -59,16 +62,13 @@ trap 'exit 129' HUP
 
 echo "Starting disposable PostgreSQL"
 initdb -D "$data" -U synthetic --auth-local=trust --auth-host=reject --encoding=UTF8 --locale=C >/dev/null
-# Only billing needs TCP. Identity and broker use the private socket.
-printf '%s\n' 'local all all trust' 'host all billing 127.0.0.1/32 trust' > "$data/pg_hba.conf"
-PGPORT=$(bun --no-env-file -e '
-  const listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-  console.log(listener.port);
-  listener.stop();
-')
-export PGPORT MIRLA_TEST_SOCKET="$socket" BILLING_TEST_PORT="$PGPORT"
-pg_ctl -D "$data" -l "$socket/server.log" -o "-k $socket -h 127.0.0.1 -p $PGPORT" -w start || fail "Check loopback availability and retry."
-createuser -h "$socket" -U synthetic --createdb billing
+export MIRLA_TEST_SOCKET="$socket" PGPORT=5432
+pg_ctl -D "$data" -l "$socket/server.log" -o "-k $socket -c listen_addresses='' -p $PGPORT" -w start || {
+  if [[ -r $socket/server.log ]]; then
+    tail -n 12 "$socket/server.log" | sed "s|$socket|<temporary directory>|g" >&2
+  fi
+  fail "Check PostgreSQL server tools and retry."
+}
 
 phase="tests with PostgreSQL"
 echo "Running tests with disposable PostgreSQL"
