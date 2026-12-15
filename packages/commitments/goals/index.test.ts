@@ -70,6 +70,49 @@ describe.skipIf(!socket)("PA-08 / PA-16 disposable PostgreSQL", () => {
 		await admin`drop database ${admin(database)}`.simple();
 		await admin.close();
 	});
+	test("A13 rejected checkpoints preserve progress and replay observed events", async () => {
+		const { e, l, root } = await fixture("invalid-checkpoint");
+		for (const inputs of [[], 42])
+			await expect(
+				goals.delegate(
+					e,
+					l,
+					{ ...mandate, inputs: inputs as unknown as typeof mandate.inputs },
+					1,
+				),
+			).rejects.toThrow("Invalid assignment inputs");
+		await goals.checkpoint(e, l, progress, { reason: "Waiting", at: null });
+		expect(await goals.wake(e, root, 1, "arrived")).toBeTrue();
+		const run = await goals.claim(e, root, 1, 60000);
+		if (!run) throw Error();
+		expect(run.events).toEqual(["arrived"]);
+		for (const bad of [
+			{},
+			{ ...progress, progress: " " },
+			{ ...progress, questions: null },
+			{ ...progress, evidence: [42] },
+			{ ...progress, artifacts: [""] },
+			{ ...progress, extra: true },
+		]) {
+			await expect(
+				goals.checkpoint(e, run.lease, bad as typeof progress),
+			).rejects.toThrow();
+		}
+		await expect(
+			goals.checkpoint(
+				e,
+				run.lease,
+				{ ...progress, progress: "invalid timer" },
+				{ reason: "retry", at: new Date(NaN) },
+			),
+		).rejects.toThrow("Invalid wake time");
+		await expire(root);
+		const replacement = await new Goals(db).claim(e, root, 1, 60000);
+		expect(replacement).toMatchObject({
+			checkpoint: progress,
+			events: ["arrived"],
+		});
+	});
 	test("A31 A32 missed deadlines require reassessment without resetting limits or progress", async () => {
 		const { e, root, l, chat } = await fixture("reassess");
 		await goals.checkpoint(e, l, progress);

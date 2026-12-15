@@ -46,7 +46,15 @@ function required(value: string) {
 	if (typeof value !== "string" || !value.trim())
 		throw Error("Missing goal detail");
 }
+function plain(value: unknown) {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		Object.getPrototypeOf(value) === Object.prototype
+	);
+}
 function validate(a: Assignment) {
+	if (!plain(a.inputs)) throw Error("Invalid assignment inputs");
 	required(a.outcome);
 	required(a.stop);
 	if (!Array.isArray(a.capabilities)) throw Error("Invalid capabilities");
@@ -326,6 +334,22 @@ export class Goals {
 		next?: "complete" | { reason: string; at: Date | null },
 	) {
 		const [value, step] = structuredClone([data, next] as const);
+		if (!plain(value) || Object.keys(value).length !== 4)
+			throw Error("Invalid checkpoint");
+		required(value.progress);
+		for (const list of [value.evidence, value.artifacts, value.questions]) {
+			if (!Array.isArray(list)) throw Error("Invalid checkpoint");
+			for (const item of list) required(item);
+		}
+		if (step !== undefined && step !== "complete") {
+			if (
+				!plain(step) ||
+				(step.at !== null &&
+					(!(step.at instanceof Date) || !Number.isFinite(step.at.getTime())))
+			)
+				throw Error("Invalid wake time");
+			required(step.reason);
+		}
 		await this.run(e, l, async (tx, g, t) => {
 			await tx`update commitment_task set checkpoint=${value} where id=${t.id}`;
 			await tx`update commitment_event set processed=true where task=${t.id} and observed_by=${t.fence} and not processed`;
@@ -349,7 +373,7 @@ export class Goals {
 				await tx`update commitment_goal set status='complete' where id=${g.id}`;
 			}
 			const done = step === "complete";
-			if (!done) required(step.reason);
+
 			await tx`update commitment_task set fence=null,lease_end=null,execution=null,state=${done ? "complete" : "waiting"},
  reason=${done ? "complete" : step.reason},wake_at=${done ? null : step.at} where id=${t.id}`;
 		});
