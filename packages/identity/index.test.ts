@@ -263,6 +263,74 @@ describe.skipIf(!host)("PA-01 / PA-02 local PostgreSQL", () => {
 		expect((await service.recheck(await admit()))?.notify).toBe(true);
 	});
 
+	test("A1: verification withdrawal during link cannot consume a proof", async () => {
+		const delayed = createIdentity(db, auth, {
+			...verifier,
+			async link(input, personId) {
+				await db.query('update "user" set "emailVerified"=false where id=$1', [
+					personId,
+				]);
+				return verifier.link(input, personId);
+			},
+		});
+		expect(await delayed.link(alice.headers, proof)).toBe(false);
+		await db.query('update "user" set "emailVerified"=true where id=$1', [
+			alice.id,
+		]);
+		expect(await service.admit(chat, scope)).toBeNull();
+		expect(await service.link(alice.headers, proof)).toBe(true);
+	});
+
+	test("A6: consent edits snapshot inputs before asynchronous authentication", async () => {
+		const person = await service.personal(alice.headers);
+		if (!person) throw Error("Missing person");
+		const settings = { ...person, notify: false };
+		const update = service.setPersonal(
+			alice.headers,
+			person.revision,
+			settings,
+		);
+		settings.notify = true;
+		expect(await update).toBe(true);
+		expect((await service.personal(alice.headers))?.notify).toBe(false);
+		const goal = await service.inspect(alice, scope);
+		if (!goal) throw Error("Missing goal");
+		const expiry = goal.settings.expiresAt.getTime();
+		const edit = service.changeGoal(alice, scope, goal.revision, goal.settings);
+		goal.settings.work = false;
+		goal.settings.expiresAt.setTime(0);
+		expect(await edit).toBe(true);
+		expect((await service.inspect(alice, scope))?.settings).toMatchObject({
+			work: true,
+			expiresAt: new Date(expiry),
+		});
+	});
+
+	test("A1: a verified account needs enrollment to link", async () => {
+		await db.query("delete from identity_person where person_id=$1", [
+			alice.id,
+		]);
+		expect(await service.link(alice.headers, proof)).toBe(false);
+	});
+
+	test("A6: malformed link and revision keys return denial", async () => {
+		const invalid = "bad\0key";
+		const goal = await service.inspect(alice, scope);
+		if (!goal) throw Error("Missing goal");
+		expect(await service.unlink(alice.headers, channel.channel, invalid)).toBe(
+			false,
+		);
+		expect(await service.changeGoal(alice, scope, invalid, goal.settings)).toBe(
+			false,
+		);
+		expect(
+			await service.setPersonal(alice.headers, invalid, {
+				...yes,
+				paused: true,
+			}),
+		).toBe(false);
+	});
+
 	test("A20: disconnect only the selected source and reject substitution", async () => {
 		const a = await admit(alice, "a");
 		const b = await admit(alice, "b");

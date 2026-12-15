@@ -110,19 +110,16 @@ export function createIdentity(
 	}
 
 	// Each operation checks the credential again in its own SQL statement.
-	const current = `(exists(select from "session" where id=$2 and "userId"=$1 and "expiresAt">clock_timestamp())
+	const verifiedSession = `select s."userId" from "session" s join "user" u on u.id=s."userId"
+			where s.id=$2 and s."userId"=$1 and s."expiresAt">clock_timestamp() and u."emailVerified"`;
+	const current = `(exists(${verifiedSession})
 				 or exists(select from identity_link where link_id=$3 and person_id=$1 and revoked_at is null))`;
 	async function context(origin: Origin, scope: Scope) {
-		if (!valid(scope.workspaceId, scope.goalId)) return null;
+		const { workspaceId, goalId } = scope;
+		if (!valid(workspaceId, goalId)) return null;
 		const actor = await resolve(origin);
 		return actor
-			? [
-					actor.personId,
-					actor.sessionId,
-					actor.linkId,
-					scope.workspaceId,
-					scope.goalId,
-				]
+			? [actor.personId, actor.sessionId, actor.linkId, workspaceId, goalId]
 			: null;
 	}
 	const scoped = `a.person_id=$1 and a.workspace_id=$4 and a.goal_id=$5 and ${current}`;
@@ -131,12 +128,21 @@ export function createIdentity(
 		async link(headers: Headers, proof: unknown) {
 			const actor = await web(headers);
 			if (!actor) return false;
+			const {
+				rows: [person],
+			} = await db.query<{ revision: string }>(
+				`select revision from identity_person where person_id=$1 and exists(${verifiedSession})`,
+				[actor.personId, actor.sessionId],
+			);
+			if (!person) return false;
 			const result = await verify.link(proof, actor.personId);
 			if (!result || !valid(result.channel, result.subject, result.proofId))
 				return false;
 			const { rowCount } = await db.query(
 				`insert into identity_link(person_id,channel,subject,proof_id)
-				 select "userId",$3,$4,$5 from "session" where id=$2 and "userId"=$1 and "expiresAt">clock_timestamp()
+				 select person_id,$3,$4,$5 from identity_person
+				 where person_id=$1 and revision=$6 and exists(${verifiedSession} for share)
+				 for share
 				 on conflict do nothing`,
 				[
 					actor.personId,
@@ -144,17 +150,19 @@ export function createIdentity(
 					result.channel,
 					result.subject,
 					result.proofId,
+					person.revision,
 				],
 			);
 			return rowCount === 1;
 		},
 		async unlink(headers: Headers, channel: string, subject: string) {
+			if (!valid(channel, subject)) return false;
 			const actor = await web(headers);
 			if (!actor) return false;
 			const { rowCount } = await db.query(
 				`update identity_link set revoked_at=clock_timestamp()
 				 where person_id=$1 and channel=$3 and subject=$4 and revoked_at is null
-				 and exists(select from "session" where id=$2 and "userId"=$1 and "expiresAt">clock_timestamp())`,
+				 and exists(${verifiedSession})`,
 				[actor.personId, actor.sessionId, channel, subject],
 			);
 			return rowCount === 1;
@@ -185,15 +193,18 @@ export function createIdentity(
 			origin: Origin,
 			scope: Scope,
 			revision: string,
-			settings: Consent & { state: Authority["state"]; expiresAt: Date },
+			input: Consent & { state: Authority["state"]; expiresAt: Date },
 		) {
+			const settings = { ...input };
 			if (
+				!valid(revision) ||
 				!validConsent(settings) ||
 				!["active", "paused", "revoked"].includes(settings.state) ||
 				!(settings.expiresAt instanceof Date) ||
 				!Number.isFinite(settings.expiresAt.getTime())
 			)
 				return false;
+			const expiresAt = new Date(settings.expiresAt);
 			const args = await context(origin, scope);
 			if (!args) return false;
 			const { rowCount } = await db.query(
@@ -208,7 +219,7 @@ export function createIdentity(
 					settings.notify,
 					settings.initiative,
 					settings.state,
-					settings.expiresAt,
+					expiresAt,
 				],
 			);
 			return rowCount === 1;
@@ -220,7 +231,7 @@ export function createIdentity(
 				Consent & { paused: boolean; revision: string }
 			>(
 				`select work,notify,initiative,paused,revision from identity_person
-				 where person_id=$1 and exists(select from "session" where id=$2 and "userId"=$1 and "expiresAt">clock_timestamp())`,
+				 where person_id=$1 and exists(${verifiedSession})`,
 				[actor.personId, actor.sessionId],
 			);
 			return rows[0] ?? null;
@@ -228,15 +239,20 @@ export function createIdentity(
 		async setPersonal(
 			headers: Headers,
 			expectedRevision: string,
-			settings: Consent & { paused: boolean },
+			input: Consent & { paused: boolean },
 		) {
-			if (!validConsent(settings) || typeof settings.paused !== "boolean")
+			const settings = { ...input };
+			if (
+				!valid(expectedRevision) ||
+				!validConsent(settings) ||
+				typeof settings.paused !== "boolean"
+			)
 				return false;
 			const actor = await web(headers);
 			if (!actor) return false;
 			const { rowCount } = await db.query(
 				`update identity_person set work=$3,notify=$4,initiative=$5,paused=$6
-				 where person_id=$1 and revision::text=$7 and exists(select from "session" where id=$2 and "userId"=$1 and "expiresAt">clock_timestamp())`,
+				 where person_id=$1 and revision::text=$7 and exists(${verifiedSession})`,
 				[
 					actor.personId,
 					actor.sessionId,
