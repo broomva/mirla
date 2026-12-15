@@ -297,13 +297,24 @@ describe.skipIf(!socket)("PA-11/12 disposable PostgreSQL", () => {
 		).toBeNull();
 	});
 
-	test("A9 authentication failure and retention deny reads and sweep once", async () => {
+	test("A9 a wrong key cannot decrypt a live record", async () => {
 		const { access, store, expires } = await fixture("tool", "tool");
 		await store.capture(access, conversation, expires, true);
 		const wrong = new ReplayStore(db, new Uint8Array(32), allowed);
 		await expect(wrong.replay(access)).rejects.toThrow();
-		await db`UPDATE protected_replay.records SET expires_ms=1 WHERE operation_id='tool'`;
-		await expect(store.replay(access)).rejects.toThrow();
+		expect(await store.replay(access)).toEqual(conversation);
+		await store.delete(access);
+	});
+
+	test("A9 the original deadline blocks replay and export before the retention sweep", async () => {
+		const { access, store } = await fixture("retention", "tool");
+		const expires = Date.now() + 1000;
+		await store.capture(access, conversation, expires, true);
+		expect(await store.replay(access)).toEqual(conversation);
+		// Wait on the database clock without modifying authenticated metadata.
+		await db`SELECT pg_sleep(greatest(0, ${expires}::bigint / 1000.0 - extract(epoch FROM clock_timestamp())) + 0.01)`;
+		await expect(store.replay(access)).rejects.toThrow("Replay unavailable");
+		await expect(store.export(access)).rejects.toThrow("Replay unavailable");
 		expect(await store.purgeExpired()).toBe(1);
 		expect(await store.purgeExpired()).toBe(0);
 	});
