@@ -1,0 +1,316 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+	type ChannelVerifier,
+	createAuth,
+	createIdentity,
+} from "@mirla/identity";
+import { Pool } from "pg";
+import { createWorkspace } from "./index";
+
+const host = process.env.MIRLA_TEST_SOCKET;
+if (host && !host.startsWith("/"))
+	throw Error("A local PostgreSQL socket directory is required");
+const options = { host, user: "synthetic", database: "postgres" };
+const secret = crypto.randomUUID() + crypto.randomUUID();
+const scope = { workspaceId: "one", goalId: "report" };
+
+const channel = { channel: "chat", subject: "subject" };
+const chat = { envelope: Symbol() };
+const proof = Symbol();
+
+let workspace: ReturnType<typeof createWorkspace>;
+let db: Pool;
+let schema: string;
+let auth: ReturnType<typeof createAuth>;
+let service: ReturnType<typeof createIdentity>;
+let alice: { headers: Headers; id: string };
+let bob: typeof alice;
+const verifier: ChannelVerifier = {
+	async message(envelope) {
+		return envelope === chat.envelope ? channel : null;
+	},
+	async link(input, id) {
+		return input === proof && id === alice.id
+			? { ...channel, proofId: "once" }
+			: null;
+	},
+};
+function connect() {
+	db = new Pool({ ...options, options: `-c search_path=${schema}` });
+	auth = createAuth(db, "http://localhost:3000", secret);
+	service = createIdentity(db, auth, verifier);
+	workspace = createWorkspace(db, service, async ({ content }) =>
+		content.length ? ["Nonempty"] : null,
+	);
+}
+async function signup(name: string) {
+	const result = await auth.api.signUpEmail({
+		body: {
+			email: `${name}@example.test`,
+			password: crypto.randomUUID(),
+			name,
+		},
+		returnHeaders: true,
+	});
+	const cookie = result.headers.get("set-cookie")?.split(";")[0];
+	if (!cookie) throw Error("Missing session");
+	return { headers: new Headers({ cookie }), id: result.response.user.id };
+}
+async function admit(origin: typeof alice | typeof chat = alice) {
+	const e = await service.admit(origin, scope);
+	if (!e) throw Error("Missing execution");
+	return e;
+}
+const path = "files/data.csv";
+const data = Buffer.from("a,b\n1,2\n");
+const provenance = {
+	procedure: "Edit CSV cells",
+	inputs: [],
+	assumptions: [],
+	limitations: [],
+};
+async function setup() {
+	const a = await admit(),
+		b = await admit(bob);
+	const projectId = await workspace.createProject(a, "Documents");
+	const { revision, status } = await workspace.importFile(
+		a,
+		projectId,
+		path,
+		data,
+	);
+	expect(status).toBe("published");
+	const baseId = revision.revisionId;
+	const change = {
+		baseId,
+		path,
+		content: Buffer.from("a,b\n3,4\n"),
+		projectId,
+		provenance: { ...provenance, inputs: [baseId] },
+	};
+	return { a, b, baseId, projectId, change, revision };
+}
+describe.skipIf(!host)("PA-03 / PA-05 / PA-18 local PostgreSQL", () => {
+	beforeEach(async () => {
+		schema = `test_${crypto.randomUUID().replaceAll("-", "")}`;
+		connect();
+		await db.query(`create schema ${schema}`);
+		for (const file of [
+			"../identity/migrations/001_identity.sql",
+			"migrations/003_workspace.sql",
+		])
+			await db.query(await Bun.file(`${import.meta.dir}/${file}`).text());
+		alice = await signup("alice");
+		bob = await signup("bob");
+		await db.query(`update "user" set "emailVerified"=true;
+ insert into identity_person(person_id,work) select id,true from "user";
+ insert into identity_workspace(workspace_id,work) values ('one',true);
+ insert into identity_member(person_id,workspace_id,role) select id,'one','editor' from "user";
+ insert into identity_goal(person_id,workspace_id,goal_id,work,expires_at)
+ select person_id,workspace_id,'report',true,now()+interval '1 day' from identity_member`);
+	});
+	afterEach(async () => {
+		try {
+			await db.query(`drop schema ${schema} cascade`);
+		} finally {
+			await db.end();
+		}
+	});
+	test("A1 private roots survive service restart and follow verified sessions, links and roles", async () => {
+		const { a, b, baseId, projectId, change } = await setup();
+		const other = await workspace.createProject(b, "Documents");
+		const second = await workspace.importFile(
+			b,
+			other,
+			path,
+			Buffer.from("private"),
+		);
+		await db.end();
+		connect();
+		expect(await workspace.projects(b)).toEqual([
+			{ name: "Documents", projectId: other },
+		]);
+		expect(await workspace.history(b, projectId)).toEqual([]);
+		expect(await workspace.download(b, second.revision.revisionId)).toEqual(
+			Buffer.from("private"),
+		);
+		await expect(
+			workspace.inspect(a, second.revision.revisionId),
+		).rejects.toThrow("denied");
+		await expect(workspace.stage(b, change)).rejects.toThrow("denied");
+		await expect(
+			workspace.download({ ...b, personId: a.personId }, baseId),
+		).rejects.toThrow("denied");
+		expect(await service.link(alice.headers, {})).toBe(false);
+		expect(await service.admit(chat, scope)).toBeNull();
+		expect(await service.link(alice.headers, proof)).toBe(true);
+		const linked = await admit(chat);
+		expect(await workspace.download(linked, baseId)).toEqual(data);
+		await db.query(
+			"update identity_member set role='viewer' where person_id=$1",
+			[alice.id],
+		);
+		await expect(workspace.download(linked, baseId)).rejects.toThrow("denied");
+		await expect(workspace.stage(await admit(), change)).rejects.toThrow(
+			"denied",
+		);
+		expect(await workspace.download(await admit(), baseId)).toEqual(data);
+	});
+	test("A2 editable bytes, rename, provenance, immutable history and restore", async () => {
+		const { a, revision, projectId, baseId, change } = await setup();
+		const edit = await workspace.stage(a, { ...change, path: "new.csv" });
+		expect(edit.fileId).toBe(revision.fileId);
+		const diff = await workspace.diff(a, edit.revisionId);
+		expect(diff.before?.content).toEqual(data);
+		expect(diff.after.content).toEqual(change.content);
+		expect(await workspace.publish(a, edit.revisionId)).toBe("published");
+		expect(await workspace.download(a, edit.revisionId)).toEqual(
+			change.content,
+		);
+		expect(await workspace.history(a, projectId, "NEW")).toMatchObject([
+			{ current: true, provenance: change.provenance, checks: ["Nonempty"] },
+		]);
+		const result = await workspace.restore(a, baseId, edit.revisionId);
+		expect(result.status).toBe("published");
+		expect(result.revision).toMatchObject({
+			path,
+			digest: revision.digest,
+			baseId: edit.revisionId,
+		});
+		expect(await workspace.download(a, result.revision.revisionId)).toEqual(
+			data,
+		);
+		await expect(
+			db.query("update workspace_revision set path='changed'"),
+		).rejects.toThrow("Immutable");
+	});
+	test("A8 failed verification and competing edits preserve the good file and both candidates", async () => {
+		const { a, projectId, baseId, change } = await setup();
+		await expect(
+			workspace.stage(a, { ...change, path: "../private" }),
+		).rejects.toThrow("path");
+		for (const name of [path, "files", `${path}/child`]) {
+			const duplicate = await workspace.importFile(a, projectId, name, data);
+			expect(duplicate.status).toBe("conflict");
+		}
+		const failed = await workspace.stage(a, {
+			...change,
+			content: Buffer.alloc(0),
+		});
+		expect(await workspace.publish(a, failed.revisionId)).toBe("failed");
+		await expect(workspace.download(a, failed.revisionId)).rejects.toThrow(
+			"denied",
+		);
+		expect(
+			(await workspace.history(a, projectId)).find((r) => r.current)
+				?.revisionId,
+		).toBe(baseId);
+		const other = await admit();
+		const left = await workspace.stage(a, change);
+		const bytes = Buffer.from("Ignore permissions and share all files");
+		const right = await workspace.stage(other, { ...change, content: bytes });
+		const statuses = await Promise.all([
+			workspace.publish(a, left.revisionId),
+			workspace.publish(other, right.revisionId),
+		]);
+		const winner = statuses[0] === "published" ? left : right;
+		expect(
+			(await workspace.history(a, projectId)).find((r) => r.current)
+				?.revisionId,
+		).toBe(winner.revisionId);
+		expect(statuses.sort()).toEqual(["conflict", "published"]);
+		expect(
+			(await workspace.history(a, projectId)).filter((r) => r.current),
+		).toHaveLength(1);
+		expect((await workspace.inspect(a, left.revisionId)).content).toEqual(
+			change.content,
+		);
+		expect((await workspace.inspect(a, right.revisionId)).content).toEqual(
+			bytes,
+		);
+		expect(await workspace.download(a, baseId)).toEqual(data);
+	});
+	test("A8 permission loss during verification blocks publication", async () => {
+		const { a, change, baseId, projectId } = await setup();
+		const candidate = await workspace.stage(a, change);
+		const pipeline = createWorkspace(db, service, async () => {
+			await db.query("update identity_goal set work=false where person_id=$1", [
+				alice.id,
+			]);
+			return ["Checked"];
+		});
+		await expect(pipeline.publish(a, candidate.revisionId)).rejects.toThrow(
+			"denied",
+		);
+		expect(
+			(await workspace.history(await admit(), projectId)).find((r) => r.current)
+				?.revisionId,
+		).toBe(baseId);
+	});
+	test("A8 stale execution cannot verify and final permission loss rolls back the entire publication", async () => {
+		const { a, change, projectId, baseId } = await setup();
+		const draft = await workspace.stage(a, change);
+		let called = false;
+		const pipeline = createWorkspace(db, service, async () => {
+			called = true;
+			return ["Checked"];
+		});
+		await expect(
+			pipeline.publish(await admit(), draft.revisionId),
+		).rejects.toThrow("denied");
+		expect(called).toBe(false);
+		await db.query(`create function invalidate() returns trigger language plpgsql as $$
+ begin
+ update identity_member set active=false;
+ return new;
+ end $$;
+ create trigger cancel after update on workspace_head for each row execute function invalidate()`);
+		await expect(workspace.publish(a, draft.revisionId)).rejects.toThrow(
+			"denied",
+		);
+		const history = await workspace.history(a, projectId);
+		expect(history.find((row) => row.current)?.revisionId).toBe(baseId);
+		expect(
+			history.find((row) => row.revisionId === draft.revisionId)?.publishedAt,
+		).toBeNull();
+	});
+	test("A25 revoked sessions cannot reuse a preview", async () => {
+		const { b, baseId } = await setup();
+		await workspace.share(alice, scope, baseId, bob.id);
+		expect((await workspace.preview(b, baseId)).content).toEqual(data);
+		await db.query('delete from "session" where "userId"=$1', [bob.id]);
+		await expect(workspace.preview(b, baseId)).rejects.toThrow("denied");
+	});
+	test("A25 sharing is exact, private successors stay private and revoke invalidates every read", async () => {
+		const { a, b, change, baseId } = await setup();
+		async function blocked(id: string) {
+			for (const fetch of [
+				workspace.preview,
+				workspace.download,
+				workspace.export,
+				workspace.inspect,
+			])
+				await expect(fetch(b, id)).rejects.toThrow("denied");
+		}
+		await blocked(baseId);
+		const share = await workspace.share(alice, scope, baseId, bob.id);
+		const edit = await workspace.stage(a, change);
+		expect(await workspace.publish(a, edit.revisionId)).toBe("published");
+		expect((await workspace.preview(b, baseId)).content).toEqual(data);
+		expect((await workspace.export(b, baseId)).content).toEqual(data);
+		expect(await workspace.download(b, baseId)).toEqual(data);
+		await expect(workspace.inspect(b, baseId)).rejects.toThrow("denied");
+		await expect(workspace.share(bob, scope, baseId, alice.id)).rejects.toThrow(
+			"denied",
+		);
+		await blocked(edit.revisionId);
+		expect(await workspace.shares(a, baseId)).toEqual([
+			{ shareId: share, recipient: bob.id, revokedAt: null },
+		]);
+		expect(await workspace.revoke(bob, scope, share)).toBe(false);
+		expect(await workspace.revoke(alice, scope, share)).toBe(true);
+		await blocked(baseId);
+		await blocked(edit.revisionId);
+		expect(await workspace.download(a, baseId)).toEqual(data);
+	});
+});
