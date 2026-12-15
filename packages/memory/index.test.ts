@@ -382,6 +382,12 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 				mode: "sematic" as "semantic",
 			}),
 		).toEqual({ status: "failed" });
+		const broken = createMemory(db, service, () => {
+			throw Error("Workspace access denied");
+		});
+		expect(
+			await broken.payload(a, { text: "arrival", mode: "semantic" }),
+		).toEqual({ status: "failed" });
 		expect((await memory.payload(a, { text: "arrival" })).status).toBe(
 			"missing",
 		);

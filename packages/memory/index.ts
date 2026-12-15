@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 import type { Execution } from "@mirla/identity";
 import type { Manifest } from "@mirla/workspace";
-import { access, denied, type Identity } from "@mirla/workspace/access";
+import {
+	access,
+	denied,
+	type Identity,
+	WorkspaceAccessDenied,
+} from "@mirla/workspace/access";
 import type { Pool, PoolClient } from "pg";
 
 type Source =
@@ -211,8 +216,7 @@ export function createMemory(
 		try {
 			return await run(execution, false, operation);
 		} catch (error) {
-			return error instanceof Error &&
-				error.message === "Workspace access denied"
+			return error instanceof WorkspaceAccessDenied
 				? { status: "unavailable" as const }
 				: { status: "failed" as const };
 		}
