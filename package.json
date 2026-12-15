@@ -1,0 +1,19 @@
+{
+	"name": "mirla",
+	"private": true,
+	"type": "module",
+	"packageManager": "bun@1.4.2",
+	"workspaces": [
+		"apps/*",
+		"packages/*",
+		"integrations/*"
+	],
+	"scripts": {
+		"check": "biome check . && tsc --noEmit && bun test"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.4.2",
+		"@types/bun": "1.4.5",
+		"typescript": "5.9.3"
+	}
+}
