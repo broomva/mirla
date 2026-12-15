@@ -24,6 +24,17 @@
         "@types/pg": "^8.23.1",
       },
     },
+    "packages/memory": {
+      "name": "@mirla/memory",
+      "dependencies": {
+        "@mirla/identity": "workspace:*",
+        "@mirla/workspace": "workspace:*",
+        "pg": "^8.23.1",
+      },
+      "devDependencies": {
+        "@types/pg": "^8.23.1",
+      },
+    },
     "packages/workspace": {
       "name": "@mirla/workspace",
       "dependencies": {
@@ -79,6 +90,8 @@
     "@mirla/billing": ["@mirla/billing@workspace:packages/billing"],
 
     "@mirla/identity": ["@mirla/identity@workspace:packages/identity"],
+
+    "@mirla/memory": ["@mirla/memory@workspace:packages/memory"],
 
     "@mirla/workspace": ["@mirla/workspace@workspace:packages/workspace"],
 

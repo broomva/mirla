@@ -1,0 +1,14 @@
+{
+	"name": "@mirla/memory",
+	"private": true,
+	"type": "module",
+	"exports": "./index.ts",
+	"dependencies": {
+		"@mirla/identity": "workspace:*",
+		"@mirla/workspace": "workspace:*",
+		"pg": "^8.23.1"
+	},
+	"devDependencies": {
+		"@types/pg": "^8.23.1"
+	}
+}
