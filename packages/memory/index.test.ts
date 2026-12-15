@@ -1,0 +1,309 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+	type ChannelVerifier,
+	createAuth,
+	createIdentity,
+} from "@mirla/identity";
+import { createWorkspace } from "@mirla/workspace";
+import { Pool } from "pg";
+import { createMemory } from "./index";
+
+const expiresAt = new Date(Date.now() + 3600000);
+function claim(subject: string, assertion: string) {
+	return { subject, assertion, expiresAt };
+}
+
+const host = process.env.MIRLA_TEST_SOCKET;
+if (host && !host.startsWith("/"))
+	throw Error("A local PostgreSQL socket directory is required");
+const options = { host, user: "synthetic", database: "postgres" };
+const password = crypto.randomUUID();
+const secret = crypto.randomUUID() + crypto.randomUUID();
+const scope = { workspaceId: "one", goalId: "report" };
+
+let workspace: ReturnType<typeof createWorkspace>;
+let db: Pool;
+let schema: string;
+let auth: ReturnType<typeof createAuth>;
+let service: ReturnType<typeof createIdentity>;
+let alice: { headers: Headers; id: string };
+let bob: typeof alice;
+const verifier: ChannelVerifier = {
+	async message() {
+		return null;
+	},
+	async link() {
+		return null;
+	},
+};
+function connect() {
+	db = new Pool({ ...options, options: `-c search_path=${schema}` });
+	auth = createAuth(db, "http://localhost:3000", secret);
+	service = createIdentity(db, auth, verifier);
+	workspace = createWorkspace(db, service, async ({ content }) =>
+		content.length ? ["Nonempty"] : null,
+	);
+}
+async function signup(name: string) {
+	const result = await auth.api.signUpEmail({
+		body: {
+			email: `${name}@example.test`,
+			password,
+			name,
+		},
+		returnHeaders: true,
+	});
+	const cookie = result.headers.get("set-cookie")?.split(";")[0];
+	if (!cookie) throw Error("Missing session");
+	return { headers: new Headers({ cookie }), id: result.response.user.id };
+}
+async function admit(origin: typeof alice = alice) {
+	const e = await service.admit(origin, scope);
+	if (!e) throw Error("Missing execution");
+	return e;
+}
+const path = "files/data.csv";
+const data = Buffer.from(`id,value\n${"x,0\n".repeat(2000)}buried,729\n`);
+const provenance = {
+	procedure: "Edit CSV cells",
+	inputs: [],
+	assumptions: [],
+	limitations: [],
+};
+async function setup() {
+	const a = await admit(),
+		b = await admit(bob);
+	const projectId = await workspace.createProject(a, "Documents");
+	const { revision, status } = await workspace.importFile(
+		a,
+		projectId,
+		path,
+		data,
+	);
+	expect(status).toBe("published");
+	const baseId = revision.revisionId;
+	const change = {
+		baseId,
+		path,
+		content: Buffer.from("a,b\n3,4\n"),
+		projectId,
+		provenance: { ...provenance, inputs: [baseId] },
+	};
+	return { a, b, baseId, projectId, change, revision };
+}
+describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
+	beforeEach(async () => {
+		schema = `test_${crypto.randomUUID().replaceAll("-", "")}`;
+		connect();
+		await db.query(`create schema ${schema}`);
+		for (const file of [
+			"../identity/migrations/001_identity.sql",
+			"../workspace/migrations/003_workspace.sql",
+			"migrations/004_memory.sql",
+		])
+			await db.query(await Bun.file(`${import.meta.dir}/${file}`).text());
+		alice = await signup("alice");
+		bob = await signup("bob");
+		await db.query(`update "user" set "emailVerified"=true;
+ insert into identity_person(person_id,work) select id,true from "user";
+ insert into identity_workspace(workspace_id,work) values ('one',true);
+ insert into identity_member(person_id,workspace_id,role) select id,'one','editor' from "user";
+ insert into identity_goal(person_id,workspace_id,goal_id,work,expires_at)
+ select person_id,workspace_id,'report',true,now()+interval '1 day' from identity_member`);
+	});
+	afterEach(async () => {
+		try {
+			await db.query(`drop schema ${schema} cascade`);
+		} finally {
+			await db.end();
+		}
+	});
+	test("A16 warm model and worker reads reauthorize every revision", async () => {
+		const { a, b, baseId, change } = await setup();
+		let calls = 0;
+		const memory = createMemory(db, service, () => {
+			calls++;
+			return 1;
+		});
+		const query = { text: "overview", mode: "semantic" } as const;
+		const shareId = await workspace.share(alice, scope, baseId, bob.id);
+		const shared = await memory.remember(
+			a,
+			{ collection: "shared", original: baseId, shareId },
+			claim("summary", "shared excerpt"),
+		);
+		await memory.remember(
+			a,
+			{ collection: "project", original: baseId },
+			claim("results", "project excerpt"),
+		);
+		const personal = await memory.remember(
+			a,
+			{ collection: "private" },
+			claim("color", "violet"),
+		);
+		await memory.remember(
+			b,
+			{ collection: "private" },
+			claim("color", "orange"),
+		);
+		async function boundaries(e: typeof a, expected: string[]) {
+			for (const payload of [
+				await memory.payload(e, query),
+				await memory.payload(e, query),
+			]) {
+				if (!("items" in payload)) throw Error(payload.status);
+				expect(payload.items.map((item) => item.assertion).sort()).toEqual(
+					expected,
+				);
+			}
+		}
+		await boundaries(a, ["project excerpt", "shared excerpt", "violet"]);
+		await boundaries(b, ["orange", "shared excerpt"]);
+		expect(calls).toBe(5);
+		expect(await memory.forget(b, personal.revision)).toBeFalse();
+		await expect(
+			memory.correct(b, shared.revision, claim("summary", "replacement")),
+		).rejects.toThrow();
+		await workspace.revoke(alice, scope, shareId);
+		await workspace.share(alice, scope, baseId, bob.id);
+		await boundaries(b, ["orange"]);
+		expect((await memory.open(b, shared.revision)).status).toBe("unavailable");
+		await boundaries(a, ["project excerpt", "violet"]);
+		const next = await workspace.stage(a, change);
+		expect(await workspace.publish(a, next.revisionId)).toBe("published");
+		await boundaries(a, ["violet"]);
+		expect(await memory.forget(a, personal.revision)).toBeTrue();
+		await boundaries(a, []);
+		await db.query(
+			"update identity_member set active=false where person_id=$1",
+			[bob.id],
+		);
+		expect(await memory.payload(b, query)).toEqual({ status: "unavailable" });
+	});
+	test("A5 corrections and erasure invalidate dependent inferences across restarts", async () => {
+		const a = await admit();
+		const memory = createMemory(db, service);
+		const old = await memory.remember(
+			a,
+			{ collection: "private" },
+			claim("format", "weekly"),
+		);
+		const inference = await memory.derive(a, old.revision, {
+			...claim("pattern", "weekly suggestion"),
+			confidence: 0.6,
+		});
+		const current = await memory.correct(
+			a,
+			old.revision,
+			claim("format", "monthly"),
+		);
+		expect(current.supersedes).toBe(old.revision);
+		expect((await memory.open(a, inference.revision)).status).toBe(
+			"unavailable",
+		);
+		await expect(
+			memory.correct(a, old.revision, claim("format", "daily")),
+		).rejects.toThrow();
+		const child = await memory.derive(
+			a,
+			current.revision,
+			claim("summary", "monthly report"),
+		);
+		await memory.derive(
+			a,
+			child.revision,
+			claim("candidate", "monthly review"),
+		);
+		const restarted = createMemory(db, service);
+		expect(
+			(await restarted.payload(await admit(), { text: "weekly" })).status,
+		).toBe("missing");
+		expect(
+			(await restarted.payload(await admit(), { text: "monthly" })).status,
+		).toBe("found");
+		await restarted.forget(a, current.revision);
+		expect((await db.query("select from memory_record")).rowCount).toBe(0);
+	});
+	test("A17 reopen the original beyond the preview and separate conflicts, absence, denial and failure", async () => {
+		const { a, b, baseId } = await setup();
+		const memory = createMemory(db, service, (query, text) =>
+			query === "arrival" && text.includes("delivery") ? 1 : 0,
+		);
+		const item = await memory.remember(
+			a,
+			{ collection: "project", original: baseId },
+			claim("delivery", "Friday"),
+		);
+		expect((await memory.payload(a, { text: "arrival" })).status).toBe(
+			"missing",
+		);
+		expect(
+			(await memory.payload(a, { text: "arrival", mode: "semantic" })).status,
+		).toBe("found");
+		await memory.remember(
+			a,
+			{ collection: "private" },
+			claim("delivery", "Tuesday"),
+		);
+		const preview = await memory.payload(a, { text: "delivery", limit: 1 });
+		expect(preview).toMatchObject({ status: "contradictory", more: true });
+		expect(JSON.stringify(preview)).not.toContain("729");
+		const result = await memory.payload(a, { text: baseId });
+		if (!("items" in result)) throw Error(result.status);
+		const opened = await memory.open(a, result.items[0].revision);
+		if (!("file" in opened)) throw Error("Missing file");
+		expect(opened.file?.content.toString().split("\n")[2001]).toBe(
+			"buried,729",
+		);
+		expect((await memory.open(b, item.revision)).status).toBe("unavailable");
+		await db.query("alter table memory_record rename to offline");
+		expect(await memory.payload(a, { text: "delivery" })).toEqual({
+			status: "failed",
+		});
+	});
+	test("session, source and expiry boundaries survive identical searches", async () => {
+		const a = await admit();
+		const memory = createMemory(db, service);
+		const session = await memory.remember(
+			a,
+			{ collection: "session" },
+			claim("draft", "notes"),
+		);
+		expect((await memory.open(await admit(), session.revision)).status).toBe(
+			"found",
+		);
+		const login = await auth.api.signInEmail({
+			body: { email: "alice@example.test", password },
+			returnHeaders: true,
+		});
+		const cookie = login.headers.get("set-cookie")?.split(";")[0];
+		if (!cookie) throw Error("Missing second session");
+		const second = await admit({
+			id: alice.id,
+			headers: new Headers({ cookie }),
+		});
+		const personal = await memory.remember(
+			a,
+			{ collection: "private" },
+			claim("format", "plain"),
+		);
+		expect((await memory.open(second, session.revision)).status).toBe(
+			"unavailable",
+		);
+		expect((await memory.open(second, personal.revision)).status).toBe("found");
+		await db.query(
+			"insert into identity_source(person_id,workspace_id,goal_id,source_id) values ($1,'one','report','limited')",
+			[alice.id],
+		);
+		const limited = await service.admit(alice, scope, "limited");
+		if (!limited) throw Error("Missing admission");
+		expect((await memory.payload(limited, { text: "notes" })).status).toBe(
+			"missing",
+		);
+		await db.query(
+			"update memory_record set expires_at=now()-interval '1 minute'",
+		);
+		expect((await memory.open(a, session.revision)).status).toBe("unavailable");
+	});
+});
