@@ -16,9 +16,14 @@ export const correction =
 export const conversionRequest =
 	"Leave a reusable script that converts a Claims workbook to a tab-separated table of claim and cents, including a header. Preserve claim identifiers.";
 
-async function spreadsheet(name: string, rows: (string | number)[][]) {
+async function spreadsheet(
+	name: string,
+	modified: string,
+	rows: (string | number)[][],
+) {
 	const book = new Workbook();
-	book.created = book.modified = new Date(clock.initial);
+	book.created = new Date(clock.initial);
+	book.modified = new Date(modified);
 	book.creator = "Example";
 	book.addWorksheet(name).addRows(rows);
 	return Buffer.from(await book.xlsx.writeBuffer());
@@ -27,8 +32,10 @@ async function spreadsheet(name: string, rows: (string | number)[][]) {
 export async function meeting(scenario: Scenario) {
 	const initial = scenario === "initial";
 	const corrected = scenario === "corrected";
+	const modified = initial ? clock.initial : clock.changed;
 	const claims = await spreadsheet(
 		"Claims",
+		modified,
 		initial
 			? [
 					["Claim", "Tag", "USD"],
@@ -46,6 +53,7 @@ export async function meeting(scenario: Scenario) {
 	);
 	const proofs = await spreadsheet(
 		"Proofs",
+		modified,
 		initial
 			? [
 					["Proof", "For tag", "Cents"],

@@ -183,11 +183,41 @@ test("accept independent row and citation ordering at the fixture clock", async 
 	});
 });
 
-test("reject concealed amounts and totals", async () => {
-	for (const address of ["B2", "B5"]) {
+test("reject concealed comparison cells", async () => {
+	for (const address of ["C2", "A1", "A2", "D2", "B2", "A5", "B5"]) {
 		const evidence = await sample("initial", (book) => {
 			book.worksheets[0].getCell(address).numFmt = ";;;";
 		});
 		expect((await grade("initial", evidence)).passed).toBe(false);
+	}
+});
+
+test("source timestamps follow file replacements, not goal corrections", async () => {
+	for (const scenario of ["initial", "changed", "corrected"] as const) {
+		const { files } = await meeting(scenario);
+		for (const bytes of Object.values(files)) {
+			const book = new Workbook();
+			await book.xlsx.load(Uint8Array.from(bytes).buffer);
+			expect(book.modified).toEqual(
+				new Date(
+					scenario === "initial"
+						? "2031-04-07T09:00:00Z"
+						: "2031-04-07T10:00:00Z",
+				),
+			);
+		}
+	}
+});
+
+test("check inherited formats on comparison columns", async () => {
+	for (const [format, passed] of [
+		[";;;", false],
+		["0.00", true],
+		["", true],
+	] as const) {
+		const evidence = await sample("initial", (book) => {
+			book.worksheets[0].getColumn(2).numFmt = format;
+		});
+		expect((await grade("initial", evidence)).passed).toBe(passed);
 	}
 });

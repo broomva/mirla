@@ -56,11 +56,18 @@ async function inspect(
 	}
 
 	// Stored values can be correct while a custom display format hides or replaces them.
-	for (let row = 2; row <= end; row++) {
-		const format = sheet.getRow(row).getCell(2).numFmt ?? "General";
-		if (!/^(General|(?:#,##)?0(?:\.0+)?)$/i.test(format))
-			errors.push(`Unsupported cents format at row ${row}`);
-	}
+	sheet.eachRow((row) => {
+		row.eachCell((cell) => {
+			const format =
+				cell.numFmt ||
+				row.numFmt ||
+				sheet.getColumn(cell.col).numFmt ||
+				"General";
+			const plain = /^(General|(?:#,##)?0(?:\.0+)?)$/i.test(format);
+			if (!plain && !(typeof cell.value === "string" && format === "@"))
+				errors.push(`Unsupported display format at ${cell.address}`);
+		});
+	});
 
 	const report = evidence.report.trim().split(/\r?\n/);
 	if (
