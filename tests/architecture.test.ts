@@ -10,6 +10,14 @@ const spec = readFileSync(
 const sequence = (count: number) =>
 	Array.from({ length: count }, (_, index) => index + 1);
 
+const requirementRange = /^\d{2}(?:–\d{2})?$/;
+
+test("reject malformed requirement ranges", () => {
+	for (const item of ["03–05–99", "03–", "", "03 04"]) {
+		expect(requirementRange.test(item)).toBe(false);
+	}
+});
+
 test("each requirement has a scenario and each scenario references valid requirements", () => {
 	const requirements = [...spec.matchAll(/^\| PA-(\d+) \|/gm)].map((row) =>
 		Number(row[1]),
@@ -22,7 +30,8 @@ test("each requirement has a scenario and each scenario references valid require
 	const covered = new Set<number>();
 	for (const row of cases) {
 		for (const item of row[2].split(",")) {
-			const [start, end = start] = item.split("–").map(Number);
+			expect(item.trim()).toMatch(requirementRange);
+			const [start, end = start] = item.trim().split("–").map(Number);
 			expect(end).toBeGreaterThanOrEqual(start);
 			expect(end).toBeLessThanOrEqual(requirements.length);
 			for (let id = start; id <= end; id++) covered.add(id);
@@ -31,7 +40,12 @@ test("each requirement has a scenario and each scenario references valid require
 	expect([...covered].sort((a, b) => a - b)).toEqual(requirements);
 });
 
-const domainReference = /control[-_ ]?vivo|\bsecop\b|(?:^|\/)integrations\//i;
+const domainReference =
+	/control[-_ ]?vivo|\bsecop\b|(?:^|["'`/])integrations\//i;
+const coreFiles = new Bun.Glob(
+	"{apps,packages}/**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts,json}",
+);
+
 test("detect provider imports and procurement vocabulary in core source", async () => {
 	expect(
 		domainReference.test('import client from "../../integrations/example"'),
@@ -39,9 +53,13 @@ test("detect provider imports and procurement vocabulary in core source", async 
 	expect(
 		domainReference.test('import client from "@control-vivo/kernel"'),
 	).toBe(true);
-	for await (const path of new Bun.Glob(
-		"packages/**/*.{ts,tsx,js,mjs,json}",
-	).scan({ cwd: root })) {
+	expect(
+		domainReference.test('import client from "integrations/example"'),
+	).toBe(true);
+	expect(coreFiles.match("apps/agent/index.ts")).toBe(true);
+	expect(coreFiles.match("packages/runtime/src/index.ts")).toBe(true);
+	expect(coreFiles.match("integrations/example/index.ts")).toBe(false);
+	for await (const path of coreFiles.scan({ cwd: root })) {
 		if (/(^|\/)(node_modules|dist)\//.test(path)) continue;
 		expect(readFileSync(resolve(root, path), "utf8"), path).not.toMatch(
 			domainReference,
