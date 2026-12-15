@@ -3,8 +3,10 @@ import type { Pool, PoolClient } from "pg";
 
 export type Identity = ReturnType<typeof createIdentity>;
 
+export class WorkspaceAccessDenied extends Error {}
+
 export function denied(): never {
-	throw Error("Workspace access denied");
+	throw new WorkspaceAccessDenied("Workspace access denied");
 }
 
 // Recheck with the same pool before checkout. Inside the transaction pin
