@@ -9,7 +9,8 @@
 		"integrations/*"
 	],
 	"scripts": {
-		"check": "biome check . && tsc --noEmit && bun test"
+		"check": "bash scripts/check.sh full",
+		"check:fast": "bash scripts/check.sh fast"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.4.2",
