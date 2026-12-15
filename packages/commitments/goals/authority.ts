@@ -16,7 +16,8 @@ export function ledger(tx: TransactionSQL) {
 
 // Pin the same grant contributors as identity.recheck through commit.
 export async function pin(tx: TransactionSQL, e: Execution, direct = false) {
-	const [row] = await tx`select x.session_id,x.link_id,a.notify,a.initiative
+	const [row] =
+		await tx`select x.session_id,x.link_id,a.expires_at,a.notify,a.initiative
  from identity_execution x join identity_authority a using(person_id,workspace_id,goal_id)
  where x.execution_id=${e.executionId} and x.person_id=${e.personId} and x.workspace_id=${e.workspaceId}
  and x.goal_id=${e.goalId} and x.source_id is not distinct from ${e.sourceId}
@@ -34,6 +35,7 @@ export async function pin(tx: TransactionSQL, e: Execution, direct = false) {
 	if (!credential) throw Error("Credential expired");
 	return {
 		channel: credential.channel as string,
+		mandateExpiresAt: row.expires_at as Date,
 		notify: row.notify as boolean,
 		initiative: row.initiative as boolean,
 	};

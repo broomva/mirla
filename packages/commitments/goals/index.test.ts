@@ -70,6 +70,47 @@ describe.skipIf(!socket)("PA-08 / PA-16 disposable PostgreSQL", () => {
 		await admin`drop database ${admin(database)}`.simple();
 		await admin.close();
 	});
+	test("A31 A32 missed deadlines require reassessment without resetting limits or progress", async () => {
+		const { e, root, l, chat } = await fixture("reassess");
+		await goals.checkpoint(e, l, progress);
+		expect(await goals.start(e, l, "partial-effort", "compute", 4)).toBeTrue();
+		await goals.recover("partial-effort", async () => ({
+			evidence: "partial",
+			actual: 3,
+		}));
+		await goals.steer(chat, 1, {
+			outcome: "Reassess",
+			deadline: new Date(Date.now() - 1000),
+		});
+		const view = await goals.inspect(e);
+		expect(view).toMatchObject({
+			status: "active",
+			needsReassessment: true,
+			remaining: 7,
+		});
+		expect(await goals.claim(e, root, 2, 60000)).toBeNull();
+		expect(await goals.wake(e, root, 2, "stale")).toBeFalse();
+		await goals.steer(chat, 2, { outcome: "Corrected", deadline });
+		const run = await new Goals(db).claim(e, root, 3, 60000);
+		if (!run) throw Error("Missing replacement");
+		expect(run.checkpoint).toEqual(progress);
+		expect(run.leaseEndsAt.getTime()).toBeLessThan(run.deadline.getTime());
+		expect(run.deadline.getTime()).toBeLessThan(run.mandateExpiresAt.getTime());
+		expect(run.mandateExpiresAt).toEqual(view.mandateExpiresAt);
+		await expect(
+			goals.start(e, run.lease, "over-budget", "compute", 8),
+		).rejects.toThrow("Share unavailable");
+		await expire(root);
+		const next = await goals.claim(e, root, 3, 60000);
+		expect(next).toMatchObject({
+			remaining: 7,
+			checkpoint: progress,
+			assignment: { outcome: "Corrected" },
+		});
+		await expect(
+			goals.publish(e, run.lease, "draft", null, "stale"),
+		).rejects.toThrow("Stale");
+	});
 	test("A13 immediate answer, durable correction and silent event wait", async () => {
 		const direct = await fixture("direct");
 		await goals.checkpoint(direct.e, direct.l, progress, "complete");

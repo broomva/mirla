@@ -132,6 +132,8 @@ export class Goals {
 			deadline,
 		] as const);
 		validate(m);
+		if (!(expires instanceof Date) || !Number.isFinite(expires.getTime()))
+			throw Error("Invalid deadline");
 		required(m.success);
 		required(m.audience);
 		return this.db.begin(async (tx) => {
@@ -148,7 +150,7 @@ export class Goals {
 		const e = structuredClone(execution);
 		return this.db.begin(async (tx) => {
 			const g = await lock(tx, e);
-			await pin(tx, e, true);
+			const { mandateExpiresAt } = await pin(tx, e, true);
 			const tasks =
 				await tx`select id,parent,assignment,share::float8,state,checkpoint,wake_at,reason,lease_end from commitment_task where goal=${g.id}`;
 			const history =
@@ -161,7 +163,8 @@ export class Goals {
 				await tx`select clock_timestamp()>=${g.deadline} as expired`;
 			return {
 				...g,
-				status: g.status === "active" && clock.expired ? "expired" : g.status,
+				mandateExpiresAt,
+				needsReassessment: g.status === "active" && clock.expired,
 				tasks,
 				history,
 				effects,
@@ -183,7 +186,8 @@ export class Goals {
 		if (
 			input !== "cancel" &&
 			input !== "pause" &&
-			!(input?.deadline instanceof Date)
+			(!(input?.deadline instanceof Date) ||
+				!Number.isFinite(input.deadline.getTime()))
 		)
 			throw Error("Invalid steering");
 		await this.db.begin(async (tx) => {
@@ -235,14 +239,14 @@ export class Goals {
 		return this.db.begin(async (tx) => {
 			const g = await lock(tx, e);
 			if (g.status !== "active" || revision !== g.revision) return null;
-			await pin(tx, e);
+			const { mandateExpiresAt } = await pin(tx, e);
 			const [t] =
 				await tx`update commitment_task set fence=gen_random_uuid(),execution=${e.executionId},
- lease_end=least(${g.deadline},clock_timestamp()+${units(ttlMs)}*interval '1 millisecond'),state='ready',wake_at=null
+ lease_end=least(${mandateExpiresAt},clock_timestamp()+${units(ttlMs)}*interval '1 millisecond'),state='ready',wake_at=null
  where goal=${g.id} and id=${task} and ${g.deadline} > clock_timestamp()
  and (state='ready' or (state='waiting' and wake_at<=clock_timestamp()))
  and (fence is null or lease_end<=clock_timestamp())
- returning id,parent,assignment,checkpoint,share::float8,fence,reason`;
+ returning id,parent,assignment,checkpoint,share::float8,fence,reason,lease_end`;
 			if (!t) return null;
 			// Capture a stable batch. A replacement receives every uncheckpointed event.
 			const events = await tx`update commitment_event set observed_by=${t.fence}
@@ -263,6 +267,8 @@ export class Goals {
 					checkpoint: Checkpoint;
 				}[],
 				deadline: g.deadline,
+				mandateExpiresAt,
+				leaseEndsAt: t.lease_end as Date,
 				resource: g.resource,
 				checkpoint: t.checkpoint as Checkpoint | null,
 				reason: t.reason as string,
@@ -280,12 +286,13 @@ export class Goals {
 			const g = await lock(tx, e);
 			const [t] =
 				await tx`select id,parent,assignment,checkpoint,share::float8,state,lease_end,fence from commitment_task
- where goal=${g.id} and id=${l.task} and execution=${e.executionId} and fence=${l.fence} and lease_end>clock_timestamp()`;
+ where goal=${g.id} and id=${l.task} and execution=${e.executionId} and fence=${l.fence} and lease_end>clock_timestamp() and ${g.deadline}>clock_timestamp()`;
 			if (!t || g.status !== "active" || g.revision !== l.revision)
 				throw Error("Stale lease");
 			const result = await fn(tx, g, t);
 			await pin(tx, e);
-			const [valid] = await tx`select 1 where clock_timestamp()<${t.lease_end}`;
+			const [valid] =
+				await tx`select 1 where clock_timestamp()<${t.lease_end} and clock_timestamp()<${g.deadline}`;
 			if (!valid) throw Error("Stale lease");
 			return result;
 		});
