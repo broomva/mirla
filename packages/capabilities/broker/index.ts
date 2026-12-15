@@ -1,0 +1,167 @@
+import type { createIdentity, Execution } from "../../identity";
+
+type Identity = Pick<ReturnType<typeof createIdentity>, "recheck">;
+type Operation = "connector.read" | "package.fetch";
+
+export interface Request {
+	handle: string;
+	operation: Operation;
+	destination: string;
+}
+
+// Trusted server configuration. The adapter owns the credential and exact
+// route. No worker-provided URL, headers or arguments reach the transport.
+export interface Approval {
+	sourceId: string;
+	operation: Operation;
+	destination: string;
+	expiresAt: number;
+	signal: AbortSignal;
+	run: (receiptId: string, signal: AbortSignal) => Promise<unknown>;
+}
+
+export interface Receipt {
+	id: string;
+	operation: Operation | null;
+	outcome: "completed" | "denied" | "expired" | "revoked" | "failed";
+}
+
+interface Grant extends Approval {
+	execution: Execution;
+	revoke: () => void;
+}
+
+function matches(a: Execution, b: Execution) {
+	return (
+		a.executionId === b.executionId &&
+		a.personId === b.personId &&
+		a.workspaceId === b.workspaceId &&
+		a.goalId === b.goalId &&
+		a.sourceId === b.sourceId &&
+		a.grantRevision === b.grantRevision
+	);
+}
+
+export function createBroker(
+	identity: Identity,
+	record: (receipt: Readonly<Receipt>) => void | Promise<void>,
+	now = Date.now,
+) {
+	const grants = new Map<string, Grant>();
+
+	async function authorized(execution: Execution, expiresAt: number) {
+		try {
+			const authority = await identity.recheck(execution);
+			return (
+				authority?.work === true &&
+				authority.state === "active" &&
+				authority.paused === false &&
+				(authority.role === "editor" || authority.role === "owner") &&
+				authority.expiresAt instanceof Date &&
+				Date.prototype.getTime.call(authority.expiresAt) >= expiresAt &&
+				authority.expiresAt.getTime() > now()
+			);
+		} catch {
+			return false;
+		}
+	}
+
+	// Only trusted provisioning may issue grants. Both registries and
+	// connectors require a source-specific identity execution.
+	async function issue(context: Execution, approval: Approval) {
+		const execution = Object.freeze({ ...context });
+		const { sourceId, operation, destination, expiresAt, signal, run } =
+			approval;
+		if (
+			!execution.sourceId ||
+			sourceId !== execution.sourceId ||
+			!destination.trim() ||
+			(operation !== "connector.read" && operation !== "package.fetch") ||
+			!Number.isSafeInteger(expiresAt) ||
+			signal.aborted ||
+			!(await authorized(execution, expiresAt)) ||
+			signal.aborted ||
+			expiresAt <= now()
+		)
+			return null;
+
+		const handle = crypto.randomUUID();
+		const controller = new AbortController();
+		let timer: ReturnType<typeof setTimeout>;
+		function scheduleExpiry() {
+			const remaining = expiresAt - now();
+			if (remaining <= 0) return revoke();
+			timer = setTimeout(scheduleExpiry, Math.min(remaining, 2_147_483_647));
+			timer.unref();
+		}
+		function revoke() {
+			clearTimeout(timer);
+			grants.delete(handle);
+			signal.removeEventListener("abort", revoke);
+			controller.abort();
+		}
+		signal.addEventListener("abort", revoke, { once: true });
+		grants.set(handle, {
+			sourceId,
+			execution,
+			operation,
+			destination,
+			expiresAt,
+			run,
+			signal: controller.signal,
+			revoke,
+		});
+		scheduleExpiry();
+		return grants.has(handle) ? handle : null;
+	}
+
+	// Context comes from the authenticated worker channel, never the request.
+	async function use(context: Execution, request: Request): Promise<Receipt> {
+		const id = crypto.randomUUID();
+		const grant = grants.get(request.handle);
+		let operation: Operation | null = null;
+		async function finish(outcome: Receipt["outcome"]) {
+			const receipt = Object.freeze({ id, operation, outcome });
+			try {
+				await record(receipt);
+			} catch {
+				throw new Error("Broker receipt unavailable");
+			}
+			return receipt;
+		}
+		if (
+			!grant ||
+			!matches(context, grant.execution) ||
+			request.operation !== grant.operation ||
+			request.destination !== grant.destination
+		)
+			return finish("denied");
+		operation = grant.operation;
+
+		const blocked = (allowed: boolean) => {
+			if (now() >= grant.expiresAt) {
+				grant.revoke();
+				return finish("expired");
+			}
+			if (!allowed || grant.signal.aborted) {
+				grant.revoke();
+				return finish("revoked");
+			}
+		};
+		const denial = blocked(await authorized(grant.execution, grant.expiresAt));
+		if (denial) return denial;
+		let outcome: Receipt["outcome"] = "completed";
+		try {
+			const { run, signal } = grant;
+			await run(id, signal);
+		} catch {
+			outcome = "failed";
+		}
+		return (
+			blocked(await authorized(grant.execution, grant.expiresAt)) ??
+			finish(outcome)
+		);
+	}
+
+	return { issue, use };
+}
