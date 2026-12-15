@@ -97,19 +97,14 @@ export async function run(policy: Policy, task: Task) {
 		if (!data) throw Error("Input access unavailable");
 		files.push(checked(data, input.sha256));
 	}
-	const outputs = await docker(
-		image,
+	const outputs = await docker(image, {
 		seconds,
-		JSON.stringify({
-			seconds,
-			bytes,
-			count: exports,
-			inputs: files,
-			installers,
-			code: Buffer.from(code).toString("base64"),
-		}),
-	);
-	if (outputs.length !== exports) throw Error("Missing exports");
+		bytes,
+		count: exports,
+		inputs: files,
+		installers,
+		code: Buffer.from(code).toString("base64"),
+	});
 	const checkpoint = {
 		image,
 		seconds,

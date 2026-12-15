@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { grade, gradeConversion } from "../../evals/personal/fixtures/grade";
 import { heldOut } from "../../evals/personal/fixtures/held-out";
 import { meeting } from "../../evals/personal/fixtures/meeting";
+import { decodeExports } from "./docker";
 import { digest, type Policy, rebuild, run, type Task } from "./index";
 
 const image = process.env.MIRLA_TEST_IMAGE;
@@ -101,7 +102,43 @@ test("reject malformed adapter bytes before preparing the worker", async () => {
 		),
 	).rejects.toThrow("Invalid sandbox bytes");
 });
+test("validate response shape, canonical base64 and aggregate output size", () => {
+	for (const invalid of [
+		"not JSON",
+		"null",
+		"{}",
+		"[]",
+		'["",""]',
+		"[null]",
+		"[[65]]",
+		'["!!!!"]',
+		'["QUJD "]',
+		'["QQ"]',
+		'["QR=="]',
+	]) {
+		expect(() => decodeExports(invalid, 1, 8)).toThrow();
+	}
+	expect(() => decodeExports('["QUI="]', 1, 1)).toThrow("Export limit");
+	expect(() => decodeExports('["QQ==","Qg=="]', 2, 1)).toThrow("Export limit");
+	expect(decodeExports('["","AP8="]', 2, 2)).toEqual([
+		Buffer.alloc(0),
+		Buffer.from([0, 255]),
+	]);
+});
 describe.skipIf(!image || !socket)("real isolated Docker worker", () => {
+	test("A8: collect private regular files and reject non-regular exports", async () => {
+		const { outputs } = await run(
+			policy,
+			task(
+				"umask 077; printf result >/stage/0; test $(stat -c %a /stage/0) = 600",
+			),
+		);
+		expect(outputs[0]).toEqual(Buffer.from("result"));
+		await expect(run(policy, task("mkfifo /stage/0"))).rejects.toThrow();
+		await expect(
+			run(policy, task("echo data >/stage/0; ln /stage/0 /stage/alias")),
+		).rejects.toThrow();
+	}, 30000);
 	test("A8: untrusted input, isolation, private scratch, bounded execution and exports", async () => {
 		const canary = crypto.randomUUID();
 		const source = versions([

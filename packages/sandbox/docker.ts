@@ -13,6 +13,30 @@ const failures = new Map([
 	[24, "Export limit exceeded"],
 ]);
 
+export function decodeExports(output: string, count: number, bytes: number) {
+	let values: unknown;
+	try {
+		values = JSON.parse(output);
+	} catch {
+		throw Error("Invalid worker response");
+	}
+	if (!Array.isArray(values) || values.length !== count)
+		throw Error("Invalid export count");
+	let remaining = bytes;
+	return values.map((value: unknown) => {
+		if (typeof value !== "string" || value.length % 4 !== 0)
+			throw Error("Invalid export encoding");
+		if (value.length > 4 * Math.ceil(remaining / 3))
+			throw Error("Export limit exceeded");
+		const data = Buffer.from(value, "base64");
+		if (data.toString("base64") !== value)
+			throw Error("Invalid export encoding");
+		remaining -= data.length;
+		if (remaining < 0) throw Error("Export limit exceeded");
+		return data;
+	});
+}
+
 // Ignore the user's Docker context, registry credentials and proxy defaults.
 export function localDocker(socket: string) {
 	if (!socket.startsWith("/") || socket.includes("\0"))
@@ -44,7 +68,17 @@ export function localDocker(socket: string) {
 			child.stdin?.on("error", () => {}).end(input);
 		});
 	}
-	return async (image: string, seconds: number, payload: string) => {
+	return async (
+		image: string,
+		payload: {
+			count: number;
+			bytes: number;
+			seconds: number;
+			inputs: string[];
+			installers: string[];
+			code: string;
+		},
+	) => {
 		const name = `mirla-${crypto.randomUUID()}`;
 		const config = JSON.parse(
 			await invoke(
@@ -88,18 +122,16 @@ export function localDocker(socket: string) {
 					image,
 					"-s",
 					"KILL",
-					String(seconds + 2),
+					String(payload.seconds + 2),
 					"/usr/bin/python3",
 					"-IS",
 					"-c",
 					supervisor,
 				],
-				(seconds + 8) * 1000,
-				payload,
+				(payload.seconds + 8) * 1000,
+				JSON.stringify(payload),
 			);
-			return (JSON.parse(output) as string[]).map((v) =>
-				Buffer.from(v, "base64"),
-			);
+			return decodeExports(output, payload.count, payload.bytes);
 		} catch (error) {
 			// Also cover a killed CLI or broken attachment. The in-container watchdog
 			// still bounds compute if the daemon becomes unreachable.

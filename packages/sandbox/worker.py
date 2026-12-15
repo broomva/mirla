@@ -32,6 +32,11 @@ for index, code in enumerate([*request["installers"], request["code"]]):
     if result.returncode:
         sys.exit(21 if index < len(request["installers"]) else 22)
 
+# Read owner-only results as their creator without granting a DAC override.
+os.setgroups([])
+os.setgid(65534)
+os.setuid(65534)
+
 # The stage mount point cannot be replaced. Check the opened descriptor,
 # never a pathname checked before opening. Return only requested slots.
 remaining = request["bytes"]
