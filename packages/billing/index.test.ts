@@ -266,6 +266,9 @@ describe.skipIf(!port)("PA-11 disposable PostgreSQL", () => {
 			await expect(a.inspect({ ...p, [key]: "" })).rejects.toThrow(
 				"identifier",
 			);
+		await expect(a.inspect({ ...p, goalId: "\uD800" })).rejects.toThrow(
+			"identifier",
+		);
 		await a.reserve(p, request("private", 5));
 		await expect(a.setLimit("person", p.personId, "tokens", 4)).rejects.toThrow(
 			"commitments",

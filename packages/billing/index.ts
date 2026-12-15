@@ -55,7 +55,12 @@ interface Balance {
 }
 
 function identifier(value: string) {
-	if (typeof value !== "string" || !value.trim() || value.includes("\0"))
+	if (
+		typeof value !== "string" ||
+		!value.trim() ||
+		/[\uD800-\uDFFF]/u.test(value) ||
+		value.includes("\0")
+	)
 		throw new Error("Invalid billing identifier");
 	return value;
 }
