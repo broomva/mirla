@@ -215,6 +215,9 @@ export class Goals {
 					: input === "pause"
 						? "paused"
 						: "active";
+			const continuous =
+				input === "pause" ||
+				(typeof input === "object" && input.outcome === g.mandate.outcome);
 			if (typeof input === "object") {
 				required(input.outcome);
 				g.mandate.outcome = input.outcome;
@@ -223,6 +226,14 @@ export class Goals {
 			await tx`update commitment_goal set revision=revision+1,status=${status},mandate=${g.mandate},deadline=${g.deadline} where id=${g.id}`;
 			await record(tx, g.id, e);
 			await invalidate(tx, g.id);
+			if (continuous) {
+				// Carry the root inbox and its deduplication keys across fencing revisions.
+				// A changed outcome starts a new inbox. Effect receipts retain their original revision.
+				await tx`update commitment_event ev set revision=ev.revision+1,observed_by=null
+ from commitment_task t where ev.task=t.id and t.goal=${g.id} and t.parent is null and ev.revision=${g.revision}`;
+				await tx`update commitment_task set revision=revision+1
+ where goal=${g.id} and parent is not null and state='complete' and revision=${g.revision}`;
+			}
 			await tx`update commitment_task set assignment=${g.mandate},revision=revision+1,state=${status === "cancelled" ? "cancelled" : "ready"} where goal=${g.id} and parent is null`;
 			if (input === "cancel") await ledger(tx).cancel(e);
 		});

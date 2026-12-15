@@ -379,6 +379,46 @@ describe.skipIf(!socket)("PA-08 / PA-16 disposable PostgreSQL", () => {
 			assignment: { outcome: "Resume" },
 		});
 	});
+	test("A22 same-outcome resume retains uncheckpointed wakes, child evidence and usage", async () => {
+		const { e, l, root, chat } = await fixture("paused-batch");
+		const child = await goals.delegate(e, l, mandate, 4);
+		await goals.checkpoint(e, l, progress, {
+			reason: "Await result",
+			at: null,
+		});
+		const worker = await goals.claim(e, child, 1, 60000);
+		if (!worker) throw Error();
+		expect(
+			await goals.start(e, worker.lease, "paused-child", "compute", 4),
+		).toBeTrue();
+		await goals.recover("paused-child", async () => ({
+			actual: 2,
+			evidence: "confirmed",
+		}));
+		const result = { ...progress, progress: "Child verified" };
+		await goals.checkpoint(e, worker.lease, result, "complete");
+		expect(await goals.wake(e, root, 1, "external")).toBeTrue();
+		const prior = await goals.claim(e, root, 1, 60000);
+		if (!prior) throw Error();
+		await goals.steer(chat, 1, "pause");
+		await goals.steer(chat, 2, { outcome: mandate.outcome, deadline });
+		await expect(goals.checkpoint(e, prior.lease, progress)).rejects.toThrow(
+			"Stale",
+		);
+		const resumed = await goals.claim(e, root, 3, 60000);
+		if (!resumed) throw Error();
+		expect(resumed.events.sort()).toEqual([`child/${child}`, "external"]);
+		expect(resumed.results).toHaveLength(1);
+		expect(resumed.results[0]).toMatchObject({ id: child, checkpoint: result });
+		expect(resumed.remaining).toBe(8);
+		await goals.checkpoint(e, resumed.lease, progress);
+		await goals.steer(chat, 3, "pause");
+		await goals.steer(chat, 4, { outcome: mandate.outcome, deadline });
+		expect(await goals.wake(e, root, 5, "external")).toBeFalse();
+		expect((await goals.claim(e, root, 5, 60000))?.events).toEqual([]);
+		await goals.steer(chat, 5, { outcome: "Different goal", deadline });
+		expect((await goals.claim(e, root, 6, 60000))?.results).toEqual([]);
+	});
 	test("Child evidence resumes the parent and returns only unused effort", async () => {
 		const { e, l, root } = await fixture("delegated");
 		const child = await goals.delegate(
