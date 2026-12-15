@@ -54,20 +54,13 @@ cleanup() {
     pg_ctl -D "$data" -m fast -w stop || fail "Could not stop disposable PostgreSQL. Data retained."
   fi
   rm -rf -- "${socket:?}" || fail "Could not remove disposable PostgreSQL data."
-  rmdir "$root" || fail "Temporary directory contains unexpected files. Inspect it before retrying."
   exit "$status"
 }
-# Never recursively remove a path supplied by another command. Own only
-# the private child that we create exclusively inside an empty directory.
-root=$(mktemp -d /tmp/mirla.XXXXXXXX)
-[[ $root =~ ^/tmp/mirla\.[a-zA-Z0-9]{8}$ && -d $root && -O $root && ! -L $root ]] ||
-  fail "Invalid temporary directory. Check mktemp and /tmp permissions."
-shopt -s nullglob dotglob
-entries=("$root"/*)
-shopt -u nullglob dotglob
-[[ ${#entries[@]} == 0 ]] || fail "Temporary directory is not empty. Check mktemp."
-socket=$root/cluster
-mkdir -m 700 "$socket" || fail "Could not create a private cluster directory."
+# Create the directory ourselves. A collision must fail before cleanup is armed.
+suffix=$(bun --no-env-file -e 'console.log(crypto.randomUUID().replaceAll("-", ""))')
+[[ $suffix =~ ^[a-f0-9]{32}$ ]] || fail "Invalid temporary name. Check your Bun installation."
+socket=/tmp/mirla.$suffix
+mkdir -m 700 "$socket" || fail "Could not create a private cluster directory. Check /tmp permissions and retry."
 data=$socket/data
 trap cleanup EXIT
 trap 'exit 130' INT
