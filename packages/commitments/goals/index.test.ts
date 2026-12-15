@@ -435,10 +435,24 @@ describe.skipIf(!socket)("PA-08 / PA-16 disposable PostgreSQL", () => {
 		let pending: Promise<boolean> | undefined;
 		await db.begin(async (tx) => {
 			await tx`select from billing_accounts where kind='person' and owner_id='owner' for update`;
-			const run = await goals.claim(e, root, 1, 150);
+			const run = await goals.claim(e, root, 1, 1000);
 			if (!run) throw Error();
 			pending = goals.start(e, run.lease, "delayed", "compute", 5);
-			await Bun.sleep(220);
+			// Observe the billing row lock wait before letting the database clock cross expiry.
+			const until = performance.now() + 2000;
+			while (true) {
+				const [state] = await tx`select lease_end > clock_timestamp() as live,
+ exists(select from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))) as blocked
+ from commitment_task where id=${root}`;
+				if (state.blocked) {
+					expect(state.live).toBeTrue();
+					break;
+				}
+				if (!state.live || performance.now() >= until)
+					throw Error("Dispatch never reached the billing lock before expiry");
+				await Bun.sleep(5);
+			}
+			await tx`select pg_sleep(greatest(0,extract(epoch from lease_end-clock_timestamp()))+0.01) from commitment_task where id=${root}`;
 		});
 		await expect(pending).rejects.toThrow("Stale");
 		expect((await new Billing(db).inspect(e)).receipts).toHaveLength(0);
