@@ -49,7 +49,7 @@ export function createBroker(
 ) {
 	const grants = new Map<string, Grant>();
 
-	async function authorized(execution: Execution) {
+	async function authorized(execution: Execution, expiresAt: number) {
 		try {
 			const authority = await identity.recheck(execution);
 			return (
@@ -57,6 +57,7 @@ export function createBroker(
 				authority.state === "active" &&
 				!authority.paused &&
 				authority.role !== "viewer" &&
+				authority.expiresAt.getTime() >= expiresAt &&
 				authority.expiresAt.getTime() > now()
 			);
 		} catch {
@@ -77,7 +78,7 @@ export function createBroker(
 			(operation !== "connector.read" && operation !== "package.fetch") ||
 			!Number.isSafeInteger(expiresAt) ||
 			signal.aborted ||
-			!(await authorized(execution)) ||
+			!(await authorized(execution, expiresAt)) ||
 			signal.aborted ||
 			expiresAt <= now()
 		)
@@ -146,7 +147,7 @@ export function createBroker(
 				return finish("revoked");
 			}
 		};
-		const denial = blocked(await authorized(grant.execution));
+		const denial = blocked(await authorized(grant.execution, grant.expiresAt));
 		if (denial) return denial;
 		let outcome: Receipt["outcome"] = "completed";
 		try {
@@ -155,7 +156,10 @@ export function createBroker(
 		} catch {
 			outcome = "failed";
 		}
-		return blocked(await authorized(grant.execution)) ?? finish(outcome);
+		return (
+			blocked(await authorized(grant.execution, grant.expiresAt)) ??
+			finish(outcome)
+		);
 	}
 
 	return { issue, use };

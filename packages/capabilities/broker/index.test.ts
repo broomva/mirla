@@ -143,7 +143,12 @@ test("PA-01: deny missing sources, invalid expiry and lost work permission", asy
 	expect(
 		await broker.issue(execution, { ...approval, sourceId: "other" }),
 	).toBeNull();
-	for (const expiresAt of [NaN, Infinity, state.now]) {
+	for (const expiresAt of [
+		NaN,
+		Infinity,
+		state.now,
+		authority.expiresAt.getTime() + 1,
+	]) {
 		expect(
 			await broker.issue(execution, { ...approval, expiresAt }),
 		).toBeNull();
