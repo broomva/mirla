@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import type { Execution } from "@mirla/identity";
 import type { Manifest } from "@mirla/workspace";
+import { access, denied, type Identity } from "@mirla/workspace/access";
 import type { Pool, PoolClient } from "pg";
-import { access, denied, type Identity } from "../workspace/access";
 
 type Source =
 	| { collection: "session" | "private" }
@@ -35,6 +35,14 @@ export interface Query {
 }
 export type Similarity = (query: string, passage: string) => number;
 
+function revisionHandle(value: string) {
+	if (
+		typeof value !== "string" ||
+		!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(value)
+	)
+		denied();
+	return value;
+}
 function scope(e: Execution) {
 	return [e.personId, e.workspaceId, e.goalId, e.sourceId, e.executionId];
 }
@@ -122,7 +130,7 @@ export function createMemory(
 			else {
 				const correcting = "correct" in action;
 				const id = correcting ? action.correct : action.derive;
-				if (!id) denied();
+				revisionHandle(id);
 				const [prior] = await visible(client, e, id);
 				if (!prior || prior.owner !== e.personId) denied();
 				source =
@@ -201,14 +209,14 @@ export function createMemory(
  where x.execution_id=$5 and m.person_id=$1 and m.workspace_id=$2 and m.goal_id=$3
  and m.source_id is not distinct from $4 and m.revision=$6
  and (m.collection<>'session' or m.session_id=x.session_id or m.execution_id=x.execution_id)`,
-					[...scope(e), revision],
+					[...scope(e), revisionHandle(revision)],
 				);
 				return result.rowCount === 1;
 			});
 		},
 		open(execution: Execution, revision: string) {
 			return retrieve(execution, async (client, e) => {
-				if (!revision) denied();
+				revisionHandle(revision);
 				const [row] = await visible(client, e, revision);
 				if (!row) denied();
 				if (!row.original)

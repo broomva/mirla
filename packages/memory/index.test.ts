@@ -28,12 +28,17 @@ let auth: ReturnType<typeof createAuth>;
 let service: ReturnType<typeof createIdentity>;
 let alice: { headers: Headers; id: string };
 let bob: typeof alice;
+const proof = Symbol();
+const chat = { envelope: Symbol() };
+const channel = { channel: "chat", subject: "alice" };
 const verifier: ChannelVerifier = {
-	async message() {
-		return null;
+	async message(envelope) {
+		return envelope === chat.envelope ? channel : null;
 	},
-	async link() {
-		return null;
+	async link(input, id) {
+		return input === proof && id === alice.id
+			? { ...channel, proofId: "once" }
+			: null;
 	},
 };
 function connect() {
@@ -117,6 +122,26 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 		} finally {
 			await db.end();
 		}
+	});
+	test("Linked session evidence remains local to one admitted execution", async () => {
+		expect(await service.link(alice.headers, proof)).toBeTrue();
+		const first = await service.admit(chat, scope);
+		const second = await service.admit(chat, scope);
+		if (!first || !second) throw Error("Missing linked executions");
+		const memory = createMemory(db, service);
+		const record = await memory.remember(
+			first,
+			{ collection: "session" },
+			claim("draft", "temporary"),
+		);
+		expect((await memory.open(first, record.revision)).status).toBe("found");
+		expect((await memory.open(second, record.revision)).status).toBe(
+			"unavailable",
+		);
+		expect((await memory.open(await admit(), record.revision)).status).toBe(
+			"unavailable",
+		);
+		expect(await memory.forget(second, record.revision)).toBeFalse();
 	});
 	test("A16 source-bound executions cannot publish to an active share", async () => {
 		const { a, baseId } = await setup();
@@ -220,7 +245,7 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 		);
 		expect(await memory.payload(b, query)).toEqual({ status: "unavailable" });
 	});
-	test("A5 corrections and erasure invalidate dependent inferences across restarts", async () => {
+	test("A5 A37 corrections and erasure invalidate dependent inferences across restarts", async () => {
 		const a = await admit();
 		const memory = createMemory(db, service);
 		const old = await memory.remember(
@@ -261,7 +286,19 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 		expect(
 			(await restarted.payload(await admit(), { text: "monthly" })).status,
 		).toBe("found");
+		const warm = createMemory(db, service, () => 1);
+		const query = { text: "recurrence", mode: "semantic" } as const;
+		for (let i = 0; i < 2; i++)
+			expect(await warm.payload(a, query)).toMatchObject({
+				status: "found",
+				items: expect.any(Array),
+			});
 		await restarted.forget(a, current.revision);
+		expect(await warm.payload(a, query)).toMatchObject({
+			status: "missing",
+			items: [],
+		});
+		expect((await warm.open(a, child.revision)).status).toBe("unavailable");
 		expect((await db.query("select from memory_record")).rowCount).toBe(0);
 	});
 	test("A17 reopen the original beyond the preview and separate conflicts, absence, denial and failure", async () => {
@@ -313,7 +350,10 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 			"buried,729",
 		);
 		expect((await memory.open(b, item.revision)).status).toBe("unavailable");
+		for (const handle of ["", "not-a-uuid", crypto.randomUUID()])
+			expect(await memory.open(a, handle)).toEqual({ status: "unavailable" });
 		await db.query("alter table memory_record rename to offline");
+		expect(await memory.open(a, item.revision)).toEqual({ status: "failed" });
 		expect(await memory.payload(a, { text: "delivery" })).toEqual({
 			status: "failed",
 		});
