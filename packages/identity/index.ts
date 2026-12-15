@@ -55,7 +55,10 @@ export function createAuth(database: Pool, baseURL: string, secret: string) {
 function valid(...values: unknown[]) {
 	return values.every(
 		(value) =>
-			typeof value === "string" && value.trim() !== "" && !value.includes("\0"),
+			typeof value === "string" &&
+			value.trim() !== "" &&
+			!/[\uD800-\uDFFF]/u.test(value) &&
+			!value.includes("\0"),
 	);
 }
 

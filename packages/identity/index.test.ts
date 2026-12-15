@@ -350,6 +350,19 @@ describe.skipIf(!host)("PA-01 / PA-02 local PostgreSQL", () => {
 		expect(await fresh.link(alice.headers, proof)).toBe(true);
 	});
 
+	test("A1: malformed Unicode cannot select another goal", async () => {
+		await db.query(
+			"insert into identity_goal(person_id,workspace_id,goal_id,expires_at) select person_id,workspace_id,$1,expires_at from identity_goal where goal_id='other'",
+			["\uFFFD"],
+		);
+		expect(
+			await service.inspect(alice, { ...scope, goalId: "\uFFFD" }),
+		).not.toBeNull();
+		expect(
+			await service.inspect(alice, { ...scope, goalId: "\uD800" }),
+		).toBeNull();
+	});
+
 	test("A20: disconnect only the selected source and reject substitution", async () => {
 		const a = await admit(alice, "a");
 		const b = await admit(alice, "b");
