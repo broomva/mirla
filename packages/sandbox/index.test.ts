@@ -74,6 +74,33 @@ test("deny unknown installers, changed bytes and unavailable local engines", asy
 	).rejects.toThrow("unavailable");
 });
 
+test("reject malformed adapter bytes before preparing the worker", async () => {
+	const fake = [65] as unknown as Uint8Array;
+	const sha256 = digest("A");
+	const local = { ...policy, socket: `/missing-${crypto.randomUUID()}` };
+	await expect(
+		run(
+			{
+				...local,
+				async read() {
+					return fake;
+				},
+			},
+			{ ...task("exit 0"), inputs: [{ revisionId: "v1", sha256 }] },
+		),
+	).rejects.toThrow("Invalid sandbox bytes");
+	await expect(
+		run(
+			{
+				...local,
+				async installer() {
+					return fake;
+				},
+			},
+			{ ...task("exit 0"), packages: [{ ...pin, sha256 }] },
+		),
+	).rejects.toThrow("Invalid sandbox bytes");
+});
 describe.skipIf(!image || !socket)("real isolated Docker worker", () => {
 	test("A8: untrusted input, isolation, private scratch, bounded execution and exports", async () => {
 		const canary = crypto.randomUUID();

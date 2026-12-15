@@ -73,6 +73,7 @@ export async function run(policy: Policy, task: Task) {
 	);
 	let remaining = 12 * 1024 * 1024;
 	function checked(data: Uint8Array, expected: string) {
+		if (!(data instanceof Uint8Array)) throw Error("Invalid sandbox bytes");
 		remaining -= data.byteLength;
 		if (remaining < 0) throw Error("Input limit exceeded");
 		const copy = Buffer.from(data);
