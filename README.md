@@ -15,13 +15,15 @@ Imagine you're planning a trip. A venue moves, so Mirla checks the new route, up
 
 ## Development
 
+Use Bun 1.4.2. No provider account or live credentials are required for the baseline checks.
+
 ```sh
 bun install --frozen-lockfile
 bun run check:fast
 bun run check
 ```
 
-Use Bun 1.4.2 and Bash on macOS or Linux. The fast check runs Biome, TypeScript and service-free tests. PostgreSQL suites skip.
+Run the commands with Bash on macOS or Linux. The fast check runs Biome, TypeScript and service-free tests. PostgreSQL suites skip.
 
 CI runs the frozen install and `bun run check`. This runs both static checks and all tests against a fresh local PostgreSQL cluster. Install PostgreSQL server tools (`initdb`, `postgres`, `pg_ctl`) on PATH or expose their directory through `pg_config --bindir`. Run as a non-root user. No running service, provider account or credentials are needed.
 
