@@ -55,9 +55,10 @@ export function createBroker(
 			return (
 				authority?.work === true &&
 				authority.state === "active" &&
-				!authority.paused &&
-				authority.role !== "viewer" &&
-				authority.expiresAt.getTime() >= expiresAt &&
+				authority.paused === false &&
+				(authority.role === "editor" || authority.role === "owner") &&
+				authority.expiresAt instanceof Date &&
+				Date.prototype.getTime.call(authority.expiresAt) >= expiresAt &&
 				authority.expiresAt.getTime() > now()
 			);
 		} catch {
@@ -111,7 +112,7 @@ export function createBroker(
 			revoke,
 		});
 		scheduleExpiry();
-		return handle;
+		return grants.has(handle) ? handle : null;
 	}
 
 	// Context comes from the authenticated worker channel, never the request.

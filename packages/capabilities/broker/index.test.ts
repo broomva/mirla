@@ -199,3 +199,34 @@ test("PA-15: enforce expiry at dispatch and completion", async () => {
 	expect((await broker.use(execution, first)).outcome).toBe("expired");
 	expect(state.calls).toBe(0);
 });
+
+test("A20: incomplete authority cannot issue or use grants", async () => {
+	for (const patch of [
+		{ paused: undefined },
+		{ role: undefined },
+		{ role: "unknown" },
+		{ paused: 0 },
+	]) {
+		const { broker, approval, authority, issue, state } = fixture();
+		const request = await issue();
+		Object.assign(authority, patch);
+		expect(await broker.issue(execution, approval)).toBeNull();
+		expect((await broker.use(execution, request)).outcome).toBe("revoked");
+		expect(state.calls).toBe(0);
+	}
+});
+
+test("A20: expiry during issuance returns no handle", async () => {
+	const { authority, approval } = fixture();
+	const times = [100, 999, 1000];
+	const broker = createBroker(
+		{
+			async recheck() {
+				return authority;
+			},
+		},
+		() => {},
+		() => times.shift() ?? 1000,
+	);
+	expect(await broker.issue(execution, approval)).toBeNull();
+});
