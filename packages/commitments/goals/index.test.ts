@@ -433,6 +433,42 @@ describe.skipIf(!socket)("PA-08 / PA-16 disposable PostgreSQL", () => {
 		expect(timed?.events).toEqual([]);
 		expect(timed?.reason).toBe("Timer");
 	});
+	test("A21 recovery waits for the goal snapshot before settling", async () => {
+		const { e, l } = await fixture("snapshot");
+		expect(await goals.start(e, l, "snapshot-charge", "compute", 8)).toBeTrue();
+		await goals.recover("snapshot-charge", async () => null);
+		const before = await goals.inspect(e);
+		expect(before.remaining).toBe(2);
+		expect(before.effects[0]).toMatchObject({ held: 8, state: "pending" });
+		let recovery: Promise<unknown> | undefined;
+		await db.begin(async (tx) => {
+			await tx`select from commitment_goal where id=${before.id} for update`;
+			recovery = goals.recover("snapshot-charge", async () => ({
+				actual: 3,
+				evidence: "verified",
+			}));
+			const until = performance.now() + 2000;
+			while (true) {
+				const [blocked] =
+					await tx`select from pg_locks where not granted and pg_backend_pid()=any(pg_blocking_pids(pid)) limit 1`;
+				if (blocked) break;
+				if (performance.now() >= until)
+					throw Error("Recovery did not wait for the goal lock");
+				await Bun.sleep(5);
+			}
+			const [effect] =
+				await tx`select evidence from commitment_effect where operation_id='snapshot-charge'`;
+			expect(effect.evidence).toBeNull();
+		});
+		expect(await recovery).toBe("verified");
+		const after = await goals.inspect(e);
+		expect(after.remaining).toBe(7);
+		expect(after.effects[0]).toMatchObject({
+			held: 0,
+			spent: 3,
+			evidence: "verified",
+		});
+	});
 	test("A21 lease expiry during a blocked reservation rolls back the entire dispatch", async () => {
 		const { e, root } = await fixture("blocked");
 		await expire(root);

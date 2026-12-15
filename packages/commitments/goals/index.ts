@@ -68,7 +68,10 @@ function units(n: number) {
 	if (!Number.isSafeInteger(n) || n < 1) throw Error("Invalid allocation");
 	return n;
 }
-async function lock(tx: TransactionSQL, e: Execution): Promise<Goal> {
+async function lock(
+	tx: TransactionSQL,
+	e: Pick<Execution, "personId" | "workspaceId" | "goalId">,
+): Promise<Goal> {
 	const [g] =
 		await tx`select id,revision,status,mandate,deadline,resource,ceiling::float8 from commitment_goal where person_id=${e.personId}
  and workspace_id=${e.workspaceId} and goal_id=${e.goalId} for update`;
@@ -478,6 +481,8 @@ export class Goals {
 		const proof = await lookup(operationId);
 		if (proof) required(proof.evidence);
 		const result = await this.db.begin(billingIsolation, async (tx) => {
+			// Serialize settlement with inspection and dispatch, always goal before effect.
+			await lock(tx, p);
 			const [current] =
 				await tx`select evidence from commitment_effect where operation_id=${operationId} for update`;
 			if (current.evidence) return current.evidence as string;
