@@ -116,6 +116,28 @@ describe.skipIf(!host)("PA-03 / PA-05 / PA-18 local PostgreSQL", () => {
 			await db.end();
 		}
 	});
+	test("A1 project labels and malformed identifiers are validated before SQL", async () => {
+		const { a, change } = await setup();
+		expect(await workspace.createProject(a, "Reports: April")).toBeTruthy();
+		await expect(workspace.createProject(a, "bad/name")).rejects.toThrow(
+			"Invalid project name",
+		);
+		for (const action of [
+			() => workspace.history(a, "bad"),
+			() => workspace.inspect(a, "bad"),
+			() => workspace.preview(a, "bad"),
+			() => workspace.stage(a, { ...change, baseId: "bad" }),
+			() =>
+				workspace.stage(a, {
+					...change,
+					provenance: { ...change.provenance, inputs: ["bad"] },
+				}),
+			() => workspace.share(alice, scope, "bad", bob.id),
+			() => workspace.shares(a, "bad"),
+			() => workspace.revoke(alice, scope, "bad"),
+		])
+			await expect(action()).rejects.toThrow("Workspace access denied");
+	});
 	test("A1 private roots survive service restart and follow verified sessions, links and roles", async () => {
 		const { a, b, baseId, projectId, change } = await setup();
 		const other = await workspace.createProject(b, "Documents");
@@ -189,6 +211,19 @@ describe.skipIf(!host)("PA-03 / PA-05 / PA-18 local PostgreSQL", () => {
 		await expect(
 			workspace.stage(a, { ...change, path: "../private" }),
 		).rejects.toThrow("path");
+		await expect(
+			workspace.importFile(a, projectId, "bad.csv", [
+				256, -1,
+			] as unknown as Uint8Array),
+		).rejects.toThrow("Invalid file bytes");
+		expect(
+			(
+				await db.query(
+					"select from workspace_revision where project_id=$1 and path=$2",
+					[projectId, "bad.csv"],
+				)
+			).rowCount,
+		).toBe(0);
 		for (const name of [path, "files", `${path}/child`]) {
 			const duplicate = await workspace.importFile(a, projectId, name, data);
 			expect(duplicate.status).toBe("conflict");

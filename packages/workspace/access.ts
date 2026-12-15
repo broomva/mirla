@@ -57,6 +57,7 @@ export function access(db: Pool, identity: Identity) {
 		const authority = await identity.recheck(e);
 		if (!authority || (write && !authority.work)) denied();
 		const client = await db.connect();
+		let discard = false;
 		try {
 			await client.query("begin");
 			const result = await operation(client, e);
@@ -64,10 +65,14 @@ export function access(db: Pool, identity: Identity) {
 			await client.query("commit");
 			return result;
 		} catch (error) {
-			await client.query("rollback");
+			try {
+				await client.query("rollback");
+			} catch {
+				discard = true;
+			}
 			throw error;
 		} finally {
-			client.release();
+			client.release(discard);
 		}
 	};
 }

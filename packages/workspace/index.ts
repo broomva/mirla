@@ -41,6 +41,25 @@ function valid(value: unknown): value is string {
 function list(values: unknown): values is string[] {
 	return Array.isArray(values) && Array.from(values).every(valid);
 }
+function uuid(value: string) {
+	if (
+		!valid(value) ||
+		!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value)
+	)
+		denied();
+	return value;
+}
+function projectName(value: string) {
+	if (
+		!valid(value) ||
+		value !== value.trim() ||
+		value.includes("/") ||
+		value.includes("\\") ||
+		Buffer.byteLength(value) > 1024
+	)
+		throw Error("Invalid project name");
+	return value;
+}
 function pathName(path: string) {
 	if (
 		!valid(path) ||
@@ -69,6 +88,8 @@ const revisions =
 
 async function stage(client: PoolClient, e: Execution, change: Change) {
 	const { projectId, baseId, content, provenance } = change;
+	uuid(projectId);
+	if (baseId !== null) uuid(baseId);
 	const { inputs, procedure, assumptions, limitations } = provenance;
 	if (
 		!(content instanceof Uint8Array) ||
@@ -78,6 +99,7 @@ async function stage(client: PoolClient, e: Execution, change: Change) {
 		!list(limitations)
 	)
 		throw Error("Invalid change");
+	inputs.forEach(uuid);
 	const {
 		rows: [row],
 	} = await client.query<Manifest>(
@@ -109,7 +131,7 @@ async function stage(client: PoolClient, e: Execution, change: Change) {
 export function createWorkspace(db: Pool, identity: Identity, verify: Verify) {
 	const run = access(db, identity);
 	async function candidateFor(e: Execution, id: string, publishing: boolean) {
-		if (!valid(id)) denied();
+		uuid(id);
 		return run(e, publishing, async (client, e) => {
 			const {
 				rows: [row],
@@ -197,7 +219,7 @@ export function createWorkspace(db: Pool, identity: Identity, verify: Verify) {
  where p.workspace_id=$2 and p.goal_id=$3 and r.revision_id=$4
  and (p.person_id=$1 or exists(select from workspace_share s
  where s.revision_id=r.revision_id and s.recipient=$1 and s.revoked_at is null for share))`,
-				[...scope(e), id, preview ? 4096 : null],
+				[...scope(e), uuid(id), preview ? 4096 : null],
 			);
 			return row ?? denied();
 		});
@@ -214,7 +236,7 @@ export function createWorkspace(db: Pool, identity: Identity, verify: Verify) {
 				} = await client.query<{ projectId: string }>(
 					`insert into workspace_project(person_id,workspace_id,goal_id,name) values($1,$2,$3,$4)
  returning project_id as "projectId"`,
-					[...scope(e), pathName(name)],
+					[...scope(e), projectName(name)],
 				);
 				return row.projectId;
 			});
@@ -250,7 +272,7 @@ export function createWorkspace(db: Pool, identity: Identity, verify: Verify) {
  left join workspace_head h using(revision_id)
  where ${owner} and p.project_id=$4 and strpos(lower(r.path),lower($5))>0
  order by r.staged_at desc,r.revision_id`,
-							[...scope(e), projectId, search],
+							[...scope(e), uuid(projectId), search],
 						)
 					).rows,
 			);
@@ -273,6 +295,7 @@ export function createWorkspace(db: Pool, identity: Identity, verify: Verify) {
 			bytes: Uint8Array,
 		) {
 			const e = structuredClone(execution);
+			if (!(bytes instanceof Uint8Array)) throw Error("Invalid file bytes");
 			const content = Buffer.from(bytes);
 			const revision = await run(e, true, (client, e) =>
 				stage(client, e, {
@@ -294,7 +317,7 @@ export function createWorkspace(db: Pool, identity: Identity, verify: Verify) {
 		async restore(execution: Execution, id: string, baseId: string) {
 			const e = structuredClone(execution);
 			const original = await inspect(e, id);
-			if (!valid(baseId)) denied();
+			uuid(baseId);
 			const revision = await run(e, true, async (client, e) => {
 				const result = await stage(client, e, {
 					...original,
@@ -326,7 +349,7 @@ export function createWorkspace(db: Pool, identity: Identity, verify: Verify) {
  where ${owner} and r.revision_id=$4 and a.person_id=$5 and a.person_id<>p.person_id
  and a.state='active' and not a.paused and a.expires_at>clock_timestamp() for share of a
  returning share_id as "shareId"`,
-					[...scope(e), id, recipient],
+					[...scope(e), uuid(id), recipient],
 				);
 				return row?.shareId ?? denied();
 			});
@@ -344,7 +367,7 @@ export function createWorkspace(db: Pool, identity: Identity, verify: Verify) {
 						}>(
 							`select s.share_id as "shareId",recipient,revoked_at as "revokedAt" from ${revisions}
  join workspace_share s using(revision_id) where ${owner} and r.revision_id=$4`,
-							[...scope(e), id],
+							[...scope(e), uuid(id)],
 						)
 					).rows,
 			);
@@ -354,7 +377,7 @@ export function createWorkspace(db: Pool, identity: Identity, verify: Verify) {
 				const result = await client.query(
 					`update workspace_share s set revoked_at=clock_timestamp()
  from ${revisions} where ${owner} and r.revision_id=s.revision_id and s.share_id=$4 and s.revoked_at is null`,
-					[...scope(e), shareId],
+					[...scope(e), uuid(shareId)],
 				);
 				return result.rowCount === 1;
 			});
