@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { parseSync, Visitor } from "oxc-parser";
+import { type Argument, parseSync, Visitor } from "oxc-parser";
 
 const root = resolve(import.meta.dir, "..");
 const spec = readFileSync(
@@ -92,6 +92,14 @@ function integrationReference(
 		const parsed = parseSync(path, source);
 		if (parsed.errors.length)
 			throw new Error(`Cannot check provider imports in ${path}`);
+		function collect(node: Argument | undefined) {
+			if (node?.type === "Literal" && typeof node.value === "string")
+				references.add(node.value);
+			if (node?.type === "TemplateLiteral" && !node.expressions.length) {
+				const value = node.quasis[0].value.cooked;
+				if (typeof value === "string") references.add(value);
+			}
+		}
 		new Visitor({
 			ImportDeclaration(node) {
 				references.add(node.source.value);
@@ -109,21 +117,19 @@ function integrationReference(
 				references.add(node.source.value);
 			},
 			ImportExpression(node) {
-				if (
-					node.source.type === "Literal" &&
-					typeof node.source.value === "string"
-				)
-					references.add(node.source.value);
+				collect(node.source);
 			},
-			CallExpression(node) {
-				const arg = node.arguments[0];
+			CallExpression({ callee, arguments: args }) {
 				if (
-					node.callee.type === "Identifier" &&
-					node.callee.name === "require" &&
-					arg?.type === "Literal" &&
-					typeof arg.value === "string"
+					(callee.type === "Identifier" && callee.name === "require") ||
+					(callee.type === "MemberExpression" &&
+						(callee.computed
+							? callee.property.type === "Literal" &&
+								callee.property.value === "require"
+							: callee.property.type === "Identifier" &&
+								callee.property.name === "require"))
 				)
-					references.add(arg.value);
+					collect(args[0]);
 			},
 		}).visit(parsed.program);
 	}
@@ -145,6 +151,10 @@ test("recognize package references without treating ordinary source strings as d
 		'import "@mirla/records"',
 		'import("archive/subpath")',
 		'require("archive")',
+		'module.require("archive")',
+		'module["require"]("archive")',
+		"require(`archive`)",
+		"import(`archive`)",
 		'export * from "archive"',
 		'import type { X } from "archive"',
 		'export { X } from "archive"',
