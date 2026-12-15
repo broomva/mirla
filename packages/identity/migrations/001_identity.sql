@@ -71,7 +71,7 @@ create table identity_source (
 -- Keep consumed proof IDs after unlinking. A fresh proof is required to relink.
 create table identity_link (
     link_id uuid primary key default gen_random_uuid(),
-    person_id identity_key not null references identity_person on delete cascade,
+    person_id identity_key not null references "user"(id) on delete cascade,
     channel identity_key not null,
     subject identity_key not null,
     proof_id identity_key not null,
@@ -80,6 +80,17 @@ create table identity_link (
 );
 create unique index identity_current_link on identity_link(channel,subject)
     where revoked_at is null;
+
+-- Proof consumption follows the verified account across enrollment changes.
+-- Retire active bindings before dropping the enrollment that authorized them.
+create function identity_end_enrollment() returns trigger language plpgsql as $$
+begin
+    update identity_link set revoked_at = clock_timestamp()
+    where person_id = old.person_id and revoked_at is null;
+    return old;
+end $$;
+create trigger end_enrollment before delete on identity_person
+    for each row execute function identity_end_enrollment();
 
 create table identity_execution (
     execution_id uuid primary key default gen_random_uuid(),

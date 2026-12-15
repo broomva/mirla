@@ -331,6 +331,25 @@ describe.skipIf(!host)("PA-01 / PA-02 local PostgreSQL", () => {
 		).toBe(false);
 	});
 
+	test("A1: reenrollment requires a new channel proof", async () => {
+		expect(await service.link(alice.headers, proof)).toBe(true);
+		await db.query("delete from identity_person where person_id=$1", [
+			alice.id,
+		]);
+		await db.query("insert into identity_person(person_id) values ($1)", [
+			alice.id,
+		]);
+		expect(await service.link(alice.headers, proof)).toBe(false);
+		const fresh = createIdentity(db, auth, {
+			...verifier,
+			async link(input, personId) {
+				const result = await verifier.link(input, personId);
+				return result && { ...result, proofId: "fresh" };
+			},
+		});
+		expect(await fresh.link(alice.headers, proof)).toBe(true);
+	});
+
 	test("A20: disconnect only the selected source and reject substitution", async () => {
 		const a = await admit(alice, "a");
 		const b = await admit(alice, "b");
