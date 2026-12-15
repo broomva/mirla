@@ -15,6 +15,6 @@ Each reservation covers one resource. Configure both ceilings in the same intege
 
 ## Local evidence
 
-Use a disposable PostgreSQL cluster bound to loopback with the synthetic role `billing` allowed to create databases. Set `BILLING_TEST_PORT` to its port and run `bun test packages/billing`. Tests create and drop a unique database. Without the port the suite skips.
+Run `bun test packages/billing` with the private disposable PostgreSQL socket described in the identity package. Tests use the synthetic cluster role to create and drop a unique database. Without `MIRLA_TEST_SOCKET` the suite skips.
 
 A7 covers worker loss, retries, concurrent ceilings and invalid usage. A21 covers competing children. A26 covers inspection, cancellation and restored capacity. Goal recovery, delivery, lease enforcement, connector revocation and autonomous scheduling require separate runtime tests.

@@ -2,11 +2,17 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { SQL } from "bun";
 import { Billing, type Principal, type Resource } from "./index";
 
-const port = process.env.BILLING_TEST_PORT;
-describe.skipIf(!port)("PA-11 disposable PostgreSQL", () => {
-	if (port && !/^\d{1,5}$/.test(port)) throw new Error("Invalid local port");
+const socket = process.env.MIRLA_TEST_SOCKET;
+describe.skipIf(!socket)("PA-11 disposable PostgreSQL", () => {
+	if (socket && !socket.startsWith("/"))
+		throw new Error("Expected a local socket directory");
 	const name = `billing_${crypto.randomUUID().replaceAll("-", "")}`;
-	const base = `postgres://billing@127.0.0.1:${port}/`;
+	const connection = {
+		path: socket,
+		username: "synthetic",
+		database: name,
+		port: 5432,
+	};
 	let admin: SQL;
 	let db: SQL;
 	let other: SQL;
@@ -14,9 +20,9 @@ describe.skipIf(!port)("PA-11 disposable PostgreSQL", () => {
 	let b: Billing;
 	let created = false;
 	beforeAll(async () => {
-		admin = new SQL(`${base}postgres`);
-		db = new SQL(base + name);
-		other = new SQL(base + name);
+		admin = new SQL({ ...connection, database: "postgres" });
+		db = new SQL(connection);
+		other = new SQL(connection);
 		a = new Billing(db);
 		b = new Billing(other);
 		await admin`CREATE DATABASE ${admin(name)}`.simple();
@@ -106,7 +112,7 @@ describe.skipIf(!port)("PA-11 disposable PostgreSQL", () => {
 				`
  import {SQL} from "bun";
  import {Billing} from "./index.ts";
- const ledger=new Billing(new SQL(${JSON.stringify(base + name)}));
+ const ledger=new Billing(new SQL(${JSON.stringify(connection)}));
  const p=${JSON.stringify(p)};
  await ledger.reserve(p,${JSON.stringify(r)});
  if(await ledger.start(p,"charge")) process.exit(42);
