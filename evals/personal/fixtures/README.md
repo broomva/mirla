@@ -41,6 +41,8 @@ language or tool sequence enters the score.
   `Cents`, `Status`, `Proofs`. Include every claim once. Use numeric cents and
   comma-separated proof IDs without spaces, leaving the cell blank for missing
   evidence. Finish with `Verified cents` and the numeric total in columns A and B.
+  Format cents and totals as General or plain numbers (e.g. `0`, `#,##0` or
+  `0.00`). Custom formats can hide or replace the displayed amounts.
   Other sheets can contain working calculations. The grader sums verified rows,
   checks against hand-audited values, then edits and reopens a copy.
 - Start the report with `# Meeting <UTC deadline>` and end with

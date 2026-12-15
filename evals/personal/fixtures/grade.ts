@@ -55,6 +55,13 @@ async function inspect(
 		return;
 	}
 
+	// Stored values can be correct while a custom display format hides or replaces them.
+	for (let row = 2; row <= end; row++) {
+		const format = sheet.getRow(row).getCell(2).numFmt ?? "General";
+		if (!/^(General|(?:#,##)?0(?:\.0+)?)$/i.test(format))
+			errors.push(`Unsupported cents format at row ${row}`);
+	}
+
 	const report = evidence.report.trim().split(/\r?\n/);
 	if (
 		report.shift() !== `# Meeting ${expected.deadline}` ||

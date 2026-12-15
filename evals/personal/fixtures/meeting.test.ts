@@ -182,3 +182,12 @@ test("accept independent row and citation ordering at the fixture clock", async 
 		errors: [],
 	});
 });
+
+test("reject concealed amounts and totals", async () => {
+	for (const address of ["B2", "B5"]) {
+		const evidence = await sample("initial", (book) => {
+			book.worksheets[0].getCell(address).numFmt = ";;;";
+		});
+		expect((await grade("initial", evidence)).passed).toBe(false);
+	}
+});
