@@ -56,6 +56,7 @@ async function visible(client: PoolClient, e: Execution, id: string | null) {
    select from workspace_head h join workspace_project p using(project_id)
    where h.revision_id=m.original and p.person_id=m.person_id
    and p.workspace_id=m.workspace_id and p.goal_id=m.goal_id for share of h,p))
+ and (m.collection<>'shared' or m.source_id is null)
  and (m.person_id=$1 or m.collection='shared')
  and (m.share_id is null or exists(
    select from workspace_share s where s.share_id=m.share_id and s.revision_id=m.original
@@ -144,6 +145,7 @@ export function createMemory(
 				} else parent = prior.revision;
 				if (parent && input.expiresAt > prior.expiresAt) denied();
 			}
+			if (source.collection === "shared" && e.sourceId != null) denied();
 			const {
 				rows: [row],
 			} = await client.query<{ revision: string }>(
@@ -239,14 +241,16 @@ export function createMemory(
 							Number(a.row.confidence !== null) -
 								Number(b.row.confidence !== null),
 					);
-				const items = ranked.slice(0, limit).map(({ row }) => evidence(row));
-				const conflicts = items.some((item) =>
-					rows.some(
-						(other) =>
-							other.subject === item.subject &&
-							other.assertion !== item.assertion,
-					),
+				// Compare every matched subject against all visible evidence before pagination.
+				const matched = new Map(
+					ranked.map(({ row }) => [row.subject, row.assertion]),
 				);
+				const conflicts = rows.some(
+					(row) =>
+						matched.has(row.subject) &&
+						matched.get(row.subject) !== row.assertion,
+				);
+				const items = ranked.slice(0, limit).map(({ row }) => evidence(row));
 				return {
 					status: conflicts
 						? ("contradictory" as const)

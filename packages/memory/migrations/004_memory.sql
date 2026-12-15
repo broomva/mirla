@@ -22,6 +22,7 @@ create table memory_record (
     foreign key (person_id,workspace_id,goal_id,source_id) references identity_source on delete cascade,
     check ((collection in ('project','shared')) = (original is not null)),
     check ((collection = 'shared') = (share_id is not null)),
+    check (collection <> 'shared' or source_id is null),
     check (collection = 'session' or session_id is null)
 );
 create index memory_scope on memory_record(workspace_id,goal_id,person_id);

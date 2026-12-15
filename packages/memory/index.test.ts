@@ -118,6 +118,45 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 			await db.end();
 		}
 	});
+	test("A16 source-bound executions cannot publish to an active share", async () => {
+		const { a, baseId } = await setup();
+		const memory = createMemory(db, service);
+		const shareId = await workspace.share(alice, scope, baseId, bob.id);
+		await db.query(
+			"insert into identity_source(person_id,workspace_id,goal_id,source_id) select person_id,workspace_id,goal_id,'limited' from identity_goal",
+		);
+		const sender = await service.admit(alice, scope, "limited");
+		const recipient = await service.admit(bob, scope, "limited");
+		if (!sender || !recipient) throw Error("Missing source grant");
+		await memory.remember(
+			sender,
+			{ collection: "private" },
+			claim("note", "source data"),
+		);
+		await expect(
+			db.query(
+				"update memory_record set collection='shared',original=$1,share_id=$2 where source_id='limited'",
+				[baseId, shareId],
+			),
+		).rejects.toMatchObject({ code: "23514" });
+		await expect(
+			memory.remember(
+				sender,
+				{ collection: "shared", original: baseId, shareId },
+				claim("note", "source data"),
+			),
+		).rejects.toThrow("Workspace access denied");
+		expect(
+			(await memory.payload(recipient, { text: "source data" })).status,
+		).toBe("missing");
+		expect((await memory.payload(a, { text: "source data" })).status).toBe(
+			"missing",
+		);
+		expect(
+			(await db.query("select from memory_record where collection='shared'"))
+				.rowCount,
+		).toBe(0);
+	});
 	test("A16 warm model and worker reads reauthorize every revision", async () => {
 		const { a, b, baseId, change } = await setup();
 		let calls = 0;
@@ -248,7 +287,24 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 		);
 		const preview = await memory.payload(a, { text: "delivery", limit: 1 });
 		expect(preview).toMatchObject({ status: "contradictory", more: true });
-		expect(JSON.stringify(preview)).not.toContain("729");
+		if (!("items" in preview)) throw Error(preview.status);
+		expect(preview.items.map((item) => item.assertion).join(" ")).not.toContain(
+			"729",
+		);
+		await memory.remember(
+			a,
+			{ collection: "private" },
+			claim("color", "violet"),
+		);
+		expect(await memory.payload(a, { text: "", limit: 1 })).toMatchObject({
+			status: "contradictory",
+			more: true,
+			items: [{ subject: "color" }],
+		});
+		expect((await memory.payload(a, { text: "color" })).status).toBe("found");
+		expect((await memory.payload(a, { text: "Friday" })).status).toBe(
+			"contradictory",
+		);
 		const result = await memory.payload(a, { text: baseId });
 		if (!("items" in result)) throw Error(result.status);
 		const opened = await memory.open(a, result.items[0].revision);
