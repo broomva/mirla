@@ -22,7 +22,9 @@ Keep the Docker daemon, policy, workspace execution and broker handles private.
   Bash script as UID 65534 with an empty capability set and a minimal environment.
 - Read ordered files at /input/0, /input/1 and so on. Work in /scratch and
   write requested regular files at /stage/0 onward. All mounts are disposable
-  tmpfs. Bash starts with errexit, nounset and pipefail. Use files for results
+  tmpfs. Bash starts with errexit, nounset and pipefail. Each script must
+  wait for all background jobs before exiting. Linux subreaper support and
+  Python ctypes are required. Use files for results
   and diagnostics. Process output is discarded. No worker survives between
   invocations. A watchdog also bounds a lost client connection.
 - Each invocation allows up to 32 inputs and eight installers sharing 12 MiB,

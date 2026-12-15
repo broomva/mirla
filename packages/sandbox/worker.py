@@ -1,11 +1,17 @@
 """Trusted entrypoint inside the disposable container. No host execution."""
 import base64
+import ctypes
 import json
 import os
 import stat
 import subprocess
 import sys
 import time
+
+# Adopt orphaned descendants, including those that changed process groups.
+PR_SET_CHILD_SUBREAPER = 36
+if ctypes.CDLL(None).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+    sys.exit(25)
 
 request = json.load(sys.stdin)
 deadline = time.monotonic() + request["seconds"]
@@ -31,6 +37,14 @@ for index, code in enumerate([*request["installers"], request["code"]]):
         sys.exit(20)
     if result.returncode:
         sys.exit(21 if index < len(request["installers"]) else 22)
+
+    # A completed shell must have joined all its jobs before the next phase.
+    try:
+        os.waitpid(-1, os.WNOHANG)
+    except ChildProcessError:
+        pass
+    else:
+        sys.exit(25)
 
 # Read owner-only results as their creator without granting a DAC override.
 os.setgroups([])

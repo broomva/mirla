@@ -11,6 +11,7 @@ const failures = new Map([
 	[22, "Pipeline failed"],
 	[23, "Unsafe export"],
 	[24, "Export limit exceeded"],
+	[25, "Unfinished descendants or supervision unavailable"],
 ]);
 
 export function decodeExports(output: string, count: number, bytes: number) {
@@ -35,6 +36,22 @@ export function decodeExports(output: string, count: number, bytes: number) {
 		if (remaining < 0) throw Error("Export limit exceeded");
 		return data;
 	});
+}
+
+export function checkImage(output: string) {
+	let config: unknown;
+	try {
+		config = JSON.parse(output);
+	} catch {
+		throw Error("Invalid image configuration");
+	}
+	if (!config || typeof config !== "object" || Array.isArray(config))
+		throw Error("Invalid image configuration");
+	if (!("Volumes" in config) || config.Volumes === null) return;
+	const volumes = config.Volumes;
+	if (typeof volumes !== "object" || Array.isArray(volumes))
+		throw Error("Invalid image volumes");
+	if (Object.keys(volumes).length) throw Error("Image volumes forbidden");
 }
 
 // Ignore the user's Docker context, registry credentials and proxy defaults.
@@ -80,14 +97,12 @@ export function localDocker(socket: string) {
 		},
 	) => {
 		const name = `mirla-${crypto.randomUUID()}`;
-		const config = JSON.parse(
+		checkImage(
 			await invoke(
 				["image", "inspect", image, "--format", "{{json .Config}}"],
 				5000,
 			),
 		);
-		if (Object.keys(config.Volumes ?? {}).length)
-			throw Error("Image volumes forbidden");
 		try {
 			const output = await invoke(
 				[

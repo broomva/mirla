@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { grade, gradeConversion } from "../../evals/personal/fixtures/grade";
 import { heldOut } from "../../evals/personal/fixtures/held-out";
 import { meeting } from "../../evals/personal/fixtures/meeting";
-import { decodeExports } from "./docker";
+import { checkImage, decodeExports } from "./docker";
 import { digest, type Policy, rebuild, run, type Task } from "./index";
 
 const image = process.env.MIRLA_TEST_IMAGE;
@@ -102,6 +102,21 @@ test("reject malformed adapter bytes before preparing the worker", async () => {
 		),
 	).rejects.toThrow("Invalid sandbox bytes");
 });
+test("reject malformed image configuration and declared volumes", () => {
+	for (const input of [
+		"invalid",
+		"null",
+		"false",
+		"[]",
+		'{"Volumes":false}',
+		'{"Volumes":[]}',
+		'{"Volumes":{"/data":{}}}',
+	]) {
+		expect(() => checkImage(input)).toThrow();
+	}
+	for (const input of ["{}", '{"Volumes":null}', '{"Volumes":{}}'])
+		checkImage(input);
+});
 test("validate response shape, canonical base64 and aggregate output size", () => {
 	for (const invalid of [
 		"not JSON",
@@ -126,6 +141,18 @@ test("validate response shape, canonical base64 and aggregate output size", () =
 	]);
 });
 describe.skipIf(!image || !socket)("real isolated Docker worker", () => {
+	test("A8: reject unfinished background writers before export", async () => {
+		await expect(
+			run(
+				policy,
+				task(
+					"printf partial >/stage/0; (sleep 2; printf complete >/stage/0) &",
+				),
+			),
+		).rejects.toThrow("Unfinished descendants");
+		const result = await run(policy, task("printf complete >/stage/0 & wait"));
+		expect(result.outputs[0]).toEqual(Buffer.from("complete"));
+	}, 30000);
 	test("A8: collect private regular files and reject non-regular exports", async () => {
 		const { outputs } = await run(
 			policy,
