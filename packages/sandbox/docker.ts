@@ -1,6 +1,9 @@
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 
+import type { Writable } from "node:stream";
+import { finished } from "node:stream/promises";
+
 const supervisor = readFileSync(
 	new URL("./worker.py", import.meta.url),
 	"utf8",
@@ -54,6 +57,20 @@ export function checkImage(output: string) {
 	if (Object.keys(volumes).length) throw Error("Image volumes forbidden");
 }
 
+export async function deliverInput(stream: Writable | null, input?: string) {
+	if (!stream) return false;
+	const done = finished(stream, { readable: false }).then(
+		() => true,
+		() => false,
+	);
+	try {
+		stream.end(input);
+		return await done;
+	} catch {
+		return false;
+	}
+}
+
 // Ignore the user's Docker context, registry credentials and proxy defaults.
 export function localDocker(socket: string) {
 	if (!socket.startsWith("/") || socket.includes("\0"))
@@ -71,7 +88,13 @@ export function localDocker(socket: string) {
 					encoding: "utf8",
 				},
 				(error, stdout) => {
-					if (!error) return resolve(stdout);
+					if (!error)
+						return resolve(
+							delivered.then((ok) => {
+								if (!ok) throw Error("Worker input delivery failed");
+								return stdout;
+							}),
+						);
 					reject(
 						Error(
 							error.killed
@@ -82,7 +105,7 @@ export function localDocker(socket: string) {
 					);
 				},
 			);
-			child.stdin?.on("error", () => {}).end(input);
+			const delivered = deliverInput(child.stdin, input);
 		});
 	}
 	return async (

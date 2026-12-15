@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { Writable } from "node:stream";
 import { grade, gradeConversion } from "../../evals/personal/fixtures/grade";
 import { heldOut } from "../../evals/personal/fixtures/held-out";
 import { meeting } from "../../evals/personal/fixtures/meeting";
-import { checkImage, decodeExports } from "./docker";
+import { checkImage, decodeExports, deliverInput } from "./docker";
 import { digest, type Policy, rebuild, run, type Task } from "./index";
 
 const image = process.env.MIRLA_TEST_IMAGE;
@@ -101,6 +102,15 @@ test("reject malformed adapter bytes before preparing the worker", async () => {
 			{ ...task("exit 0"), packages: [{ ...pin, sha256 }] },
 		),
 	).rejects.toThrow("Invalid sandbox bytes");
+});
+test("detect input stream failures without returning request data", async () => {
+	const stream = new Writable({
+		write(_chunk, _encoding, callback) {
+			queueMicrotask(() => callback(Error("synthetic private detail")));
+		},
+	});
+	expect(await deliverInput(stream, "synthetic input")).toBe(false);
+	expect(await deliverInput(null, "synthetic input")).toBe(false);
 });
 test("reject malformed image configuration and declared volumes", () => {
 	for (const input of [
