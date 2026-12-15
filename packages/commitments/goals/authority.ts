@@ -2,14 +2,20 @@ import type { TransactionSQL } from "bun";
 import { Billing } from "../../billing";
 import type { Execution } from "../../identity";
 
+export const billingIsolation = "ISOLATION LEVEL READ COMMITTED";
+
 // Billing only opens transactions. Join the enclosing fence transaction so
 // reservation, start and operation journal either all commit or all roll back.
 export function ledger(tx: TransactionSQL) {
 	const db = {
 		begin: (
-			_options: string,
+			options: string,
 			run: (client: TransactionSQL) => Promise<unknown>,
-		) => tx.savepoint(run),
+		) => {
+			if (options !== billingIsolation)
+				throw Error("Unsupported billing transaction options");
+			return tx.savepoint(run);
+		},
 	};
 	return new Billing(db as unknown as import("bun").SQL);
 }

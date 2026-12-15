@@ -340,11 +340,15 @@ describe.skipIf(!socket)("PA-08 / PA-16 disposable PostgreSQL", () => {
 		).rejects.toThrow("Share");
 	});
 	test("Revoked grants and disabled notification consent deny effects", async () => {
-		const { e, l } = await fixture("revoked");
+		const { e, l, root } = await fixture("revoked");
+		expect(await goals.claim(e, root, 2, 60000)).toBeNull();
 		await expect(goals.start(e, l, "denied", "notify", 1)).rejects.toThrow(
 			"Capability",
 		);
 		await db`update identity_goal set work=false where goal_id=${e.goalId}`;
+		await expect(goals.claim(e, root, 2, 60000)).rejects.toThrow(
+			"Goal access denied",
+		);
 		await expect(goals.start(e, l, "revoked", "compute", 1)).rejects.toThrow(
 			"access",
 		);

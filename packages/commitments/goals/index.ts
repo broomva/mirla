@@ -1,7 +1,7 @@
 import type { SQL, TransactionSQL } from "bun";
 import type { Resource } from "../../billing";
 import type { Execution } from "../../identity";
-import { ledger, pin } from "./authority";
+import { billingIsolation, ledger, pin } from "./authority";
 
 export interface Assignment {
 	outcome: string;
@@ -198,7 +198,7 @@ export class Goals {
 				!Number.isFinite(input.deadline.getTime()))
 		)
 			throw Error("Invalid steering");
-		await this.db.begin(async (tx) => {
+		await this.db.begin(billingIsolation, async (tx) => {
 			const g = await lock(tx, e);
 			if (
 				g.status === "cancelled" ||
@@ -246,8 +246,8 @@ export class Goals {
 		const e = structuredClone(execution);
 		return this.db.begin(async (tx) => {
 			const g = await lock(tx, e);
-			if (g.status !== "active" || revision !== g.revision) return null;
 			const { mandateExpiresAt } = await pin(tx, e);
+			if (g.status !== "active" || revision !== g.revision) return null;
 			const [t] =
 				await tx`update commitment_task set fence=gen_random_uuid(),execution=${e.executionId},
  lease_end=least(${mandateExpiresAt},clock_timestamp()+${units(ttlMs)}*interval '1 millisecond'),state='ready',wake_at=null
@@ -290,7 +290,7 @@ export class Goals {
 		fn: (tx: TransactionSQL, g: Goal, t: Task) => Promise<T>,
 	) {
 		const [e, l] = structuredClone([execution, lease] as const);
-		return this.db.begin(async (tx) => {
+		return this.db.begin(billingIsolation, async (tx) => {
 			const g = await lock(tx, e);
 			const [t] =
 				await tx`select id,parent,assignment,checkpoint,share::float8,state,lease_end,fence from commitment_task
@@ -477,7 +477,7 @@ export class Goals {
 		if (p.evidence) return p.evidence as string;
 		const proof = await lookup(operationId);
 		if (proof) required(proof.evidence);
-		const result = await this.db.begin(async (tx) => {
+		const result = await this.db.begin(billingIsolation, async (tx) => {
 			const [current] =
 				await tx`select evidence from commitment_effect where operation_id=${operationId} for update`;
 			if (current.evidence) return current.evidence as string;
