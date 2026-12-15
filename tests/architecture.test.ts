@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import ts from "typescript";
+import { parseSync, Visitor } from "oxc-parser";
 
 const root = resolve(import.meta.dir, "..");
 const spec = readFileSync(
@@ -89,8 +89,43 @@ function integrationReference(
 				references.add(token);
 		}
 	} else if (!path.endsWith(".json")) {
-		for (const entry of ts.preProcessFile(source, true, true).importedFiles)
-			references.add(entry.fileName);
+		const parsed = parseSync(path, source);
+		if (parsed.errors.length)
+			throw new Error(`Cannot check provider imports in ${path}`);
+		new Visitor({
+			ImportDeclaration(node) {
+				references.add(node.source.value);
+			},
+			ExportAllDeclaration(node) {
+				references.add(node.source.value);
+			},
+			ExportNamedDeclaration(node) {
+				if (node.source) references.add(node.source.value);
+			},
+			TSExternalModuleReference(node) {
+				references.add(node.expression.value);
+			},
+			TSImportType(node) {
+				references.add(node.source.value);
+			},
+			ImportExpression(node) {
+				if (
+					node.source.type === "Literal" &&
+					typeof node.source.value === "string"
+				)
+					references.add(node.source.value);
+			},
+			CallExpression(node) {
+				const arg = node.arguments[0];
+				if (
+					node.callee.type === "Identifier" &&
+					node.callee.name === "require" &&
+					arg?.type === "Literal" &&
+					typeof arg.value === "string"
+				)
+					references.add(arg.value);
+			},
+		}).visit(parsed.program);
 	}
 	for (const name of names) {
 		for (const reference of references) {
@@ -111,6 +146,10 @@ test("recognize package references without treating ordinary source strings as d
 		'import("archive/subpath")',
 		'require("archive")',
 		'export * from "archive"',
+		'import type { X } from "archive"',
+		'export { X } from "archive"',
+		'type X = import("archive").X',
+		'import X = require("archive")',
 	]) {
 		expect(integrationReference("index.ts", text, names)).toBeDefined();
 	}
