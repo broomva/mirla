@@ -18,13 +18,28 @@ test("reject malformed requirement ranges", () => {
 	}
 });
 
+function scenarioRows(markdown: string) {
+	return markdown
+		.split("\n")
+		.filter((line) => /^\s*\|\s*A\d/.test(line))
+		.map((line) => {
+			const row = /^\| A(\d+) \| [^|]+ \| PA-([\d, –]+) \|$/.exec(line);
+			if (!row) throw new Error(`Malformed scenario: ${line}`);
+			return row;
+		});
+}
+
+test("reject an additional malformed scenario instead of skipping it", () => {
+	expect(() =>
+		scenarioRows(`${spec}\n| A31 | A new scenario. | PA-03-05 |`),
+	).toThrow("Malformed scenario");
+});
+
 test("each requirement has a scenario and each scenario references valid requirements", () => {
 	const requirements = [...spec.matchAll(/^\| PA-(\d+) \|/gm)].map((row) =>
 		Number(row[1]),
 	);
-	const cases = [
-		...spec.matchAll(/^\| A(\d+) \| [^|]+ \| PA-([\d, –]+) \|$/gm),
-	];
+	const cases = scenarioRows(spec);
 	expect(requirements).toEqual(sequence(20));
 	expect(cases.map((row) => Number(row[1]))).toEqual(sequence(30));
 	const covered = new Set<number>();
@@ -46,6 +61,29 @@ const coreFiles = new Bun.Glob(
 	"{apps,packages}/**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts,json}",
 );
 
+function integrationReference(source: string, names: Set<string>) {
+	for (const match of source.matchAll(
+		/["'`](?:npm:|workspace:)?((?:@[^/"'`\s]+\/)?[^/@\s"'`]+)(?=["'`/@])/g,
+	)) {
+		if (names.has(match[1])) return match[1];
+	}
+}
+
+test("catch adapters by workspace name, including subpaths and manifest entries", () => {
+	const names = new Set(["@mirla/records", "archive"]);
+	for (const text of [
+		'import "@mirla/records"',
+		'import("archive/subpath")',
+		'"@mirla/records": "workspace:*"',
+		'"alias": "npm:@mirla/records@1"',
+	]) {
+		expect(integrationReference(text, names)).toBeDefined();
+	}
+	expect(
+		integrationReference('import "@mirla/records-extra"', names),
+	).toBeUndefined();
+});
+
 test("detect provider imports and procurement vocabulary in core source", async () => {
 	expect(
 		domainReference.test('import client from "../../integrations/example"'),
@@ -59,10 +97,19 @@ test("detect provider imports and procurement vocabulary in core source", async 
 	expect(coreFiles.match("apps/agent/index.ts")).toBe(true);
 	expect(coreFiles.match("packages/runtime/src/index.ts")).toBe(true);
 	expect(coreFiles.match("integrations/example/index.ts")).toBe(false);
+	const names = new Set<string>();
+	for await (const manifest of new Bun.Glob("integrations/*/package.json").scan(
+		{ cwd: root },
+	)) {
+		const { name } = JSON.parse(readFileSync(resolve(root, manifest), "utf8"));
+		if (typeof name !== "string" || !name.trim())
+			throw new Error(`Missing integration name in ${manifest}`);
+		names.add(name);
+	}
 	for await (const path of coreFiles.scan({ cwd: root })) {
 		if (/(^|\/)(node_modules|dist)\//.test(path)) continue;
-		expect(readFileSync(resolve(root, path), "utf8"), path).not.toMatch(
-			domainReference,
-		);
+		const source = readFileSync(resolve(root, path), "utf8");
+		expect(integrationReference(source, names), path).toBeUndefined();
+		expect(source, path).not.toMatch(domainReference);
 	}
 });
