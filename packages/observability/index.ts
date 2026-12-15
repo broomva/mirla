@@ -40,13 +40,19 @@ function dimensions(t: Trace) {
 		!["none", "pending", "delivered", "failed"].includes(delivery)
 	)
 		throw new Error("Invalid trace category");
-	const cache = context
-		? {
-				uncached: count(context.uncached),
-				read: count(context.read),
-				written: count(context.written),
-			}
-		: null;
+	if (
+		context !== undefined &&
+		(context === null || typeof context !== "object" || Array.isArray(context))
+	)
+		throw new Error("Invalid trace measurement");
+	const cache =
+		context !== undefined
+			? {
+					uncached: count(context.uncached),
+					read: count(context.read),
+					written: count(context.written),
+				}
+			: null;
 	return {
 		workerId: label(t.workerId),
 		slice: label(t.slice),

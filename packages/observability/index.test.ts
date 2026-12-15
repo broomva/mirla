@@ -144,6 +144,26 @@ describe.skipIf(!socket)("PA-11/12 disposable PostgreSQL", () => {
 		expect(hard.trace?.evidenceId).toBe("hard");
 	});
 
+	test("A18 malformed context cannot be recorded as omitted measurements", async () => {
+		const id = "context-shape";
+		const p = await reserve(id, "tokens");
+		for (const context of [
+			false,
+			0,
+			"",
+			null,
+			[],
+			{},
+			{ uncached: 0, read: 0, written: -1 },
+		]) {
+			await expect(
+				usage.attach(p, id, { ...trace, context } as unknown as Trace),
+			).rejects.toThrow("Invalid trace measurement");
+			expect((await usage.report(p))[0].trace).toBeNull();
+		}
+		await usage.attach(p, id, trace);
+		expect((await usage.report(p))[0].trace?.context).toBeNull();
+	});
 	test("A18 A39 compare slices with equal occupancy, different billing and missing evidence", async () => {
 		for (const [index, id] of ["cold", "warm"].entries()) {
 			const p = await reserve(id, "tokens", "pair");
