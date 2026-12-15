@@ -52,7 +52,10 @@ create table identity_goal (
     notify boolean not null default false,
     initiative boolean not null default false,
     state text not null default 'active' check (state in ('active','paused','revoked')),
-    expires_at timestamptz not null,
+    expires_at timestamptz not null constraint identity_goal_deadline check (
+        expires_at >= timestamptz '0001-01-01 00:00:00+00'
+        and expires_at < timestamptz '10000-01-01 00:00:00+00'
+    ),
     revision uuid not null default gen_random_uuid(),
     primary key (person_id, workspace_id, goal_id),
     foreign key (person_id, workspace_id) references identity_member on delete cascade

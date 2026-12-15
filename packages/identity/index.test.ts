@@ -385,6 +385,35 @@ describe.skipIf(!host)("PA-01 / PA-02 local PostgreSQL", () => {
 		expect(rows).toEqual([{ exact: true }]);
 	});
 
+	test("A22: provisioning rejects deadlines outside the finite Date range", async () => {
+		for (const deadline of [
+			"infinity",
+			"-infinity",
+			"280000-01-01T00:00:00Z",
+		]) {
+			await expect(
+				db.query("update identity_goal set expires_at=$1 where goal_id=$2", [
+					deadline,
+					scope.goalId,
+				]),
+			).rejects.toMatchObject({
+				code: "23514",
+				constraint: "identity_goal_deadline",
+			});
+		}
+		const goal = await service.inspect(alice, scope);
+		if (!goal) throw Error("Missing goal");
+		for (const expiresAt of [new Date(NaN), new Date(-8640000000000000)]) {
+			expect(
+				await service.changeGoal(alice, scope, goal.revision, {
+					...goal.settings,
+					expiresAt,
+				}),
+			).toBe(false);
+		}
+		expect(await service.inspect(alice, scope)).toEqual(goal);
+	});
+
 	test("A20: disconnect only the selected source and reject substitution", async () => {
 		const a = await admit(alice, "a");
 		const b = await admit(alice, "b");

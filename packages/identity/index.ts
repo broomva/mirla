@@ -204,10 +204,12 @@ export function createIdentity(
 				!validConsent(settings) ||
 				!["active", "paused", "revoked"].includes(settings.state) ||
 				!(settings.expiresAt instanceof Date) ||
-				!Number.isFinite(settings.expiresAt.getTime())
+				!Number.isFinite(settings.expiresAt.getTime()) ||
+				settings.expiresAt.getUTCFullYear() < 1 ||
+				settings.expiresAt.getUTCFullYear() > 9999
 			)
 				return false;
-			const expiresAt = new Date(settings.expiresAt);
+			const expiresAt = settings.expiresAt.toISOString();
 			const args = await context(origin, scope);
 			if (!args) return false;
 			const { rowCount } = await db.query(
