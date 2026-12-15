@@ -188,7 +188,7 @@ export function createIdentity(
 				settings: {
 					...configured,
 					state: effective.state,
-					expiresAt: effective.expiresAt,
+					expiresAt: new Date(effective.expiresAt),
 				},
 			};
 		},
@@ -211,7 +211,9 @@ export function createIdentity(
 			const args = await context(origin, scope);
 			if (!args) return false;
 			const { rowCount } = await db.query(
-				`update identity_goal g set work=$7,notify=$8,initiative=$9,state=$10,expires_at=$11
+				`update identity_goal g set work=$7,notify=$8,initiative=$9,state=$10,
+				 expires_at=case when date_trunc('milliseconds',g.expires_at)=$11::timestamptz
+				 then g.expires_at else $11 end
 				 from identity_authority a where ${scoped} and a.revision=$6 and a.state <> 'revoked' and a.role <> 'viewer'
 				 and (g.person_id,g.workspace_id,g.goal_id)=(a.person_id,a.workspace_id,a.goal_id)
 				 and g.revision=a.goal_revision`,

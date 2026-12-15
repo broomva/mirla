@@ -300,6 +300,7 @@ describe.skipIf(!host)("PA-01 / PA-02 local PostgreSQL", () => {
 		goal.settings.work = false;
 		goal.settings.expiresAt.setTime(0);
 		expect(await edit).toBe(true);
+		expect(goal.effective.expiresAt.getTime()).toBe(expiry);
 		expect((await service.inspect(alice, scope))?.settings).toMatchObject({
 			work: true,
 			expiresAt: new Date(expiry),
@@ -361,6 +362,27 @@ describe.skipIf(!host)("PA-01 / PA-02 local PostgreSQL", () => {
 		expect(
 			await service.inspect(alice, { ...scope, goalId: "\uD800" }),
 		).toBeNull();
+	});
+
+	test("A22: consent-only edits retain the provisioned deadline exactly", async () => {
+		const deadline = "2040-01-01T00:00:00.123456Z";
+		await db.query(
+			"update identity_goal set expires_at=$1 where person_id=$2 and goal_id=$3",
+			[deadline, alice.id, scope.goalId],
+		);
+		const goal = await service.inspect(alice, scope);
+		if (!goal) throw Error("Missing goal");
+		expect(
+			await service.changeGoal(alice, scope, goal.revision, {
+				...goal.settings,
+				notify: false,
+			}),
+		).toBe(true);
+		const { rows } = await db.query(
+			"select expires_at=$1 as exact from identity_goal where person_id=$2 and goal_id=$3",
+			[deadline, alice.id, scope.goalId],
+		);
+		expect(rows).toEqual([{ exact: true }]);
 	});
 
 	test("A20: disconnect only the selected source and reject substitution", async () => {

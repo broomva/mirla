@@ -107,6 +107,12 @@ create table identity_execution (
     check (execution_id::text <> person_id)
 );
 
+create index identity_execution_session on identity_execution(session_id);
+create index identity_execution_link on identity_execution(link_id);
+create index identity_execution_scope on identity_execution(person_id, workspace_id, goal_id, source_id);
+create index identity_link_person on identity_link(person_id);
+create index identity_member_workspace on identity_member(workspace_id);
+
 create trigger rotate before insert or update on identity_person for each row execute function identity_rotate();
 create trigger rotate before insert or update on identity_workspace for each row execute function identity_rotate();
 create trigger rotate before insert or update on identity_member for each row execute function identity_rotate();
