@@ -172,7 +172,10 @@ test.skipIf(!host || !image || !socket)(
 				"<h1>User edit</h1>",
 			);
 			const reopened = await workspace.inspect(e, candidate.revisionId);
-			expect(reopened.content.toString()).not.toContain(canary);
+			const html = reopened.content.toString();
+			expect(html).not.toContain(canary);
+			expect(html).toContain("<h1>Review</h1>");
+			expect(html).toContain('<p style="font-size:2rem">12 items</p>');
 			expect(JSON.parse(reopened.provenance.procedure).manifest).toEqual(
 				result.manifest,
 			);
@@ -184,7 +187,7 @@ test.skipIf(!host || !image || !socket)(
 						el.setInnerContent("Updated");
 					},
 				})
-				.transform(reopened.content.toString());
+				.transform(html);
 			expect(headings).toBe(1);
 			expect(edited).toContain("<h1>Updated</h1>");
 			expect(edited).toContain("12 items");
