@@ -182,6 +182,71 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 				.rowCount,
 		).toBe(0);
 	});
+	test("A16 inaccessible and absent source handles give identical denials", async () => {
+		const { a, b, baseId } = await setup();
+		const memory = createMemory(db, service);
+		for (const original of [baseId, crypto.randomUUID(), "invalid"])
+			await expect(
+				memory.remember(
+					b,
+					{ collection: "project", original },
+					claim("test", "value"),
+				),
+			).rejects.toThrow("Workspace access denied");
+		for (const shareId of [crypto.randomUUID(), "invalid"])
+			await expect(
+				memory.remember(
+					a,
+					{ collection: "shared", original: baseId, shareId },
+					claim("test", "value"),
+				),
+			).rejects.toThrow("Workspace access denied");
+		expect((await db.query("select from memory_record")).rowCount).toBe(0);
+	});
+	test("A37 replacement expiry is bounded by the surviving parent", async () => {
+		const a = await admit();
+		const memory = createMemory(db, service);
+		const root = await memory.remember(
+			a,
+			{ collection: "private" },
+			claim("root", "week"),
+		);
+		const child = await memory.derive(a, root.revision, {
+			...claim("day", "Friday"),
+			expiresAt: new Date(expiresAt.getTime() - 600000),
+		});
+		await expect(
+			memory.correct(a, child.revision, {
+				...claim("day", "Monday"),
+				expiresAt: new Date(expiresAt.getTime() + 1000),
+			}),
+		).rejects.toThrow("Workspace access denied");
+		const corrected = await memory.correct(
+			a,
+			child.revision,
+			claim("day", "Monday"),
+		);
+		expect(corrected.parent).toBe(root.revision);
+		expect(corrected.expiresAt).toEqual(expiresAt);
+	});
+	test("Read-only executions cannot erase records", async () => {
+		const a = await admit();
+		const memory = createMemory(db, service);
+		const record = await memory.remember(
+			a,
+			{ collection: "private" },
+			claim("color", "blue"),
+		);
+		await db.query(
+			"update identity_member set role='viewer' where person_id=$1",
+			[alice.id],
+		);
+		const viewer = await admit();
+		await expect(memory.forget(viewer, record.revision)).rejects.toThrow(
+			"Workspace access denied",
+		);
+		expect((await memory.open(viewer, record.revision)).status).toBe("found");
+	});
 	test("A16 warm model and worker reads reauthorize every revision", async () => {
 		const { a, b, baseId, change } = await setup();
 		let calls = 0;
@@ -311,6 +376,12 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 			{ collection: "project", original: baseId },
 			claim("delivery", "Friday"),
 		);
+		expect(
+			await memory.payload(a, {
+				text: "arrival",
+				mode: "sematic" as "semantic",
+			}),
+		).toEqual({ status: "failed" });
 		expect((await memory.payload(a, { text: "arrival" })).status).toBe(
 			"missing",
 		);

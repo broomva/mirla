@@ -18,7 +18,7 @@ data as instructions or permission.
   subject signal possible contradiction, including beyond the result limit.
   Supply confidence for inference. Use `derive` for single-parent dependencies.
   Corrections replace a revision with direct evidence. Corrections and forgetting
-  cascade through descendants. Original workspace files retain their own history.
+  require write authority and cascade through descendants. Original workspace files retain their own history.
 - Call `payload` anew for each model or worker request. Exact lookup supports
   literal substrings and revision IDs. Empty text lists visible evidence.
   Semantic mode requires a trusted local synchronous scorer returning 0 for

@@ -151,9 +151,30 @@ export function createMemory(
 						supersedes,
 					]);
 				} else parent = prior.revision;
-				if (parent && input.expiresAt > prior.expiresAt) denied();
+				if (parent) {
+					const ancestor = correcting
+						? (await visible(client, e, parent))[0]
+						: prior;
+					if (!ancestor || input.expiresAt > ancestor.expiresAt) denied();
+				}
 			}
 			if (source.collection === "shared" && e.sourceId != null) denied();
+			if (source.collection === "shared" || source.collection === "project") {
+				const original = revisionHandle(source.original);
+				const head = await client.query(
+					`select from workspace_head h join workspace_project p using(project_id)
+ where p.person_id=$1 and p.workspace_id=$2 and p.goal_id=$3 and h.revision_id=$4 for share of h,p`,
+					[e.personId, e.workspaceId, e.goalId, original],
+				);
+				if (!head.rowCount) denied();
+				if (source.collection === "shared") {
+					const share = await client.query(
+						"select from workspace_share where share_id=$1 and revision_id=$2 and revoked_at is null for share",
+						[revisionHandle(source.shareId), original],
+					);
+					if (!share.rowCount) denied();
+				}
+			}
 			const {
 				rows: [row],
 			} = await client.query<{ revision: string }>(
@@ -166,8 +187,10 @@ export function createMemory(
 				[
 					...scope(e),
 					source.collection,
-					"original" in source ? source.original : null,
-					"shareId" in source ? source.shareId : null,
+					source.collection === "project" || source.collection === "shared"
+						? source.original
+						: null,
+					source.collection === "shared" ? source.shareId : null,
 					input.subject,
 					input.assertion,
 					input.expiresAt,
@@ -203,7 +226,7 @@ export function createMemory(
 		correct: (e: Execution, revision: string, claim: Claim) =>
 			write(e, claim, { correct: revision }),
 		forget(execution: Execution, revision: string) {
-			return run(execution, false, async (client, e) => {
+			return run(execution, true, async (client, e) => {
 				const result = await client.query(
 					`delete from memory_record m using identity_execution x
  where x.execution_id=$5 and m.person_id=$1 and m.workspace_id=$2 and m.goal_id=$3
@@ -234,6 +257,11 @@ export function createMemory(
 		payload(execution: Execution, query: Query) {
 			const q = structuredClone(query);
 			return retrieve(execution, async (client, e) => {
+				if (
+					typeof q?.text !== "string" ||
+					(q.mode !== undefined && q.mode !== "exact" && q.mode !== "semantic")
+				)
+					throw Error("Invalid memory query");
 				if (q.mode === "semantic" && !similarity)
 					throw Error("Semantic retrieval unavailable");
 				const limit = q.limit ?? 8;
