@@ -86,6 +86,8 @@ export class ReplayStore {
 			grantRevision,
 			purpose,
 		});
+		const auditPurpose =
+			a.purpose === "evaluation" ? "evaluation" : "invalid_purpose";
 		const result = await this.db.begin(async (tx) => {
 			const [receipt] = await tx`
 					SELECT operation_id FROM usage_traces JOIN billing_receipts USING(operation_id)
@@ -95,14 +97,14 @@ export class ReplayStore {
 			let value: T | null = null;
 			if (
 				receipt &&
-				a.purpose === "evaluation" &&
+				auditPurpose === "evaluation" &&
 				(await this.authorize(a, action, tx, captureExpiresMs)) === true
 			) {
 				value = await run(tx, a);
 			}
 			await tx`
 				INSERT INTO protected_replay.audit(actor_id, operation_id, action, purpose, allowed)
-				VALUES(${a.actorId}, ${a.operationId}, ${action}, 'evaluation', ${value !== null})
+				VALUES(${a.actorId}, ${a.operationId}, ${action}, ${auditPurpose}, ${value !== null})
 			`;
 			return value;
 		});

@@ -248,12 +248,21 @@ describe.skipIf(!socket)("PA-11/12 disposable PostgreSQL", () => {
 			store.replay({ ...access, goalId: "other" }),
 		).rejects.toThrow();
 		await expect(
-			store.replay({ ...access, purpose: "training" } as unknown as Access),
+			store.replay({
+				...access,
+				purpose: "unsupported-purpose-canary",
+			} as unknown as Access),
 		).rejects.toThrow();
 		expect(await store.replay(access)).toEqual(conversation);
 		expect(JSON.parse(await store.export(access))).toEqual(conversation);
 		const audit =
 			await db`SELECT * FROM protected_replay.audit WHERE operation_id='conversation' ORDER BY sequence`;
+		expect(audit[7]).toMatchObject({
+			purpose: "invalid_purpose",
+			allowed: false,
+		});
+		expect(audit[3]).toMatchObject({ purpose: "evaluation", allowed: false });
+		expect(JSON.stringify(audit)).not.toContain("unsupported-purpose-canary");
 		expect(audit.map((r: { allowed: boolean }) => r.allowed)).toEqual([
 			false,
 			false,

@@ -22,6 +22,7 @@ CREATE TABLE protected_replay.audit (
     actor_id billing_key NOT NULL,
     operation_id billing_key NOT NULL,
     action text NOT NULL CHECK (action IN ('capture','replay','export','delete','expire')),
-    purpose text NOT NULL CHECK (purpose = 'evaluation'),
-    allowed boolean NOT NULL
+    purpose text NOT NULL,
+    allowed boolean NOT NULL,
+    CHECK (purpose = 'evaluation' OR (purpose = 'invalid_purpose' AND NOT allowed))
 );
