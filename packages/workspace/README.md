@@ -11,7 +11,7 @@ PA-03, PA-05 and PA-18. Apply `migrations/003_workspace.sql` after the identity 
 
 Apply [013](migrations/013_agent_isolation.sql) in one transaction after [011](../agents/migrations/011_agents.sql), workspace and any memory, context and skills tables. Migration replay preserves existing bindings. Legacy projects, knowledge, learning, credentials, checkpoints and recipient grants follow the original roster ID. Resolve missing enrollment records before migration. New projects belong to the execution agent.
 
-Use `shareWithAgent` with original owner headers, scope, published revision and a reader naming person, agent and expiry. Access permits reading those bytes and explicitly attached shared annotations. The older person-only sharing call addresses the recipient’s original agent. Use `ownerProjects`, `ownerHistory`, `ownerInspect`, `ownerRevoke` and `deleteProject` with web headers for independent owner control. Project deletion hides all revisions and dependent recall and revokes grants. Immutable revision bytes remain in storage.
+Use `shareWithAgent` with original owner headers, scope, published revision and a reader naming person, agent and expiry. Access permits reading those bytes and explicitly attached shared annotations. The older person-only sharing call addresses the recipient’s original agent. New and migrated shares expire by the earlier of the owner’s and recipient’s goal deadlines at grant or migration time. Use `ownerProjects`, `ownerHistory`, `ownerInspect`, `ownerRevoke` and `deleteProject` with web headers for independent owner control. Project deletion hides all revisions and dependent recall and revokes grants. Immutable revision bytes remain in storage.
 
 ## Local evidence and limits
 

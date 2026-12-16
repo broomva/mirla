@@ -311,6 +311,25 @@ describe.skipIf(!host)("PA-03 / PA-05 / PA-18 local PostgreSQL", () => {
 			history.find((row) => row.revisionId === draft.revisionId)?.publishedAt,
 		).toBeNull();
 	});
+	for (const earlier of ["owner", "reader"]) {
+		test(`A25 person-only share respects the earlier ${earlier} deadline`, async () => {
+			const person = earlier === "owner" ? alice : bob;
+			await db.query(
+				"update identity_goal set expires_at=now()+interval '1 hour' where person_id=$1",
+				[person.id],
+			);
+			const { baseId, b } = await setup();
+			const share = await workspace.share(alice, scope, baseId, bob.id);
+			const {
+				rows: [row],
+			} = await db.query(
+				"select s.expires_at=g.expires_at as bounded from workspace_share s join identity_goal g on g.person_id=$2 where s.share_id=$1",
+				[share, person.id],
+			);
+			expect(row.bounded).toBeTrue();
+			expect(await workspace.download(b, baseId)).toEqual(data);
+		});
+	}
 	test("A25 revoked sessions cannot reuse a preview", async () => {
 		const { b, baseId } = await setup();
 		await workspace.share(alice, scope, baseId, bob.id);
@@ -373,15 +392,23 @@ test.skipIf(!host)(
  insert into identity_goal(person_id,workspace_id,goal_id,work,expires_at) values ('legacy','one','report',true,now()+interval '1 day');
  insert into identity_source(person_id,workspace_id,goal_id,source_id) values ('legacy','one','report','archive');
  insert into workspace_project(person_id,workspace_id,goal_id,name) values ('legacy','one','report','Records');
+ insert into "user"(id,name,email,"emailVerified") values ('reader','Reader','reader@example.test',true);
+ insert into identity_person(person_id,work) values ('reader',true);
+ insert into identity_member(person_id,workspace_id,role) values ('reader','one','editor');
+ insert into identity_goal(person_id,workspace_id,goal_id,work,expires_at) values ('reader','one','report',true,now()+interval '2 days');
+ insert into workspace_revision(project_id,file_id,path,content,provenance,execution_id)
+ select project_id,gen_random_uuid(),'legacy.txt','sample','{}',gen_random_uuid() from workspace_project;
+ insert into workspace_publication(revision_id,checks) select revision_id,array['checked'] from workspace_revision;
+ insert into workspace_share(revision_id,recipient) select revision_id,'reader' from workspace_publication;
  insert into memory_record(person_id,workspace_id,goal_id,execution_id,collection,subject,assertion,expires_at)
  values ('legacy','one','report',gen_random_uuid(),'private','legacy','private',now()+interval '1 day');`);
 			await migrate("agents/migrations/011_agents.sql");
 			await db.query(`with replacement as (insert into agent_identity(person_id,name,responsibility) values ('legacy','Other','Research') returning agent_id)
- update agent_roster set primary_id=replacement.agent_id from replacement`);
+ update agent_roster set primary_id=replacement.agent_id from replacement where person_id='legacy'`);
 			const isolation = "workspace/migrations/013_agent_isolation.sql";
 			await migrate(isolation);
 			await db.query(
-				`insert into workspace_project(person_id,workspace_id,goal_id,name,agent_id) select person_id,'one','report','Records',primary_id from agent_roster`,
+				`insert into workspace_project(person_id,workspace_id,goal_id,name,agent_id) select person_id,'one','report','Records',primary_id from agent_roster where person_id='legacy'`,
 			);
 			await migrate(isolation);
 			const {
@@ -391,6 +418,10 @@ test.skipIf(!host)(
  and exists(select from workspace_project where agent_id=r.original_id) and exists(select from workspace_project where agent_id=r.primary_id) as adopted
  from agent_roster r join memory_record m using(person_id) join identity_source s using(person_id)`);
 			expect(row.adopted).toBeTrue();
+			const bounded = await db.query(
+				"select s.expires_at=g.expires_at as bounded from workspace_share s join identity_goal g on g.person_id='legacy'",
+			);
+			expect(bounded.rows[0].bounded).toBeTrue();
 		} finally {
 			await db.query(`drop schema if exists ${schema} cascade`);
 			await db.end();

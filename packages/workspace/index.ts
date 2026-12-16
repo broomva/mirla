@@ -460,11 +460,12 @@ export function createWorkspace(db: Pool, identity: Identity, verify: Verify) {
 					rows: [row],
 				} = await client.query<{ shareId: string }>(
 					`insert into workspace_share(revision_id,recipient,reader_id,expires_at)
- select r.revision_id,a.person_id,t.original_id,a.expires_at from ${revisions} join workspace_publication using(revision_id)
+ select r.revision_id,a.person_id,t.original_id,least(a.expires_at,g.expires_at) from ${revisions} join workspace_publication using(revision_id)
+ join identity_authority g on g.person_id=p.person_id and g.workspace_id=p.workspace_id and g.goal_id=p.goal_id
  join identity_authority a on a.workspace_id=p.workspace_id and a.goal_id=p.goal_id
  join agent_roster t on t.person_id=a.person_id join agent_identity i on i.agent_id=t.original_id and i.state='active'
  where ${owner} and r.revision_id=$4 and a.person_id=$5 and a.person_id<>p.person_id
- and a.state='active' and not a.paused and a.expires_at>clock_timestamp() for share of a,i,p
+ and a.state='active' and not a.paused and a.expires_at>clock_timestamp() for share of a,i,p,g
  returning share_id as "shareId"`,
 					[...scope(e), uuid(id), recipient],
 				);

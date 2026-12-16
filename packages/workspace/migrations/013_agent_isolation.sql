@@ -19,8 +19,10 @@ begin
 
     alter table workspace_share add column reader_id uuid, add column expires_at timestamptz;
     update workspace_share s set reader_id=r.original_id, expires_at=coalesce(
-        (select g.expires_at from workspace_revision v join workspace_project p using(project_id)
+        (select least(g.expires_at,owner_goal.expires_at) from workspace_revision v join workspace_project p using(project_id)
          join identity_goal g using(workspace_id,goal_id)
+         join identity_goal owner_goal on owner_goal.person_id=p.person_id
+          and owner_goal.workspace_id=p.workspace_id and owner_goal.goal_id=p.goal_id
          where v.revision_id=s.revision_id and g.person_id=s.recipient),clock_timestamp())
         from agent_roster r where r.person_id=s.recipient;
     -- A removed recipient has no identity to inherit a grant.
