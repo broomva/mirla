@@ -106,6 +106,7 @@ export function withCommitments(
 	source: Execution | null,
 	lease: Lease,
 	clock: () => Date,
+	grantCutoff: () => number,
 ): Runtime {
 	const tools = new Map(runtime.tools);
 	for (const [name, kind] of Object.entries(kinds)) {
@@ -118,47 +119,65 @@ export function withCommitments(
 			maximum: 1,
 			async run(input, d) {
 				await d.guard(scope);
-				return db.begin("ISOLATION LEVEL REPEATABLE READ", async (tx) => {
-					const [effect] =
-						await tx`select f.operation_id from commitment_goal g join commitment_task t on t.goal=g.id
+				const rolledBack = Error("Commitment authority expired");
+				return db
+					.begin("ISOLATION LEVEL REPEATABLE READ", async (tx) => {
+						const [effect] =
+							await tx`select f.operation_id from commitment_goal g join commitment_task t on t.goal=g.id
  join commitment_effect f on f.task=t.id and f.revision=g.revision
  where t.id=${lease.task} and g.revision=${lease.revision} and t.execution=${direct.executionId}
  and t.fence=${lease.fence} and g.status='active' and f.operation_id=${d.id}
  and f.capability=${name} and f.evidence is null for update of g`;
-					if (!effect) throw Error("Stale operation");
-					await pin(tx, direct, true);
-					await pin(tx, scope);
-					const [prior] =
-						await tx`select evidence from worker_receipt where operation_id=${d.id}`;
-					if (prior) return { actual: 0, evidence: prior.evidence };
-					const events = new Events(
-						joined(tx),
-						() => {
-							throw Error("No intake");
-						},
-						clock,
-					);
-					let evidence: string;
-					try {
-						evidence = JSON.stringify(
-							await apply(events, scope, lease.revision, kind, input),
+						if (!effect) throw Error("Stale operation");
+						const owner = await pin(tx, direct, true);
+						const files = source ? await pin(tx, source) : null;
+						const cutoff = new Date(
+							Math.min(
+								grantCutoff(),
+								owner.mandateExpiresAt.getTime(),
+								files?.mandateExpiresAt.getTime() ?? Infinity,
+							),
 						);
-					} catch (error) {
-						if (!(error instanceof Error) || "code" in error) throw error;
-						evidence = JSON.stringify({
-							error: "Invalid or inactive commitment",
-						});
-					}
-					d.signal.throwIfAborted();
-					const [saved] =
-						await tx`insert into worker_receipt(operation_id,evidence)
+						const [prior] =
+							await tx`select evidence from worker_receipt where operation_id=${d.id}`;
+						if (prior) return { actual: 0, evidence: prior.evidence };
+						const events = new Events(
+							joined(tx),
+							() => {
+								throw Error("No intake");
+							},
+							clock,
+						);
+						let evidence: string;
+						try {
+							evidence = JSON.stringify(
+								await apply(events, scope, lease.revision, kind, input),
+							);
+						} catch (error) {
+							if (!(error instanceof Error) || "code" in error) throw error;
+							evidence = JSON.stringify({
+								error: "Invalid or inactive commitment",
+							});
+						}
+						d.signal.throwIfAborted();
+						const [saved] =
+							await tx`insert into worker_receipt(operation_id,evidence)
  select ${d.id},${evidence} from commitment_task t join commitment_goal g on g.id=t.goal
  where t.id=${lease.task} and t.fence=${lease.fence} and t.execution=${direct.executionId}
- and g.revision=${lease.revision} and g.status='active' and t.lease_end>clock_timestamp() and g.deadline>clock_timestamp()
- and g.deadline>${clock()} returning operation_id`;
-					if (!saved) throw Error("Expired lease");
-					return { actual: 0, evidence };
-				});
+ and g.revision=${lease.revision} and g.status='active' and t.lease_end>clock_timestamp()
+ and least(g.deadline,${cutoff}::timestamptz)>greatest(clock_timestamp(),${new Date(Math.max(Date.now(), clock().getTime()))}::timestamptz) returning operation_id`;
+						if (!saved) throw rolledBack;
+						return { actual: 0, evidence };
+					})
+					.catch((error) => {
+						if (error !== rolledBack) throw error;
+						return {
+							actual: 0,
+							evidence: JSON.stringify({
+								error: "Commitment authority expired",
+							}),
+						};
+					});
 			},
 		};
 		tools.set(name, () => tool);

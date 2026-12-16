@@ -76,10 +76,10 @@ async function fixture(
 		starts: Turn[] = [];
 	const counts = { shell: 0, outbound: 0 };
 	let during: (() => Promise<void>) | undefined;
-	function restart() {
+	function restart(client = db) {
 		return createWorker(
 			{
-				db,
+				db: client,
 				key: () => key,
 				clock,
 				leaseMs: 60000,
@@ -331,6 +331,39 @@ describe.skipIf(!socket)("Personal commitment worker", () => {
 			expect(f.contexts).toHaveLength(0);
 			expect(await f.restart().next()).toEqual([]);
 			expect((await f.goals.inspect(f.direct)).remaining).toBe(60);
+		});
+	for (const source of [true, false])
+		test(`A3 expiry after dispatch rolls back subscription and receipt, source=${source}`, async () => {
+			const cutoff = "2032-03-05T12:01:00Z";
+			const f = await fixture(
+				60,
+				"owner",
+				(scope) =>
+					new Date(Boolean(scope.sourceId) === source ? cutoff : "2099-01-01"),
+			);
+			// Advance after the final adapter guard as the booking transaction opens.
+			let advanced = false;
+			const client = new Proxy(db, {
+				get(target, key) {
+					if (key !== "begin") return Reflect.get(target, key, target);
+					return new Proxy(target.begin, {
+						apply(begin, _, args) {
+							if (args[0] === "ISOLATION LEVEL REPEATABLE READ") {
+								advanced = true;
+								f.at(cutoff);
+							}
+							return Reflect.apply(begin, target, args);
+						},
+					});
+				},
+			});
+			f.decisions.push(watch);
+			await f.restart(client).dispatch(signal, "request");
+			expect(advanced).toBeTrue();
+			expect(await f.events.list(f.source)).toHaveLength(0);
+			expect(
+				await db`select from worker_receipt r join commitment_effect e using(operation_id) where e.task=${f.task}`,
+			).toHaveLength(0);
 		});
 	test("A3 revoked source cannot start a pending change", async () => {
 		const f = await fixture();

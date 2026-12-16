@@ -102,6 +102,7 @@ export function createWorker(
 			const { claim, gaps } = admission;
 			const deadline = claim.deadline.getTime();
 			let expired = false;
+			let grantCutoff = Number.POSITIVE_INFINITY;
 			const turn: Turn = {
 				claim,
 				signal,
@@ -145,10 +146,14 @@ export function createWorker(
 									(turn.trigger === "change" && grant.initiative !== true))
 							)
 								return null;
-							return current?.expiresAt instanceof Date &&
-								current.expiresAt.getTime() > now
-								? current
-								: null;
+							if (!(current?.expiresAt instanceof Date)) return null;
+							// A later read cannot extend authority already used by this turn.
+							grantCutoff = Math.min(
+								grantCutoff,
+								current.expiresAt.getTime(),
+								grant?.expiresAt.getTime() ?? Infinity,
+							);
+							return grantCutoff > now ? current : null;
 						},
 					},
 					model: {
@@ -167,6 +172,7 @@ export function createWorker(
 				source,
 				claim.lease,
 				clock,
+				() => grantCutoff,
 			);
 			const status = await run(runtime, turn);
 			return {
