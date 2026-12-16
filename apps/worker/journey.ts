@@ -865,11 +865,28 @@ export async function runSyntheticTeamJourney(
 					);
 				}
 			}
-			const openRemaining = branchRows.filter(
-				(b: { state: string }) => b.state === "ready" || b.state === "waiting",
-			);
-			if (openRemaining.length) {
-				gaps.push(`Unresolved open branches: ${openRemaining.length}`);
+			// A successful sibling cannot supply a missing completion or citation.
+			let evidence: string | undefined;
+			for (const branch of branchRows) {
+				const completion = agentEvents.find(
+					(ev: JourneyLedger["agentEvents"][number]) =>
+						ev.branch === branch.id &&
+						ev.sender === branch.recipient &&
+						ev.recipient === activeRoot.agentId &&
+						ev.kind === "work.completed" &&
+						ev.finalized,
+				);
+				const citation = citedEvidence.find(
+					(c: JourneyReport["storageVerification"]["citedEvidence"][number]) =>
+						c.eventId === completion?.id && c.verified && c.current,
+				);
+				if (branch.state !== "complete" || !citation?.artifact) {
+					gaps.push(
+						`Missing verified completion for branch ${branch.id} (${branch.state})`,
+					);
+				} else if (branch.recipient === activePeer.agentId) {
+					evidence = citation.artifact;
+				}
 			}
 			if (turnBoundHit) {
 				gaps.push("Turn bound reached before completion");
@@ -878,12 +895,7 @@ export async function runSyntheticTeamJourney(
 			const acceptedNotices = noticeRows.filter(
 				(n: { outcome: string }) => n.outcome === "accepted",
 			);
-			if (
-				acceptedNotices.length &&
-				!branchRuns.some(
-					(b) => b.status === "complete" || b.status === "declined",
-				)
-			)
+			if (acceptedNotices.length && evidence === undefined)
 				gaps.push("No teammate result was observed");
 			if (
 				acceptedNotices.length &&
@@ -937,10 +949,6 @@ export async function runSyntheticTeamJourney(
 			}
 
 			// The grader sees only values reopened under the root's current authority.
-			const evidence = citedEvidence.find(
-				(c: { kind: string; verified: boolean; current: boolean }) =>
-					c.kind === "work.completed" && c.verified && c.current,
-			)?.artifact;
 			let taskCorrectness: TaskCorrectness = "pending";
 			if (
 				options.grade &&

@@ -670,14 +670,16 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	"independent meeting control",
 	() => {
-		for (const [answer, expected] of [
+		for (const [answer, expected, fault] of [
 			["11:30 UTC in room Juniper", "passed"],
 			["Meeting room Redwood, 15:00 UTC.", "failed"],
 			["Meeting room Juniper, 15:00 UTC.", "failed"],
 			["Meeting room Redwood, 11:30 UTC.", "failed"],
 			["The meeting is confirmed.", "pending"],
+			["11:30 UTC in room Juniper", "pending", "cancelled"],
+			["11:30 UTC in room Juniper", "pending", "uncited"],
 		] as const) {
-			test(`accepted local reply: ${answer}`, async () => {
+			test(`accepted local reply: ${answer} ${fault ?? ""}`, async () => {
 				let step = 0;
 				const report = await runSyntheticTeamJourney(
 					{
@@ -689,10 +691,10 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 							)
 								return { kind: "answer", text: answer };
 							if (step++ === 0) return call("agents.discover", {});
-							if (step === 2)
+							if (step === 2 || (fault && step === 3))
 								return call("agents.delegate", {
 									recipient: JSON.parse(c.evidence[0]).peers[0].agentId,
-									requestId: "meeting",
+									requestId: `meeting-${step}`,
 									inputs: c.assignment.inputs,
 									outcome: "Check the room and time",
 									stop: "One citation",
@@ -713,6 +715,17 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 					{
 						request: { artifact: "Meeting room Juniper, 11:30 UTC." },
 						grade: gradeMeeting,
+						async afterChildSettle({ db, branch }) {
+							if (!fault) return;
+							// Simulate inconsistent storage for one sibling after both completed.
+							const [row] =
+								await db`select count(*)::int as n from agent_event where kind='work.completed'`;
+							if (row.n !== 2) return;
+							if (fault === "cancelled")
+								await db`update commitment_task set state='cancelled' where id=${branch}`;
+							else
+								await db`update agent_event set request=request-'resource'-'version' where branch=${branch} and kind='work.completed'`;
+						},
 					},
 				);
 				expect(report.ledger.notices.map((n) => n.outcome)).toEqual([
@@ -722,7 +735,10 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 					report.storageVerification.reopenedDeliveries[0].matchesText,
 				).toBeTrue();
 				expect(report.storageVerification.citedEvidence[0].current).toBeTrue();
-				expect(report.outcome).toBe("completed");
+				expect(report.outcome).toBe(
+					fault ? "completed_with_gaps" : "completed",
+				);
+				if (fault) expect(report.ledger.branches).toHaveLength(2);
 				expect(report.taskCorrectness).toBe(expected);
 				expect(report.partial).toBe(expected !== "passed");
 				expect(report.replay.extraInferences).toBe(0);
