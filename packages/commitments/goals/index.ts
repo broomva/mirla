@@ -53,7 +53,7 @@ function plain(value: unknown) {
 		Object.getPrototypeOf(value) === Object.prototype
 	);
 }
-function validate(a: Assignment) {
+export function validateAssignment(a: Assignment) {
 	if (!plain(a.inputs)) throw Error("Invalid assignment inputs");
 	required(a.outcome);
 	required(a.stop);
@@ -144,7 +144,7 @@ export class Goals {
 			mandate,
 			deadline,
 		] as const);
-		validate(m);
+		validateAssignment(m);
 		if (!(expires instanceof Date) || !Number.isFinite(expires.getTime()))
 			throw Error("Invalid deadline");
 		required(m.success);
@@ -334,7 +334,7 @@ export class Goals {
 		share: number,
 	) {
 		const a = structuredClone(assignment);
-		validate(a);
+		validateAssignment(a);
 		return this.run(e, l, async (tx, g, t) => {
 			if (
 				t.parent ||

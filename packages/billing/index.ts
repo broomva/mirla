@@ -16,6 +16,9 @@ const resources = [
 	"externalMicros",
 ] as const;
 export type Resource = (typeof resources)[number];
+export function isResource(value: unknown): value is Resource {
+	return resources.some((resource) => resource === value);
+}
 export type Kind = "person" | "workspace";
 export interface Reservation {
 	operationId: string;
@@ -155,7 +158,7 @@ export class Billing {
 
 	async setLimit(kind: Kind, id: string, resource: Resource, ceiling: number) {
 		identifier(id);
-		if (!units(ceiling) || !resources.includes(resource))
+		if (!units(ceiling) || !isResource(resource))
 			throw new Error("Invalid limit");
 		await this.db.begin("ISOLATION LEVEL READ COMMITTED", async (tx) => {
 			await account(tx, kind, id);
@@ -181,7 +184,7 @@ export class Billing {
 		if (
 			!units(maximum) ||
 			maximum === 0 ||
-			!resources.includes(resource) ||
+			!isResource(resource) ||
 			typeof pool !== "boolean" ||
 			(pool && parentId)
 		)

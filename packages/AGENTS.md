@@ -5,6 +5,7 @@ Use the [root commands](../AGENTS.md). Follow imports from a changed contract to
 - [Budget ledger](billing/AGENTS.md)
 - [Capability broker](capabilities/AGENTS.md)
 - [Goals and events](commitments/AGENTS.md)
+- [Context recovery](context/AGENTS.md)
 - [Database controls](database/AGENTS.md)
 - [Identity and enrollment](identity/AGENTS.md)
 - [Scoped memory](memory/AGENTS.md)
