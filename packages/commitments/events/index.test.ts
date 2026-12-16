@@ -376,6 +376,44 @@ describe.skipIf(!socket)("PA-08/09/17/21–23 personal events", () => {
 		await restart().due(e);
 		expect(await goals.claim(e, task, 1, 60000)).toBeNull();
 	});
+	test("A23 a missing signing key cannot admit a change", async () => {
+		const { e, task } = await assigned("no-signing-key");
+		await events.book(e, watch());
+		const empty = new Uint8Array(0);
+		const invalid = new Events(
+			db,
+			() => empty,
+			() => now,
+		);
+		const c = {
+			id: "event",
+			resource: "folder",
+			version: 1,
+			occurredAt: now,
+			parent: null,
+		};
+		const sig = createHmac("sha256", empty).update(envelope(e, c)).digest();
+		await expect(invalid.ingest(e, c, sig)).rejects.toThrow(
+			"Invalid signing key",
+		);
+		expect(await goals.claim(e, task, 1, 60000)).toBeNull();
+		expect((await send(e, 1)).wakes).toHaveLength(1);
+	});
+	test("A3 new fallback keeps its due time alongside unclaimed signed evidence", async () => {
+		const { e, task } = await assigned("pending-change");
+		const id = await events.book(e, watch());
+		const [change] = (await send(e, 1)).wakes;
+		await events.edit(e, id, after(2));
+		now = after(2);
+		const { wakes } = await restart().due(e);
+		expect(wakes).toHaveLength(1);
+		expect((await events.evidence(e, wakes[0])).at).toEqual(now);
+		expect((await events.evidence(e, change)).changes).toHaveLength(1);
+		expect((await goals.claim(e, task, 1, 60000))?.events.sort()).toEqual(
+			[change, ...wakes].sort(),
+		);
+		expect((await events.due(e)).wakes).toEqual([]);
+	});
 	test("A3 causal change joins the pending fallback", async () => {
 		const { e, task } = await assigned("causal-fallback");
 		await events.book(e, watch());

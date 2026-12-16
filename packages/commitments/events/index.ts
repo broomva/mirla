@@ -315,9 +315,10 @@ export class Events {
 		if (c.parent !== null) required(c.parent);
 		if (!e.sourceId || !Number.isInteger(c.version) || c.version < 1)
 			throw Error("Invalid change");
-		const expected = createHmac("sha256", this.key(e))
-			.update(envelope(e, c))
-			.digest();
+		const key = this.key(e);
+		if (!(key instanceof Uint8Array) || key.byteLength === 0)
+			throw Error("Invalid signing key");
+		const expected = createHmac("sha256", key).update(envelope(e, c)).digest();
 		if (sig.length !== expected.length || !timingSafeEqual(expected, sig))
 			throw Error("Invalid signature");
 		return this.dispatch(e, c);
@@ -489,6 +490,7 @@ async function enqueue(
 	const [pending] =
 		await tx`select b.id,b.root from personal_batch b left join commitment_event ev on ev.task=${s.task} and ev.revision=${s.revision} and ev.event_id=b.id::text
  where b.subscription=${s.id} and not b.claimed
+ and ${version !== null || s.kind !== "watch"}
  and (${s.task === null} or (ev.event_id is not null and ev.observed_by is null and not ev.processed))
  and ((b.root is not distinct from ${root} and
        (${version === null} or exists(select from personal_evidence prev where prev.batch=b.id and prev.version=${version}::int-1)))
