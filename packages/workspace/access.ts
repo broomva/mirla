@@ -61,6 +61,7 @@ export function access(db: Pool, identity: Identity) {
 		operation: (client: PoolClient, e: Execution) => Promise<T>,
 	): Promise<T> {
 		const e = structuredClone(execution);
+		if (!e.agentId || !e.agentRevision) denied();
 		const authority = await identity.recheck(e);
 		if (!authority || (write && !authority.work)) denied();
 		const client = await db.connect();

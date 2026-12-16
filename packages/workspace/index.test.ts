@@ -372,6 +372,55 @@ describe.skipIf(!host)("PA-03 / PA-05 / PA-18 local PostgreSQL", () => {
 });
 
 test.skipIf(!host)(
+	"A40 A43 the same session recovers its project after fresh admission",
+	async () => {
+		schema = `upgrade_${crypto.randomUUID().replaceAll("-", "")}`;
+		connect();
+		try {
+			await db.query(`create schema ${schema}`);
+			async function migrate(path: string) {
+				await db.query(await Bun.file(`${import.meta.dir}/../${path}`).text());
+			}
+			await migrate("identity/migrations/001_identity.sql");
+			await migrate("workspace/migrations/003_workspace.sql");
+			const origin = await signup("upgrade");
+			await db.query(`update "user" set "emailVerified"=true;
+ insert into identity_person(person_id,work) select id,true from "user";
+ insert into identity_workspace(workspace_id,work) values ('one',true);
+ insert into identity_member(person_id,workspace_id,role) select id,'one','owner' from "user";
+ insert into identity_goal(person_id,workspace_id,goal_id,work,expires_at)
+ select person_id,workspace_id,'report',true,now()+interval '1 day' from identity_member;
+ insert into workspace_project(person_id,workspace_id,goal_id,name)
+ select person_id,workspace_id,goal_id,'Archive' from identity_goal`);
+			const legacy = await admit(origin);
+			expect((await service.recheck(legacy))?.work).toBeTrue();
+			await expect(workspace.projects(legacy)).rejects.toThrow(
+				"Workspace access denied",
+			);
+			for (let i = 0; i < 2; i++) {
+				await migrate("agents/migrations/011_agents.sql");
+				await migrate("workspace/migrations/013_agent_isolation.sql");
+			}
+			expect(await service.recheck(legacy)).toBeNull();
+			await expect(workspace.projects(legacy)).rejects.toThrow(
+				"Workspace access denied",
+			);
+			const current = await admit(origin);
+			const {
+				rows: [project],
+			} = await db.query("select project_id, agent_id from workspace_project");
+			expect(current.agentId).toBe(project.agent_id);
+			expect(await workspace.projects(current)).toEqual([
+				{ projectId: project.project_id, name: "Archive" },
+			]);
+		} finally {
+			await db.query(`drop schema if exists ${schema} cascade`);
+			await db.end();
+		}
+	},
+);
+
+test.skipIf(!host)(
 	"A43 replay adopts pre-roster records once after primary transfer",
 	async () => {
 		schema = `legacy_${crypto.randomUUID().replaceAll("-", "")}`;

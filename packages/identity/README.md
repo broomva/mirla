@@ -9,7 +9,7 @@ Apply `migrations/001_identity.sql` once to an empty PostgreSQL schema. It inclu
 
 ## Agent assignments
 
-With the roster installed, `admit(origin, scope, sourceId, target)` binds a new execution to an active agent in the same statement. Omit the target for the current primary or pass a server-selected pair of `agentId` and `agentRevision`. Preserve both fields on every handoff. A fieldless pre-roster execution requires fresh admission. Recheck intersects initiative with the agent setting. Use `pinExecutionAgent` alongside the goal grant check in Bun SQL transactions.
+With the roster installed, `admit(origin, scope, sourceId, target)` binds a new execution to an active agent in the same statement. Omit the target for the current primary or pass a server-selected pair of `agentId` and `agentRevision`. Preserve both fields on every handoff. Before roster installation, fieldless executions support identity-only callers. Private storage requires migrations 011 and 013. Preserve the authenticated session during upgrade and admit a fresh execution after migration. Never infer an assignment for a saved execution. Recheck intersects initiative with the agent setting. Use `pinExecutionAgent` alongside the goal grant check in Bun SQL transactions.
 
 After [013](../workspace/migrations/013_agent_isolation.sql), each source belongs to a single agent. Legacy provisioning defaults to the enrollment agent. Provision a distinct source ID with an explicit agent ID for a sibling. The server-only `owner` callback authenticates original web headers and pins the session for account inspection and erasure without requiring an active agent.
 
