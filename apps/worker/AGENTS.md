@@ -50,3 +50,9 @@ For A46 run `bun run check apps/worker/delivery.test.ts` to exercise [source-bou
 For A45/A46 propose a root answer while a child is open. Run `bun run check apps/worker/handoff.test.ts packages/runtime packages/delivery`. Expect a released lease and no notification attempt. Close the child, resume on its event and verify a fresh decision. A new lease cannot inherit the prior reply fence.
 
 Use the [identity scope check](../../packages/identity/AGENTS.md) on file bindings before admission. Run `bun run check apps/worker packages/delivery` with an unrelated goal or agent assignment. Reject the binding before any model or tool call.
+
+## Offline team journey
+
+Run `bun run check apps/worker/journey.test.ts` for the [A45/A46 controls](journey.test.ts). The [runner](journey.ts) accepts an injected `EveModel`, a root and peer model pair, or a per-turn factory. Use synthetic inputs and an offline model with a disposable PostgreSQL socket as described above. The fixture creates and drops a database for each run. It records local delivery receipts only.
+
+Pass `runSyntheticTeamJourney(model)` the model under test. Let it choose calls, yields and answers. Inspect the actual branch and root dispatches, reopened citations, local receipts and replay deltas. A direct response can satisfy the worker while leaving the team journey partial. After a decline, check for the unresolved gap on the new worker. Revoke the root session after settlement with `{ revocation: "root_session_after_child" }`. Expect no further inference or notice. A stale reply fence must remain intact. Idle replay must add no inference, spending, holds, events or notices. This exercise does not prove real delivery or live model behavior.
