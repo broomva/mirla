@@ -285,8 +285,8 @@ export async function inbox(
  join agent_identity i on i.agent_id=ev.sender join agent_task atask on atask.task=b.id
  join agent_assignment s on s.execution_id=case when ev.cause is null then atask.sender else atask.receiver end
  join identity_execution x on x.execution_id=s.execution_id and x.grant_revision=${e.grantRevision}
- left join "session" credential on credential.id=x.session_id
- left join identity_link link on link.link_id=x.link_id
+ left join "session" credential on credential.id=x.session_id and credential."userId"=x.person_id
+ left join identity_link link on link.link_id=x.link_id and link.person_id=x.person_id
  left join commitment_artifact a on a.goal=b.goal and a.resource=ev.request->>'resource' and a.version::text=ev.request->>'version' and a.current
  where ev.owner_id=${e.personId} and ev.recipient=${e.agentId} and ev.revision=${l.revision} and ev.expires_at>greatest(clock_timestamp(),${now}::timestamptz)
  and (credential."expiresAt">greatest(clock_timestamp(),${now}::timestamptz) or (link.link_id is not null and link.revoked_at is null))

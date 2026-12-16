@@ -22,12 +22,16 @@ export function joined(tx: TransactionSQL) {
 	return {
 		async begin(first: Work | string, second?: Work) {
 			if (typeof first === "function") return tx.savepoint(first);
-			if (first === "ISOLATION LEVEL READ COMMITTED" && second)
-				return tx.savepoint(second);
-			if (first !== "ISOLATION LEVEL REPEATABLE READ" || !second)
+			if (
+				!second ||
+				(first !== "ISOLATION LEVEL READ COMMITTED" &&
+					first !== "ISOLATION LEVEL REPEATABLE READ")
+			)
 				throw Error("Unsupported transaction");
 			const [level] = await tx`show transaction_isolation`;
-			if (level.transaction_isolation !== "repeatable read")
+			if (
+				first !== `ISOLATION LEVEL ${level.transaction_isolation.toUpperCase()}`
+			)
 				throw Error("Incorrect transaction isolation");
 			return tx.savepoint(second);
 		},

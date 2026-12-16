@@ -30,3 +30,5 @@ Apply [016](migrations/016_handoffs.sql) after the agent limits and delivery mig
 Use RosterDenied for rejected roster requests. Skip ExecutionDenied only when checking a candidate peer. Caller denial must propagate. Check peer session and mandate expiry against database, host and process time during selection and receipt insertion. A peer deadline bounds only the operation using that peer. Filter expired senders when reopening messages.
 
 A finalized decline preserves earlier messages for the same request, including published evidence. Reopen each citation under current authority. Parent withdrawal and interrupted declines cannot reveal messages from a cancelled branch.
+
+Verify sender credential ownership when reading the inbox. Rebind a synthetic sender to a different person’s session or link and confirm its messages disappear.

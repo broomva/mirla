@@ -641,6 +641,41 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 					},
 				);
 			});
+		for (const link of [false, true])
+			test(`A45 the inbox rejects another person's credential, link=${link}`, async () => {
+				await scenario(async ({ db, host, root, peer, task }, steps) => {
+					steps.push(
+						call("agents.delegate", { ...draft, recipient: peer.agentId }),
+					);
+					await createWorker(host, root).dispatch(signal, "request");
+					const [{ id: cause, branch }] =
+						await db`select id,branch from agent_event`;
+					steps.push(
+						call("agents.message", {
+							kind: "work.declined",
+							requestId: "decline",
+							cause,
+							gap: "Unavailable",
+						}),
+					);
+					expect(await runBranch(host, peer, branch, 1, signal)).toBe(
+						"declined",
+					);
+					const parent = await new Goals(db).claim(root, task, 1, 60000);
+					if (!parent) throw Error("Missing parent lease");
+					expect(await inbox(db, root, parent.lease)).toHaveLength(1);
+					await db`insert into "user"(id,name,email,"emailVerified") values('other','Other','other@example.test',true)`;
+					if (link) {
+						const [row] =
+							await db`insert into identity_link(person_id,channel,subject,proof_id) values('other','local','other','proof') returning link_id`;
+						await db`update identity_execution set session_id=null,link_id=${row.link_id} where execution_id=${peer.executionId}`;
+					} else {
+						await db`insert into "session"(id,"expiresAt",token,"updatedAt","userId") values('other',now()+interval '1 day','other',now(),'other')`;
+						await db`update identity_execution set session_id='other' where execution_id=${peer.executionId}`;
+					}
+					expect(await inbox(db, root, parent.lease)).toEqual([]);
+				});
+			});
 		test("A45 a parent withdrawal cannot finalize an interrupted decline", async () => {
 			await scenario(async ({ db, host, root, peer, task }, steps) => {
 				steps.push(

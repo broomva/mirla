@@ -321,19 +321,22 @@ describe.skipIf(!socket)("Personal commitment worker", () => {
 		).toHaveLength(2);
 	});
 
-	test("A31 joined snapshots require repeatable read in the outer transaction", async () => {
-		const level = "ISOLATION LEVEL REPEATABLE READ";
-		const probe = (tx: import("bun").TransactionSQL) =>
-			joined(tx).begin(
-				level,
-				async (inner) =>
-					(await inner`show transaction_isolation`)[0].transaction_isolation,
-			);
-		await expect(
-			db.begin("ISOLATION LEVEL READ COMMITTED", probe),
-		).rejects.toThrow("isolation");
-		expect(await db.begin(level, probe)).toBe("repeatable read");
-	});
+	for (const required of ["read committed", "repeatable read"])
+		test(`A31 joined snapshots require ${required} in the outer transaction`, async () => {
+			const level = `ISOLATION LEVEL ${required.toUpperCase()}`;
+			const mismatch =
+				required === "read committed"
+					? "ISOLATION LEVEL REPEATABLE READ"
+					: "ISOLATION LEVEL READ COMMITTED";
+			const probe = (tx: import("bun").TransactionSQL) =>
+				joined(tx).begin(
+					level,
+					async (inner) =>
+						(await inner`show transaction_isolation`)[0].transaction_isolation,
+				);
+			await expect(db.begin(mismatch, probe)).rejects.toThrow("isolation");
+			expect(await db.begin(level, probe)).toBe(required);
+		});
 
 	for (const change of [true, false])
 		test(`A3 restart, deadline, change=${change}`, async () => {

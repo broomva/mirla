@@ -227,8 +227,8 @@ export function createWorker(
  from commitment_task t join commitment_goal g on g.id=t.goal
  join identity_execution x on x.person_id=g.person_id and x.workspace_id=g.workspace_id and x.goal_id=g.goal_id
  join identity_authority a on a.person_id=x.person_id and a.workspace_id=x.workspace_id and a.goal_id=x.goal_id
- left join "session" s on s.id=x.session_id
- left join identity_link link on link.link_id=x.link_id
+ left join "session" s on s.id=x.session_id and s."userId"=x.person_id
+ left join identity_link link on link.link_id=x.link_id and link.person_id=x.person_id
  where t.id=${claim.lease.task} and g.status='active' and g.revision=${claim.lease.revision}
  and x.execution_id in (${direct.executionId},${source?.executionId ?? null})
  and (s.id is not null or (link.link_id is not null and link.revoked_at is null))
