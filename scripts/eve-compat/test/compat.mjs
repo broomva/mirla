@@ -452,10 +452,14 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 				privateContext: true,
 				memoHit: false,
 			});
-			for (const name of names.slice(1))
+			const expectedReads = [];
+			for (const name of names.slice(1)) {
 				assert.deepEqual(await inspect(session, `read ${name}`), {
 					verified: true,
 				});
+				expectedReads.push(name.replace("_", "."));
+				assert.deepEqual(await invoke("reads"), expectedReads);
+			}
 			const active = await session.send("read computer_run");
 			let barrier = false;
 			for await (const e of active.stream({
@@ -507,6 +511,10 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 				privateContext: true,
 				memoHit: true,
 			});
+			assert.deepEqual(await invoke("reads"), [
+				...expectedReads,
+				"memory.search",
+			]);
 			await invoke("withdraw");
 
 			const denied = {
@@ -517,7 +525,8 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 				memoHit: false,
 			};
 			assert.deepEqual(await inspect(resumed, "catalog"), denied);
-			assert.deepEqual(await invoke("denials"), { sourceDenied: true });
+			const rejected = { sourceDenied: true, hooks: ["list", "recall"] };
+			assert.deepEqual(await invoke("denials"), rejected);
 			for (const { handle } of granted.data)
 				assert.equal((await probe({ action: "read", handle })).status, 403);
 			const fresh = await client.sessions.create({
@@ -530,6 +539,7 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 				warm: false,
 				compact: false,
 			});
+			assert.deepEqual(await invoke("denials"), rejected);
 			const snapshot = await resumed.snapshot({
 				signal: AbortSignal.timeout(5000),
 			});

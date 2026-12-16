@@ -109,6 +109,8 @@ export async function privateComparison(
 		const scoped = { ...f, execution: source };
 		const controller = new AbortController();
 		let sourceDenials = 0;
+		const explicitReads: string[] = [];
+		const deniedHooks = new Set<string>();
 		const catalog = createCatalog(
 			{
 				...f,
@@ -171,13 +173,19 @@ export async function privateComparison(
 						return answer(409);
 					// Re-issue for the new binding. A prior denial cannot stand in for a fresh check.
 					owner = body.session;
+					deniedHooks.clear();
 					sourceDenials = 0;
 					issued = await catalog.list();
 					assert.equal(issued.length, 0);
 					assert(sourceDenials > 0);
 					return answer(200);
+				case "/control/v1/reads":
+					return answer(200, explicitReads);
 				case "/control/v1/denials":
-					return answer(200, { sourceDenied: sourceDenials > 0 });
+					return answer(200, {
+						sourceDenied: sourceDenials > 0,
+						hooks: [...deniedHooks].sort(),
+					});
 				case "/control/v1/digests":
 					assert(published && published.sha256 === baseline.output);
 					return answer(200, baseline);
@@ -220,7 +228,14 @@ export async function privateComparison(
 				body.principal !== "mirla-compat:user:principal-a"
 			)
 				return answer(403);
-			return authorizedResponse(() => operate(body));
+			const response = await authorizedResponse(() => operate(body));
+			if (
+				response.status === 403 &&
+				(body.action === "list" || body.action === "recall")
+			) {
+				deniedHooks.add(body.action);
+			}
+			return response;
 		}
 		async function operate(body: Record<string, unknown>) {
 			await check();
@@ -253,7 +268,18 @@ export async function privateComparison(
 						: e.handle === body.handle,
 				);
 				if (!entry) return answer(403);
+				const offset = catalog.receipts().length;
 				const value = await catalog.read(entry.handle);
+				// The server serializes explicit reads against all projections.
+				if (body.action === "read") {
+					const added = catalog.receipts().slice(offset);
+					assert.equal(added.length, 1);
+					const [completed] = added;
+					assert(
+						completed && completed.outcome === "completed" && completed.name,
+					);
+					explicitReads.push(completed.name);
+				}
 				// Check typed fields, not a revision string anywhere in the body.
 				if (entry.name === "skills.discover") {
 					assert(Array.isArray(value) && value.length === 1);
@@ -293,7 +319,8 @@ export async function privateComparison(
 							assert(
 								value.version === f.skillId &&
 									value.kind === "skill" &&
-									value.advice,
+									value.advice ===
+										"Read the published workspace revision, search memory for itinerary notes, and confirm the SHA-256 digest before reporting.",
 							);
 							break;
 					}
