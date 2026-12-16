@@ -11,5 +11,8 @@
 		"@mirla/commitments": "workspace:*",
 		"@mirla/identity": "workspace:*",
 		"@mirla/runtime": "workspace:*"
+	},
+	"devDependencies": {
+		"@mirla/delivery": "workspace:*"
 	}
 }

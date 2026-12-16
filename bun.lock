@@ -35,6 +35,9 @@
         "@mirla/identity": "workspace:*",
         "@mirla/runtime": "workspace:*",
       },
+      "devDependencies": {
+        "@mirla/delivery": "workspace:*",
+      },
     },
     "evals/personal": {
       "name": "@mirla/personal",
