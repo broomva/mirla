@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { cpSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -18,12 +18,18 @@ import {
 	verifyControlRequest,
 } from "../protocol.mjs";
 
+const privateMode = Boolean(
+	process.env.MIRLA_TEST_IMAGE && process.env.MIRLA_TEST_SOCKET,
+);
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const COMPAT_ROOT = resolve(__dirname, "..");
 const tempRoot = mkdtempSync(join(tmpdir(), "mirla-eve-compat-"));
 const admin = randomBytes(32).toString("hex");
 const EVE_BIN = join(COMPAT_ROOT, "node_modules", ".bin", "eve");
-const WORKER_CONTROL_SCRIPT = join(COMPAT_ROOT, "worker-control-server.mjs");
+const WORKER_CONTROL_SCRIPT = join(
+	COMPAT_ROOT,
+	privateMode ? "private-server.mjs" : "worker-control-server.mjs",
+);
 
 const BUILTIN_TOOL_NAMES = [
 	"bash",
@@ -130,6 +136,12 @@ async function startBunWorkerControl({ secret, adminKey }) {
 			MIRLA_CONTROL_SECRET: secret,
 			MIRLA_HARNESS_SECRET: adminKey,
 			MIRLA_TEST_SOCKET: process.env.MIRLA_TEST_SOCKET,
+			...(privateMode
+				? {
+						MIRLA_TEST_IMAGE: process.env.MIRLA_TEST_IMAGE,
+						MIRLA_DOCKER_SOCKET: process.env.MIRLA_DOCKER_SOCKET,
+					}
+				: {}),
 		},
 		stdio: ["ignore", "pipe", "pipe"],
 	});
@@ -291,6 +303,17 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 			cpSync(join(COMPAT_ROOT, file), join(tempRoot, file), {
 				recursive: true,
 			});
+		if (privateMode) {
+			mkdirSync(join(tempRoot, "agent/instructions"));
+			cpSync(
+				join(COMPAT_ROOT, "private-recall.mjs"),
+				join(tempRoot, "agent/instructions/recall.mjs"),
+			);
+			cpSync(
+				join(COMPAT_ROOT, "private-tools.mjs"),
+				join(tempRoot, "agent/tools/mirla_worker_control.mjs"),
+			);
+		}
 		symlinkSync(
 			join(COMPAT_ROOT, "node_modules"),
 			join(tempRoot, "node_modules"),
@@ -316,6 +339,7 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 			`eve build failed:\n${build.stdout}\n${build.stderr}`,
 		);
 
+		if (privateMode) return;
 		bunControl = await startBunWorkerControl({
 			adminKey: admin,
 			secret: controlSecret,
@@ -342,6 +366,159 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 		}
 	});
 
+	if (privateMode) {
+		test("private tools, withdrawal, compaction and recovery", async (t) => {
+			const { baseUrl, command, restart, toolKey, controlUrl } =
+				await isolatedHost(t, true);
+			const client = makeClient(baseUrl, tokenA);
+			const { session, delivery } = await client.sessions.create({
+				message: "no-effect: setup",
+			});
+			assert.equal((await delivery.result()).status, "completed");
+			const invoke = async (action, payload = {}) => {
+				const r = await command(action, payload);
+				assert.equal(r.status, 200, action);
+				return r.data;
+			};
+			await invoke("admit", { session: session.id });
+			const probe = (overrides = {}) =>
+				callControlEndpoint({
+					baseUrl: controlUrl,
+					secret: toolKey,
+					caller: "eve-host",
+					path: "/control/v1/operation",
+					payload: {
+						principal: "mirla-compat:user:principal-a",
+						session: session.id,
+						action: "list",
+						...overrides,
+					},
+				});
+			assert.equal(
+				(await probe({ principal: "mirla-compat:user:principal-b" })).status,
+				403,
+			);
+			assert.equal((await probe({ session: randomUUID() })).status, 403);
+			const granted = await probe();
+			assert.equal(granted.status, 200);
+			assert.equal(granted.data.length, 5);
+			assert.equal(
+				(await probe({ action: "read", handle: randomUUID() })).status,
+				403,
+			);
+			const inspect = async (target, message) => {
+				const r = await (await target.send(message)).result({
+					signal: AbortSignal.timeout(10000),
+				});
+				assert.equal(r.status, "completed");
+				return JSON.parse(r.reply);
+			};
+			const names = [
+				"computer_run",
+				"memory_search",
+				"skills_discover",
+				"skills_load",
+				"workspace_read",
+			];
+			assert.deepEqual(await inspect(session, "catalog"), {
+				names,
+				warm: false,
+				compact: false,
+				privateContext: true,
+				memoHit: false,
+			});
+			for (const name of names.slice(1))
+				assert.deepEqual(await inspect(session, `read ${name}`), {
+					verified: true,
+				});
+			const active = await session.send("read computer_run");
+			let barrier = false;
+			for await (const e of active.stream({
+				signal: AbortSignal.timeout(15000),
+			})) {
+				if (e.type === "content.delta" && e.data.delta === "receipt-barrier") {
+					barrier = true;
+					break;
+				}
+			}
+			assert.ok(barrier);
+			const before = await invoke("state");
+			assert.deepEqual(before, { executions: 1, settled: 0, held: 1 });
+			await restart();
+			const recovered = await active.result({
+				signal: AbortSignal.timeout(15000),
+			});
+			assert.equal(recovered.status, "completed");
+			assert.equal(recovered.deliveryId, active.deliveryId);
+			assert.equal(recovered.sessionId, session.id);
+			assert.deepEqual(JSON.parse(recovered.reply), { verified: true });
+			const resumed = client.sessions.attach(session.id);
+			assert.deepEqual(await invoke("state"), before);
+			const after = await invoke("recover");
+			assert.deepEqual(after, { executions: 1, settled: 1, held: 0 });
+			assert.deepEqual(await invoke("recover"), after);
+			assert.deepEqual(await inspect(resumed, "catalog"), {
+				names,
+				warm: true,
+				compact: false,
+				privateContext: true,
+				memoHit: true,
+			});
+			// Compact while authorized, then warm a new tool result on the checkpoint.
+			assert.deepEqual(await inspect(resumed, "compact catalog"), {
+				names,
+				warm: false,
+				compact: true,
+				privateContext: true,
+				memoHit: true,
+			});
+			assert.deepEqual(await inspect(resumed, "read memory_search"), {
+				verified: true,
+			});
+			assert.deepEqual(await inspect(resumed, "catalog"), {
+				names,
+				warm: true,
+				compact: true,
+				privateContext: true,
+				memoHit: true,
+			});
+			await invoke("withdraw");
+			for (const { handle } of granted.data)
+				assert.equal((await probe({ action: "read", handle })).status, 403);
+			const denied = {
+				names: [],
+				warm: true,
+				compact: true,
+				privateContext: false,
+				memoHit: false,
+			};
+			assert.deepEqual(await inspect(resumed, "catalog"), denied);
+			const fresh = await client.sessions.create({
+				message: "no-effect: fresh",
+			});
+			assert.equal((await fresh.delivery.result()).status, "completed");
+			await invoke("rebind", { session: fresh.session.id });
+			assert.deepEqual(await inspect(fresh.session, "catalog"), {
+				...denied,
+				warm: false,
+				compact: false,
+			});
+			const snapshot = await resumed.snapshot({
+				signal: AbortSignal.timeout(5000),
+			});
+			assert.ok(
+				!/Hall B|Verify workspace digest|itinerary.txt/.test(
+					JSON.stringify(snapshot),
+				),
+			);
+			assert.deepEqual(await invoke("state"), after);
+			console.log(
+				"Verified artifact parity and interrupted operation",
+				JSON.stringify({ before, after, digests: await invoke("digests") }),
+			);
+		});
+		return;
+	}
 	test("health, defaultTools off, operator info separation, and unauthenticated denial (PA-01/02)", async () => {
 		const serviceClient = makeClient(eveServer.baseUrl, tokenService);
 		const clientA = makeClient(eveServer.baseUrl, tokenA);

@@ -8,7 +8,13 @@ fail() {
 }
 trap 'fail "See the error above and rerun the same command."' ERR
 mode=${1:-}
-[[ $mode == fast || $mode == full || $mode == eve ]] || fail "Expected fast, full or eve. Run bun run check or bun run check:fast."
+private=false
+if [[ $mode == eve-private ]]; then
+  private=true
+  mode=eve
+  [[ -S ${MIRLA_DOCKER_SOCKET:-} && ${MIRLA_TEST_IMAGE:-} =~ ^sha256:[0-9a-f]{64}$ ]] || fail "Set the local Docker socket and pinned test image."
+fi
+[[ $mode == fast || $mode == full || $mode == eve ]] || fail "Expected fast, full, eve or eve-private. Run bun run check or bun run check:fast."
 shift
 for tool in biome tsc turbo; do
   [[ -x node_modules/.bin/$tool ]] || fail "Missing $tool. Run bun install --frozen-lockfile."
@@ -26,6 +32,10 @@ node_modules/.bin/turbo run lint typecheck --cache=local:rw
 
 run_tests() {
   if [[ $mode == eve ]]; then
+    if $private; then
+      env -i PATH="$PATH" MIRLA_TEST_SOCKET="$MIRLA_TEST_SOCKET" MIRLA_DOCKER_SOCKET="$MIRLA_DOCKER_SOCKET" MIRLA_TEST_IMAGE="$MIRLA_TEST_IMAGE" node --test --test-timeout=60000 scripts/eve-compat/test/compat.mjs
+      return
+    fi
     env -i PATH="$PATH" MIRLA_TEST_SOCKET="$MIRLA_TEST_SOCKET" node --test --test-timeout=30000 scripts/eve-compat/test/compat.mjs
   elif (( $# )); then
     bun --no-env-file test "$@"

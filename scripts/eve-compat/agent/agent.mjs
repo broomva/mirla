@@ -77,6 +77,53 @@ function buildPlan(options) {
 	const toolResults = getToolResults(options.prompt);
 	const latestToolResult = toolResults.at(-1);
 
+	if (
+		lastUser === "catalog" ||
+		lastUser === "compact catalog" ||
+		lastUser.startsWith("read ")
+	) {
+		const reply = (value) => ({
+			kind: "text",
+			chunks: [JSON.stringify(value)],
+			delayMs: 0,
+		});
+		if (
+			/Hall B|Verify workspace digest|itinerary\.txt/.test(
+				JSON.stringify([options.prompt, options.tools]),
+			)
+		)
+			throw Error("Private body in model request");
+		const names = (options.tools ?? []).map((tool) => tool.name).sort();
+		if (lastUser.startsWith("read ")) {
+			const toolName = lastUser.slice(5);
+			if (options.prompt.at(-1)?.role === "tool") {
+				if (
+					toolName === "computer_run" &&
+					process.env.MIRLA_PAUSE_AFTER_RECEIPT === "1"
+				)
+					return { kind: "hold", initialChunk: "receipt-barrier" };
+				return reply({ verified: latestToolResult?.value?.verified === true });
+			}
+			if (!names.includes(toolName)) return reply({ verified: false });
+			return {
+				kind: "tool-call",
+				toolName,
+				toolCallId: `read-${userMessages.length}`,
+				input: {},
+			};
+		}
+		const prompt = JSON.stringify(options.prompt);
+		return reply({
+			names,
+			warm: toolResults.length > 0,
+			memoHit: (options.tools ?? []).some((tool) =>
+				tool.description?.includes("memo-hit"),
+			),
+			compact: prompt.includes("safe-checkpoint"),
+			privateContext: prompt.includes("scoped-recall-confirmed"),
+		});
+	}
+
 	// Second step after a worker-control tool call in the current turn:
 	const lastPromptRole = options.prompt.at(-1)?.role;
 	if (lastPromptRole === "tool" && latestToolResult) {
@@ -307,6 +354,25 @@ export default defineAgent({
 		sessionTimeoutMs: 300_000,
 	},
 	experimental: {
+		async compaction({ history }) {
+			const latest = history.findLastIndex(
+				(m) => m.role === "user" && m.kind === "user",
+			);
+			if (
+				latest < 2 ||
+				extractText(history[latest].content) !== "compact catalog" ||
+				JSON.stringify(history).includes("safe-checkpoint")
+			)
+				return;
+			return [
+				{
+					role: "user",
+					kind: "context.compaction",
+					content: "safe-checkpoint",
+				},
+				...history.slice(latest),
+			];
+		},
 		workflow: {
 			// Tightest replay unit: 1 model call per Workflow step; retain local World data for crash-resume proof.
 			modelCallsPerStep: 1,

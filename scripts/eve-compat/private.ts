@@ -1,0 +1,272 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+
+import { createAgent } from "../../apps/agent";
+import { type Fixture, withFixture } from "../../apps/agent/fixture";
+import { localComputer } from "../../apps/agent/synthetic";
+import { Goals } from "../../packages/commitments/goals";
+import {
+	artifactInput,
+	provision,
+	publishAndVerify,
+	runArtifact,
+} from "./artifact";
+import { createCatalog } from "./catalog";
+
+function requiredComputer() {
+	const computer = localComputer();
+	assert(computer);
+	return computer;
+}
+type Route = (path: string, body: Record<string, unknown>) => Promise<Response>;
+const answer = (status: number, data: unknown = {}) =>
+	Response.json(data, { status });
+
+// Run the original portable worker in a separate database. Compare published bytes,
+// not session identifiers, model text or claims about tool success.
+async function portable(f: Fixture) {
+	const computer = requiredComputer();
+	let output: { text: string; sha256: string } | undefined;
+	let calls = 0;
+	const worker = createAgent(
+		{
+			db: f.db,
+			clock: () => new Date(),
+			leaseMs: 60000,
+			key: () => new Uint8Array(32),
+			start: () => ({
+				identity: f.identity,
+				profile: "synthetic",
+				policy: async () => "allow",
+				lookup: async () => null,
+				model: {
+					profile: "synthetic",
+					levels: new Map([["default", 1]]),
+					async *stream(context, d) {
+						await d.guard();
+						yield "";
+						if (++calls === 1)
+							return {
+								decision: {
+									kind: "call" as const,
+									name: "computer.run",
+									input: artifactInput(f),
+								},
+								actual: 1,
+							};
+						output = JSON.parse(context.recent.at(-1) ?? "{}").untrusted;
+						return {
+							decision: { kind: "yield" as const, question: "Review digest" },
+							actual: 1,
+						};
+					},
+				},
+			}),
+		},
+		f.execution,
+		{ ...f, computer },
+	);
+	assert.equal(
+		(await worker.dispatch(new AbortController().signal, "request")).status,
+		"waiting",
+	);
+	assert.equal(calls, 2);
+	assert(output);
+	const artifact = await publishAndVerify(f, output);
+	return { input: f.sha256, output: artifact.sha256 };
+}
+
+export async function privateComparison(
+	serve: (route: Route, fail: () => void) => Promise<void>,
+) {
+	const computer = requiredComputer();
+	const baseline = await withFixture(portable);
+	await withFixture(async (f, observer) => {
+		const { db, execution, task } = f;
+		assert.equal(f.sha256, baseline.input);
+		const source = await provision(f);
+		const scoped = { ...f, execution: source };
+		const controller = new AbortController();
+		const catalog = await createCatalog(f, source, controller.signal);
+		const goals = new Goals(db);
+		const operation = crypto.randomUUID();
+		const computeHandle = crypto.randomUUID();
+		let owner: string | undefined;
+		let executions = 0;
+		let published: Awaited<ReturnType<typeof publishAndVerify>> | undefined;
+		async function ledger() {
+			const sql =
+				"select state, (state='settled')::int as settled,held::int,spent::int from billing_usage where operation_id=$1";
+			const [row] = await db.unsafe(sql, [operation]);
+			const { rows } = await observer.query(sql, [operation]);
+			assert(row);
+			assert.deepEqual({ ...row }, rows[0]);
+			assert.equal(row.state, row.settled ? "settled" : "pending");
+			assert.equal(row.spent ?? 0, row.settled);
+			return { executions, settled: row.settled, held: row.held };
+		}
+		const claim = await goals.claim(execution, task, 1, 120000);
+		assert(claim);
+		const { lease } = claim;
+		const check = async () => {
+			controller.signal.throwIfAborted();
+			await goals.available(execution, lease);
+			const entries = await catalog.current();
+			if (entries.length !== 4) throw Error("Denied");
+		};
+		const issued = await catalog.list();
+		assert.equal(issued.length, 4);
+		async function route(path: string, body: Record<string, unknown>) {
+			switch (path) {
+				case "/control/v1/admit":
+					if (owner || typeof body.session !== "string" || !body.session)
+						return answer(409);
+					owner = body.session;
+					return answer(200);
+				case "/control/v1/rebind":
+					if (
+						!owner ||
+						typeof body.session !== "string" ||
+						!body.session ||
+						body.session === owner ||
+						(await f.identity.recheck(source))
+					)
+						return answer(409);
+					owner = body.session;
+					return answer(200);
+				case "/control/v1/digests":
+					assert(published && published.sha256 === baseline.output);
+					return answer(200, baseline);
+				case "/control/v1/state":
+					return answer(200, await ledger());
+				case "/control/v1/recover": {
+					assert(published);
+					const artifact = published;
+					const proof = await goals.recover(
+						operation,
+						async () => {
+							const file = await f.workspace.export(
+								execution,
+								artifact.revisionId,
+							);
+							assert.equal(file.revisionId, artifact.revisionId);
+							assert.equal(file.digest, baseline.output);
+							assert.equal(
+								createHash("sha256").update(file.content).digest("hex"),
+								baseline.output,
+							);
+							return { actual: 1, evidence: artifact.sha256 };
+						},
+						task,
+					);
+					assert.equal(proof, baseline.output);
+					return answer(200, await ledger());
+				}
+				case "/control/v1/withdraw":
+					await db`update identity_source set active=false where source_id='files'`;
+					assert.equal(await f.identity.recheck(source), null);
+					assert.deepEqual(await catalog.list(), []);
+					for (const entry of issued)
+						await assert.rejects(async () => catalog.read(entry.handle));
+					return answer(200);
+				case "/control/v1/operation":
+					break;
+				default:
+					return answer(404);
+			}
+			if (
+				!owner ||
+				body.session !== owner ||
+				body.principal !== "mirla-compat:user:principal-a"
+			)
+				return answer(403);
+			try {
+				await check();
+			} catch {
+				return answer(403);
+			}
+			// Discovery and recall share the same issuance. Neither rotates a live tool during execution.
+			const entries = issued;
+			if (body.action === "list")
+				return answer(200, [
+					...entries,
+					{ name: "computer.run", handle: computeHandle },
+				]);
+			if (body.action !== "read" && body.action !== "recall")
+				return answer(400);
+			if (body.action === "read" && body.handle === computeHandle) {
+				if (!(await goals.start(execution, lease, operation, "compute", 1)))
+					return answer(409);
+				executions++;
+				const result = await runArtifact(scoped, computer, check);
+				await check();
+				published = await publishAndVerify(scoped, result);
+				assert.equal(published.sha256, baseline.output);
+				// The destination accepted the artifact. No settlement until independent lookup.
+				assert.equal(
+					await goals.recover(operation, async () => null, task),
+					null,
+				);
+			} else {
+				const entry = entries.find((e) =>
+					body.action === "recall"
+						? e.name === "memory.search"
+						: e.handle === body.handle,
+				);
+				if (!entry) return answer(403);
+				const value = await catalog.read(entry.handle);
+				// Check typed fields, not a revision string anywhere in the body.
+				if (entry.name === "skills.discover") {
+					assert(Array.isArray(value) && value.length === 1);
+					const skill = value[0];
+					assert(
+						skill &&
+							typeof skill === "object" &&
+							!Array.isArray(skill) &&
+							skill.id === f.skillId &&
+							skill.kind === "skill",
+					);
+				} else {
+					assert(value && typeof value === "object" && !Array.isArray(value));
+					switch (entry.name) {
+						case "memory.search": {
+							assert(
+								value.status === "found" &&
+									Array.isArray(value.items) &&
+									value.items.length === 1,
+							);
+							const item = value.items[0];
+							assert(
+								item &&
+									typeof item === "object" &&
+									!Array.isArray(item) &&
+									item.revision === f.memoryRevision &&
+									item.original === f.revisionId,
+							);
+							break;
+						}
+						case "workspace.read":
+							assert(
+								value.revisionId === f.revisionId && value.digest === f.sha256,
+							);
+							break;
+						case "skills.load":
+							assert(
+								value.version === f.skillId &&
+									value.kind === "skill" &&
+									value.advice,
+							);
+							break;
+					}
+				}
+			}
+			await check();
+			return answer(200, { verified: true });
+		}
+		try {
+			await serve(route, () => controller.abort());
+		} finally {
+			controller.abort();
+		}
+	});
+}

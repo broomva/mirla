@@ -77,7 +77,7 @@ export interface Fixture {
 }
 
 export async function withFixture<T>(
-	exercise: (f: Fixture) => Promise<T>,
+	exercise: (f: Fixture, observer: Pick<Pool, "query">) => Promise<T>,
 ): Promise<T> {
 	const socket = process.env.MIRLA_TEST_SOCKET;
 	if (!socket || !/^\/tmp\/mirla\.[a-zA-Z0-9]+$/.test(socket))
@@ -243,21 +243,24 @@ export async function withFixture<T>(
 			return version.id as string;
 		});
 
-		return await exercise({
-			identity,
-			db,
-			execution,
-			task,
-			workspace,
-			memory,
-			skills,
-			projectId,
-			revisionId,
-			sha256,
-			memoryRevision: itineraryEvidence.revision,
-			skillId,
-			skillSubject,
-		});
+		return await exercise(
+			{
+				identity,
+				db,
+				execution,
+				task,
+				workspace,
+				memory,
+				skills,
+				projectId,
+				revisionId,
+				sha256,
+				memoryRevision: itineraryEvidence.revision,
+				skillId,
+				skillSubject,
+			},
+			pool,
+		);
 	} finally {
 		await Promise.allSettled([pool?.end(), db?.close()]);
 		try {
