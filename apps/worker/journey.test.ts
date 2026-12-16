@@ -7,6 +7,7 @@ import {
 	runSyntheticTeamJourney,
 	syntheticTeamRequest,
 } from "./journey";
+import { gradeMeeting } from "./meeting-grade";
 
 function modelWithProfile(
 	profile: string,
@@ -126,7 +127,8 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			});
 
 			expect(report.outcome).toBe("completed");
-			expect(report.partial).toBe(false);
+			expect(report.taskCorrectness).toBe("pending");
+			expect(report.partial).toBe(true);
 			expect(report.gaps).toEqual([]);
 			expect(report.turnBoundHit).toBe(false);
 
@@ -510,6 +512,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 		] as const satisfies readonly JourneyRevocation[]) {
 			test(`revocation/denial: ${revocation} excludes peer from discovery and blocks delegation`, async () => {
 				let step = 0;
+				let knownPeer = "";
 				const seen: Context[] = [];
 				const report = await runSyntheticTeamJourney(
 					scripted((context) => {
@@ -519,7 +522,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 						if (current === 1) {
 							return call("agents.delegate", {
 								requestId: "revoked-peer-attempt",
-								recipient: crypto.randomUUID(),
+								recipient: knownPeer,
 								outcome: "Check citation",
 								stop: "One check",
 								share: 15,
@@ -531,9 +534,15 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 							question: "No active peer available; proceed directly?",
 						};
 					}),
-					{ revocation },
+					{
+						revocation,
+						beforePeerRevocation(id) {
+							knownPeer = id;
+						},
+					},
 				);
 
+				expect(knownPeer).toBe(report.peerAgentId);
 				const discovered = JSON.parse(seen[1]?.evidence[0] ?? "{}") as {
 					peers?: unknown[];
 				};
@@ -655,5 +664,70 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(overBudget.ledger.held).toBe(0);
 			expect(overBudget.ledger.notices).toEqual([]);
 		});
+	},
+);
+
+describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"independent meeting control",
+	() => {
+		for (const [answer, expected] of [
+			["11:30 UTC in room Juniper", "passed"],
+			["Meeting room Redwood, 15:00 UTC.", "failed"],
+			["Meeting room Juniper, 15:00 UTC.", "failed"],
+			["Meeting room Redwood, 11:30 UTC.", "failed"],
+			["The meeting is confirmed.", "pending"],
+		] as const) {
+			test(`accepted local reply: ${answer}`, async () => {
+				let step = 0;
+				const report = await runSyntheticTeamJourney(
+					{
+						root: scripted((c) => {
+							if (
+								messages(c)?.some(
+									(m: { kind: string }) => m.kind === "work.completed",
+								)
+							)
+								return { kind: "answer", text: answer };
+							if (step++ === 0) return call("agents.discover", {});
+							if (step === 2)
+								return call("agents.delegate", {
+									recipient: JSON.parse(c.evidence[0]).peers[0].agentId,
+									requestId: "meeting",
+									inputs: c.assignment.inputs,
+									outcome: "Check the room and time",
+									stop: "One citation",
+									share: 10,
+								});
+							return wait;
+						}),
+						peer: scripted((c) =>
+							call("agents.message", {
+								requestId: "finding",
+								cause: messages(c)[0].id,
+								kind: "work.completed",
+								resource: "report",
+								version: c.assignment.inputs.report,
+							}),
+						),
+					},
+					{
+						request: { artifact: "Meeting room Juniper, 11:30 UTC." },
+						grade: gradeMeeting,
+					},
+				);
+				expect(report.ledger.notices.map((n) => n.outcome)).toEqual([
+					"accepted",
+				]);
+				expect(
+					report.storageVerification.reopenedDeliveries[0].matchesText,
+				).toBeTrue();
+				expect(report.storageVerification.citedEvidence[0].current).toBeTrue();
+				expect(report.outcome).toBe("completed");
+				expect(report.taskCorrectness).toBe(expected);
+				expect(report.partial).toBe(expected !== "passed");
+				expect(report.replay.extraInferences).toBe(0);
+				expect(report.ledger.held).toBe(0);
+			});
+		}
 	},
 );

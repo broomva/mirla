@@ -74,7 +74,14 @@ export interface ChildSettleContext {
 	readonly status: string;
 }
 
+export type TaskCorrectness = "passed" | "failed" | "pending";
+export type JourneyGrader = (
+	input: Readonly<{ evidence: string; answer: string }>,
+) => TaskCorrectness;
+
 export interface JourneyOptions {
+	readonly grade?: JourneyGrader;
+	readonly beforePeerRevocation?: (peerId: string) => void;
 	readonly request?: Partial<SyntheticRootRequest>;
 	readonly budget?: number;
 	readonly leaseMs?: number;
@@ -157,7 +164,9 @@ export interface JourneyLedger {
 }
 
 export interface JourneyReport {
+	// Worker lifecycle only. Acceptance does not establish task correctness.
 	readonly outcome: JourneyOutcome;
+	readonly taskCorrectness: TaskCorrectness;
 	readonly partial: boolean;
 	readonly gaps: readonly string[];
 	readonly request: SyntheticRootRequest;
@@ -405,6 +414,10 @@ export async function runSyntheticTeamJourney(
 
 			if (revocation === "delivery_link") {
 				await db`update identity_link set revoked_at=clock_timestamp() where person_id='owner' and channel='local'`;
+			}
+			if (revocation === "peer_session" || revocation === "peer_retired") {
+				if (!activePeer.agentId) throw Error("Missing synthetic peer");
+				options.beforePeerRevocation?.(activePeer.agentId);
 			}
 			if (revocation === "peer_session") {
 				await db`update "session" set "expiresAt"=clock_timestamp()-interval '1 second' where id=${peerSession}`;
@@ -777,6 +790,7 @@ export async function runSyntheticTeamJourney(
 				);
 
 			const reopenedDeliveries = [];
+			let acceptedAnswer: string | undefined;
 			for (const capture of localCaptures) {
 				let reopened = false;
 				let matchesText = false;
@@ -788,6 +802,8 @@ export async function runSyntheticTeamJourney(
 					);
 					reopened = retrieved !== null;
 					matchesText = retrieved?.artifact === capture.text;
+					if (capture.outcome === "accepted" && matchesText)
+						acceptedAnswer = retrieved?.artifact;
 				} catch (error) {
 					requireDenial(error);
 					reopened = false;
@@ -920,10 +936,26 @@ export async function runSyntheticTeamJourney(
 				outcome = "waiting";
 			}
 
-			const partial = outcome !== "completed";
+			// The grader sees only values reopened under the root's current authority.
+			const evidence = citedEvidence.find(
+				(c: { kind: string; verified: boolean; current: boolean }) =>
+					c.kind === "work.completed" && c.verified && c.current,
+			)?.artifact;
+			let taskCorrectness: TaskCorrectness = "pending";
+			if (
+				options.grade &&
+				outcome === "completed" &&
+				typeof evidence === "string" &&
+				acceptedAnswer !== undefined
+			) {
+				const grade = options.grade({ evidence, answer: acceptedAnswer });
+				if (grade === "passed" || grade === "failed") taskCorrectness = grade;
+			}
+			const partial = taskCorrectness !== "passed";
 
 			report = {
 				outcome,
+				taskCorrectness,
 				partial,
 				gaps,
 				request,
