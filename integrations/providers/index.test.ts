@@ -199,6 +199,7 @@ async function fixture(provider: string) {
 	]);
 	expect(JSON.stringify(catalog)).not.toContain(token);
 	return {
+		connection,
 		client,
 		calls,
 		e,
@@ -228,7 +229,16 @@ test("A29/A30 trusted registration, isolated tenants and the same evidence over 
 	expect(snapshots[1]).toEqual(snapshots[0]);
 	expect(snapshots[2]).toEqual(snapshots[0]);
 	expect(JSON.stringify([receipts, snapshots])).not.toContain(token);
-	for (const malformed of [null, [], 1]) {
+	for (const malformed of [
+		null,
+		[],
+		1,
+		{},
+		...["provider", "tenant", "subject", "reference"].flatMap((field) => [
+			{ ...row, [field]: undefined },
+			{ ...row, [field]: 42 },
+		]),
+	]) {
 		state.malformed = malformed;
 		expect((await client.read(e, handles[0])).status).toBe("failed");
 	}
@@ -335,6 +345,17 @@ test("A29/A31/A33 compare conflicting dated snapshots, correct a local draft and
 	second.row.text = "15";
 	const correction = await lookup(second);
 	expect(correction.sha256).not.toBe(b.sha256);
+	const cache = new Map([[correction.sha256, correction]]);
+	let hits = 0;
+	const cachedRead = () =>
+		second.connection.read(second.e, "cache", async () => {
+			hits++;
+			return cache.get(correction.sha256);
+		});
+	expect(await cachedRead()).toMatchObject({
+		status: "completed",
+		value: correction,
+	});
 	const progress = JSON.stringify({
 		draft: `Provisional midpoint: ${(Number(a.text) + Number(correction.text)) / 2}`,
 		sources: [a, b, correction].map(({ sha256, ...snapshot }) => {
@@ -359,6 +380,8 @@ test("A29/A31/A33 compare conflicting dated snapshots, correct a local draft and
 	release.resolve();
 	expect(signal.aborted).toBeTrue();
 	expect((await pending).status).toBe("revoked");
+	expect((await cachedRead()).status).not.toBe("completed");
+	expect(hits).toBe(1);
 	const before = second.calls.length;
 	for (const handle of second.handles)
 		expect((await second.client.read(second.e, handle)).status).toBe("denied");

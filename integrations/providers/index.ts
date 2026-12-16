@@ -63,8 +63,13 @@ function snapshot(
 		data !== null && typeof data === "object" && !Array.isArray(data),
 	);
 	const row = data as Record<string, unknown>;
+	requireValid(
+		[row.provider, row.tenant, row.subject, row.reference].every(
+			(v) => typeof v === "string" && v.trim(),
+		),
+	);
 	if (
-		row?.provider !== provider ||
+		row.provider !== provider ||
 		row.tenant !== tenant ||
 		row.subject !== subject ||
 		row.reference !== reference

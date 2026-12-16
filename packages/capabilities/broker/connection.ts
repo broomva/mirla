@@ -48,10 +48,11 @@ export async function connect(
 		return null;
 	const verified = await verify()
 		.then((value) => {
-			const copy = structuredClone(value);
-			// A cloned view of shared memory still aliases the verifier's key.
-			if (copy?.webhookKey instanceof Uint8Array)
-				copy.webhookKey = new Uint8Array(copy.webhookKey);
+			if (!value) return null;
+			const copy = { ...value };
+			if (!(copy.webhookKey instanceof Uint8Array)) return null;
+			// Take one private copy for ordinary and shared backing buffers.
+			copy.webhookKey = new Uint8Array(copy.webhookKey);
 			return copy;
 		})
 		.catch(() => null);
