@@ -125,6 +125,7 @@ export function privateSkills(
 	evaluator: Evaluator,
 ) {
 	const goals = new Goals(db);
+	class Interrupted extends Error {}
 	function scoped<T>(
 		execution: Execution,
 		fn: (
@@ -287,13 +288,16 @@ export function privateSkills(
 						for (const r of rows)
 							await tx`insert into skill_support values(${v.id},${r.revision},${r.assertion === pattern.pattern})`;
 						if (
-							signal.aborted ||
-							!(await eligible(tx, goal, lease, e.executionId))
+							!(await eligible(tx, goal, lease, e.executionId)) ||
+							signal.aborted
 						)
-							throw Error("Reflection interrupted");
+							throw new Interrupted();
 						return v.id as string;
 					},
 				);
+			} catch (error) {
+				if (error instanceof Interrupted) return null;
+				throw error;
 			} finally {
 				await goals.recover(
 					operationId,

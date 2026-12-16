@@ -219,6 +219,51 @@ describe.skipIf(!socket)("PA-07, PA-13, PA-19 private learning", () => {
 		expect(await restored.reflect(turn, draft("trim"), uuid())).toBeNull();
 		expect(await restored.load(e, subject, uuid())).toBeNull();
 	});
+	test("A5 the earliest evidence expiry limits pending and promoted advice", async () => {
+		const { e, skills, observe, propose } = await fixture();
+		await observe("trim");
+		const early = await observe("trim");
+		const end = new Date(Date.now() + 60000);
+		await db`update memory_record set expires_at=${end} where revision=${early}`;
+		const active = await propose();
+		expect((await skills.inspect(e, active))?.expires_at).toEqual(end);
+		expect(await skills.promote(e, active, true)).toBeTrue();
+		const pending = await propose();
+		await db`update skill_version set expires_at=clock_timestamp() where id in (${active},${pending})`;
+		expect(await skills.inspect(e, active)).toBeNull();
+		expect(await skills.inspect(e, pending)).toBeNull();
+		expect(await skills.promote(e, pending, true)).toBeFalse();
+		expect(await skills.discover(e)).toEqual([]);
+		expect(await skills.load(e, subject, uuid())).toBeNull();
+	});
+	test("A5 an interrupted reflection rolls back and settles a single attempt", async () => {
+		const { turn, e, observe, origin } = await fixture();
+		await observe("trim");
+		await observe("trim");
+		const stop = new AbortController();
+		const skills = privateSkills(
+			db,
+			(id) => {
+				stop.abort();
+				return origin(id);
+			},
+			evaluator,
+		);
+		const op = uuid();
+		expect(
+			await skills.reflect({ ...turn, signal: stop.signal }, draft("trim"), op),
+		).toBeNull();
+		expect(
+			await db`select id from skill_version where operation_id=${op}`,
+		).toHaveLength(0);
+		const { receipts } = await billing.inspect(e);
+		expect(receipts).toHaveLength(1);
+		expect(receipts[0]).toMatchObject({
+			operationId: op,
+			state: "settled",
+			spent: 1,
+		});
+	});
 	test("A5 forgetting a counterexample erases promoted advice and pinned reads", async () => {
 		const { e, skills, observe, propose } = await fixture();
 		await observe("trim");
