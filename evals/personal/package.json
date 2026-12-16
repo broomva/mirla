@@ -1,0 +1,11 @@
+{
+	"name": "@mirla/personal",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "bun --no-env-file test"
+	},
+	"devDependencies": {
+		"exceljs": "4.4.0"
+	}
+}

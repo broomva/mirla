@@ -19,7 +19,24 @@ Use Bun 1.4.5. No provider account or live credentials are required for the base
 
 ```sh
 bun install --frozen-lockfile
+bun run check:fast
 bun run check
 ```
 
-The checks validate the specification and guard the provider boundary. Product behavior requires separate integration and pilot evidence.
+Run the commands with Bash on macOS or Linux. The fast check runs Biome, TypeScript and service-free tests. PostgreSQL and Docker suites skip.
+
+CI runs the frozen install and `bun run check`. This runs both static checks and the test graph with a fresh local PostgreSQL cluster. Docker tests skip unless you supply a [local socket and approved image](packages/sandbox/README.md#local-tests). Install PostgreSQL server tools (`initdb`, `postgres`, `pg_ctl`) on PATH or expose their directory through `pg_config --bindir`. Run as a non-root user. No running service, provider account or credentials are needed.
+
+Each run creates a private Unix socket and disables TCP connections. The runner stops PostgreSQL and removes its temporary directory on exit. If a phase fails or you interrupt it, fix the reported problem and rerun the command.
+
+Turborepo follows direct dependencies in Bun workspace manifests. Inspect the graph with `./node_modules/.bin/turbo run test --dry=json`. Tests always rerun so a service-free result cannot stand in for a database run.
+
+### Focused checks
+
+```sh
+bun test tests/architecture.test.ts
+bun test evals/personal/fixtures/meeting.test.ts
+bun run check packages/identity packages/capabilities/broker
+```
+
+Paths narrow test discovery. Static checks still cover the repository. Use the runner for database tests since plain `bun test` can skip them. Run the unfiltered check before handoff. See [contributor guidance](AGENTS.md) for code ownership and evidence limits.

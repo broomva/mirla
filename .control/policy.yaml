@@ -1,0 +1,53 @@
+version: "1.1"
+profile: governed
+ci_watch:
+  enabled: true
+  max_concurrent_prs: 1
+ci_heal:
+  enabled: false
+  max_attempts: 0
+auto_merge:
+  enabled: true
+  merge_method: squash
+  delete_branch: true
+  default_action: notify
+  rules: []
+  gates:
+    review_bots: [coderabbitai, copilot-pull-request-reviewer]
+    p20:
+      pass_score: 7
+      max_loc: 200
+      max_files: 1
+      public_api_paths:
+        - "apps/**"
+        - "packages/**"
+        - "integrations/**"
+        - "scripts/**"
+        - "tests/**"
+        - "evals/**"
+        - ".control/**"
+        - ".github/**"
+        - ".claude/**"
+        - "**/AGENTS.md"
+        - "**/CLAUDE.md"
+        - "turbo.json"
+        - "package.json"
+    governance:
+      paths:
+        - AGENTS.md
+        - CLAUDE.md
+        - METALAYER.md
+        - .control/policy.yaml
+        - .control/rules.yaml
+        - .control/rcs-parameters.toml
+        - .github/workflows/check.yml
+        - scripts/check.sh
+        - scripts/governance.sh
+        - scripts/test-root.ts
+        - scripts/workspace.py
+        - scripts/test_workspace.py
+      required_strata: [A, C]
+      required_checks: [check, security, stability-check]
+# No editor-specific hard gates. The registered checks run in CI.
+gates:
+  hard: []
