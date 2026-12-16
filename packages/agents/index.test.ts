@@ -422,6 +422,60 @@ describe.skipIf(!socket)("PA-24 / PA-25 / PA-27 durable teammates", () => {
 		);
 	});
 
+	test("A47 retirement waits for the goal before fencing its identity", async () => {
+		const f = await team(),
+			{ e, l } = await f.root("goal", f.teammate);
+		let retirement: Promise<unknown> | undefined;
+		try {
+			await db.begin(async (tx) => {
+				await tx`select g.id from commitment_goal g join commitment_task t on t.goal=g.id where t.id=${l.task} for update of g`;
+				retirement = f.change(f.teammate, "retire");
+				const end = Date.now() + 2000;
+				while (true) {
+					const [waiting] =
+						await tx`select 1 from pg_locks where not granted and pg_backend_pid()=any(pg_blocking_pids(pid)) limit 1`;
+					if (waiting) break;
+					if (Date.now() > end) throw Error("Retirement never reached goal");
+					await Bun.sleep(5);
+				}
+				await tx`select agent_id from agent_identity where agent_id=${e.agentId} for share nowait`;
+			});
+		} finally {
+			await retirement;
+		}
+		await expect(f.goals.available(e, l)).rejects.toThrow();
+	});
+	test("A47 upgrade cancels roots of an original agent retired before attribution", async () => {
+		const f = await team(),
+			{ e, l } = await f.root(),
+			op = uuid();
+		await f.goals.start(e, l, op, "compute", 4);
+		await f.goals.checkpoint(e, l, waiting, {
+			reason: "scheduled",
+			at: new Date(Date.now() + 30000),
+		});
+		// Recreate the pre-014 boundary: the historical root has no agent_task.
+		await db`delete from agent_task where task=${l.task}`;
+		await f.change(f.teammate, "setPrimary");
+		await f.change(f.primary, "retire");
+		for (let i = 0; i < 2; i++)
+			await db.begin(async (tx) => {
+				await tx.file(`${import.meta.dir}/migrations/014_agent_limits.sql`);
+			});
+		const [root] =
+			await db`select g.status,g.revision,t.state,t.wake_at,a.agent_id,b.state as charge from commitment_task t join commitment_goal g on g.id=t.goal join agent_task a on a.task=t.id join billing_receipts b on b.operation_id=${op} where t.id=${l.task}`;
+		expect(root).toEqual({
+			status: "cancelled",
+			revision: 2,
+			state: "cancelled",
+			wake_at: null,
+			agent_id: f.primary.agentId,
+			charge: "pending",
+		});
+		expect(
+			await f.goals.recover(op, async () => ({ actual: 2, evidence: "late" })),
+		).toBe("late");
+	});
 	test("A47 retiring a root cancels future wakes and retains late usage", async () => {
 		const f = await team(),
 			{ e, l } = await f.root("goal", f.teammate),

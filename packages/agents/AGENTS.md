@@ -15,3 +15,5 @@ From the [repository root](../../AGENTS.md) run `bun run check packages/agents`.
 For A47 verify that a cancelled branch signals its parent once without fabricating a result. Retirement cancels the retiring agent’s root goals and future wakes while preserving pending usage for recovery. An unrelated scheduled root keeps its original wake time and reason across configuration or pause. Fresh admission is still required after resume.
 
 Migration 014 marks open root checkpoints for one-time adoption by the original agent. Run `bun run check packages/runtime packages/agents` and confirm an interrupted delivery survives migration replay without a second send.
+
+Retirement locks affected goals before the agent identity, matching claim order. Migration 014 also cancels outstanding roots of agents retired before attribution. Replay it twice and verify a single cancellation revision and a recoverable pending charge.

@@ -69,6 +69,49 @@ left join commitment_effect f on f.task=a.task
 left join billing_usage u on u.operation_id=f.operation_id and u.resource=l.resource
 group by l.agent_id,l.resource,l.ceiling;
 
+-- A person can retire the original agent between 011 and 014. Use the
+-- same terminal transition during upgrade and later owner retirement.
+create or replace function cancel_retired_roots(actor uuid, origin text) returns void
+language plpgsql as $$
+declare g commitment_goal;
+begin
+    for g in
+        select goal.* from commitment_goal goal join commitment_task t on t.goal=goal.id
+        join agent_task a on a.task=t.id join agent_identity i on i.agent_id=a.agent_id
+        where t.parent is null and i.agent_id=actor and i.person_id=goal.person_id
+            and i.state='retired' and goal.status in ('active','paused')
+        order by goal.workspace_id,goal.id for update of goal
+    loop
+        update commitment_goal set status='cancelled',revision=revision+1 where id=g.id;
+        insert into commitment_revision values
+            (g.id,g.revision+1,g.person_id,origin,'cancelled',g.mandate,g.deadline);
+        update commitment_task set state='cancelled',reason='agent retired',wake_at=null,
+            execution=null,lease_end=null,fence=null,revision=revision+1
+            where goal=g.id and parent is null;
+        if to_regclass('personal_commitment') is not null then
+            update personal_commitment set state='cancelled',next_at=null
+                where task in (select id from commitment_task where goal=g.id)
+                and state in ('active','paused');
+        end if;
+        -- Match Billing.cancel and its person-before-workspace lock order.
+        insert into billing_accounts values ('person',g.person_id) on conflict do nothing;
+        perform 1 from billing_accounts where kind='person' and owner_id=g.person_id for update;
+        insert into billing_accounts values ('workspace',g.workspace_id) on conflict do nothing;
+        perform 1 from billing_accounts where kind='workspace' and owner_id=g.workspace_id for update;
+        insert into billing_cancellations values (g.person_id,g.workspace_id,g.goal_id) on conflict do nothing;
+        update billing_receipts set state=case state when 'pool' then 'closed'
+            when 'started' then 'pending' else 'cancelled' end
+            where person_id=g.person_id and workspace_id=g.workspace_id and goal_id=g.goal_id
+            and state in ('pool','reserved','started');
+        perform pg_notify('commitment_stop',g.id::text);
+    end loop;
+end $$;
+
+do $$
+begin
+    perform cancel_retired_roots(agent_id,'migration') from agent_identity where state='retired';
+end $$;
+
 create or replace function fence_agent_tasks() returns trigger language plpgsql as $$
 declare affected commitment_task;
 begin
@@ -83,6 +126,9 @@ begin
         perform signal_cancelled_branch(affected);
         perform pg_notify('commitment_stop',affected.goal::text);
     end loop;
+    if new.state='retired' then
+        perform cancel_retired_roots(new.agent_id,'web');
+    end if;
     return new;
 end $$;
 create or replace trigger fence_tasks after update on agent_identity

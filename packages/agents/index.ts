@@ -1,5 +1,4 @@
 import type { SQL, TransactionSQL } from "bun";
-import { retireRoots } from "../commitments/goals/agents";
 import { pin } from "../commitments/goals/authority";
 import type { createAuth, Execution } from "../identity";
 
@@ -222,8 +221,18 @@ export function agents(db: SQL, auth: ReturnType<typeof createAuth>) {
 					: action === "resume"
 						? "active"
 						: "retired";
+			if (state === "retired") {
+				// Claims and dispatch lock the goal before pinning the agent.
+				const [schema] =
+					await tx`select to_regclass('agent_task') is not null as installed`;
+				if (schema.installed)
+					await tx`select g.id from commitment_goal g
+ where g.person_id=${r.person} and g.status in ('active','paused')
+ and exists(select from commitment_task t join agent_task a on a.task=t.id
+ where t.goal=g.id and a.agent_id=${id}) order by g.id for update`;
+			}
 			await tx`update agent_identity set state=${state} where person_id=${r.person} and agent_id=${id}`;
-			if (state === "retired") await retireRoots(tx, r.person, id);
+
 			await advance(tx, r);
 		});
 	}
