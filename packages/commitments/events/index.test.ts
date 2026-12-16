@@ -306,6 +306,33 @@ describe.skipIf(!socket)("PA-08/09/17/21–23 personal events", () => {
 		expect((await send(e, 2, "a", root)).wakes).toEqual([]);
 		expect((await events.evidence(e, batch)).changes).toHaveLength(2);
 	});
+	for (const action of ["pause", "cancel", "expire"] as const) {
+		test(`A3/A31 ${action} retracts carried evidence without suppressing steering`, async () => {
+			const { e, direct, task } = await assigned("carry-" + action);
+			const id = await events.book(e, watch());
+			const [batch] = (await send(e, 1)).wakes;
+			await goals.steer(direct, 1, { outcome: "Review", deadline: after(90) });
+			expect((await events.evidence(e, batch)).changes).toHaveLength(1);
+			if (action === "expire") {
+				now = after(60);
+				await restart().due(e);
+			} else await events.edit(e, id, action);
+			await expect(events.evidence(e, batch)).rejects.toThrow(
+				"Evidence denied",
+			);
+			expect((await goals.claim(direct, task, 2, 60000))?.events).toEqual([]);
+		});
+	}
+	test("A3 expired subscriptions reject pause and cancel", async () => {
+		const { e } = await assigned("expired-edit");
+		const id = await events.book(e, watch());
+		now = after(60);
+		for (const action of ["pause", "cancel"] as const)
+			await expect(events.edit(e, id, action)).rejects.toThrow(
+				"Inactive commitment",
+			);
+		expect((await events.list(e))[0].state).toBe("expired");
+	});
 	test("A3 expired unobserved wake restores the wait", async () => {
 		const { e, task } = await assigned("expired-wake");
 		await events.book(e, watch());

@@ -233,6 +233,7 @@ export class Events {
 			const now = this.clock();
 			if (
 				!s ||
+				s.expires_at <= now ||
 				!(
 					["paused", "active"].includes(s.state) ||
 					(s.state === "spent" && a === "cancel")
@@ -240,7 +241,8 @@ export class Events {
 			)
 				throw Error("Inactive commitment");
 			if (a === "cancel" || a === "pause") {
-				if (s.task && ctx.goal?.revision === s.revision) await withdraw(tx, s);
+				if (s.task && s.task === ctx.goal?.task)
+					await withdraw(tx, s, ctx.goal.revision);
 				await tx`update personal_commitment set state=${a === "cancel" ? "cancelled" : "paused"} where id=${id}`;
 				return;
 			}
@@ -310,8 +312,8 @@ export class Events {
 			const all = await records(tx, e);
 			const now = this.clock();
 			for (const s of all) {
-				if (s.task && s.revision === ctx.goal?.revision && s.expires_at <= now)
-					await withdraw(tx, s);
+				if (s.task && s.task === ctx.goal?.task && s.expires_at <= now)
+					await withdraw(tx, s, ctx.goal.revision);
 			}
 			const active = all.filter(
 				(s) => eligible(s, ctx, now) && (!c || s.resource === c.resource),
@@ -499,11 +501,13 @@ async function enqueue(
 
 // Only retract unobserved work. A running lease is fenced by Goals.steer.
 // Transfer the prior wait to another pending wake if it still needs the task.
-async function withdraw(tx: TransactionSQL, s: Subscription) {
+async function withdraw(tx: TransactionSQL, s: Subscription, revision: number) {
 	const removed =
 		await tx`delete from commitment_event ev using personal_batch b
- where ev.task=${s.task} and ev.revision=${s.revision} and ev.event_id=b.id::text
+ where ev.task=${s.task} and ev.revision=${revision} and ev.event_id=b.id::text
  and b.subscription=${s.id} and not ev.processed and ev.observed_by is null returning b.id,b.prior_reason,b.prior_wake`;
+	// Steering independently readies the task. Its new inbox must not inherit an old wait.
+	if (revision !== s.revision) return;
 	for (const row of removed) {
 		if (row.prior_reason === null) continue;
 		await tx`update personal_batch set prior_reason=null,prior_wake=null where id=${row.id}`;
