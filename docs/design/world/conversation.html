@@ -2333,19 +2333,21 @@
       for (const [i, t] of slots.entries())
         actions[`slot${i}`] = ["time", t, "", `Let’s try ${t}.`];
       let state;
+      // A preview may run just one of the two independent examples.
+      function previewBlock(book) {
+        if (state.paused || !state.calendar || !state.limit) return ["settings"];
+        if (book === mainChat) return state.disabled[1] ? ["skill", "1"] : null;
+        if (state.disabled[2]) return ["skill", "2"];
+        return hasAgent() && state.guide !== "paused" ? null : ["guide"];
+      }
       function homeList() {
-        if (
-          guideChat.job &&
-          (!hasAgent() || travelStatus() !== "Waiting for a change")
-        )
-          stop(guideChat);
-        if (
-          state.paused ||
-          !state.calendar ||
-          state.disabled[1] ||
-          !state.limit
-        ) {
-          for (const b of books) if (b.job?.demo) stop(b);
+        for (const book of books) {
+          if (!book.job) continue;
+          const blocked = book.job.demo
+            ? previewBlock(book)
+            : book === guideChat &&
+              (!hasAgent() || travelStatus() !== "Waiting for a change");
+          if (blocked) stop(book);
         }
         refreshScene();
         workspaceNav();
@@ -3088,7 +3090,7 @@
         $("playJobs").disabled =
           hasAgent() &&
           !busy.length &&
-          (travelStatus() !== "Waiting for a change" || state.disabled[1]);
+          books.every(previewBlock);
         $("playJobs").hidden = !pane.inert;
         $("editWorld").hidden = !pane.inert;
         $("demoLabel").textContent = pane.inert
@@ -3185,6 +3187,7 @@
           return;
         }
         for (const b of books) {
+          if (previewBlock(b)) continue;
           selectBook(b);
           send(b === mainChat ? "brief" : "route", "", [], true);
         }
@@ -3516,6 +3519,9 @@
             scrollTurn(own || el);
           else if (demo) owner.scroll = 1e6;
         }
+        // Explain a pre-existing pause before registering any work.
+        if (owner === guideChat && travelStatus() !== "Waiting for a change")
+          return finish();
         owner.job = {
           needsCalendar,
           demo,
@@ -4213,8 +4219,8 @@
             break;
           case "preview": {
             // Background work has no person-authored message to replay.
-            if (travelStatus() !== "Waiting for a change" || state.disabled[1])
-              return show("settings");
+            const blocked = previewBlock(active);
+            if (blocked) return show(...blocked);
             button.closest(".actions").remove();
             send(arg, "", [], true);
             break;
