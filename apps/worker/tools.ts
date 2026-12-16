@@ -1,0 +1,161 @@
+import type { SQL, TransactionSQL } from "bun";
+import { Events, type Weekly } from "../../packages/commitments/events";
+import type { Lease } from "../../packages/commitments/goals";
+import { pin } from "../../packages/commitments/goals/authority";
+import type { Execution } from "../../packages/identity";
+import type { EveTool, Runtime } from "../../packages/runtime";
+
+// Events and Goals open their own transactions. Keep their locks until the
+// enclosing admission or receipt commits. The caller holds the goal lock.
+export function joined(tx: TransactionSQL) {
+	type Work = (client: TransactionSQL) => Promise<unknown>;
+	return {
+		begin(first: Work | string, second?: Work) {
+			if (typeof first === "function") return tx.savepoint(first);
+			if (first !== "ISOLATION LEVEL REPEATABLE READ" || !second)
+				throw Error("Unsupported transaction");
+			return tx.savepoint(second);
+		},
+	} as unknown as SQL;
+}
+
+const kinds = {
+	watch_resource: "watch",
+	schedule_followup: "once",
+	create_routine: "weekly",
+} as const;
+type Kind = (typeof kinds)[keyof typeof kinds];
+function instant(at: string) {
+	if (typeof at !== "string" || !/(Z|[+-]\d\d:\d\d)$/.test(at))
+		throw Error("Expected instant");
+	return new Date(at);
+}
+function routine(w: Weekly) {
+	return { zone: w.zone, isoDay: w.isoDay, time: w.time };
+}
+async function apply(
+	events: Events,
+	scope: Execution,
+	revision: number,
+	kind: Kind,
+	input: string,
+) {
+	const p = JSON.parse(input);
+	if (p.action === "create") {
+		const common = {
+			revision,
+			reason: p.reason,
+			key: p.key,
+			expiresAt: instant(p.expiresAt),
+		};
+		const id = await events.book(
+			scope,
+			kind === "watch"
+				? {
+						...common,
+						kind,
+						resource: p.resource,
+						cursor: p.cursor,
+						at: p.at === null ? null : instant(p.at),
+					}
+				: kind === "once"
+					? { ...common, kind, at: instant(p.at) }
+					: { ...common, kind, weekly: routine(p.weekly) },
+		);
+		return { id };
+	}
+	const records = (await events.list(scope)).filter((s) => s.kind === kind);
+	if (p.action === "inspect") return records;
+	if (!records.some((s) => s.id === p.id)) throw Error("Unknown commitment");
+	const edit =
+		p.action === "edit"
+			? kind === "weekly"
+				? routine(p.weekly)
+				: instant(p.at)
+			: p.action;
+	if (
+		p.action !== "edit" &&
+		edit !== "pause" &&
+		edit !== "cancel" &&
+		edit !== "resume"
+	)
+		throw Error("Unknown action");
+	await events.edit(scope, p.id, edit);
+	return { id: p.id, action: p.action };
+}
+
+export function withCommitments(
+	runtime: Runtime,
+	db: SQL,
+	direct: Execution,
+	source: Execution | null,
+	lease: Lease,
+	clock: () => Date,
+): Runtime {
+	const tools = new Map(runtime.tools);
+	for (const [name, kind] of Object.entries(kinds)) {
+		const scope = kind === "watch" ? source : direct;
+		if (!scope) {
+			tools.delete(name);
+			continue;
+		}
+		const tool: EveTool = {
+			maximum: 1,
+			async run(input, d) {
+				await d.guard(scope);
+				return db.begin(async (tx) => {
+					const [effect] =
+						await tx`select f.operation_id from commitment_goal g join commitment_task t on t.goal=g.id
+ join commitment_effect f on f.task=t.id and f.revision=g.revision
+ where t.id=${lease.task} and g.revision=${lease.revision} and t.execution=${direct.executionId}
+ and t.fence=${lease.fence} and g.status='active' and f.operation_id=${d.id}
+ and f.capability=${name} and f.evidence is null for update of g`;
+					if (!effect) throw Error("Stale operation");
+					await pin(tx, direct, true);
+					await pin(tx, scope);
+					const [prior] =
+						await tx`select evidence from worker_receipt where operation_id=${d.id}`;
+					if (prior) return { actual: 0, evidence: prior.evidence };
+					const events = new Events(
+						joined(tx),
+						() => {
+							throw Error("No intake");
+						},
+						clock,
+					);
+					let evidence: string;
+					try {
+						evidence = JSON.stringify(
+							await apply(events, scope, lease.revision, kind, input),
+						);
+					} catch (error) {
+						if (!(error instanceof Error) || "code" in error) throw error;
+						evidence = JSON.stringify({
+							error: "Invalid or inactive commitment",
+						});
+					}
+					d.signal.throwIfAborted();
+					const [saved] =
+						await tx`insert into worker_receipt(operation_id,evidence)
+ select ${d.id},${evidence} from commitment_task t join commitment_goal g on g.id=t.goal
+ where t.id=${lease.task} and t.fence=${lease.fence} and t.execution=${direct.executionId}
+ and g.revision=${lease.revision} and g.status='active' and t.lease_end>clock_timestamp() and g.deadline>clock_timestamp() returning operation_id`;
+					if (!saved) throw Error("Expired lease");
+					return { actual: 0, evidence };
+				});
+			},
+		};
+		tools.set(name, () => tool);
+	}
+	return {
+		...runtime,
+		tools,
+		async lookup(id, signal) {
+			const [row] =
+				await db`select r.evidence from worker_receipt r join commitment_effect f using(operation_id) where f.task=${lease.task} and operation_id=${id}`;
+			return row
+				? { actual: 0, result: { evidence: row.evidence } }
+				: runtime.lookup(id, signal);
+		},
+	};
+}
