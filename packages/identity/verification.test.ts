@@ -536,7 +536,11 @@ describe.skipIf(!host)("PA-01 / PA-02 verification lifecycle", () => {
 		expect(await service.recheck(exec)).toBeNull();
 		expect(await service.admit({ headers: verifiedHeaders }, scope)).toBeNull();
 
+		const revisionAfterRevocation = await readPersonRevision(userId);
+		if (!revisionAfterRevocation)
+			throw Error("Missing enrollment after revocation");
 		const postRevokeReplay = await auth.handler(new Request(mail.url));
+		expect(await readPersonRevision(userId)).toBe(revisionAfterRevocation);
 		expect(postRevokeReplay.status).toBe(302);
 		expect(extractCookieHeader(postRevokeReplay.headers) === null).toBeTrue();
 		expect(await countSessions(userId)).toBe(0);
@@ -545,7 +549,7 @@ describe.skipIf(!host)("PA-01 / PA-02 verification lifecycle", () => {
 		expect(await service.admit({ headers: verifiedHeaders }, scope)).toBeNull();
 	});
 
-	test("A6: revoked session denies active executions, resumed requests across restart and in-flight owner writes", async () => {
+	test("A6: revocation denies resumed access and serializes with owner writes", async () => {
 		const sink = createMailSink();
 		const auth = localAuth(db, baseURL, secret, {
 			sendVerificationEmail: sink.sendVerificationEmail,
@@ -596,12 +600,11 @@ describe.skipIf(!host)("PA-01 / PA-02 verification lifecycle", () => {
 		});
 
 		// Resumed requests using either prior executions or revoked session headers are denied.
-		expect(
-			await auth.api.getSession({
-				headers: session1.headers,
-				query: { disableCookieCache: true },
-			}),
-		).toBeNull();
+		const resumedSession = await auth.api.getSession({
+			headers: session1.headers,
+			query: { disableCookieCache: true },
+		});
+		expect(resumedSession === null).toBeTrue();
 		expect(await service.recheck(exec1)).toBeNull();
 		expect(await service.recheck(sourceExec1)).toBeNull();
 		expect(await service.admit(session1, scope)).toBeNull();
@@ -662,7 +665,51 @@ describe.skipIf(!host)("PA-01 / PA-02 verification lifecycle", () => {
 			).rowCount,
 		).toBe(0);
 		expect(await service.recheck(exec2)).toMatchObject(yes);
-		await auth.api.revokeSessions({ headers: session2.headers });
+		// A separate revocation must wait for the owner's shared session lock.
+		const revoker = makePool(1);
+		let revocation: Promise<boolean> | undefined;
+		try {
+			const otherAuth = createAuth(revoker, baseURL, secret);
+			const [{ pid }] = (await revoker.query("select pg_backend_pid() as pid"))
+				.rows;
+			await service.owner(session2.headers, async (client) => {
+				await client.query(
+					"insert into identity_workspace(workspace_id) values ('before-revoke')",
+				);
+				revocation = otherAuth.api
+					.revokeSessions({ headers: session2.headers })
+					.then(
+						() => true,
+						() => false,
+					);
+				const deadline = performance.now() + 2000;
+				do {
+					const [{ blocked }] = (
+						await client.query(
+							"select pg_backend_pid() = any(pg_blocking_pids($1)) as blocked",
+							[pid],
+						)
+					).rows;
+					if (blocked) return;
+					await Bun.sleep(10);
+				} while (performance.now() < deadline);
+				throw Error("Revocation did not wait for the owner transaction");
+			});
+			expect(await revocation).toBeTrue();
+		} finally {
+			await revoker.end();
+		}
+		expect(
+			(
+				await db.query(
+					"select from identity_workspace where workspace_id='before-revoke'",
+				)
+			).rowCount,
+		).toBe(1);
+		expect(await countSessions(userId)).toBe(0);
+		await expect(
+			service.owner(session2.headers, async () => true),
+		).rejects.toThrow("Owner access denied");
 		expect(await service.recheck(exec2)).toBeNull();
 		expect(await service.admit(session2, scope)).toBeNull();
 	});
