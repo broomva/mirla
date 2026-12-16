@@ -7,6 +7,7 @@ import { Goals } from "../../packages/commitments/goals";
 import type { Execution } from "../../packages/identity";
 import type { Context, Decision, EveTool, Turn } from "../../packages/runtime";
 import { createWorker } from "./index";
+import { joined } from "./tools";
 
 const socket = process.env.MIRLA_TEST_SOCKET;
 if (socket && !socket.startsWith("/")) throw Error("Local socket required");
@@ -232,6 +233,51 @@ describe.skipIf(!socket)("Personal commitment worker", () => {
 		await db.close();
 		await admin`drop database ${admin(database)}`.simple();
 		await admin.close();
+	});
+
+	test("A4 invalid calendar dates never roll into a later commitment", async () => {
+		const f = await fixture();
+		const once = {
+			...create,
+			reason: "Check calendar",
+			at: "2032-03-06T07:00:00-05:00",
+		};
+		await f.request(
+			call("schedule_followup", {
+				...once,
+				key: "bad-at",
+				expiresAt: "2032-05-15T00:00:00Z",
+				at: "2032-04-31T12:00:00Z",
+			}),
+			call("schedule_followup", {
+				...once,
+				key: "bad-expiry",
+				expiresAt: "2032-04-31T12:00:00Z",
+			}),
+			call("schedule_followup", once),
+		);
+		expect(await f.restart().next()).toMatchObject([
+			{ at: new Date(due), reason: once.reason },
+		]);
+		expect(
+			f.contexts
+				.at(-1)
+				?.evidence.filter((v) => v.includes("Invalid or inactive commitment")),
+		).toHaveLength(2);
+	});
+
+	test("A31 joined snapshots require repeatable read in the outer transaction", async () => {
+		const level = "ISOLATION LEVEL REPEATABLE READ";
+		const probe = (tx: import("bun").TransactionSQL) =>
+			joined(tx).begin(
+				level,
+				async (inner) =>
+					(await inner`show transaction_isolation`)[0].transaction_isolation,
+			);
+		await expect(
+			db.begin("ISOLATION LEVEL READ COMMITTED", probe),
+		).rejects.toThrow("isolation");
+		expect(await db.begin(level, probe)).toBe("repeatable read");
 	});
 
 	for (const change of [true, false])

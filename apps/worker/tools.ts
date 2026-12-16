@@ -10,10 +10,13 @@ import type { EveTool, Runtime } from "../../packages/runtime";
 export function joined(tx: TransactionSQL) {
 	type Work = (client: TransactionSQL) => Promise<unknown>;
 	return {
-		begin(first: Work | string, second?: Work) {
+		async begin(first: Work | string, second?: Work) {
 			if (typeof first === "function") return tx.savepoint(first);
 			if (first !== "ISOLATION LEVEL REPEATABLE READ" || !second)
 				throw Error("Unsupported transaction");
+			const [level] = await tx`show transaction_isolation`;
+			if (level.transaction_isolation !== "repeatable read")
+				throw Error("Incorrect transaction isolation");
 			return tx.savepoint(second);
 		},
 	} as unknown as SQL;
@@ -26,9 +29,21 @@ const kinds = {
 } as const;
 type Kind = (typeof kinds)[keyof typeof kinds];
 function instant(at: string) {
-	if (typeof at !== "string" || !/(Z|[+-]\d\d:\d\d)$/.test(at))
+	if (
+		typeof at !== "string" ||
+		!/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(
+			at,
+		)
+	)
 		throw Error("Expected instant");
-	return new Date(at);
+	const instant = new Date(at);
+	const day = at.slice(0, 10);
+	if (
+		!Number.isFinite(instant.getTime()) ||
+		new Date(day).toISOString().slice(0, 10) !== day
+	)
+		throw Error("Invalid calendar date");
+	return instant;
 }
 function routine(w: Weekly) {
 	return { zone: w.zone, isoDay: w.isoDay, time: w.time };
@@ -103,7 +118,7 @@ export function withCommitments(
 			maximum: 1,
 			async run(input, d) {
 				await d.guard(scope);
-				return db.begin(async (tx) => {
+				return db.begin("ISOLATION LEVEL REPEATABLE READ", async (tx) => {
 					const [effect] =
 						await tx`select f.operation_id from commitment_goal g join commitment_task t on t.goal=g.id
  join commitment_effect f on f.task=t.id and f.revision=g.revision
