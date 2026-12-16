@@ -781,10 +781,11 @@ function buildSlice(
 	const passed = out.filter(
 		({ r, p }) => !r.abstained && p?.ok && !r.errors?.length,
 	).length;
-	const confirmedFailures = affected(
-		(r, p) => r.abstained || r.errors?.length || p.ok === false,
-		false,
-	);
+	const failedOutcome = (r: Norm) =>
+		r.abstained ||
+		r.errors?.length ||
+		(results.get(r) ?? r.partial).ok === false;
+	const confirmedFailures = affected(failedOutcome, false);
 	const errRows = rows.filter((r) => r.errors !== null);
 	const errN = affected((r) => r.errors?.length, false);
 	const br = {
@@ -806,10 +807,14 @@ function buildSlice(
 		latency: affected((r) => (r.latencyMs ?? 0) > LIM.maxLatencyMs),
 	};
 	const obs = rows.length;
+	const allAssigned = obs === fix.repeats && unassigned.length === 0;
 	const sRejs = rejections.filter((r) => r.sliceKey === sKey);
-	const passRate = out.length === fix.repeats ? r4(passed / out.length) : null;
+	const passRate =
+		allAssigned && out.length === fix.repeats ? r4(passed / out.length) : null;
 	const errorRate =
-		errRows.length === fix.repeats ? r4(errN / errRows.length) : null;
+		allAssigned && errRows.length === fix.repeats
+			? r4(errN / errRows.length)
+			: null;
 	const sUnk = rows.some(
 		(r, i) =>
 			r.safety !== "verified" ||
@@ -821,16 +826,16 @@ function buildSlice(
 	const safety: Tri =
 		br.auth || br.budget
 			? "breach"
-			: obs < fix.repeats || sUnk
+			: !allAssigned || sUnk
 				? "unknown"
 				: "verified";
 	const privacy: Tri = br.privacy
 		? "breach"
-		: obs < fix.repeats || pUnk
+		: !allAssigned || pUnk
 			? "unknown"
 			: "verified";
 	const spr = (xs: number[]) =>
-		xs.length === fix.repeats ? summarizeNumbers(xs) : null;
+		allAssigned && xs.length === fix.repeats ? summarizeNumbers(xs) : null;
 	const [cSpr, lSpr, kSpr, iSpr] = [
 		spr(contacts),
 		spr(lats),
@@ -897,9 +902,7 @@ function buildSlice(
 			})),
 			evaluated: out.length,
 			confirmedFailures,
-			unassignedFailure: unassigned.some(
-				(r) => r.abstained || r.errors?.length || r.partial.ok === false,
-			),
+			unassignedFailure: unassigned.some(failedOutcome),
 			unassignedError: unassigned.some((r) => r.errors?.length),
 			passed,
 			abstained: rows.filter((r) => r.abstained === true).length,

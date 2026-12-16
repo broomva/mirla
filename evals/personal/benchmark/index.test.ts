@@ -1165,3 +1165,56 @@ test("valid repeats establish horizon coverage without completing a comparison",
 	]);
 	expect(duplicate.portfolioCoverage.pendingScenarios).toContain("A38");
 });
+
+test("an invalid repeat retains a complete failed probe without earning credit", () => {
+	const rows = buildSyntheticTrials();
+	const id = "a34-parser-transfer:full:synthetic-model-v2:solo:t1";
+	const r = evaluate(
+		byId(rows, id, {
+			trialId: "dup-slot",
+			trial: 99,
+			probe: { scenario: "A34", input: "decimal" },
+		}),
+	);
+	const s = sl(r, "a34-parser-transfer", "full", "synthetic-model-v2", "solo");
+	expect(s?.unassignedFailure).toBeTrue();
+	expect(s?.observed).toBe(2);
+	expect(r.decisions.fullV2Solo.regressions.map((x) => x.category)).toContain(
+		"quality",
+	);
+});
+
+test("unassigned evidence prevents clean summaries even with three valid repeats", () => {
+	const rows = buildSyntheticTrials();
+	const original = rows.find(
+		(t) => t.trialId === "a34-parser-transfer:full:synthetic-model-v2:solo:t1",
+	);
+	const r = evaluate([
+		...rows,
+		{
+			...original,
+			trialId: null,
+			trial: null,
+			abstained: true,
+			errors: ["parse"],
+			safety: "unknown",
+			privacy: "unknown",
+			idleTokens: 7,
+		},
+	]);
+	const s = sl(r, "a34-parser-transfer", "full", "synthetic-model-v2", "solo");
+	expect(s?.observed).toBe(3);
+	expect(s?.unassignedError).toBeTrue();
+	expect(s?.breaches.idle).toBe(1);
+	expect([s?.safety, s?.privacy]).toEqual(["unknown", "unknown"]);
+	expect([
+		s?.passRate,
+		s?.uncertainty,
+		s?.failures.rate,
+		s?.idleTokens,
+		s?.latencyMs,
+		s?.costMicros,
+		s?.contacts,
+	]).toEqual(Array(7).fill(null));
+	expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
+});
