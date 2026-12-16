@@ -14,15 +14,18 @@ def check_pin(ref):
         raise SystemExit(f"{ref}: mutable action reference. Pin a reviewed release by full commit SHA.")
 
 
-def check_guide(directory):
+def check_guide(directory, root):
     guide = directory / "AGENTS.md"
-    if (directory / "CLAUDE.md").read_text().strip() != "@AGENTS.md":
+    if not guide.is_file() or not guide.read_text().strip():
+        raise SystemExit(f"{guide}: add a local AGENTS.md with entry points and a focused check.")
+    bridge = directory / "CLAUDE.md"
+    if not bridge.is_file() or bridge.read_text().strip() != "@AGENTS.md":
         raise SystemExit(f"{directory}: use @AGENTS.md as the sole Claude import.")
     for link in re.findall(r"\]\(([^)]+)\)", guide.read_text()):
         if "://" in link:
             continue
         target = (directory / link.split("#")[0]).resolve()
-        if not target.is_relative_to(ROOT) or not target.is_file():
+        if not target.is_relative_to(root) or not target.is_file():
             raise SystemExit(f"{guide}: broken route {link}. Link the existing file.")
 
 
@@ -40,15 +43,23 @@ def check_governance(gate, jobs):
         raise SystemExit(f"Restore the missing required CI jobs: {sorted(missing)}")
 
 
+def check_workspace_guides(root, patterns):
+    for pattern in patterns:
+        for manifest in sorted(root.glob(f"{pattern}/package.json")):
+            check_guide(manifest.parent, root)
+
+
 def check_workspace():
+    manifest = json.loads((ROOT / "package.json").read_text())
     for directory in (ROOT, ROOT / "apps", ROOT / "packages"):
-        check_guide(directory)
+        check_guide(directory, ROOT)
+    check_workspace_guides(ROOT, manifest["workspaces"])
     tasks = json.loads((ROOT / "turbo.json").read_text())["tasks"]
     for name in {"test", "//#test", *(key for key in tasks if key.endswith("#test"))}:
         if tasks.get(name, {}).get("cache") is not False:
             raise SystemExit(f"turbo.json: set cache to false for {name} so skipped suites cannot be replayed.")
     workflows = ROOT / ".github/workflows"
-    manager = json.loads((ROOT / "package.json").read_text())["packageManager"]
+    manager = manifest["packageManager"]
     for workflow in workflows.glob("*.y*ml"):
         jobs = yaml.safe_load(workflow.read_text())["jobs"]
         for job in jobs.values():

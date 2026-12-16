@@ -12,16 +12,16 @@ The fast path skips database suites. The full path starts a disposable PostgreSQ
 
 ## Find the owner
 
-Read the relevant local guide before editing, including when starting at the root.
+Read the destination workspace’s AGENTS.md before editing, including when starting at the root. For each new workspace add a local AGENTS.md with entry points, a failure case and a focused check. Add a sibling CLAUDE.md containing only `@AGENTS.md` and link the guide from its parent index.
 
-| Change                                              | Start here                                                                                                                                                                    |
-| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Browser, authentication boundary, personal controls | [Apps guide](apps/AGENTS.md)                                                                                                                                                  |
-| Execution, authority, data, budgets, isolation      | [Packages guide](packages/AGENTS.md)                                                                                                                                          |
-| Product promises and acceptance scenarios           | [Architecture](docs/specs/personal-agent.md#architecture) and [scenarios](docs/specs/personal-agent.md#acceptance-criteria)                                                   |
-| Outcome grading                                     | [Evaluation portfolio](docs/specs/personal-agent.md#evaluation-portfolio), [public examples](evals/personal/portfolio.ts), [fixture guide](evals/personal/fixtures/README.md) |
-| Provider independence                               | [Contract](docs/specs/personal-agent.md#domain-providers) and [architecture tests](tests/architecture.test.ts)                                                                |
-| Task graph, CI, recurring mistakes                  | [Turbo tasks](turbo.json), [workflow](.github/workflows/check.yml), [controls and replay](METALAYER.md)                                                                       |
+| Change                                              | Start here                                                                                                                       |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Browser, authentication boundary, personal controls | [Apps guide](apps/AGENTS.md)                                                                                                     |
+| Execution, authority, data, budgets, isolation      | [Packages guide](packages/AGENTS.md)                                                                                             |
+| Product promises and acceptance scenarios           | [Architecture](docs/specs/personal-agent.md#architecture) and [scenarios](docs/specs/personal-agent.md#acceptance-criteria)      |
+| Outcome grading                                     | [Evaluation portfolio](docs/specs/personal-agent.md#evaluation-portfolio), [personal evaluation guide](evals/personal/AGENTS.md) |
+| Provider independence                               | [Contract](docs/specs/personal-agent.md#domain-providers) and [architecture tests](tests/architecture.test.ts)                   |
+| Task graph, CI, recurring mistakes                  | [Turbo tasks](turbo.json), [workflow](.github/workflows/check.yml), [controls and replay](METALAYER.md)                          |
 
 ## Work safely
 
