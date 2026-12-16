@@ -255,8 +255,10 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 		["open", "annotation"],
 		["readEvidence", "annotation"],
 		["payload", "annotation"],
+		["unrelated", "annotation"],
+		["conflict", "annotation"],
 	] as const) {
-		test(`A43 ${kind} denies access when the ${expires} expires during the final assignment check`, async () => {
+		test(`A43 ${kind} checks relevance when the ${expires} expires during the final assignment check`, async () => {
 			const { a, b, baseId } = await setup();
 			const memory = createMemory(db, service);
 			const shareId = await workspace.share(alice, scope, baseId, bob.id);
@@ -267,6 +269,12 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 			);
 			expect(await workspace.download(b, baseId)).toEqual(data);
 			expect((await memory.open(b, note.revision)).status).toBe("found");
+			if (kind === "unrelated" || kind === "conflict")
+				await memory.remember(
+					b,
+					{ collection: "private" },
+					claim(kind === "conflict" ? "summary" : "route", "private match"),
+				);
 			const lock = await db.connect();
 			const read = async () => {
 				switch (kind) {
@@ -274,6 +282,9 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 						return (await memory.open(b, note.revision)).status;
 					case "readEvidence":
 						return (await memory.readEvidence(b, [note.revision])).status;
+					case "conflict":
+					case "unrelated":
+						return (await memory.payload(b, { text: "private match" })).status;
 					case "payload":
 						return (await memory.payload(b, { text: "summary" })).status;
 					case "download":
@@ -324,7 +335,9 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 				await lock.query("rollback");
 				lock.release();
 			}
-			expect(await pending).toBe("unavailable");
+			expect(await pending).toBe(
+				kind === "unrelated" ? "found" : "unavailable",
+			);
 			if (expires === "annotation")
 				expect(await workspace.download(b, baseId)).toEqual(data);
 			expect(await workspace.download(a, baseId)).toEqual(data);
@@ -594,6 +607,19 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 			"unavailable",
 		);
 		expect((await memory.open(a, privateNote.revision)).status).toBe("found");
+		if (!a.agentId) throw Error("Missing owner assignment");
+		for (const [personId, agentId] of [
+			[alice.id, a.agentId],
+			[bob.id, agent.agentId],
+		]) {
+			await expect(
+				workspace.shareWithAgent(alice.headers, scope, baseId, {
+					personId,
+					agentId,
+					expiresAt,
+				}),
+			).rejects.toThrow("denied");
+		}
 		const grant = () =>
 			workspace.shareWithAgent(alice.headers, scope, baseId, {
 				personId: alice.id,

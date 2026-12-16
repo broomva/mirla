@@ -55,13 +55,12 @@ function scope(e: Execution) {
 
 // Pin both the current head and the specific audience. Re-sharing an old
 // revision cannot revive knowledge attached to an earlier share.
-async function visible(
+async function candidates(
 	client: PoolClient,
 	e: Execution,
 	id: string | string[] | null,
-	bounds: AccessBounds,
 ) {
-	const rows = (
+	return (
 		await client.query<Stored>(
 			`
  select m.revision,m.supersedes,m.parent,m.collection,m.original,m.subject,m.assertion,
@@ -85,10 +84,19 @@ async function visible(
 			[...scope(e), typeof id === "string" ? [id] : id],
 		)
 	).rows;
-	for (const row of rows) {
-		bounds.requireUntil(row.expiresAt);
-		if (row.shareId) bounds.shares.add(row.shareId);
-	}
+}
+function requireRecord(bounds: AccessBounds, row: Stored) {
+	bounds.requireUntil(row.expiresAt);
+	if (row.shareId) bounds.shares.add(row.shareId);
+}
+async function visible(
+	client: PoolClient,
+	e: Execution,
+	id: string | string[],
+	bounds: AccessBounds,
+) {
+	const rows = await candidates(client, e, id);
+	for (const row of rows) requireRecord(bounds, row);
 	return rows;
 }
 function evidence({ owned, shareId, ...item }: Stored): Evidence {
@@ -333,7 +341,7 @@ export function createMemory(
 				const limit = q.limit ?? 8;
 				if (!Number.isSafeInteger(limit) || limit < 1)
 					throw Error("Invalid limit");
-				const rows = await visible(client, e, null, bounds);
+				const rows = await candidates(client, e, null);
 				const ranked = rows
 					.map((row) => ({ row, score: rank(e, q, row) }))
 					.filter((hit) => hit.score > 0)
@@ -347,11 +355,12 @@ export function createMemory(
 				const matched = new Map(
 					ranked.map(({ row }) => [row.subject, row.assertion]),
 				);
-				const conflicts = rows.some(
-					(row) =>
-						matched.has(row.subject) &&
-						matched.get(row.subject) !== row.assertion,
-				);
+				let conflicts = false;
+				for (const row of rows) {
+					if (!matched.has(row.subject)) continue;
+					requireRecord(bounds, row);
+					if (matched.get(row.subject) !== row.assertion) conflicts = true;
+				}
 				const items = ranked.slice(0, limit).map(({ row }) => evidence(row));
 				return {
 					status: conflicts

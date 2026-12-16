@@ -463,6 +463,12 @@ test.skipIf(!host)(
 				`insert into workspace_project(person_id,workspace_id,goal_id,name,agent_id) select person_id,'one','report','Records',primary_id from agent_roster where person_id='legacy'`,
 			);
 			await migrate(isolation);
+			const replay = await Bun.file(
+				`${import.meta.dir}/../${isolation}`,
+			).text();
+			await db.query(
+				`create schema ${schema}_prefix; set local search_path to ${schema}_prefix, ${schema}; ${replay}`,
+			);
 			const {
 				rows: [row],
 			} =
@@ -479,7 +485,9 @@ test.skipIf(!host)(
 			);
 			expect(history.rows[0].preserved).toBeTrue();
 		} finally {
-			await db.query(`drop schema if exists ${schema} cascade`);
+			await db.query(
+				`drop schema if exists ${schema}_prefix, ${schema} cascade`,
+			);
 			await db.end();
 		}
 	},

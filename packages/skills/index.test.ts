@@ -165,6 +165,20 @@ describe.skipIf(!socket)("PA-07, PA-13, PA-19 private learning", () => {
 		expect(await skills.reflect(turn, draft("trim"), uuid())).toBeNull();
 		expect((await billing.inspect(e)).receipts).toHaveLength(0);
 	});
+	test("A43 a goal grant cannot override disabled agent initiative", async () => {
+		await db`update agent_identity set initiative=false where person_id='owner' and name='Mirla'`;
+		try {
+			const off = await fixture();
+			await off.observe("trim");
+			await off.observe("trim");
+			expect(
+				await off.skills.reflect(off.turn, draft("trim"), uuid()),
+			).toBeNull();
+			expect((await billing.inspect(off.e)).receipts).toHaveLength(0);
+		} finally {
+			await db`update agent_identity set initiative=true where person_id='owner' and name='Mirla'`;
+		}
+	});
 	test("Only idle, authorized work spends a bounded tool call, once", async () => {
 		const off = await fixture(2, false);
 		await off.observe("trim");

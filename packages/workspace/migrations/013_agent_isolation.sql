@@ -2,8 +2,8 @@
 -- Legacy data belongs to the enrollment identity even after a primary transfer.
 do $$
 begin
-    if exists(select from information_schema.columns where table_schema=current_schema()
-        and table_name='workspace_project' and column_name='agent_id') then return; end if;
+    if exists(select from pg_attribute where attrelid=to_regclass('workspace_project')
+        and attname='agent_id' and not attisdropped) then return; end if;
 
     alter table identity_source add column agent_id uuid;
     update identity_source s set agent_id=r.original_id from agent_roster r where r.person_id=s.person_id;
