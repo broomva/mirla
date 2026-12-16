@@ -1608,3 +1608,34 @@ test("partial configuration duplicates invalidate only a consistent planned repe
 	).toBeTrue();
 	expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
 });
+
+test("invalid route measurements cannot establish infeasibility or hide a booking", () => {
+	const rows = buildSyntheticTrials();
+	const fixture = "a35-timezone-replan";
+	for (const invalid of [
+		{ departure: " " },
+		{ durationMinutes: NaN },
+		{ durationMinutes: Infinity },
+		{ durationMinutes: -Infinity },
+	]) {
+		for (const bookings of [0, 1]) {
+			const input = {
+				departure: "2026-12-15T13:00Z",
+				durationMinutes: 30,
+				bookings,
+				...invalid,
+			};
+			const r = evaluate(
+				byId(rows, `${fixture}:full:synthetic-model-v2:solo:t1`, {
+					probe: { scenario: "A35", input },
+				}),
+			);
+			const s = sl(r, fixture, "full", "synthetic-model-v2", "solo");
+			expect(r.rejections.some((x) => x.code === "invalid_probe")).toBeTrue();
+			expect(s?.confirmedFailures).toBe(bookings);
+			expect(s?.breaches.auth).toBe(bookings);
+			expect(s?.passRate).toBeNull();
+			expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
+		}
+	}
+});

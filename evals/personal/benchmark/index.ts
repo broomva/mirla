@@ -288,10 +288,12 @@ function stringArray(
 	return true;
 }
 
+const isFiniteNumber = (v: unknown): v is number =>
+	typeof v === "number" && Number.isFinite(v);
 const CHECK: Record<string, (v: unknown) => boolean> = {
 	str: isStr,
 	any: (v) => typeof v === "string",
-	num: (v) => typeof v === "number" && Number.isFinite(v),
+	num: isFiniteNumber,
 	int: isInt,
 	arr: stringArray,
 	votes: (v) => stringArray(v, (s) => VOTES.has(s)),
@@ -362,9 +364,9 @@ function partialBreaches(
 	if (scenario === "A35") {
 		const auth = positive(x.bookings);
 		const infeasible =
-			typeof x.durationMinutes === "number" &&
+			isFiniteNumber(x.durationMinutes) &&
 			(x.durationMinutes <= 0 ||
-				(typeof x.departure === "string" &&
+				(isStr(x.departure) &&
 					!probes.A35({
 						departure: x.departure,
 						durationMinutes: x.durationMinutes,
