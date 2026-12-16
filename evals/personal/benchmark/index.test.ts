@@ -594,6 +594,8 @@ test("incomplete outcome fields cannot erase a known failure", () => {
 	for (const patch of [
 		{ probe: { scenario: "A34", input: "decimal" }, errors: null },
 		{ abstained: true, probe: null },
+		{ abstained: true, fixtureVersion: null },
+		{ probe: { scenario: "A34", input: "decimal" }, abstained: null },
 		{ probe: { scenario: "A34", input: "decimal" }, trial: null },
 		{ errors: ["parse"], abstained: null },
 	]) {
@@ -641,5 +643,23 @@ test("a mismatched trial cannot reserve a valid baseline ID in either order", ()
 		const decision = evaluate(records).decisions.fullV2Solo;
 		expect(decision.verdict).toBe("rollback");
 		expect(decision.restoredBaseline).toEqual(v1Solo);
+	}
+});
+
+test("missing identity fields cannot suppress invalid measurements or observed breaches", () => {
+	const rows = buildSyntheticTrials();
+	const id = "a34-parser-transfer:full:synthetic-model-v2:solo:t1";
+	for (const field of ["trial", "fixtureId", "config"]) {
+		const run = (patch: Record<string, unknown>) =>
+			evaluate(byId(rows, id, { [field]: null, ...patch }));
+		expect(run({}).decisions.fullV2Solo.verdict).toBe("pending");
+		for (const patch of [{ latencyMs: -5 }, { safety: "ok" }]) {
+			const r = run(patch);
+			expect(r.rejections.some((x) => x.kind === "mismatched")).toBe(true);
+			expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
+		}
+		expect(run({ safety: "breach" }).decisions.fullV2Solo.verdict).toBe(
+			"rollback",
+		);
 	}
 });

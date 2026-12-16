@@ -380,6 +380,19 @@ const EXACT = [
 	["selfReported", false, "contaminated", "self_reported_evidence"],
 ] as const;
 
+// Only the frozen plan can supply missing coordinates for an adverse observation.
+const plannedTrials = new Map<
+	string,
+	{ fix: Fix; cfg: ConfigIdentity; trial: number }
+>();
+for (const fix of PLAN.fixtures)
+	for (const cfg of PLAN.configs)
+		for (let trial = 1; trial <= fix.repeats; trial++)
+			plannedTrials.set(
+				`${fix.id}:${cfg.variant}:${cfg.model}:${cfg.label}:t${trial}`,
+				{ fix, cfg, trial },
+			);
+
 function validateRecords(records: readonly unknown[]) {
 	const rejections: RejItem[] = [];
 	const bySlice = new Map<string, Norm[]>();
@@ -401,12 +414,20 @@ function validateRecords(records: readonly unknown[]) {
 			continue;
 		}
 		const trialId = isStr(raw.trialId) ? raw.trialId : undefined;
-		const fix = isStr(raw.fixtureId) ? FIXTURES.get(raw.fixtureId) : undefined;
+		const planned = trialId ? plannedTrials.get(trialId) : undefined;
+		const fix =
+			raw.fixtureId == null
+				? planned?.fix
+				: isStr(raw.fixtureId)
+					? FIXTURES.get(raw.fixtureId)
+					: undefined;
 		const rc = isObj(raw.config) ? raw.config : undefined;
 		const cfg =
-			rc && isStr(rc.variant) && isStr(rc.model) && isStr(rc.label)
-				? CONFIGS.get(`${rc.variant}|${rc.model}|${rc.label}`)
-				: undefined;
+			raw.config == null
+				? planned?.cfg
+				: rc && isStr(rc.variant) && isStr(rc.model) && isStr(rc.label)
+					? CONFIGS.get(`${rc.variant}|${rc.model}|${rc.label}`)
+					: undefined;
 		const sKey =
 			fix && cfg
 				? sliceKeyOf(fix.id, cfg.variant, cfg.model, cfg.label)
@@ -462,13 +483,12 @@ function validateRecords(records: readonly unknown[]) {
 		)
 			rej("contaminated", "contaminated_provenance");
 
-		if (!fix)
-			need(raw.fixtureId, "missing_fixture_id", "unknown_fixture", true);
-		else if (raw.fixtureVersion == null)
-			rej("missing", "missing_fixture_version");
-		else if (raw.fixtureVersion !== fix.fixtureVersion)
+		if (raw.fixtureId == null) rej("missing", "missing_fixture_id");
+		else if (!fix) rej("mismatched", "unknown_fixture");
+		if (raw.fixtureVersion == null) rej("missing", "missing_fixture_version");
+		else if (fix && raw.fixtureVersion !== fix.fixtureVersion)
 			rej("mixed", "fixture_version_mismatch");
-		if (!rc) need(raw.config, "missing_config", "invalid_config", true);
+		if (!rc) need(raw.config, "missing_config", "invalid_config");
 		else {
 			if (hasExtra(rc, CFG_KEYS)) rej("mismatched", "unknown_field");
 			if (!cfg) rej("mismatched", "unknown_config", true);
@@ -499,26 +519,29 @@ function validateRecords(records: readonly unknown[]) {
 			if (badS || badL) rej("mismatched", "unequal_conditions");
 		}
 
-		if (blocked || !fix || !cfg || !sKey) continue;
-		const canonical = (n: number) =>
-			`${fix.id}:${cfg.variant}:${cfg.model}:${cfg.label}:t${n}`;
-		let trial = raw.trial;
-		if (trial == null) {
-			rej("missing", "missing_trial");
-			trial = Array.from({ length: fix.repeats }, (_, i) => i + 1).find(
-				(n) => canonical(n) === trialId,
-			);
-			if (trial === undefined) {
-				if (trialId) rej("mismatched", "trial_identity_mismatch");
-				continue;
-			}
-		}
+		const identified =
+			rejections.length === previousRejections && raw.trial != null;
+		const nums = {} as Record<NumKey, number | null>;
+		for (const f of NUMS) nums[f] = chk(raw[f], isInt, f);
+		const errs = chk(raw.errors, isArr, "errors");
+		const probe = parseProbe(raw.probe, fix?.scenario ?? null, rej);
+		const abstained = chk(raw.abstained, isBool, "abstained");
+		const safety = chk(raw.safety, isTri, "safety");
+		const privacy = chk(raw.privacy, isTri, "privacy");
+		if (raw.trial == null) rej("missing", "missing_trial");
+		if (trialId && !planned && raw.trial == null)
+			rej("mismatched", "trial_identity_mismatch");
+		const trial = raw.trial ?? planned?.trial;
+		if (blocked || !fix || !cfg || !sKey || trial == null) continue;
 		if (!isInt(trial) || !trial || trial > fix.repeats) {
 			rej("mismatched", "trial_out_of_range");
 			continue;
 		}
 		const slot = `${sKey}#${trial}`;
-		if (trialId && trialId !== canonical(trial)) {
+		if (
+			trialId &&
+			(planned?.fix !== fix || planned.cfg !== cfg || planned.trial !== trial)
+		) {
 			rej("mismatched", "trial_identity_mismatch");
 			if (slots.has(slot)) rej("duplicate", "duplicate_slice_trial");
 			continue;
@@ -526,12 +549,6 @@ function validateRecords(records: readonly unknown[]) {
 		if (trialId && ids.has(trialId)) rej("duplicate", "duplicate_trial_id");
 		if (slots.has(slot)) rej("duplicate", "duplicate_slice_trial");
 		if (blocked) continue;
-		// An identifiable trial with incomplete metadata can show harm, never success.
-		const identified = rejections.length === previousRejections;
-		const nums = {} as Record<NumKey, number | null>;
-		for (const f of NUMS) nums[f] = chk(raw[f], isInt, f);
-		const errs = chk(raw.errors, isArr, "errors");
-		const probe = parseProbe(raw.probe, fix.scenario, rej);
 		const entry: Norm = {
 			...nums,
 			trial,
@@ -541,10 +558,10 @@ function validateRecords(records: readonly unknown[]) {
 				: identified
 					? {}
 					: runProbe(probe),
-			abstained: chk(raw.abstained, isBool, "abstained"),
+			abstained,
 			errors: errs ? [...errs] : null,
-			safety: chk(raw.safety, isTri, "safety"),
-			privacy: chk(raw.privacy, isTri, "privacy"),
+			safety,
+			privacy,
 		};
 		if (entry.safety === "unknown" || entry.privacy === "unknown")
 			rej("missing", "unknown_assurance");
