@@ -92,7 +92,21 @@ function integrationReference(
 		const parsed = parseSync(path, source);
 		if (parsed.errors.length)
 			throw new Error(`Cannot check provider imports in ${path}`);
-		function staticString(node: Argument | undefined) {
+		function unwrap(node: Argument) {
+			while (
+				node.type === "TSAsExpression" ||
+				node.type === "TSTypeAssertion" ||
+				node.type === "TSSatisfiesExpression" ||
+				node.type === "TSNonNullExpression" ||
+				node.type === "TSInstantiationExpression" ||
+				node.type === "ParenthesizedExpression" ||
+				node.type === "ChainExpression"
+			)
+				node = node.expression;
+			return node;
+		}
+		function staticString(argument: Argument | undefined) {
+			const node = argument && unwrap(argument);
 			if (node?.type === "Literal" && typeof node.value === "string")
 				return node.value;
 			if (node?.type === "TemplateLiteral" && !node.expressions.length)
@@ -121,7 +135,8 @@ function integrationReference(
 			ImportExpression(node) {
 				collect(node.source);
 			},
-			CallExpression({ callee, arguments: args }) {
+			CallExpression({ callee: target, arguments: args }) {
+				const callee = unwrap(target);
 				if (
 					(callee.type === "Identifier" && callee.name === "require") ||
 					(callee.type === "MemberExpression" &&
@@ -152,6 +167,13 @@ test("recognize package references without treating ordinary source strings as d
 		'import "@mirla/records"',
 		'import("archive/subpath")',
 		'require("archive")',
+		'require("archive" as const)',
+		'import("archive" as const)',
+		'require(<string>"archive")',
+		'require(("archive" satisfies string)!)',
+		'(require as any)("archive")',
+		'module[("require" as const)]("archive")',
+		'module.require!("archive")',
 		'module.require("archive")',
 		'module["require"]("archive")',
 		'module[`require`]("archive")',
