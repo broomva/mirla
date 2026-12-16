@@ -263,45 +263,56 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				expect((await db`select * from delivery_receipt`).length).toBe(0);
 			});
 		});
-		test("A45 expiry after settlement rolls back receiver closure and publication", async () => {
-			await scenario(async ({ db, host, root, peer }, steps) => {
-				steps.push(
-					call("agents.delegate", { ...draft, recipient: peer.agentId }),
-				);
-				await createWorker(host, root).dispatch(signal, "request");
-				const [request] = await db`select id,branch from agent_event`;
-				steps.push(
-					call("agents.message", {
-						cause: request.id,
-						kind: "work.completed",
-						requestId: "done",
-						gap: "Missing citation",
-					}),
-				);
-				const start = host.start;
-				let now = new Date();
-				host.clock = () => now;
-				host.start = (turn) => ({
-					...start(turn),
-					async check() {
-						now = turn.claim.deadline;
-						return null;
-					},
+		for (const expiry of [
+			"original deadline",
+			"shortened goal",
+			"shortened session",
+		])
+			test(`A45 ${expiry} after settlement rolls back receiver closure and publication`, async () => {
+				await scenario(async ({ db, host, root, peer }, steps) => {
+					steps.push(
+						call("agents.delegate", { ...draft, recipient: peer.agentId }),
+					);
+					await createWorker(host, root).dispatch(signal, "request");
+					const [request] = await db`select id,branch from agent_event`;
+					steps.push(
+						call("agents.message", {
+							cause: request.id,
+							kind: "work.completed",
+							requestId: "done",
+							gap: "Missing citation",
+						}),
+					);
+					const start = host.start;
+					let now = new Date();
+					host.clock = () => now;
+					host.start = (turn) => ({
+						...start(turn),
+						async check() {
+							now = turn.claim.deadline;
+							if (expiry !== "original deadline") {
+								now = new Date(Date.now() + 30000);
+								if (expiry === "shortened goal")
+									await db`update commitment_goal set deadline=${now}`;
+								else await db`update "session" set "expiresAt"=${now}`;
+							}
+							return null;
+						},
+					});
+					expect(await runBranch(host, peer, request.branch, 1, signal)).toBe(
+						"interrupted",
+					);
+					expect(
+						await db`select finalized from agent_event where cause=${request.id}`,
+					).toEqual([{ finalized: false }]);
+					expect(
+						await db`select from commitment_task where id=${request.branch} and state='complete'`,
+					).toHaveLength(0);
+					expect(
+						await db`select from commitment_event where event_id like 'child/%'`,
+					).toHaveLength(0);
 				});
-				expect(await runBranch(host, peer, request.branch, 1, signal)).toBe(
-					"interrupted",
-				);
-				expect(
-					await db`select finalized from agent_event where cause=${request.id}`,
-				).toEqual([{ finalized: false }]);
-				expect(
-					await db`select from commitment_task where id=${request.branch} and state='complete'`,
-				).toHaveLength(0);
-				expect(
-					await db`select from commitment_event where event_id like 'child/%'`,
-				).toHaveLength(0);
 			});
-		});
 		test("A45 restart after settlement closes once without repeating inference", async () => {
 			await scenario(async ({ db, host, root, peer, version }, steps, seen) => {
 				steps.push(
@@ -487,6 +498,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 					"declined",
 				);
 				expect(deliveries).toBe(0);
+				expect(messages(seen[seen.length - 1])[0].inputs).toEqual({});
 				expect(seen.at(-1)?.recent.join(" ")).toContain("Denied: notify");
 			});
 		});

@@ -264,10 +264,10 @@ export async function inbox(db: SQL, e: Execution, l: Lease) {
 		await pinTask(tx, e, t.goal, l.task, true);
 		return tx`select ev.id,ev.schema_version,ev.sender,ev.recipient,ev.kind,ev.correlation,ev.cause,ev.branch,ev.revision,ev.expires_at,
  case when ev.cause is null then
- (select jsonb_object_agg(input.key,jsonb_build_object('version',input.value,'artifact',ref.artifact,
+ coalesce((select jsonb_object_agg(input.key,jsonb_build_object('version',input.value,'artifact',ref.artifact,
  'gap',case when ref.version is null then 'Evidence unavailable' end))
  from jsonb_each_text(b.assignment->'inputs') input
- left join commitment_artifact ref on ref.goal=b.goal and ref.resource=input.key and ref.version::text=input.value and ref.current)
+ left join commitment_artifact ref on ref.goal=b.goal and ref.resource=input.key and ref.version::text=input.value and ref.current), '{}'::jsonb)
  end as inputs,
  ev.request->>'resource' as resource,ev.request->>'version' as version,a.artifact,
  case when ev.cause is null then null when ev.request ? 'gap' then ev.request->>'gap'

@@ -322,7 +322,17 @@ export async function runBranch(
 						await tx`update agent_event set finalized=true where branch=${branch} and id=${event} and revision=${revision} and kind=${kind} and sender=${e.agentId ?? null} returning expires_at`;
 					if (!intent) throw Error("Unverified terminal event");
 					// Sample after all lock waits so expiry rolls back the close and parent wake.
+					const authority = await pin(tx, e, true);
+					// Goals pinned both assignments and their credentials during close.
+					const [live] = await tx`select least(g.deadline, (
+ select min(s."expiresAt") from identity_execution x join "session" s on s.id=x.session_id
+ where x.execution_id in (a.sender,a.receiver))) as cutoff
+ from commitment_task t join commitment_goal g on g.id=t.goal join agent_task a on a.task=t.id
+ where t.id=${branch} and g.revision=${revision} and g.status='active'`;
+					if (!live) throw Error("Stale lease");
 					const cutoff = Math.min(
+						live.cutoff.getTime(),
+						authority.mandateExpiresAt.getTime(),
 						intent.expires_at.getTime(),
 						claim.deadline.getTime(),
 						guard.cutoff(),
