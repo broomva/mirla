@@ -295,7 +295,8 @@ export class Events {
 				const held =
 					await tx`select b.id from personal_batch b where b.subscription=${s.id}
                 and (b.due_at is not null or exists(select from personal_evidence where batch=b.id))
-                and not exists(select from commitment_event ev where ev.task=${s.task} and ev.event_id=b.id::text)`;
+                and not exists(select from commitment_event ev where ev.task=${s.task} and ev.event_id=b.id::text)
+ order by (select min(version) from personal_evidence where batch=b.id) nulls last,b.due_at,b.id`;
 				for (const batch of held) {
 					await deliver(tx, s, batch.id);
 					wakes.push(batch.id);
@@ -503,7 +504,7 @@ async function enqueue(
        (${version === null} or exists(select from personal_evidence prev where prev.batch=b.id and prev.version=${version}::int-1)))
    or (b.root is null and b.due_at is not null and not exists(select from personal_evidence where batch=b.id)
        and (${root === null} or not exists(select from personal_batch child where child.root=b.id))))
- order by (b.root is not distinct from ${root}) desc, b.id limit 1`;
+ order by exists(select from personal_evidence where batch=b.id) desc, b.id limit 1`;
 	// Attach more evidence to an existing descendant even at the fan-out limit.
 	// A timer-only fallback adopts the first change's root and counts as a descendant.
 	if (root && pending?.root !== root) {

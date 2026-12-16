@@ -317,6 +317,39 @@ describe.skipIf(!socket)("PA-08/09/17/21–23 personal events", () => {
 			),
 		).toEqual([1, 2]);
 	});
+	test("A23 contiguous unparented changes outrank an earlier-sorting fallback", async () => {
+		const { e } = await assigned("unparented-order");
+		const id = await events.book(e, watch());
+		const [first] = (await send(e, 1)).wakes;
+		await events.edit(e, id, after(1));
+		now = after(1);
+		await db`alter table personal_batch alter column id set default '00000000-0000-4000-8000-000000000000'::uuid`;
+		try {
+			const [timer] = (await events.due(e)).wakes;
+			expect((await send(e, 2)).wakes).toEqual([]);
+			expect(
+				(await events.evidence(e, first)).changes.map((c) => c.version),
+			).toEqual([1, 2]);
+			expect((await events.evidence(e, timer)).changes).toHaveLength(0);
+		} finally {
+			await db`alter table personal_batch alter column id set default gen_random_uuid()`;
+		}
+	});
+	test("A23 paused watch resumes held batches in resource order", async () => {
+		const { e } = await assigned("held-order");
+		for (const name of ["a", "b"]) await events.book(e, watch(name));
+		const id = await events.book(e, watch());
+		const [a] = (await send(e, 1, "a")).wakes;
+		const [b] = (await send(e, 1, "b")).wakes;
+		const [first] = (await send(e, 1, "folder", a)).wakes;
+		const [second] = (await send(e, 2, "folder", b)).wakes;
+		await events.edit(e, id, "pause");
+		await db`update personal_batch set claimed=false where id=${first}`;
+		expect((await restart().edit(e, id, "resume"))?.wakes).toEqual([
+			first,
+			second,
+		]);
+	});
 	test("A23 same-root changes coalesce without consuming more fan-out", async () => {
 		const { e } = await assigned("same-root");
 		for (const name of ["folder", "a", "b", "c"])
