@@ -1,0 +1,322 @@
+import {
+	afterAll,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	test,
+} from "bun:test";
+import { createHmac, randomBytes } from "node:crypto";
+import { SQL } from "bun";
+import type { Execution } from "../../identity";
+import { Goals } from "../goals";
+import { type Change, Events, envelope } from "./index";
+
+const socket = process.env.MIRLA_TEST_SOCKET;
+if (socket && !socket.startsWith("/")) throw Error("Local socket required");
+const database = `events_${crypto.randomUUID().replaceAll("-", "")}`;
+const options = { path: socket, database, username: "synthetic", port: 5432 };
+let admin: SQL, db: SQL, goals: Goals, events: Events, now: Date;
+const key = randomBytes(32);
+const restart = () =>
+	new Events(
+		db,
+		() => key,
+		() => now,
+	);
+const day = 86400000;
+const after = (days: number) => new Date(now.getTime() + days * day);
+const progress = {
+	progress: "First method failed",
+	questions: ["Alternate source?"],
+	artifacts: [],
+	evidence: ["snapshot"],
+};
+const wait = { reason: "Awaiting input", at: null };
+async function identity(goal: string, person = "owner") {
+	await db`insert into identity_goal(person_id,workspace_id,goal_id,work,initiative,expires_at) values(${person},'space',${goal},true,true,'2099-01-01')`;
+	await db`insert into identity_source(person_id,workspace_id,goal_id,source_id) values(${person},'space',${goal},'files')`;
+	const [direct, e] =
+		await db`insert into identity_execution(person_id,workspace_id,goal_id,source_id,grant_revision,session_id)
+ select a.person_id,a.workspace_id,a.goal_id,case when n=2 then s.source_id end,concat_ws('/',a.revision,case when n=2 then s.revision end),a.person_id from identity_authority a join identity_source s using(person_id,workspace_id,goal_id) cross join generate_series(1,2) n where a.goal_id=${goal} and a.person_id=${person} order by n returning execution_id as "executionId",person_id as "personId",workspace_id as "workspaceId",goal_id as "goalId",grant_revision as "grantRevision",source_id as "sourceId"`;
+	return { direct: direct as Execution, e: e as Execution };
+}
+async function assigned(id: string) {
+	const { direct, e } = await identity(id);
+	const task = await goals.create(
+		direct,
+		{
+			outcome: "Review",
+			success: "Verified",
+			stop: "Resolved",
+			inputs: { folder: "v1" },
+			audience: "owner",
+			capabilities: ["watch_resource", "create_routine", "schedule_followup"],
+		},
+		after(100),
+		"tokens",
+		10,
+	);
+	const run = await goals.claim(direct, task, 1, 60000);
+	if (!run) throw Error();
+	await goals.checkpoint(direct, run.lease, progress, wait);
+	return { task, e, direct };
+}
+function watch(resource = "folder") {
+	return {
+		kind: "watch" as const,
+		key: resource,
+		reason: "Review changes",
+		resource,
+		cursor: 0,
+		at: after(1),
+		expiresAt: after(60),
+		revision: 1,
+	};
+}
+function send(
+	e: Execution,
+	version: number,
+	resource = "folder",
+	parent: string | null = null,
+) {
+	const c: Change = {
+		id: resource + version,
+		version,
+		resource,
+		occurredAt: now,
+		parent,
+	};
+	return events.ingest(
+		e,
+		c,
+		createHmac("sha256", key).update(envelope(e, c)).digest(),
+	);
+}
+describe.skipIf(!socket)("PA-08/09/17/21–23 personal events", () => {
+	beforeAll(async () => {
+		admin = new SQL({ ...options, database: "postgres" });
+		await admin`create database ${admin(database)}`.simple();
+		db = new SQL(options);
+		goals = new Goals(db);
+		for (const path of [
+			"../../identity/migrations/001_identity.sql",
+			"../../billing/migrations/002_billing.sql",
+			"../goals/migrations/005_goals.sql",
+			"migrations/007_events.sql",
+		])
+			await db.file(`${import.meta.dir}/${path}`);
+		await db`insert into identity_workspace(workspace_id,work,initiative) values('space',true,true)`;
+		for (const p of ["owner", "other"]) {
+			await db`insert into "user"(id,name,email,"emailVerified") values(${p},${p},${`${p}@example.test`},true)`;
+			await db`insert into "session"(id,"expiresAt",token,"updatedAt","userId") values(${p},'2099-01-01',${p},now(),${p})`;
+			await db`insert into identity_person(person_id,work,initiative) values(${p},true,true)`;
+			await db`insert into identity_member(person_id,workspace_id,role) values(${p},'space','owner')`;
+		}
+	});
+	beforeEach(() => {
+		now = new Date("2032-03-05T12:00:00Z");
+		events = restart();
+	});
+	afterAll(async () => {
+		await db.close();
+		await admin`drop database ${admin(database)}`.simple();
+		await admin.close();
+	});
+	test("A3 restart, race file with fallback, replay both and resume by timer alone", async () => {
+		for (const file of [true, false]) {
+			const { e, task } = await assigned(`race${file}`);
+			const id = await events.book(e, watch());
+			expect(await events.book(e, watch())).toBe(id);
+			now = after(1);
+			events = restart();
+			const results = await Promise.all([
+				restart().due(e),
+				...(file ? [send(e, 1)] : []),
+			]);
+			const ids = results.flatMap((r) => r.wakes);
+			expect(ids).toHaveLength(1);
+			if (file) expect((await send(e, 1)).wakes).toEqual([]);
+			expect((await events.due(e)).wakes).toEqual([]);
+			const run = await goals.claim(e, task, 1, 60000);
+			expect(run?.events).toEqual(ids);
+			expect(run?.reason).toBe("Review changes");
+			const evidence = await events.evidence(e, ids[0]);
+			expect(evidence.changes).toHaveLength(file ? 1 : 0);
+			if (!file) expect(evidence.at).toEqual(now);
+		}
+	});
+	test("A4 weekly local edits span daylight saving, pause, resume, cancel", async () => {
+		const { direct: e, task } = await assigned("weekly");
+		const weekly = { zone: "America/New_York", isoDay: 1, time: "09:00" };
+		const id = await events.book(e, {
+			kind: "weekly",
+			key: "digest",
+			weekly,
+			revision: 1,
+			reason: "Digest",
+			expiresAt: after(60),
+		});
+		const next = async () => (await events.list(e))[0].next?.toISOString();
+		expect(await next()).toBe("2032-03-08T14:00:00.000Z");
+		await events.edit(e, id, { ...weekly, time: "10:30" });
+		expect(await next()).toBe("2032-03-08T15:30:00.000Z");
+		now = after(4);
+		expect((await events.due(e)).wakes).toHaveLength(1);
+		expect(await next()).toBe("2032-03-15T14:30:00.000Z");
+		await events.edit(e, id, "pause");
+		now = after(14);
+		expect((await events.due(e)).wakes).toEqual([]);
+		await events.edit(e, id, "resume");
+		expect(await next()).toBe("2032-03-29T14:30:00.000Z");
+		await events.edit(e, id, "cancel");
+		now = after(8);
+		expect((await events.due(e)).wakes).toEqual([]);
+		expect(await goals.claim(e, task, 1, 60000)).toBeNull();
+		await expect(events.edit(e, id, "resume")).rejects.toThrow();
+	});
+	test("A4/A31 one-off recheck and corrected checkpoint under a fresh lease", async () => {
+		const { direct: e, task } = await assigned("followup");
+		await events.book(e, {
+			kind: "once",
+			key: "check",
+			at: after(1),
+			expiresAt: after(3),
+			reason: "Recheck",
+			revision: 1,
+		});
+		now = after(1);
+		const { wakes } = await events.due(e);
+		expect(wakes).toHaveLength(1);
+		const first = await goals.claim(e, task, 1, 60000);
+		if (!first) throw Error();
+		expect(first.checkpoint).toEqual(progress);
+		await goals.steer(e, 1, { outcome: "Review", deadline: after(5) });
+		await expect(goals.checkpoint(e, first.lease, progress)).rejects.toThrow();
+		const next = await goals.claim(e, task, 2, 60000);
+		expect(next?.lease.fence).not.toBe(first.lease.fence);
+		expect(next?.deadline).toEqual(after(5));
+		expect(next?.events).toEqual(wakes);
+		expect(next?.remaining).toBe(10);
+		expect((await events.evidence(e, wakes[0])).at).toEqual(now);
+		expect((await restart().due(e)).wakes).toEqual([]);
+	});
+	test("A23 signed replay, ordered gaps, coalescing, self suppression and late evidence", async () => {
+		const { e, task } = await assigned("ordered");
+		const id = await events.book(e, watch());
+		await expect(
+			events.ingest(
+				e,
+				{
+					version: 1,
+					resource: "folder",
+					id: "folder1",
+					occurredAt: now,
+					parent: null,
+				},
+				key,
+			),
+		).rejects.toThrow("signature");
+		const receipts = await Promise.all(
+			Array.from({ length: 100 }, () => send(e, 1)),
+		);
+		const ids = receipts.flatMap((r) => r.wakes);
+		expect(ids).toHaveLength(1);
+		expect((await send(e, 3)).gaps).toEqual([{ subscription: id, missing: 2 }]);
+		expect((await events.list(e))[0].cursor).toBe(1);
+		events = restart();
+		expect((await send(e, 2)).wakes).toEqual([]);
+		expect(
+			(await events.evidence(e, ids[0])).changes.map((c: Change) => c.version),
+		).toEqual([1, 2, 3]);
+		const run = await goals.claim(e, task, 1, 60000);
+		if (!run) throw Error();
+		expect(run.events).toEqual(ids);
+		expect((await send(e, 4, "folder", ids[0])).wakes).toEqual([]);
+		const late = await send(e, 5);
+		expect(late.wakes).toHaveLength(1);
+		await goals.checkpoint(e, run.lease, progress, "complete");
+		expect((await goals.claim(e, task, 1, 60000))?.events).toEqual(late.wakes);
+		expect((await events.evidence(e, ids[0])).changes).toHaveLength(3);
+	});
+	test("A3/A23 paused watch retains unclaimed evidence, cancellation withdraws it", async () => {
+		const { e, task } = await assigned("paused-watch");
+		const id = await events.book(e, watch());
+		const [batch] = (await send(e, 1)).wakes;
+		await events.edit(e, id, "pause");
+		expect((await send(e, 2)).wakes).toEqual([]);
+		expect(await goals.claim(e, task, 1, 60000)).toBeNull();
+		await events.edit(e, id, "resume");
+		expect((await restart().due(e)).wakes).toEqual([]);
+		expect((await events.evidence(e, batch)).changes).toHaveLength(2);
+		await events.edit(e, id, "cancel");
+		expect(await goals.claim(e, task, 1, 60000)).toBeNull();
+		now = after(1);
+		expect((await events.due(e)).wakes).toEqual([]);
+	});
+	test("A3 obsolete mandate and revoked source cannot wake an assignment", async () => {
+		const { e, direct } = await assigned("stale");
+		await events.book(e, watch());
+		await goals.steer(direct, 1, "cancel");
+		now = after(1);
+		expect((await events.due(e)).wakes).toEqual([]);
+		expect((await send(e, 1)).wakes).toEqual([]);
+		const second = await assigned("revoked");
+		await events.book(second.e, watch());
+		await db`update identity_source set active=false where goal_id='revoked'`;
+		now = after(1);
+		await expect(events.due(second.e)).rejects.toThrow();
+		await expect(send(second.e, 1)).rejects.toThrow();
+		expect(await goals.claim(second.direct, second.task, 1, 60000)).toBeNull();
+	});
+	test("A23 independent resources and bounded causal fan-out", async () => {
+		const { e } = await assigned("fanout");
+		for (const name of ["folder", "a", "b", "c", "d"])
+			await events.book(e, watch(name));
+		const [root] = (await send(e, 1)).wakes;
+		for (const name of ["a", "b", "c"])
+			expect((await send(e, 1, name, root)).wakes).toHaveLength(1);
+		expect((await send(e, 1, "d", root)).wakes).toEqual([]);
+	});
+	test("A10/A38 idle profiles, private scoped discovery, noise, expiry and revocation", async () => {
+		const { e } = await identity("discovery");
+		const { e: other } = await identity("discovery", "other");
+		for (const p of [e, other])
+			await events.book(p, {
+				kind: "discovery",
+				reason: "Inspect privately",
+				key: "scan",
+				resource: "folder",
+				cursor: 0,
+				revision: null,
+				expiresAt: after(2),
+			});
+		now = after(1);
+		for (const p of [e, other]) {
+			expect((await events.due(p)).wakes).toEqual([]);
+			expect((await send(p, 1, "noise")).wakes).toEqual([]);
+			expect(await events.discover(p)).toBeNull();
+		}
+		const [batch] = (await send(e, 1)).wakes;
+		expect(await events.discover(e)).toEqual({
+			batch,
+			reason: "Inspect privately",
+			resource: "folder",
+			cursor: 1,
+			notifyAllowed: false,
+		});
+		expect(await events.discover(e)).toBeNull();
+		await expect(events.evidence(other, batch)).rejects.toThrow();
+		await send(e, 2);
+		await db`update identity_source set active=false where goal_id='discovery' and person_id='owner'`;
+		await expect(events.discover(e)).rejects.toThrow();
+		await expect(send(e, 3)).rejects.toThrow();
+		now = after(1);
+		expect((await send(other, 1)).wakes).toEqual([]);
+		expect((await events.list(other))[0].state).toBe("expired");
+		expect(
+			await db`select from commitment_goal where goal_id='discovery'`,
+		).toHaveLength(0);
+		expect(await db`select from billing_receipts`).toHaveLength(0);
+	});
+});
