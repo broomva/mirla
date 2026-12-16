@@ -987,6 +987,68 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		).toBe("incompatible");
 		expect(f.contexts).toHaveLength(0);
 	});
+	test("A31 ambiguous stream completion cannot authorize delivery", async () => {
+		const f = await fixture(() => wait);
+		let operation = "";
+		f.runtime.model.stream = async function* (_, d) {
+			operation = d.id;
+			yield "partial";
+			return {
+				actual: 1,
+				decision: answer("send"),
+				failure: "Incomplete response",
+			};
+		};
+		expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+		expect(f.sent).toEqual([]);
+		expect(
+			(await billing.inspect(f.execution)).receipts.find(
+				(r) => r.operationId === operation,
+			)?.held,
+		).toBe(1);
+		f.runtime.lookup = async (id) =>
+			id === operation ? { actual: 1, result: { decision: wait } } : null;
+		await goals.wake(f.execution, f.task, 1, "corrected");
+		expect(await run(f.runtime, await f.turn())).toBe("waiting");
+		expect(f.sent).toEqual([]);
+	});
+	test("A13 interrupt stalled recovery and resume without a second delivery", async () => {
+		const f = await fixture(() => answer("ready"));
+		let operation = "";
+		f.runtime.delivery.run = async (text, d) => {
+			await d.guard();
+			operation = d.id;
+			f.sent.push(text);
+			throw Error("Lost reply");
+		};
+		expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+		const cancel = new AbortController();
+		f.runtime.lookup = async () => {
+			cancel.abort();
+			return new Promise<never>(() => {});
+		};
+		await goals.wake(f.execution, f.task, 1, "retry");
+		const result = run(f.runtime, {
+			...(await f.turn()),
+			signal: cancel.signal,
+		});
+		expect(
+			await Promise.race([result, Bun.sleep(1000).then(() => "stalled")]),
+		).toBe("interrupted");
+		expect(
+			(await billing.inspect(f.execution)).receipts.find(
+				(r) => r.operationId === operation,
+			)?.held,
+		).toBe(1);
+		f.runtime.lookup = async (id) =>
+			id === operation
+				? { actual: 1, result: { evidence: "Delivered" } }
+				: null;
+		await goals.wake(f.execution, f.task, 1, "confirmed");
+		expect(await run(f.runtime, await f.turn())).toBe("complete");
+		expect(f.sent).toEqual(["ready"]);
+		expect(f.contexts).toHaveLength(1);
+	});
 	test("A27 recover a lost delivery receipt without sending or inferring twice", async () => {
 		const f = await fixture(() => answer("result"));
 		let delivered = "";

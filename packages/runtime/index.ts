@@ -98,7 +98,7 @@ export interface Runtime {
 		proposal: Proposal,
 		context: Context,
 	): Promise<"allow" | "approval" | "deny">;
-	lookup(id: string): Promise<Proof | null>;
+	lookup(id: string, signal: AbortSignal): Promise<Proof | null>;
 	// Private diagnostics only. Deltas are provisional and never sent to a channel.
 	delta?(chunk: string): void;
 	check?(
@@ -176,7 +176,7 @@ function observation(result: Result): result is Observation {
 // Only the runtime can attest that dispatch never began. Adapter receipts
 // must encode a decision, observation or failure, even at zero cost.
 const undispatched = JSON.stringify({ undispatched: true });
-function encode(proof: Proof, proposal: Proposal) {
+function encode(proof: Proof, proposal: Proposal, recovery = false) {
 	const actual = proof.actual;
 	const unresolved = { actual, evidence: null };
 	try {
@@ -188,7 +188,7 @@ function encode(proof: Proof, proposal: Proposal) {
 		const keys = Object.keys(result);
 		const valid =
 			"failure" in result
-				? keys.length === 1 && reference(result.failure)
+				? recovery && keys.length === 1 && reference(result.failure)
 				: proposal.kind === "model"
 					? keys.length === 1 &&
 						"decision" in result &&
@@ -402,10 +402,20 @@ export async function run(runtime: Runtime, turn: Turn) {
 			let proof: string | null = null;
 			if (receipt) {
 				proof = await reconcile(id, async (key) => {
-					const found = await runtime.lookup(key);
-					return found && encode(found, proposal);
+					if (signal.aborted) return null;
+					try {
+						const found = await interruptible(
+							runtime.lookup(key, signal),
+							signal,
+						);
+						return found && encode(found, proposal, true);
+					} catch (error) {
+						if (signal.aborted) return null;
+						throw error;
+					}
 				});
-				if (!proof) return await stop("uncertain");
+				if (!proof)
+					return await stop(signal.aborted ? "interrupted" : "uncertain");
 			}
 			if (!receipt || proof === undispatched) {
 				// Retry only under the same mandate and through the full permission gate.
@@ -584,10 +594,8 @@ export async function run(runtime: Runtime, turn: Turn) {
 						runtime.delta?.(chunk.value);
 						chunk = await interruptible(stream.next(), signal);
 					}
-					proof = {
-						actual: chunk.value.actual,
-						result: { decision: chunk.value.decision },
-					};
+					const { actual, ...result } = chunk.value;
+					proof = { actual, result };
 				} else {
 					if (!tool) throw Error("Unavailable tool");
 					invoked = true;
