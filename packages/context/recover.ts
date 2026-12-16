@@ -115,6 +115,11 @@ export async function recoverContext(
 ): Promise<Context> {
 	const [e, c, profile] = structuredClone([execution, claim, adapter] as const);
 	validateProfile(profile, c.assignment);
+	if (!isResource(c.resource)) throw Error("Invalid resource balance");
+	const started = Date.now();
+	for (const end of [c.deadline, c.leaseEndsAt, c.mandateExpiresAt])
+		if (!(end instanceof Date && end.getTime() > started))
+			throw Error("Expired context");
 	const checkpoint = c.checkpoint;
 	if (
 		checkpoint !== null &&
@@ -131,8 +136,7 @@ export async function recoverContext(
 		artifacts.push(ref);
 	}
 	const { balances, receipts } = await billing.inspect(e);
-	if (!isResource(c.resource) || !Array.isArray(balances))
-		throw Error("Invalid resource balance");
+	if (!Array.isArray(balances)) throw Error("Invalid resource balance");
 	// Iteration visits sparse slots before resource filtering can hide them.
 	for (const balance of balances)
 		if (!isResource(balance?.resource)) throw Error("Invalid resource balance");

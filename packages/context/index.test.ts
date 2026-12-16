@@ -294,16 +294,29 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 				async () => "false" as unknown as boolean,
 			),
 		).rejects.toThrow("verification");
+		const unexpectedIO = async (): Promise<never> => {
+			throw Error("Unexpected recovery I/O");
+		};
+		await expect(
+			recoverContext(
+				{ available: unexpectedIO },
+				{ inspect: unexpectedIO },
+				e,
+				{ ...replacement, resource: "invalid" as never },
+				fresh.live,
+				unexpectedIO,
+			),
+		).rejects.toThrow("Invalid resource balance");
 		for (const field of ["leaseEndsAt", "deadline", "mandateExpiresAt"]) {
 			for (const date of [new Date(0), new Date(NaN)]) {
 				await expect(
 					recoverContext(
-						goals,
-						billing,
+						{ available: unexpectedIO },
+						{ inspect: unexpectedIO },
 						e,
 						{ ...replacement, [field]: date },
 						fresh.live,
-						async () => true,
+						unexpectedIO,
 					),
 				).rejects.toThrow("Expired context");
 			}
