@@ -26,6 +26,15 @@
         "@mirla/observability": "workspace:*",
       },
     },
+    "apps/worker": {
+      "name": "@mirla/worker",
+      "dependencies": {
+        "@mirla/billing": "workspace:*",
+        "@mirla/commitments": "workspace:*",
+        "@mirla/identity": "workspace:*",
+        "@mirla/runtime": "workspace:*",
+      },
+    },
     "evals/personal": {
       "name": "@mirla/personal",
       "devDependencies": {
@@ -217,6 +226,8 @@
     "@mirla/skills": ["@mirla/skills@workspace:packages/skills"],
 
     "@mirla/web": ["@mirla/web@workspace:apps/web"],
+
+    "@mirla/worker": ["@mirla/worker@workspace:apps/worker"],
 
     "@mirla/workspace": ["@mirla/workspace@workspace:packages/workspace"],
 
