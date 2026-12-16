@@ -150,6 +150,37 @@ class GovernanceTest(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "CLAUDE.md"):
                 check_workspace_guides(root, ["*"])
 
+    def test_nested_index_routes(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            packages = root / "packages"
+            group = packages / "group"
+            leaf = group / "new"
+            leaf.mkdir(parents=True)
+            (leaf / "package.json").write_text("{}")
+            for directory, guide in ((root, "[packages](packages/AGENTS.md)"),
+                                     (packages, "[group](group/AGENTS.md)"),
+                                     (group, "[new](new/AGENTS.md)"), (leaf, "New")):
+                (directory / "AGENTS.md").write_text(guide)
+                (directory / "CLAUDE.md").write_text("@AGENTS.md")
+            patterns = ["packages/group/*"]
+            check_workspace_guides(root, patterns)
+            (packages / "AGENTS.md").write_text("Missing group")
+            with self.assertRaisesRegex(SystemExit, "group/AGENTS.md"):
+                check_workspace_guides(root, patterns)
+            (group / "AGENTS.md").unlink()
+            (group / "CLAUDE.md").unlink()
+            (packages / "AGENTS.md").write_text("[new](group/new/AGENTS.md)")
+            check_workspace_guides(root, patterns)
+
+    def test_governance_paths_have_l3_coverage(self):
+        import tomllib
+        control = workspace["ROOT"] / ".control"
+        policy = workspace["load_yaml"]((control / "policy.yaml").read_text())
+        paths = policy["auto_merge"]["gates"]["governance"]["paths"]
+        parameters = tomllib.loads((control / "rcs-parameters.toml").read_text())
+        self.assertFalse(set(paths) - set(parameters["gates"]["l3_paths"]["patterns"]))
+
     def test_direct_link_without_parent_index(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

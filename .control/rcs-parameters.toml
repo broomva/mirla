@@ -70,4 +70,11 @@ patterns = [
     ".control/policy.yaml",
     ".control/rcs-parameters.toml",
     "METALAYER.md",
+    ".control/rules.yaml",
+    ".github/workflows/check.yml",
+    "scripts/check.sh",
+    "scripts/governance.sh",
+    "scripts/test-root.ts",
+    "scripts/workspace.py",
+    "scripts/test_workspace.py",
 ]

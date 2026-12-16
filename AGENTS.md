@@ -53,7 +53,7 @@ Read the destination workspace’s AGENTS.md before editing, including when star
 Update guidance in the same change as the code it describes.
 
 - When ownership, entry points, behavior or commands change, update the affected workspace’s AGENTS.md, its focused check and failure example. Follow incoming links and correct affected READMEs, examples and cross-workspace references.
-- For a new workspace, add that guide and a sibling CLAUDE.md containing only `@AGENTS.md`. Link the guide from the nearest parent index using a relative Markdown link. Keep this root index linked to each parent index and directly to workspaces without one.
+- For a new workspace, add that guide and a sibling CLAUDE.md containing only `@AGENTS.md`. Link the guide from the nearest parent index using a relative Markdown link. Link each parent index from its nearest ancestor index so every route starts here. Link workspaces without a parent index directly from here.
 - When moving, renaming or removing a workspace, update the manifests and both ends of every affected route. Search for the old path and package name with `git grep`. Remove obsolete links and guides.
 - Before handoff, follow the route from this index, check heading links and run the documented focused command from the root. Run `bash scripts/governance.sh` with the [verification prerequisites](METALAYER.md#verify-a-change) to check index coverage, local files and Claude imports.
 

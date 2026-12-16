@@ -220,22 +220,23 @@ def check_workspace_guides(root, patterns, required_indexes=()):
         if guide.resolve() not in indexes[index]:
             raise SystemExit(f"{index / 'AGENTS.md'}: add a link to {guide.relative_to(index)}.")
 
-    for index in required_indexes:
-        require_link(root, index)
-        indexes[index] = check_guide(index, root)
+    def route(directory):
+        if directory in indexes:
+            return
+        if not directory.is_relative_to(root):
+            raise SystemExit("Keep workspace indexes inside the repository.")
+        parent = directory.parent
+        while parent != root and not (parent / "AGENTS.md").is_file():
+            parent = parent.parent
+        route(parent)
+        require_link(parent, directory)
+        indexes[directory] = check_guide(directory, root)
 
+    for index in required_indexes:
+        route(index)
     for pattern in patterns:
         for manifest in workspace_manifests(root, pattern):
-            directory = manifest.parent
-            parent = directory.parent
-            if parent != root and (parent / "AGENTS.md").is_file():
-                if parent not in indexes:
-                    require_link(root, parent)
-                    indexes[parent] = check_guide(parent, root)
-            else:
-                parent = root
-            require_link(parent, directory)
-            check_guide(directory, root)
+            route(manifest.parent)
 
 
 def check_action(step, manager):
