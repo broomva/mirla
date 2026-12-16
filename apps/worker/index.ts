@@ -25,10 +25,12 @@ function turnGuard(
 	provider: Runtime["identity"],
 	clock: Host["clock"],
 	source: Execution | null,
-	liveDeadline: () => Promise<{ now: Date; cutoff: Date } | undefined>,
+	liveDeadline: () => Promise<
+		{ now: Date; deadline: Date; cutoff: Date } | undefined
+	>,
 ) {
 	const { claim } = turn;
-	const deadline = claim.deadline.getTime();
+	let deadline = claim.deadline.getTime();
 	let expired = false;
 	let grantCutoff = claim.mandateExpiresAt.getTime();
 	// The runtime checks the direct grant on every operation. A
@@ -45,6 +47,8 @@ function turnGuard(
 			if (!live) return null;
 			// Renewal cannot move a pinned cutoff past any of the three clocks.
 			const now = Math.max(live.now.getTime(), Date.now(), clock().getTime());
+			// Preserve the reason for stopping even if the goal is later extended.
+			deadline = Math.min(deadline, live.deadline.getTime());
 			if (expired || !(now < deadline)) {
 				expired = true;
 				return null;
@@ -224,7 +228,7 @@ export function createWorker(
 			// independently of tool use and retain the earliest cutoff seen this turn.
 			async function rootDeadline() {
 				const [live] =
-					await db`select clock_timestamp() as now, least(g.deadline,min(a.expires_at),min(s."expiresAt")) as cutoff
+					await db`select clock_timestamp() as now, g.deadline, least(g.deadline,min(a.expires_at),min(s."expiresAt")) as cutoff
  from commitment_task t join commitment_goal g on g.id=t.goal
  join identity_execution x on x.person_id=g.person_id and x.workspace_id=g.workspace_id and x.goal_id=g.goal_id
  join identity_authority a on a.person_id=x.person_id and a.workspace_id=x.workspace_id and a.goal_id=x.goal_id
@@ -304,7 +308,7 @@ export async function runBranch(
 	async function branchDeadline(tx: TransactionSQL) {
 		// Count both endpoints even when a temporary worker shares its sender's execution.
 		const [live] =
-			await tx`select clock_timestamp() as now, least(g.deadline,ev.expires_at,min(s."expiresAt")) as cutoff
+			await tx`select clock_timestamp() as now, g.deadline, least(g.deadline,ev.expires_at,min(s."expiresAt")) as cutoff
  from commitment_task t join commitment_goal g on g.id=t.goal join agent_task a on a.task=t.id
  join agent_event ev on ev.branch=t.id and ev.cause is null
  cross join lateral (values (a.sender),(a.receiver)) endpoint(id)
