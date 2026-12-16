@@ -422,6 +422,25 @@ describe.skipIf(!socket)("PA-08/09/17/21–23 personal events", () => {
 			parent: null,
 		});
 	});
+	for (const paused of [true, false]) {
+		test(`A3 rescheduling supersedes an unclaimed fallback (paused=${paused})`, async () => {
+			const { e, task } = await assigned("replacement-" + paused);
+			const id = await events.book(e, watch());
+			now = after(1);
+			expect((await events.due(e)).wakes).toHaveLength(1);
+			if (paused) await events.edit(e, id, "pause");
+			const replacement = after(2);
+			await events.edit(e, id, replacement);
+			if (paused)
+				expect((await events.edit(e, id, "resume"))?.wakes).toEqual([]);
+			expect(await goals.claim(e, task, 1, 60000)).toBeNull();
+			now = replacement;
+			const { wakes } = await restart().due(e);
+			expect(wakes).toHaveLength(1);
+			expect((await goals.claim(e, task, 1, 60000))?.events).toEqual(wakes);
+			expect((await events.evidence(e, wakes[0])).at).toEqual(replacement);
+		});
+	}
 	test("A3 schedule edits keep held work paused until explicit resume", async () => {
 		const { e, task } = await assigned("edited-pause");
 		const id = await events.book(e, watch());

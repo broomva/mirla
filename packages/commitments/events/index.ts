@@ -271,11 +271,18 @@ export class Events {
 			if (w) at = await nextWeek(tx, w, now);
 			if (at && (at >= s.expires_at || at >= ctx.goal.deadline))
 				throw Error("Invalid wake");
+			if (a instanceof Date && s.kind === "watch") {
+				// Preserve causal references and signed changes when replacing a timer.
+				await withdraw(tx, s, ctx.goal.revision, true);
+				await tx`update personal_batch b set due_at=null where b.subscription=${s.id}
+ and b.due_at is not null and not exists(select from commitment_event ev where ev.task=${s.task} and ev.event_id=b.id::text)`;
+			}
 			const resuming = a === "resume" && s.state === "paused";
 			const wakes: string[] = [];
 			if (resuming && s.kind === "watch") {
 				const held =
 					await tx`select b.id from personal_batch b where b.subscription=${s.id}
+                and (b.due_at is not null or exists(select from personal_evidence where batch=b.id))
                 and not exists(select from commitment_event ev where ev.task=${s.task} and ev.event_id=b.id::text)`;
 				for (const batch of held) {
 					await deliver(tx, s, batch.id);
@@ -510,11 +517,17 @@ async function enqueue(
 
 // Only retract unobserved work. A running lease is fenced by Goals.steer.
 // Transfer the prior wait to another pending wake if it still needs the task.
-async function withdraw(tx: TransactionSQL, s: Subscription, revision: number) {
+async function withdraw(
+	tx: TransactionSQL,
+	s: Subscription,
+	revision: number,
+	timerOnly = false,
+) {
 	const removed =
 		await tx`delete from commitment_event ev using personal_batch b
  where ev.task=${s.task} and ev.revision=${revision} and ev.event_id=b.id::text
- and b.subscription=${s.id} and not ev.processed and ev.observed_by is null returning b.id,b.prior_reason,b.prior_wake`;
+ and b.subscription=${s.id} and not ev.processed and ev.observed_by is null
+ and (not ${timerOnly} or (b.due_at is not null and not exists(select from personal_evidence where batch=b.id))) returning b.id,b.prior_reason,b.prior_wake`;
 	// Steering independently readies the task. Its new inbox must not inherit an old wait.
 	if (revision !== s.revision) return;
 	for (const row of removed) {
