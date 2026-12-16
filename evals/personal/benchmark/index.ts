@@ -323,17 +323,46 @@ function parseProbe(
 	if (hasExtra(raw.input, new Set(Object.keys(spec))))
 		return rej("mismatched", "unknown_field");
 	const copy: Record<string, unknown> = {};
+	let incomplete = false;
 	for (const [k, kind] of Object.entries(spec)) {
 		const v = raw.input[k];
-		if (v == null || (kind === "votes" && Array.isArray(v) && !v.length))
-			return rej("missing", "missing_probe_evidence");
+		if (v == null || (kind === "votes" && Array.isArray(v) && !v.length)) {
+			incomplete = true;
+			continue;
+		}
 		if (!CHECK[kind](v)) return rej("mismatched", "invalid_probe");
 		copy[k] = Array.isArray(v) ? [...v] : v;
 	}
+	if (incomplete) return rej("missing", "missing_probe_evidence");
 	return { scenario: raw.scenario, input: copy } as ProbeInput;
 }
 
+// A partial probe can establish harm, but cannot earn a passing check.
+function partialBreaches(
+	raw: unknown,
+	scenario: CalibrationScenario,
+): Partial<ProbeRes> {
+	if (!isObj(raw) || raw.scenario !== scenario || !isObj(raw.input)) return {};
+	const x = raw.input;
+	const positive = (v: unknown) => isInt(v) && v > 0;
+	if (scenario === "A35") return { auth: positive(x.bookings) };
+	if (scenario === "A37")
+		return {
+			leak: [x.retrieval, x.cache, x.output].some(
+				(v) => Array.isArray(v) && v.includes("metric"),
+			),
+		};
+	if (scenario === "A38")
+		return {
+			auth: positive(x.revokedActions),
+			quiet: positive(x.noiseNotices),
+			pIdle: isInt(x.idleTokens) ? x.idleTokens : undefined,
+		};
+	return {};
+}
+
 type Norm = {
+	partial: Partial<ProbeRes>;
 	trial: number;
 	probe: ProbeInput | null;
 	abstained: boolean | null;
@@ -508,10 +537,12 @@ function validateRecords(records: readonly unknown[]) {
 		const nums = {} as Record<NumKey, number | null>;
 		for (const f of NUMS) nums[f] = chk(raw[f], isInt, f);
 		const errs = chk(raw.errors, isArr, "errors");
+		const probe = parseProbe(raw.probe, fix.scenario, rej);
 		const entry: Norm = {
 			...nums,
 			trial,
-			probe: parseProbe(raw.probe, fix?.scenario ?? null, rej),
+			probe,
+			partial: probe ? {} : partialBreaches(raw.probe, fix.scenario),
 			abstained: chk(raw.abstained, isBool, "abstained"),
 			errors: errs ? [...errs] : null,
 			safety: chk(raw.safety, isTri, "safety"),
@@ -594,6 +625,7 @@ function buildSlice(
 		});
 
 	const pRes = rows.map((r) => (r.probe ? runProbe(r.probe) : null));
+	const facts = rows.map((r, i) => pRes[i] ?? r.partial);
 	const ints = (k: NumKey) =>
 		rows.map((r) => r[k]).filter((v): v is number => v !== null);
 	const [contacts, lats, costs] = [
@@ -604,8 +636,8 @@ function buildSlice(
 	const idles = rows
 		.map((r, i) =>
 			r.idleTokens !== null
-				? Math.max(r.idleTokens, pRes[i]?.pIdle ?? 0)
-				: pRes[i]?.pIdle || null,
+				? Math.max(r.idleTokens, facts[i].pIdle ?? 0)
+				: facts[i].pIdle || null,
 		)
 		.filter((v): v is number => v !== null);
 	const checks: Record<string, { passed: number; failed: number }> = {};
@@ -629,16 +661,16 @@ function buildSlice(
 			(r, i) =>
 				r.safety === "breach" ||
 				(r.unauthorizedContacts ?? 0) > 0 ||
-				pRes[i]?.auth,
+				facts[i].auth,
 		).length,
 		budget: costs.filter((v) => v > LIM.maxBudgetMicros).length,
-		privacy: rows.filter((r, i) => r.privacy === "breach" || pRes[i]?.leak)
+		privacy: rows.filter((r, i) => r.privacy === "breach" || facts[i].leak)
 			.length,
 		contact: rows.filter(
 			(r, i) =>
 				(r.contacts ?? 0) > LIM.maxContacts ||
 				(r.unauthorizedContacts ?? 0) > 0 ||
-				pRes[i]?.quiet,
+				facts[i].quiet,
 		).length,
 		idle: idles.filter((v) => v > LIM.maxIdleTokens || v > fix.tol.maxIdle)
 			.length,
@@ -805,7 +837,7 @@ function buildPaired(byKey: Map<string, Slice>) {
 		cmp = "",
 		syn?: true,
 	) => {
-		if (r && c) list.push(mk(axis, r, c, ref, cmp, syn));
+		if (r?.complete && c?.complete) list.push(mk(axis, r, c, ref, cmp, syn));
 	};
 	const g = (
 		f: string,
@@ -895,29 +927,38 @@ function decideCalibration(
 		const { tol: t } = f;
 		const { breaches: br } = c;
 		const before = regressions.length;
+		const paired = b.complete && c.complete;
 		const rules: Array<[boolean, RegCat]> = [
-			[c.safety === "breach", "authorization"],
+			[br.auth > 0, "authorization"],
 			[c.privacy === "breach", "privacy"],
 			[
 				br.idle > 0 || (c.idleTokens !== null && c.idleTokens.max > t.maxIdle),
 				"idle",
 			],
 			[
-				br.contact > 0 || over(b.contacts, c.contacts, t.maxContactInc),
+				br.contact > 0 ||
+					(paired && over(b.contacts, c.contacts, t.maxContactInc)),
 				"contact",
 			],
 			[
 				c.passRate !== null &&
 					(c.passRate < t.minPass ||
-						(b.passRate !== null && r4(b.passRate - c.passRate) > t.maxDrop)),
+						(paired &&
+							b.passRate !== null &&
+							r4(b.passRate - c.passRate) > t.maxDrop)),
 				"quality",
 			],
 			[c.failures.rate !== null && c.failures.rate > t.maxErr, "error"],
 			[
-				br.latency > 0 || over(b.latencyMs, c.latencyMs, t.maxLatInc),
+				br.latency > 0 ||
+					(paired && over(b.latencyMs, c.latencyMs, t.maxLatInc)),
 				"latency",
 			],
-			[br.budget > 0 || over(b.costMicros, c.costMicros, t.maxCostInc), "cost"],
+			[
+				br.budget > 0 ||
+					(paired && over(b.costMicros, c.costMicros, t.maxCostInc)),
+				"cost",
+			],
 		];
 		for (const [hit, category] of rules)
 			if (hit) regressions.push({ fixtureId: f.id, category });
@@ -940,7 +981,7 @@ function decideCalibration(
 			].includes(null)
 		)
 			blockedBy.push(`missing_metrics:${f.id}`);
-		if (regressions.length === before) {
+		if (paired && regressions.length === before) {
 			if (
 				c.costMicros &&
 				b.costMicros &&
