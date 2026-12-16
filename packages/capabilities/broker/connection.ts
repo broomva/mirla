@@ -46,7 +46,9 @@ export async function connect(
 		!(await broker.current(execution, expiresAt))
 	)
 		return null;
-	const verified = await verify().catch(() => null);
+	const verified = await verify()
+		.then((value) => structuredClone(value))
+		.catch(() => null);
 	if (
 		!verified ||
 		binding.personId !== execution.personId ||
@@ -57,7 +59,9 @@ export async function connect(
 		(Object.keys(binding) as (keyof Binding)[]).some(
 			(key) => binding[key] !== verified[key],
 		) ||
-		!verified.token.trim() ||
+		typeof verified.token !== "string" ||
+		!/^[A-Za-z0-9._~+/-]+=*$/.test(verified.token) ||
+		!(verified.webhookKey instanceof Uint8Array) ||
 		verified.webhookKey.byteLength < 32 ||
 		signal.aborted ||
 		!(await broker.current(execution, expiresAt)) ||
@@ -68,7 +72,7 @@ export async function connect(
 	const lifetime = AbortSignal.any([signal, stop.signal]);
 	const credentials = {
 		token: verified.token,
-		webhookKey: Uint8Array.from(verified.webhookKey),
+		webhookKey: verified.webhookKey,
 	};
 	function disconnect() {
 		stop.abort();

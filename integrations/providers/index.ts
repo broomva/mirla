@@ -304,7 +304,7 @@ export function providers(
 							: await rpc(token, signal, "resources/read", { uri: route.uri });
 						const items = tool ? reply.content : reply.contents;
 						requireValid(
-							!reply.isError &&
+							(reply.isError === undefined || reply.isError === false) &&
 								Array.isArray(items) &&
 								items.length === 1 &&
 								(tool

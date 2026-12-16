@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { connect } from "./connection";
+import { type Credentials, connect } from "./connection";
 import { createBroker } from "./index";
 
 test("PA-20 recheck authority after receipt persistence before releasing staged evidence", async () => {
@@ -45,7 +45,7 @@ test("PA-20 recheck authority after receipt persistence before releasing staged 
 			work = false;
 		},
 	);
-	const connectWith = (identity: typeof proof) =>
+	const connectWith = (identity: typeof binding & Credentials) =>
 		connect(
 			broker,
 			execution,
@@ -56,6 +56,25 @@ test("PA-20 recheck authority after receipt persistence before releasing staged 
 		);
 	for (const field of Object.keys(binding))
 		expect(await connectWith({ ...proof, [field]: "other" })).toBeNull();
+	for (const webhookKey of [
+		{},
+		null,
+		new Uint8Array(31),
+		new Uint16Array(16),
+	]) {
+		expect(
+			await connectWith({ ...proof, webhookKey } as typeof binding &
+				Credentials),
+		).toBeNull();
+	}
+	for (const token of [
+		" secret",
+		"secret ",
+		"secret\n",
+		"secret with spaces",
+	]) {
+		expect(await connectWith({ ...proof, token })).toBeNull();
+	}
 	const connection = await connectWith(proof);
 	if (!connection) throw Error();
 	expect(JSON.stringify(connection)).not.toContain(proof.token);

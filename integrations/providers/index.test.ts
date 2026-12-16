@@ -75,6 +75,7 @@ async function fixture(provider: string) {
 	};
 	const state = {
 		offline: false,
+		isError: undefined as unknown,
 		paginated: false,
 		drift: false,
 		forbidden: false,
@@ -166,7 +167,10 @@ async function fixture(provider: string) {
 				params.arguments.station === "valley" &&
 				request.headers.get("Mcp-Name") === "lookup"
 			)
-				return reply({ content: [{ type: "text", text }] });
+				return reply({
+					isError: state.isError,
+					content: [{ type: "text", text }],
+				});
 			throw Error();
 		},
 	);
@@ -208,6 +212,12 @@ test("A29/A30 trusted registration, isolated tenants and the same evidence over 
 	expect(snapshots[1]).toEqual(snapshots[0]);
 	expect(snapshots[2]).toEqual(snapshots[0]);
 	expect(JSON.stringify([receipts, snapshots])).not.toContain(token);
+	for (const flag of [null, 0, "", true]) {
+		state.isError = flag;
+		expect((await client.read(e, handles[0])).status).toBe("failed");
+	}
+	state.isError = false;
+	expect((await client.read(e, handles[0])).status).toBe("completed");
 	row.text = token;
 	expect((await client.read(e, handles[0])).status).toBe("failed");
 	row.version = 2;
