@@ -1,5 +1,5 @@
 import { type Billing, isResource, type Receipt } from "../billing";
-import type { Goals } from "../commitments/goals";
+import { type Goals, validateAssignment } from "../commitments/goals";
 import type { Execution } from "../identity";
 import type { Context } from "../runtime";
 
@@ -24,13 +24,14 @@ function validateProfile(
 	assignment: Context["assignment"],
 ) {
 	if (
-		!strings(assignment?.capabilities) ||
+		!assignment ||
 		!strings(profile?.capabilities) ||
 		!strings(profile.effort) ||
 		!text(profile.level) ||
 		!profile.effort.includes(profile.level)
 	)
 		throw Error("Invalid context profile");
+	validateAssignment(assignment);
 }
 
 export function validateLive(live: Context) {

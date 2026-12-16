@@ -708,6 +708,30 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 				"Invalid context references",
 			);
 		}
+		const billing = new Billing(db);
+		for (const patch of [
+			{ outcome: undefined },
+			{ outcome: "" },
+			{ outcome: "  " },
+			{ stop: " " },
+			{ inputs: null },
+			{ inputs: { key: " " } },
+		]) {
+			const assignment = Object.assign({ ...c.assignment }, patch);
+			current.live = { ...snapshot(c).live, assignment };
+			await expect(ctx.beforeModel(wide)).rejects.toThrow();
+			await expect(ctx.beforeOperation([])).rejects.toThrow();
+			await expect(
+				recoverContext(
+					goals,
+					billing,
+					e,
+					{ ...c, assignment },
+					current.live,
+					async () => true,
+				),
+			).rejects.toThrow();
+		}
 		for (const resource of [undefined, null, "invalid", {}, 42]) {
 			current.live = Object.assign(snapshot(c).live, { resource });
 			await expect(ctx.beforeModel(wide)).rejects.toThrow(
