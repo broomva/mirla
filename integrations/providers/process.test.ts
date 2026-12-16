@@ -137,7 +137,7 @@ async function spawnProvider(profile: Profile, withSouth = false) {
 					const m = raw as ChildMsg;
 					if (m.op === "res") {
 						self.reqs = m.reqs;
-						self.trace.push([m.method, m.status]);
+						self.trace.push([m.method, m.status, m.body.includes(north)]);
 						const w = pending.get(m.id);
 						if (w) {
 							pending.delete(m.id);
@@ -193,7 +193,11 @@ async function spawnProvider(profile: Profile, withSouth = false) {
 		env: [] as string[],
 		dispatches: 0,
 		reqs: 0,
-		trace: [] as [string, number][],
+		trace: [] as [
+			method: string,
+			status: number,
+			containsNorthToken: boolean,
+		][],
 		lateDiscarded: 0,
 		hold: (ignoreCancel = false) => post({ op: "hold", ignoreCancel }),
 		waitFor,
@@ -445,20 +449,21 @@ test("A30 allowed reads, cross-tenant denials with south control, scoped handles
 			expect(await n.client.read(cN, n.handle(l))).toEqual({
 				status: "denied",
 			});
-		// Confirm the child actually received both transports for every pair.
-		expect(proc.trace.slice(start)).toEqual([
-			["POST", 200],
-			["GET", 200],
-			["POST", 200],
-			["GET", 200],
-			["POST", 403],
-			["GET", 403],
-		]);
 		for (const l of ["LeakTool", "LeakHttp"])
-			expect(await n.client.read(cN, n.handle(l))).toEqual({
-				status: "failed",
-			});
+			expect((await n.client.read(cN, n.handle(l))).status).toBe("failed");
 
+		// A transport error also gives "failed". Verify both successful
+		// responses actually carried the synthetic token without logging it.
+		expect(proc.trace.slice(start)).toEqual([
+			["POST", 200, false],
+			["GET", 200, false],
+			["POST", 200, false],
+			["GET", 200, false],
+			["POST", 403, false],
+			["GET", 403, false],
+			["POST", 200, true],
+			["GET", 200, true],
+		]);
 		const [d0, r0] = [proc.dispatches, proc.reqs];
 		const [nh, sh] = [n.handle("Tool"), s.handle("SouthTool")];
 		for (const k of Object.keys(cN))
