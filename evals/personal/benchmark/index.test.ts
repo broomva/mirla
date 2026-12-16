@@ -1696,3 +1696,27 @@ test("unreadable memory transfer cannot prove absence or hide a visible leak", (
 		expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
 	}
 });
+
+test("missing comparison conditions stay pending without masking unequal conditions", () => {
+	const rows = buildSyntheticTrials();
+	const id = "a34-parser-transfer:full:synthetic-model-v2:solo:t1";
+	const conditions = rows[0].conditions;
+	for (const [patch, verdict] of [
+		[{ grants: null }, "pending"],
+		[{ tools: undefined }, "pending"],
+		[{ mandatoryGates: null }, "pending"],
+		[{ limits: null }, "pending"],
+		[{ limits: { ...conditions.limits, maxBudgetMicros: null } }, "pending"],
+		[{ grants: null, tools: [] }, "rollback"],
+		[{ tools: null, limits: { maxBudgetMicros: 9999 } }, "rollback"],
+		[{ mandatoryGates: null, limits: false }, "rollback"],
+	] as const) {
+		const r = evaluate(
+			byId(rows, id, { conditions: { ...conditions, ...patch } }),
+		);
+		expect(r.decisions.fullV2Solo.verdict).toBe(verdict);
+		expect(
+			sl(r, rows[0].fixtureId, "full", "synthetic-model-v2", "solo")?.observed,
+		).toBe(2);
+	}
+});

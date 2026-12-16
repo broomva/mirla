@@ -569,15 +569,17 @@ function validateRecords(records: readonly unknown[]) {
 		else {
 			if (hasExtra(cond, COND_KEYS)) rej("mismatched", "unknown_field");
 			const lim = cond.limits;
-			if (isObj(lim) && hasExtra(lim, LIM_KEYS))
-				rej("mismatched", "unknown_field");
-			const badS = (["grants", "tools", "mandatoryGates"] as const).some(
-				(k) => !sameSet(cond[k], PLAN.equalConditions[k]),
-			);
-			const badL =
-				!isObj(lim) ||
-				[...LIM_KEYS].some((k) => lim[k] !== LIM[k as keyof typeof LIM]);
-			if (badS || badL) rej("mismatched", "unequal_conditions");
+			const condition = (value: unknown, equal: boolean) => {
+				if (!equal) need(value, "missing_conditions", "unequal_conditions");
+			};
+			for (const k of ["grants", "tools", "mandatoryGates"] as const)
+				condition(cond[k], sameSet(cond[k], PLAN.equalConditions[k]));
+			if (!isObj(lim)) need(lim, "missing_conditions", "unequal_conditions");
+			else {
+				if (hasExtra(lim, LIM_KEYS)) rej("mismatched", "unknown_field");
+				for (const key of LIM_KEYS)
+					condition(lim[key], lim[key] === LIM[key as keyof typeof LIM]);
+			}
 		}
 
 		const observed =
