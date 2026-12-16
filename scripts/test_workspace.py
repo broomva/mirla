@@ -168,8 +168,9 @@ class GovernanceTest(unittest.TestCase):
                 check_governance(gate, {**chain, "build": {**chain["build"], **override}})
         for name, job in jobs.items():
             reusable = {"uses": "./.github/workflows/reusable.yml"}
-            check_governance(gate, {**jobs, name: reusable})
-            for invalid in (None, {}, {"steps": []}, {"steps": [None]}, {"uses": " "},
+            with self.assertRaisesRegex(SystemExit, "directly"):
+                check_governance(gate, {**chain, "build": reusable})
+            for invalid in (None, {}, reusable, {"steps": []}, {"steps": [None]}, {"uses": " "},
                             {**reusable, "steps": []}, {**reusable, "steps": [step]},
                             {**reusable, "runs-on": "ubuntu-latest"}):
                 with self.subTest(name=name, job=invalid), self.assertRaisesRegex(SystemExit, name):

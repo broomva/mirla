@@ -141,12 +141,8 @@ def check_governance(gate, jobs):
         graph[name] = needs
         pending.extend(needs)
         steps = job.get("steps", [])
-        if "uses" in job:
-            if ("steps" in job or "runs-on" in job or not isinstance(job["uses"], str)
-                    or not job["uses"].strip()):
-                raise SystemExit(f"{name}: use a reusable workflow without steps or runs-on.")
-        elif not isinstance(steps, list) or not steps:
-            raise SystemExit(f"{name}: restore the required steps or reusable workflow.")
+        if "uses" in job or not isinstance(steps, list) or not steps:
+            raise SystemExit(f"{name}: required checks and prerequisites must define their steps directly.")
         for step in steps:
             commands = [step[k] for k in ("run", "uses") if isinstance(step, dict) and k in step]
             if len(commands) != 1 or not isinstance(commands[0], str) or not commands[0].strip():
