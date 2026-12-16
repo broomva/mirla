@@ -283,6 +283,16 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 				),
 			).toBe("verified-2");
 		expect(lookups).toBe(1);
+		expect(
+			await recoverContext(
+				goals,
+				billing,
+				e,
+				replacement,
+				fresh.live,
+				async (ref) => ref === revision.revisionId,
+			),
+		).toMatchObject({ held: 0, spent: 7, unknown: 0, remaining: 93 });
 		expect(await goals.available(e, replacement.lease)).toBe(93);
 		await expect(
 			goals.start(e, replacement.lease, crypto.randomUUID(), "write", 94),
@@ -308,6 +318,64 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 			resumed.afterOperation({ call: "check-2", result: "changed" }),
 		).rejects.toThrow("Conflicting");
 		await resumed.settle();
+	});
+	test("A15 same-model compaction replaces prior history and keeps clocks last", async () => {
+		const { e, task } = await person("compact");
+		const c = await claim(e, task);
+		const s = snapshot(c);
+		s.live.recent = ["a".repeat(5000), "latest", "reply"];
+		const ctx = createContext(
+			db,
+			createMemory(pool, identity),
+			e,
+			c.lease,
+			async () => s,
+		);
+		const cold = await ctx.beforeModel(wide);
+		for (const view of [
+			await ctx.compact(wide),
+			await ctx.beforeModel({ ...wide, capacity: 3400 }),
+		]) {
+			expect(view.reset).toBeTrue();
+			expect(view.delta).toEqual(JSON.parse(view.request));
+		}
+		expect(Object.keys(JSON.parse(cold.request)).at(-1)).toBe("budget");
+	});
+	test("A31 steering preserves reconciliation handles without carrying approvals into a new revision", async () => {
+		const { e, task } = await person("revision");
+		const first = await claim(e, task);
+		const memory = createMemory(pool, identity);
+		const s = snapshot(first);
+		s.state.cursor = 5;
+		s.state.approvals = ["previous-approval"];
+		s.state.uncertainEffects = ["unconfirmed"];
+		await createContext(db, memory, e, first.lease, async () => s).compact(
+			wide,
+		);
+		await goals.steer(e, 1, {
+			outcome: "Changed",
+			deadline: new Date(Date.now() + 120000),
+		});
+		const next = await claim(e, task, 2);
+		const ctx = createContext(
+			db,
+			memory,
+			e,
+			next.lease,
+			async (prior, superseded) => {
+				expect(prior?.uncertainEffects).toEqual(["unconfirmed"]);
+				expect(superseded).toEqual({ revision: 1, state: s.state });
+				if (!prior) throw Error("Missing reconciliation handles");
+				return { ...snapshot(next), state: prior };
+			},
+		);
+		const view = JSON.parse((await ctx.beforeModel(wide)).request);
+		expect(view.required).toMatchObject({
+			approvals: [],
+			cursor: 0,
+			uncertainEffects: ["unconfirmed"],
+		});
+		await ctx.settle();
 	});
 	test("A15 malformed stored checkpoints cannot be silently replaced", async () => {
 		const { e, task } = await person("broken");

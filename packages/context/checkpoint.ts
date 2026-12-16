@@ -59,7 +59,7 @@ export function journal(db: SQL, execution: Execution, lease: Lease) {
  and lease_end>clock_timestamp() and ${goal.deadline}>clock_timestamp() and state='ready'`;
 			if (!task) throw Error("Stale context lease");
 			const [row] =
-				await tx`select generation,case when revision=${l.revision} and grant_revision=${e.grantRevision}
+				await tx`select generation,revision,case when revision<=${l.revision} and grant_revision=${e.grantRevision}
  and source_id is not distinct from ${e.sourceId} then body::text end as body
  from context_checkpoint where task=${l.task}`;
 			const generation: number = row?.generation ?? 0;
@@ -69,10 +69,28 @@ export function journal(db: SQL, execution: Execution, lease: Lease) {
 				if (body?.version !== 1) throw Error("Unsupported checkpoint");
 				validate(body.state);
 			}
-			if (!write) return { generation, state: body?.state ?? null };
+			const superseded =
+				body && row.revision !== l.revision
+					? { revision: row.revision as number, state: body.state }
+					: null;
+			// A new assignment must reconcile outstanding effects, but starts with
+			// fresh instructions, permissions, sources and a revision-local cursor.
+			const state: Continuity | null = superseded
+				? {
+						cursor: 0,
+						steering: [],
+						approvals: [],
+						pendingCalls: [],
+						sources: [],
+						pairs: [],
+						wake: "steered",
+						uncertainEffects: superseded.state.uncertainEffects,
+					}
+				: (body?.state ?? null);
+			if (!write) return { generation, state, superseded };
 			if (
 				write.generation !== generation ||
-				write.state.cursor < (body?.state.cursor ?? 0)
+				write.state.cursor < (state?.cursor ?? 0)
 			)
 				throw Error("Stale context checkpoint");
 			validate(write.state);
@@ -84,7 +102,11 @@ export function journal(db: SQL, execution: Execution, lease: Lease) {
  grant_revision=excluded.grant_revision,source_id=excluded.source_id,body=excluded.body returning body`;
 			if (!isDeepStrictEqual(saved.body, next))
 				throw Error("Incomplete checkpoint");
-			return { generation: generation + 1, state: write.state };
+			return {
+				generation: generation + 1,
+				state: write.state,
+				superseded: null,
+			};
 		});
 	}
 	return {

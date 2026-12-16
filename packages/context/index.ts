@@ -92,7 +92,6 @@ function assemble(
 		const sections = {
 			prefix,
 			current,
-			budget,
 			reason,
 			required,
 			history: {
@@ -102,6 +101,7 @@ function assemble(
 				earlierPairs: pairs.length - paired,
 			},
 			data,
+			budget,
 		};
 		const request = JSON.stringify(sections);
 		return { sections, request, occupied: units(window.count(request)) };
@@ -134,14 +134,19 @@ export function createContext(
 	memory: Memory,
 	execution: Execution,
 	lease: Lease,
-	resolve: (prior: Continuity | null) => Promise<Snapshot>,
+	resolve: (
+		prior: Continuity | null,
+		superseded: { revision: number; state: Continuity } | null,
+	) => Promise<Snapshot>,
 ) {
 	const [e, l] = structuredClone([execution, lease] as const);
 	const store = journal(db, e, l);
 	let previous = new Map<string, string>();
 	async function refresh() {
-		const { generation, state } = await store.read();
-		const snapshot = structuredClone(await resolve(structuredClone(state)));
+		const { generation, state, superseded } = await store.read();
+		const snapshot = structuredClone(
+			await resolve(structuredClone(state), superseded),
+		);
 		validate(snapshot.state);
 		if (snapshot.state.cursor < (state?.cursor ?? 0))
 			throw Error("Stale context cursor");
@@ -179,6 +184,8 @@ export function createContext(
 		);
 		hashes.set("model", window.model);
 		const reset =
+			force ||
+			view.compacted ||
 			previous.get("model") !== window.model ||
 			previous.get("prefix") !== hashes.get("prefix") ||
 			previous.get("data") !== hashes.get("data") ||
