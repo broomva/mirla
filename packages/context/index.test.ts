@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { createRequire } from "node:module";
 import { SQL } from "bun";
+import { Pool } from "pg";
 import { Billing } from "../billing";
 import { Goals } from "../commitments/goals";
 import { createAuth, createIdentity, type Execution } from "../identity";
@@ -126,10 +126,6 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 		])
 			await db.file(`${import.meta.dir}/../${path}`);
 		await db`insert into identity_workspace(workspace_id,work) values('space',true)`;
-		// Use Memory's installed driver without adding a workspace dependency.
-		const { Pool } = createRequire(`${import.meta.dir}/../memory/package.json`)(
-			"pg",
-		);
 		pool = new Pool({ host: socket, user: "synthetic", database });
 		auth = createAuth(
 			pool,
@@ -1082,10 +1078,25 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 		expect((await author.beforeOperation([project.revision])).status).toBe(
 			"unavailable",
 		);
+		const prior = await memory.payload(a.e, sa.query);
 		const corrected = await memory.correct(
 			a.e,
 			privateFact.revision,
 			fact("corrected count"),
+		);
+		const superseded = createContext(
+			db,
+			{ ...memory, payload: async () => prior },
+			a.e,
+			ac.lease,
+			async () => sa,
+		);
+		await expect(superseded.beforeModel(wide)).rejects.toThrow(
+			"Context changed",
+		);
+		await expect(superseded.compact(wide)).rejects.toThrow("Context changed");
+		expect((await author.beforeOperation([privateFact.revision])).status).toBe(
+			"unavailable",
 		);
 		await memory.derive(a.e, corrected.revision, {
 			...fact("inferred count"),
