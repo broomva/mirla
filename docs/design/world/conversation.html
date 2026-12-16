@@ -3096,7 +3096,7 @@
           : "Local demo · No live actions";
         if (
           !overlay.hidden &&
-          ["switcher", "activity"].includes(overlay.dataset.view)
+          ["switcher", "activity", "guide", "responsibility"].includes(overlay.dataset.view)
         ) {
           const old = document.activeElement?.dataset.do;
           const [, rows] = views(overlay.dataset.view);
@@ -3384,14 +3384,14 @@
       }
       function stop(owner = active) {
         if (!owner.job) return;
-        const { el, k } = owner.job;
+        const { el, k, demo } = owner.job;
         clearTimeout(owner.job.timer);
         el.hidden = false;
         owner.job = null;
         complete(
           el,
           "<p>Stopped before making changes.</p>" +
-            buttons(btn(`retry:${k}`, "Resume", "primary")),
+            buttons(btn(`${demo ? "preview" : "retry"}:${k}`, "Resume", "primary")),
         );
         updateComposer();
         homeList();
@@ -4209,6 +4209,14 @@
             updateComposer();
             input.focus();
             break;
+          case "preview": {
+            // Background work has no person-authored message to replay.
+            if (travelStatus() !== "Waiting for a change" || state.disabled[1])
+              return show("settings");
+            button.closest(".actions").remove();
+            send(arg, "", [], true);
+            break;
+          }
           case "retry": {
             const node = button.closest(".response");
             button.closest(".actions").remove();
