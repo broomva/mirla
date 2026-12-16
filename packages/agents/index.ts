@@ -65,15 +65,21 @@ async function pinAssignment(
 	autonomous: boolean,
 ): Promise<Actor> {
 	const e = { ...execution };
+	if (autonomous) {
+		// A creation grant can also exist before the first goal is recorded.
+		const [schema] =
+			await tx`select to_regclass('commitment_goal') is not null as installed`;
+		if (schema.installed) {
+			const [goal] =
+				await tx`select status='active' and deadline>clock_timestamp() as live from commitment_goal
+ where person_id=${e.personId} and workspace_id=${e.workspaceId} and goal_id=${e.goalId} for share`;
+			requireCurrent(!goal || goal.live);
+		}
+	}
 	const { initiative } = await pin(tx, e);
 	if (autonomous) requireCurrent(initiative);
-	const [row] =
-		await tx`select a.agent_id as "agentId",b.execution_id as "executionId"
- from agent_assignment b join agent_identity a using(person_id,agent_id)
- where b.execution_id=${e.executionId} and b.person_id=${e.personId}
- and a.state='active' and (not ${autonomous}::boolean or a.initiative) and a.revision=b.agent_revision for share`;
-	requireCurrent(row);
-	return row;
+	requireCurrent(e.agentId);
+	return { agentId: e.agentId, executionId: e.executionId };
 }
 
 function label(value: unknown): value is string {
@@ -215,7 +221,18 @@ export function agents(db: SQL, auth: ReturnType<typeof createAuth>) {
 					: action === "resume"
 						? "active"
 						: "retired";
+			if (state === "retired") {
+				// Claims and dispatch lock the goal before pinning the agent.
+				const [schema] =
+					await tx`select to_regclass('agent_task') is not null as installed`;
+				if (schema.installed)
+					await tx`select g.id from commitment_goal g
+ where g.person_id=${r.person} and g.status in ('active','paused')
+ and exists(select from commitment_task t join agent_task a on a.task=t.id
+ where t.goal=g.id and a.agent_id=${id}) order by g.id for update`;
+			}
 			await tx`update agent_identity set state=${state} where person_id=${r.person} and agent_id=${id}`;
+
 			await advance(tx, r);
 		});
 	}
@@ -243,7 +260,11 @@ export function agents(db: SQL, auth: ReturnType<typeof createAuth>) {
 		},
 		create(headers: Headers, input: Request) {
 			const draft = { ...input };
-			return owner(headers, (tx, r) => request(tx, r, draft, null, true));
+			return owner(headers, async (tx, r) => {
+				const result = await request(tx, r, draft, null, true);
+				requireCurrent(result);
+				return result;
+			});
 		},
 		pause: lifecycle("pause"),
 		resume: lifecycle("resume"),
@@ -274,12 +295,17 @@ export function agents(db: SQL, auth: ReturnType<typeof createAuth>) {
 			const e = { ...execution };
 			return db.begin(async (tx) => {
 				await lock(tx, e.personId);
-				await pin(tx, e);
+				requireCurrent(
+					e.agentId === undefined && e.agentRevision === undefined,
+				);
 				const [assigned] =
 					await tx`insert into agent_assignment(execution_id,person_id,agent_id,agent_revision)
  select ${e.executionId},person_id,agent_id,revision from agent_identity where person_id=${e.personId}
  and agent_id::text=${id} and state='active' and revision::text=${agentRevision} returning execution_id`;
 				requireCurrent(assigned);
+				const bound = { ...e, agentId: id, agentRevision };
+				await pin(tx, bound);
+				return bound;
 			});
 		},
 		// A zero allowance revokes the grant. Never copy this grant to a child.
@@ -340,7 +366,11 @@ export function agents(db: SQL, auth: ReturnType<typeof createAuth>) {
 					return agent.agentId === id ? agent : null;
 				},
 				propose: (input: Proposal) => submit(input, false),
-				create: (input: Request) => submit(input, true),
+				async create(input: Request) {
+					const result = await submit(input, true);
+					requireCurrent(result);
+					return result;
+				},
 			};
 		},
 	};

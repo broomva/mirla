@@ -7,3 +7,5 @@
 - Force two compactions, a smaller window, failed and competing writes, and a cold restart. Check steering, paired results, approvals, uncertain effects, verified artifacts and live limits. Confirm revoked or forgotten text disappears from both model and worker input. Reconcile through Goals before retry.
 
 For PA-26 apply [013](../workspace/migrations/013_agent_isolation.sql) after checkpoints and the roster. A43 reopens shared evidence through a warm and reconstructed worker context. Both must lose access on revocation. Discard the lease when its agent assignment becomes stale. A replacement agent with a current lease starts without the prior body and can replace it at the observed generation. Verify the previous lease cannot write.
+
+For roster-backed goals apply [014](../agents/migrations/014_agent_limits.sql) before claiming a task. A43 verifies that lease expiry alone cannot transfer ownership. The checkpoint test simulates a separate trusted reassignment.

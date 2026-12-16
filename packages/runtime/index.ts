@@ -126,6 +126,8 @@ interface State {
 	version: 1;
 	profile: string;
 	grant: string;
+	agentId?: string;
+	agentRevision?: string;
 	task: string;
 	revision: number;
 	started: number;
@@ -266,11 +268,22 @@ export async function run(runtime: Runtime, turn: Turn) {
 			return "incompatible";
 		}
 		if (!restored || !validState(restored)) return "incompatible";
+		// Only 014 can attribute a fieldless root. The next save replaces
+		// its migration marker with the normal agent-bound runtime state.
+		if (
+			c.legacyAgentId &&
+			restored.agentId === undefined &&
+			restored.agentRevision === undefined
+		) {
+			restored.agentId = c.legacyAgentId;
+		}
 	}
 	const state: State = restored ?? {
 		version: 1,
 		profile: runtime.profile,
 		grant: e.grantRevision,
+		agentId: e.agentId,
+		agentRevision: e.agentRevision,
 		task: lease.task,
 		revision: lease.revision,
 		started: Date.now(),
@@ -286,12 +299,23 @@ export async function run(runtime: Runtime, turn: Turn) {
 		state.profile !== runtime.profile ||
 		model.profile !== state.profile ||
 		!model.levels.has("default") ||
+		state.agentId !== e.agentId ||
+		!!e.agentId !== !!e.agentRevision ||
 		state.grant !== e.grantRevision
 	)
 		return "incompatible";
 	const { evidence = [], artifacts = [], questions = [] } = checkpoint ?? {};
 	// Keep the old operation bound to its original revision while new events accumulate.
 	if (state.pending) state.pending.revision ??= state.revision;
+	if (state.agentRevision !== e.agentRevision) {
+		// Keep the mandate revision for an already dispatched answer.
+		// Confirmed delivery ends that turn without sending a second answer.
+		const dispatchedAnswer =
+			state.pending?.proposal.kind === "answer" && state.reason === "dispatch";
+		if (state.pending && !dispatchedAnswer) state.pending.revision = 0;
+		state.agentRevision = e.agentRevision;
+		state.revision = 0;
+	}
 	if (state.revision !== lease.revision) {
 		state.revision = lease.revision;
 		if (!state.pending) state.level = "default";
@@ -636,6 +660,8 @@ export async function run(runtime: Runtime, turn: Turn) {
 					(!source ||
 						(source.sourceId !== null && !reference(source.sourceId)) ||
 						!reference(source.grantRevision) ||
+						source.agentId !== e.agentId ||
+						source.agentRevision !== e.agentRevision ||
 						source.personId !== e.personId ||
 						source.workspaceId !== e.workspaceId ||
 						source.goalId !== e.goalId ||

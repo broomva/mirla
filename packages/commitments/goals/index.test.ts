@@ -24,18 +24,21 @@ const progress = {
 	questions: ["Missing input"],
 };
 const deadline = new Date(Date.now() + 3600000);
-async function fixture(goalId: string) {
+async function credentials(goalId: string) {
 	await db`insert into identity_goal(person_id,workspace_id,goal_id,work,expires_at) values('owner','space',${goalId},true,now()+interval '1 day')`;
 	const [web, chat] =
 		await db`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id,link_id)
  select person_id,workspace_id,goal_id,revision,case when n=1 then 'session' end,
  case when n=2 then (select link_id from identity_link) end from identity_authority cross join generate_series(1,2) n
  where goal_id=${goalId} order by n returning execution_id as "executionId",person_id as "personId",workspace_id as "workspaceId",goal_id as "goalId",grant_revision as "grantRevision",source_id as "sourceId"`;
-	const e: Execution = web;
+	return { e: web as Execution, chat: chat as Execution };
+}
+async function fixture(goalId: string) {
+	const { e, chat } = await credentials(goalId);
 	const root = await goals.create(e, mandate, deadline, "tokens", 10);
 	const claim = await goals.claim(e, root, 1, 60000);
 	if (!claim) throw Error("Missing lease");
-	return { e, chat: chat as Execution, root, l: claim.lease };
+	return { e, chat, root, l: claim.lease };
 }
 async function expire(task: string) {
 	await db`update commitment_task set lease_end=clock_timestamp()-interval '1 second' where id=${task}`;
@@ -70,6 +73,22 @@ describe.skipIf(!socket)("PA-08 / PA-16 disposable PostgreSQL", () => {
 		await db.close();
 		await admin`drop database ${admin(database)}`.simple();
 		await admin.close();
+	});
+	test("A47 pre-roster creation rejects an agent tag before accessing roster tables", async () => {
+		const { e } = await credentials("tagged");
+		await expect(
+			goals.create(
+				{
+					...e,
+					agentId: crypto.randomUUID(),
+					agentRevision: crypto.randomUUID(),
+				},
+				mandate,
+				deadline,
+				"tokens",
+				10,
+			),
+		).rejects.toThrow("Agent access denied");
 	});
 	test("A13 rejected checkpoints preserve progress and replay observed events", async () => {
 		const { e, l, root } = await fixture("invalid-checkpoint");

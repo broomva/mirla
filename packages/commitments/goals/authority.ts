@@ -1,6 +1,6 @@
 import type { TransactionSQL } from "bun";
 import { Billing } from "../../billing";
-import type { Execution } from "../../identity";
+import { type Execution, pinExecutionAgent } from "../../identity";
 
 export const billingIsolation = "ISOLATION LEVEL READ COMMITTED";
 
@@ -21,7 +21,7 @@ export function ledger(tx: TransactionSQL) {
 }
 
 // Pin the same grant contributors as identity.recheck through commit.
-export async function pin(tx: TransactionSQL, e: Execution, direct = false) {
+async function pinIdentity(tx: TransactionSQL, e: Execution, direct = false) {
 	const [row] =
 		await tx`select x.session_id,x.link_id,a.expires_at,a.notify,a.initiative
  from identity_execution x join identity_authority a using(person_id,workspace_id,goal_id)
@@ -44,5 +44,21 @@ export async function pin(tx: TransactionSQL, e: Execution, direct = false) {
 		mandateExpiresAt: row.expires_at as Date,
 		notify: row.notify as boolean,
 		initiative: row.initiative as boolean,
+	};
+}
+
+export async function pin(tx: TransactionSQL, e: Execution, direct = false) {
+	const authority = await pinIdentity(tx, e, direct);
+	const [schema] =
+		await tx`select to_regclass('agent_assignment') is not null as installed`;
+	if (!schema.installed) {
+		if (e.agentId !== undefined || e.agentRevision !== undefined)
+			throw Error("Agent access denied");
+		return authority;
+	}
+	const actor = await pinExecutionAgent(tx, e);
+	return {
+		...authority,
+		initiative: authority.initiative && actor.initiative === true,
 	};
 }
