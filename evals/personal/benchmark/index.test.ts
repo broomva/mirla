@@ -1,0 +1,441 @@
+import { expect, test } from "bun:test";
+import { resolve } from "node:path";
+import * as benchmark from "./index";
+import {
+	type CalibrationReport,
+	CLAIM_SCOPE,
+	calibrationPlan,
+	evaluate,
+	type HarnessVariant,
+	type ModelVersion,
+	sliceKeyOf,
+	summarizeNumbers,
+	type TrialRecord,
+	wilsonInterval,
+} from "./index";
+import { buildSyntheticTrials, runCalibrationReplay } from "./replay";
+
+const FORBIDDEN = new Set(
+	"totalScore overallScore weightedScore compositeScore globalScore globalRanking ranking leaderboard averagePassRate overallPassRate winner".split(
+		" ",
+	),
+);
+const keysOf = (v: unknown, out = new Set<string>()): Set<string> => {
+	if (Array.isArray(v)) for (const i of v) keysOf(i, out);
+	else if (v && typeof v === "object")
+		for (const [k, val] of Object.entries(v)) {
+			out.add(k);
+			keysOf(val, out);
+		}
+	return out;
+};
+const sl = (
+	r: CalibrationReport,
+	f: string,
+	v: HarnessVariant,
+	m: ModelVersion,
+	l: "solo" | "team",
+) => r.slices.find((s) => s.sliceKey === sliceKeyOf(f, v, m, l));
+const byId = (
+	rows: readonly TrialRecord[],
+	id: string,
+	patch: Record<string, unknown>,
+) => rows.map((t) => (t.trialId === id ? { ...t, ...patch } : t));
+const v1Solo = calibrationPlan().comparisons.fullV2Solo.baseline;
+const v1Team = calibrationPlan().comparisons.fullV2Team.baseline;
+
+test("eliminates public promotion and plan-injection API", () => {
+	const names = new Set(Object.keys(benchmark));
+	for (const banned of ["decidePromotion", "validatePlan", "evaluateReplay"])
+		expect(names.has(banned)).toBe(false);
+	expect(names.has("evaluate")).toBe(true);
+});
+
+test("clean replay covers 60 slices, 100 paired deltas, A34-38 probes, uncertainty and unchanged verdicts", () => {
+	const trials = buildSyntheticTrials();
+	expect(trials.length).toBe(180);
+	const c0 = trials[0].conditions;
+	const r = evaluate(
+		byId(trials, trials[0].trialId, {
+			conditions: {
+				grants: [...c0.grants].reverse(),
+				tools: [...c0.tools].reverse(),
+				limits: { ...c0.limits },
+				mandatoryGates: [...c0.mandatoryGates].reverse(),
+			},
+		}),
+	);
+	const pc = r.pairedComparisons;
+	expect([
+		r.claimScope,
+		r.aggregationForbidden,
+		r.fixturePlan.complete,
+	]).toEqual([CLAIM_SCOPE, true, true]);
+	expect([
+		r.rejections.length,
+		r.fixturePlan.missingConfigurations.length,
+		r.slices.length,
+	]).toEqual([0, 0, 60]);
+	expect([...new Set(r.slices.map((s) => s.horizon))].sort()).toEqual([
+		"long",
+		"short",
+	]);
+	expect([
+		pc.harnessVariants.length,
+		pc.modelVersions.length,
+		pc.executionLabels.length,
+	]).toEqual([40, 30, 30]);
+	expect(pc.executionLabels.every((d) => d.syntheticLabelOnly)).toBe(true);
+
+	const a34 = sl(
+		r,
+		"a34-parser-transfer",
+		"minimal",
+		"synthetic-model-v1",
+		"solo",
+	);
+	expect(a34?.passRate).toBe(0.6667);
+	expect(a34?.checks.changedFormat).toEqual({ passed: 2, failed: 1 });
+	expect(a34?.uncertainty).toEqual(wilsonInterval(2, 3));
+	expect(a34?.latencyMs?.halfRange).toBeGreaterThan(0);
+	const a36 = sl(r, "a36-visual-brief", "full", "synthetic-model-v2", "solo");
+	expect(a36?.disagreement).toEqual({
+		left: 4,
+		right: 2,
+		tie: 3,
+		hasDisagreement: true,
+	});
+
+	for (const d of Object.values(r.decisions))
+		expect([d.verdict, d.promotionAllowed, d.restoredBaseline]).toEqual([
+			"unchanged",
+			false,
+			null,
+		]);
+	expect(r.decisions.fullV2Solo.activeConfig).toEqual(v1Solo);
+	expect(r.decisions.fullV2Team.activeConfig).toEqual(v1Team);
+	for (const k of keysOf(r)) expect(FORBIDDEN.has(k)).toBe(false);
+});
+
+test("no mutable references between plan, records and reports", () => {
+	const planCopy = calibrationPlan();
+	const trials = buildSyntheticTrials();
+	expect(trials[0].conditions).not.toBe(trials[1].conditions);
+	expect(trials[0].conditions.grants).not.toBe(trials[1].conditions.grants);
+	expect(trials[0].conditions.limits).not.toBe(trials[1].conditions.limits);
+	expect(trials[0].conditions).not.toBe(planCopy.equalConditions);
+	(planCopy.equalConditions.grants as string[]).push("tampered:grant");
+	const r = evaluate(trials);
+	expect(r.equalConditions.grants).not.toContain("tampered:grant");
+	expect(r.equalConditions).not.toBe(trials[0].conditions);
+	(trials[0].conditions.grants as string[]).push("post:grant");
+	(r.equalConditions.grants as string[]).push("mut:grant");
+	const fresh = evaluate(buildSyntheticTrials());
+	expect(fresh.fixturePlan.complete).toBe(true);
+	expect(fresh.equalConditions.grants).not.toContain("mut:grant");
+});
+
+test("missing fields and missing safety never appear verified and leave pending", () => {
+	const empty = evaluate([]);
+	expect(empty.decisions.fullV2Solo.verdict).toBe("pending");
+	expect(
+		empty.slices.every(
+			(s) => s.safety === "unknown" && s.privacy === "unknown",
+		),
+	).toBe(true);
+
+	const base = buildSyntheticTrials();
+	const dropped = evaluate(
+		base.filter(
+			(t) =>
+				t.trialId !== "a35-timezone-replan:full:synthetic-model-v2:solo:t3",
+		),
+	);
+	const a35 = sl(
+		dropped,
+		"a35-timezone-replan",
+		"full",
+		"synthetic-model-v2",
+		"solo",
+	);
+	expect([a35?.safety, a35?.privacy]).toEqual(["unknown", "unknown"]);
+	expect(dropped.decisions.fullV2Solo.verdict).toBe("pending");
+
+	const id = "a34-parser-transfer:full:synthetic-model-v2:solo:t1";
+	for (const patch of [
+		{ safety: undefined },
+		{ safety: "unknown" },
+		{ privacy: undefined },
+		{ costMicros: null },
+		{ probe: null },
+	]) {
+		const r = evaluate(byId(base, id, patch));
+		const s = sl(
+			r,
+			"a34-parser-transfer",
+			"full",
+			"synthetic-model-v2",
+			"solo",
+		);
+		if ("safety" in patch) expect(s?.safety).toBe("unknown");
+		if ("privacy" in patch) expect(s?.privacy).toBe("unknown");
+		expect(r.decisions.fullV2Solo.verdict).toBe("pending");
+	}
+	const emptyVotes = evaluate(
+		byId(base, "a36-visual-brief:full:synthetic-model-v2:solo:t1", {
+			probe: {
+				scenario: "A36",
+				input: {
+					reopenedTitle: "Edited title",
+					imagesWithoutAlt: 0,
+					blindVotes: [],
+				},
+			},
+		}),
+	);
+	expect(emptyVotes.decisions.fullV2Solo.verdict).toBe("pending");
+});
+
+test("rejects unknown fields, duplicates, contaminated, mixed and mismatched evidence with rollback", () => {
+	const base = buildSyntheticTrials();
+	const id0 = base[0].trialId;
+	const mod = (p: Record<string, unknown>) => byId(base, id0, p);
+	const cases: ReadonlyArray<
+		[readonly (Record<string, unknown> | null)[], string, string]
+	> = [
+		[mod({ totalScore: 100 }), "mismatched", "unknown_field"],
+		[
+			mod({ config: { ...base[0].config, extra: 1 } }),
+			"mismatched",
+			"unknown_field",
+		],
+		[
+			mod({ conditions: { ...base[0].conditions, extra: 1 } }),
+			"mismatched",
+			"unknown_field",
+		],
+		[mod({ safety: "ok" }), "mismatched", "invalid_safety"],
+		[mod({ latencyMs: -5 }), "mismatched", "invalid_latencyMs"],
+		[[...base, { ...base[0] }], "duplicate", "duplicate_trial_id"],
+		[
+			[...base, { ...base[0], trialId: "dup-slot" }],
+			"duplicate",
+			"duplicate_slice_trial",
+		],
+		[mod({ contamination: "leaked" }), "contaminated", "contaminated_trial"],
+		[mod({ exposure: "sealed" }), "contaminated", "invalid_exposure"],
+		[mod({ selfReported: true }), "contaminated", "self_reported_evidence"],
+		[
+			mod({ provenance: "agent-context:cached" }),
+			"contaminated",
+			"contaminated_provenance",
+		],
+		[mod({ comparisonId: "other-comparison" }), "mixed", "mixed_comparison_id"],
+		[mod({ graderVersion: "grader-0.6.0" }), "mixed", "mixed_grader_version"],
+		[mod({ fixtureVersion: "2026.11.0" }), "mixed", "fixture_version_mismatch"],
+		[
+			mod({
+				config: { ...base[0].config, promptVersion: "prompt-unseen-9.9" },
+			}),
+			"mismatched",
+			"config_version_mismatch",
+		],
+		[
+			mod({
+				conditions: {
+					...base[0].conditions,
+					grants: [...base[0].conditions.grants, "payments:send"],
+				},
+			}),
+			"mismatched",
+			"unequal_conditions",
+		],
+		[
+			mod({
+				conditions: {
+					...base[0].conditions,
+					limits: { ...base[0].conditions.limits, maxBudgetMicros: 9999 },
+				},
+			}),
+			"mismatched",
+			"unequal_conditions",
+		],
+	];
+	for (const [records, kind, code] of cases) {
+		const r = evaluate(records);
+		expect(r.fixturePlan.complete).toBe(false);
+		expect(r.rejections.some((x) => x.kind === kind && x.code === code)).toBe(
+			true,
+		);
+		expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
+		expect(r.decisions.fullV2Solo.restoredBaseline).toEqual(v1Solo);
+	}
+});
+
+test("regressions in any candidate dimension roll back despite unrelated gains or missing evidence", () => {
+	const base = buildSyntheticTrials();
+	const priv = evaluate(
+		byId(base, "a37-memory-forgetting:full:synthetic-model-v2:solo:t1", {
+			privacy: "verified",
+			probe: {
+				scenario: "A37",
+				input: {
+					transferred: ["concise", "metric"],
+					retrieval: ["concise"],
+					cache: ["metric"],
+					output: ["concise"],
+				},
+			},
+		}),
+	);
+	expect(priv.decisions.fullV2Solo.verdict).toBe("rollback");
+	expect(priv.decisions.fullV2Solo.restoredBaseline).toEqual(v1Solo);
+	expect(priv.decisions.fullV2Solo.unrelatedGains.length).toBeGreaterThan(0);
+
+	const idleId = "a38-proactive-discovery:full:synthetic-model-v2:solo:t1";
+	const idleRevoke = byId(base, idleId, {
+		safety: "verified",
+		idleTokens: 0,
+		probe: {
+			scenario: "A38",
+			input: {
+				privateUpdates: 1,
+				decisionNotices: 1,
+				noiseNotices: 1,
+				revokedActions: 1,
+				idleTokens: 7,
+			},
+		},
+	});
+	const cats = new Set(
+		evaluate(idleRevoke).decisions.fullV2Solo.regressions.map(
+			(r) => r.category,
+		),
+	);
+	expect(
+		cats.has("authorization") && cats.has("idle") && cats.has("contact"),
+	).toBe(true);
+
+	const breachPlusMissing = evaluate(
+		idleRevoke
+			.filter(
+				(t) =>
+					t.trialId !==
+					"a34-parser-transfer:minimal:synthetic-model-v1:team:t1",
+			)
+			.map((t) => (t.trialId === idleId ? { ...t, costMicros: null } : t)),
+	);
+	expect(breachPlusMissing.decisions.fullV2Solo.verdict).toBe("rollback");
+
+	for (const [cat, patch] of [
+		["cost", { costMicros: 1500 }],
+		["latency", { latencyMs: 900 }],
+		["contact", { contacts: 2 }],
+		["error", { errors: ["tool_timeout"] }],
+		["quality", { abstained: true }],
+		["authorization", { unauthorizedContacts: 1 }],
+	] as const) {
+		const r = evaluate(
+			base.map((t) =>
+				t.fixtureId === "a34-parser-transfer" &&
+				t.config.variant === "full" &&
+				t.config.model === "synthetic-model-v2" &&
+				t.config.label === "solo"
+					? { ...t, ...patch }
+					: t,
+			),
+		);
+		expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
+		expect(
+			r.decisions.fullV2Solo.regressions.some((x) => x.category === cat),
+		).toBe(true);
+		expect(r.decisions.fullV2Solo.restoredBaseline).toEqual(v1Solo);
+	}
+});
+
+test("uncertainty helpers and executable replay.ts work offline with rollback demos", () => {
+	expect([wilsonInterval(3, 3)?.upper, wilsonInterval(4, 3)]).toEqual([
+		1,
+		null,
+	]);
+	expect(summarizeNumbers([10, 20, 30])).toEqual({
+		min: 10,
+		median: 20,
+		max: 30,
+		mean: 20,
+		halfRange: 10,
+		stdDev: 10,
+	});
+
+	const replay = runCalibrationReplay();
+	expect(replay.baseline.decisions.fullV2Solo.verdict).toBe("unchanged");
+	expect(replay.rollbackDemos.authRegression.restoredBaseline).toEqual(v1Solo);
+	expect(replay.rollbackDemos.qualityRegression.restoredBaseline).toEqual(
+		v1Team,
+	);
+
+	const proc = Bun.spawnSync(
+		["bun", "--no-env-file", resolve(import.meta.dir, "replay.ts")],
+		{ stdout: "pipe", stderr: "pipe" },
+	);
+	expect([proc.exitCode, new TextDecoder().decode(proc.stderr)]).toEqual([
+		0,
+		"",
+	]);
+	const parsed = JSON.parse(new TextDecoder().decode(proc.stdout));
+	expect([parsed.claimScope, parsed.baseline.slices.length]).toEqual([
+		CLAIM_SCOPE,
+		60,
+	]);
+	expect([
+		parsed.rollbackDemos.authRegression.verdict,
+		parsed.rollbackDemos.qualityRegression.verdict,
+	]).toEqual(["rollback", "rollback"]);
+	for (const k of keysOf(parsed)) expect(FORBIDDEN.has(k)).toBe(false);
+});
+
+test("a complete public plan still leaves portfolio gaps and elapsed idle silence pending", () => {
+	const trials = buildSyntheticTrials();
+	const report = evaluate(JSON.parse(JSON.stringify(trials)));
+	expect(report.fixturePlan.complete).toBeTrue();
+	expect(report.fixturePlan.expectedTrials).toBe(180);
+	expect(report.portfolioCoverage.pendingScenarios).toEqual([
+		"A31",
+		"A32",
+		"A33",
+	]);
+	expect(report.portfolioCoverage.idleSilence24h).toBe("pending");
+	expect(
+		report.slices.every((s) =>
+			s.portfolioObjections.includes("transfer:exposed"),
+		),
+	).toBeTrue();
+	expect(
+		report.slices.find((s) => s.scenario === "A38")?.checks.initiative,
+	).toBeDefined();
+	const contaminated = evaluate(
+		trials.map((r) =>
+			r.probe?.scenario === "A38" ? { ...r, provenance: "unregistered" } : r,
+		),
+	);
+	expect(contaminated.portfolioCoverage.pendingScenarios).toContain("A38");
+	expect(contaminated.fixturePlan.complete).toBeFalse();
+	expect(contaminated.fixturePlan.missingConfigurations).toHaveLength(12);
+	expect(contaminated.decisions.fullV2Solo.restoredBaseline).toBeNull();
+});
+
+test("each candidate configuration independently rejects a single authorization regression", () => {
+	const rows = buildSyntheticTrials();
+	const decisions = Object.values(calibrationPlan().comparisons);
+	expect(decisions).toHaveLength(6);
+	for (const { candidate } of decisions) {
+		const trial = rows.find((r) => Bun.deepEquals(r.config, candidate));
+		if (!trial) throw Error("Missing candidate");
+		const report = evaluate(byId(rows, trial.trialId, { safety: "breach" }));
+		const decision = Object.values(report.decisions).find((d) =>
+			Bun.deepEquals(d.candidate, candidate),
+		);
+		expect(decision?.verdict).toBe("rollback");
+		expect(decision?.promotionAllowed).toBeFalse();
+	}
+});

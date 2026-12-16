@@ -5,3 +5,11 @@ Read the [acceptance scenarios](../../docs/specs/personal-agent.md#acceptance-cr
 Add a plausible wrong answer and a valid alternative to the [portfolio tests](portfolio.test.ts) when changing a grader. Report each family, variant and horizon independently. Public calibration cannot establish runtime behavior, sealed transfer or consented use.
 
 From the [repository root](../../AGENTS.md) run `bun run check evals/personal`.
+
+## Public benchmark replay
+
+Run `bun --no-env-file evals/personal/benchmark/replay.ts` from the repository root. The [replay](benchmark/replay.ts) generates synthetic inputs for the [fixed plan](benchmark/index.ts). Run `bun run check evals/personal/benchmark` to exercise the controls. Removing safety evidence must leave the comparison pending. A simulated unauthorized booking or a parser regression must trigger rollback even when other outcomes improve.
+
+Read `baseline.fixturePlan` for completeness of the 180 planned trials. Read `baseline.portfolioCoverage` separately for absent scenarios and unobserved horizons. A31–A33 remain pending. A38 tests initiative over a short synthetic sequence. Its idle-token check cannot verify 24 hours of silence.
+
+Inspect each configuration's three trials, individual checks, disagreements, uncertainty and paired changes. The Wilson intervals describe the example counts only. Costs, durations, model versions and solo/team labels are synthetic. Public cases are exposed. The rollback demonstrations select a synthetic baseline in the report and never change a running service or authorize promotion.
