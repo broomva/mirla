@@ -329,7 +329,7 @@ export function privateSkills(
 		reject(e: Execution, id: string) {
 			return scoped(e, async (tx, goal) => {
 				const [v] =
-					await tx`select topic from skill_version where goal=${goal} and id=${id} and promoted is null for update`;
+					await tx`select topic from skill_version where goal=${goal} and id=${id} and promoted is null and expires_at>clock_timestamp() for update`;
 				if (!v) return false;
 				await tx`insert into skill_rejection values(${goal},${v.topic}) on conflict do nothing`;
 				await tx`delete from skill_version where goal=${goal} and topic=${v.topic} and promoted is null`;

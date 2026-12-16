@@ -244,6 +244,11 @@ describe.skipIf(!socket)("PA-07, PA-13, PA-19 private learning", () => {
 		expect(await skills.promote(e, pending, true)).toBeFalse();
 		expect(await skills.discover(e)).toEqual([]);
 		expect(await skills.load(e, subject, uuid())).toBeNull();
+		await observe("trim");
+		const fresh = await propose();
+		expect(await skills.reject(e, pending)).toBeFalse();
+		expect(await skills.inspect(e, fresh)).not.toBeNull();
+		expect(await skills.promote(e, fresh, true)).toBeTrue();
 	});
 	test("A5 an interrupted reflection rolls back and settles a single attempt", async () => {
 		const { turn, e, observe, origin } = await fixture();
