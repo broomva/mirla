@@ -48,6 +48,21 @@
         "@mirla/identity": "workspace:*",
       },
     },
+    "packages/context": {
+      "name": "@mirla/context",
+      "dependencies": {
+        "@mirla/billing": "workspace:*",
+        "@mirla/commitments": "workspace:*",
+        "@mirla/identity": "workspace:*",
+        "@mirla/memory": "workspace:*",
+        "@mirla/runtime": "workspace:*",
+      },
+      "devDependencies": {
+        "@mirla/workspace": "workspace:*",
+        "@types/pg": "^8.23.1",
+        "pg": "^8.23.1",
+      },
+    },
     "packages/database": {
       "name": "@mirla/database",
       "dependencies": {
@@ -182,6 +197,8 @@
     "@mirla/capabilities": ["@mirla/capabilities@workspace:packages/capabilities"],
 
     "@mirla/commitments": ["@mirla/commitments@workspace:packages/commitments"],
+
+    "@mirla/context": ["@mirla/context@workspace:packages/context"],
 
     "@mirla/database": ["@mirla/database@workspace:packages/database"],
 
