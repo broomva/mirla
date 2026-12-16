@@ -44,7 +44,13 @@ interface Subscription {
 	expires_at: Date;
 }
 function required(s: string) {
-	if (typeof s !== "string" || !s.trim() || s.length > 256)
+	if (
+		typeof s !== "string" ||
+		!s.trim() ||
+		s.length > 256 ||
+		s.includes("\0") ||
+		/\p{Surrogate}/u.test(s)
+	)
 		throw new InvalidCommitment("Invalid identifier");
 }
 function valid(d: Date) {
@@ -163,7 +169,12 @@ export class Events {
 		const resource = "resource" in b ? b.resource : null;
 		if (b.kind === "discovery" || b.kind === "watch") {
 			required(b.resource);
-			if (!e.sourceId || !Number.isInteger(b.cursor) || b.cursor < 0)
+			if (
+				!e.sourceId ||
+				!Number.isInteger(b.cursor) ||
+				b.cursor < 0 ||
+				b.cursor > 2_147_483_647
+			)
 				throw new InvalidCommitment("Invalid watch");
 		}
 		return this.db.begin(async (tx) => {
@@ -190,6 +201,12 @@ export class Events {
 			const weekly = b.kind === "weekly" ? b.weekly : null;
 			if (b.kind === "weekly" && !weekly)
 				throw new InvalidCommitment("Invalid routine");
+			if (weekly) {
+				required(weekly.zone);
+				required(weekly.time);
+				if (!Number.isInteger(weekly.isoDay))
+					throw new InvalidCommitment("Invalid routine");
+			}
 			const requested = "at" in b ? b.at : null;
 			if (requested !== null) valid(requested);
 			// Compare immutable booking inputs, never the advanced cursor or next occurrence.

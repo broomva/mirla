@@ -244,6 +244,29 @@ describe.skipIf(!socket)("Personal commitment worker", () => {
 		await admin.close();
 	});
 
+	for (const [label, fields] of [
+		["embedded NUL", { resource: "folder\u0000name" }],
+		["unpaired surrogate", { key: "bad\ud800" }],
+		["oversized cursor", { cursor: 2_147_483_648 }],
+	] as const)
+		test(`A23 ${label} yields input feedback before retry`, async () => {
+			const f = await fixture();
+			const bad = call("watch_resource", {
+				...create,
+				resource: "folder",
+				cursor: 0,
+				reason: "Check folder",
+				at: due,
+				...fields,
+			});
+			expect((await f.request(bad, watch)).status).toBe("waiting");
+			expect(f.contexts[1]?.evidence[0]).toContain(
+				"Invalid or inactive commitment",
+			);
+			expect(await f.events.list(f.source)).toMatchObject([
+				{ resource: "folder" },
+			]);
+		});
 	test("A4 invalid calendar dates never roll into a later commitment", async () => {
 		const f = await fixture();
 		const once = {
