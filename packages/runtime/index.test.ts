@@ -104,6 +104,26 @@ test("A12 broker forwards operation identity and in-flight cancellation independ
 	});
 	if (!handle) throw Error();
 	const tool = brokerTool(broker, source, { ...route, handle }, 1);
+	for (const alreadyAborted of [true, false]) {
+		const early = new AbortController();
+		if (alreadyAborted) early.abort();
+		const pending = broker.use(
+			source,
+			{ ...route, handle },
+			{ id: "cancelled", signal: early.signal },
+		);
+		early.abort();
+		expect((await pending).outcome).toBe("denied");
+		expect(ids).toEqual([]);
+	}
+	const skipped = await tool.run("", {
+		id: "skip",
+		signal: AbortSignal.abort(),
+		maximum: 1,
+		guard: async () => {},
+	});
+	expect(skipped.actual).toBe(0);
+	expect(ids).toEqual([]);
 	for (const id of ["one", "one", "two", "three"]) {
 		const invocation = tool.run("", {
 			id,

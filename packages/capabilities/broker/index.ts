@@ -161,8 +161,11 @@ export function createBroker(
 				return finish("revoked");
 			}
 		};
+		if (cancellation?.aborted) return finish("denied");
 		const denial = blocked(await authorized(grant.execution, grant.expiresAt));
 		if (denial) return denial;
+		// Cancellation may arrive during authorization. No adapter ran yet.
+		if (cancellation?.aborted) return finish("denied");
 		let outcome: Receipt["outcome"] = "completed";
 		try {
 			const signal = cancellation
