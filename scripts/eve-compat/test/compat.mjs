@@ -1,0 +1,706 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { cpSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { after, before, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { Client, ClientError, SessionNotActiveError } from "eve/client";
+import {
+	assertLoopbackUrl,
+	callControlEndpoint,
+	createSyntheticJwt,
+	signControlRequest,
+} from "../protocol.mjs";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const COMPAT_ROOT = resolve(__dirname, "..");
+const tempRoot = mkdtempSync(join(tmpdir(), "mirla-eve-compat-"));
+const admin = randomBytes(32).toString("hex");
+const EVE_BIN = join(COMPAT_ROOT, "node_modules", ".bin", "eve");
+const WORKER_CONTROL_SCRIPT = join(COMPAT_ROOT, "worker-control-server.mjs");
+
+const BUILTIN_TOOL_NAMES = [
+	"bash",
+	"read_file",
+	"write_file",
+	"edit_file",
+	"glob",
+	"grep",
+	"web_search",
+	"sleep",
+	"no_reply",
+	"ask_question",
+];
+
+async function getFreeLoopbackPort(requested = 0) {
+	return await new Promise((resolvePort, reject) => {
+		const server = createServer();
+		server.unref();
+		server.on("error", reject);
+		server.listen(requested, "127.0.0.1", () => {
+			const address = server.address();
+			const port = typeof address === "object" && address ? address.port : 0;
+			server.close((err) => (err ? reject(err) : resolvePort(port)));
+		});
+	});
+}
+
+async function runCommand(cmd, args, { cwd, env }) {
+	return await new Promise((resolveResult, reject) => {
+		const child = spawn(cmd, args, {
+			cwd,
+			env,
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		let stdout = "";
+		let stderr = "";
+		child.stdout.on("data", (chunk) => {
+			stdout += chunk.toString();
+		});
+		child.stderr.on("data", (chunk) => {
+			stderr += chunk.toString();
+		});
+		child.on("error", reject);
+		child.on("exit", (code, signal) => {
+			resolveResult({ code, signal, stdout, stderr });
+		});
+	});
+}
+
+async function waitForHealth(url, timeoutMs = 15_000) {
+	const deadline = Date.now() + timeoutMs;
+	let lastError = null;
+	while (Date.now() < deadline) {
+		try {
+			const res = await fetch(url);
+			if (res.ok) {
+				return await res.json();
+			}
+			lastError = new Error(`HTTP ${res.status}`);
+		} catch (error) {
+			lastError = error;
+		}
+		await new Promise((r) => setTimeout(r, 100));
+	}
+	throw new Error(
+		`Timed out waiting for ${url}: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+	);
+}
+
+async function stopChild(child, signal = "SIGTERM") {
+	if (child.exitCode !== null || child.signalCode !== null) return;
+	const exited = new Promise((resolve) => child.once("exit", resolve));
+	const timer = setTimeout(() => child.kill("SIGKILL"), 3000);
+	try {
+		child.kill(signal);
+		await exited;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+async function startBunWorkerControl({ secret }) {
+	const child = spawn("bun", ["--no-env-file", WORKER_CONTROL_SCRIPT], {
+		cwd: COMPAT_ROOT,
+		env: {
+			PATH: process.env.PATH,
+			HOME: tempRoot,
+			TMPDIR: tempRoot,
+			MIRLA_CONTROL_SECRET: secret,
+			MIRLA_HARNESS_SECRET: admin,
+			MIRLA_TEST_SOCKET: process.env.MIRLA_TEST_SOCKET,
+		},
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+
+	child.stderr.resume();
+	const ready = await new Promise((resolveReady, reject) => {
+		let buffer = "";
+		const timeout = setTimeout(() => {
+			reject(new Error("Bun worker control timed out"));
+		}, 10000);
+		child.on("error", (err) => {
+			clearTimeout(timeout);
+			reject(err);
+		});
+		child.on("exit", (code) => {
+			clearTimeout(timeout);
+			reject(new Error(`Bun worker control exited (${code})`));
+		});
+		child.stdout.on("data", (chunk) => {
+			buffer += chunk.toString();
+			const newline = buffer.indexOf("\n");
+			if (newline !== -1) {
+				clearTimeout(timeout);
+				try {
+					resolveReady(JSON.parse(buffer.slice(0, newline)));
+				} catch (err) {
+					reject(err);
+				}
+			}
+		});
+	}).catch(async (error) => {
+		await stopChild(child);
+		throw error;
+	});
+	return { url: ready.url, stop: () => stopChild(child) };
+}
+
+async function startEveServer({
+	port,
+	workflowDataDir,
+	authSecret,
+	controlUrl,
+	controlSecret,
+}) {
+	const baseUrl = `http://127.0.0.1:${port}`;
+	const child = spawn(
+		process.execPath,
+		[join(tempRoot, ".output", "server", "index.mjs")],
+		{
+			cwd: dirname(workflowDataDir),
+			env: {
+				PATH: process.env.PATH,
+				HOME: dirname(workflowDataDir),
+				TMPDIR: dirname(workflowDataDir),
+				HOST: "127.0.0.1",
+				NITRO_HOST: "127.0.0.1",
+				PORT: String(port),
+				NITRO_PORT: String(port),
+				EVE_TELEMETRY_DISABLED: "1",
+				EVE_SCHEDULES_DISABLED: "1",
+				WORKFLOW_LOCAL_DATA_DIR: workflowDataDir,
+				WORKFLOW_LOCAL_BASE_URL: baseUrl,
+				MIRLA_COMPAT_AUTH_SECRET: authSecret,
+				MIRLA_CONTROL_URL: controlUrl,
+				MIRLA_CONTROL_SECRET: controlSecret,
+			},
+			stdio: ["ignore", "pipe", "pipe"],
+		},
+	);
+
+	child.stdout.resume();
+	child.stderr.resume();
+	try {
+		await waitForHealth(`${baseUrl}/eve/v1/health`);
+	} catch (error) {
+		await stopChild(child, "SIGKILL");
+		throw error;
+	}
+	return {
+		baseUrl,
+		async killHard() {
+			assert.equal(child.exitCode, null);
+			assert.equal(child.signalCode, null);
+			await stopChild(child, "SIGKILL");
+			assert.equal(child.signalCode, "SIGKILL");
+		},
+		stop: () => stopChild(child),
+	};
+}
+
+function makeClient(baseUrl, token, extra = {}) {
+	return new Client({
+		baseUrl,
+		auth: token ? { bearer: token } : undefined,
+		...extra,
+	});
+}
+
+describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
+	const authSecret = randomBytes(32).toString("hex");
+	const controlSecret = randomBytes(32).toString("hex");
+
+	const workflowDataDir = join(tempRoot, "workflow-data");
+
+	const tokenA = createSyntheticJwt({
+		secret: authSecret,
+		subject: "user:principal-a",
+		principalType: "user",
+		allowAgentInfo: false,
+	});
+	const tokenB = createSyntheticJwt({
+		secret: authSecret,
+		subject: "user:principal-b",
+		principalType: "user",
+		allowAgentInfo: false,
+	});
+	const tokenService = createSyntheticJwt({
+		secret: authSecret,
+		subject: "service:mirla-compat-probe",
+		principalType: "service",
+		allowAgentInfo: true,
+	});
+
+	let bunControl;
+	let eveServer;
+	let evePort;
+
+	before(async () => {
+		for (const file of ["agent", "protocol.mjs", "package.json"])
+			cpSync(join(COMPAT_ROOT, file), join(tempRoot, file), {
+				recursive: true,
+			});
+		symlinkSync(
+			join(COMPAT_ROOT, "node_modules"),
+			join(tempRoot, "node_modules"),
+			"dir",
+		);
+		const build = await runCommand(
+			EVE_BIN,
+			["build", "--skip-sandbox-prewarm"],
+			{
+				cwd: tempRoot,
+				env: {
+					PATH: process.env.PATH,
+					HOME: tempRoot,
+					TMPDIR: tempRoot,
+					EVE_TELEMETRY_DISABLED: "1",
+					EVE_SCHEDULES_DISABLED: "1",
+				},
+			},
+		);
+		assert.equal(
+			build.code,
+			0,
+			`eve build failed:\n${build.stdout}\n${build.stderr}`,
+		);
+
+		bunControl = await startBunWorkerControl({
+			secret: controlSecret,
+		});
+		evePort = await getFreeLoopbackPort();
+		eveServer = await startEveServer({
+			port: evePort,
+			workflowDataDir,
+			authSecret,
+			controlUrl: bunControl.url,
+			controlSecret,
+		});
+	});
+
+	after(async () => {
+		if (eveServer) await eveServer.stop();
+		if (bunControl) await bunControl.stop();
+		rmSync(tempRoot, { recursive: true, force: true });
+	});
+
+	test("health, defaultTools off, operator info separation, and unauthenticated denial (PA-01/02)", async () => {
+		const serviceClient = makeClient(eveServer.baseUrl, tokenService);
+		const clientA = makeClient(eveServer.baseUrl, tokenA);
+		const unauthClient = makeClient(eveServer.baseUrl, null);
+
+		const health = await serviceClient.health();
+		assert.equal(health.ok, true);
+		assert.equal(health.status, "ready");
+		assert.ok(health.workflowId);
+
+		const info = await serviceClient.info();
+		const registeredToolNames = info.tools.static.map((tool) => tool.name);
+		for (const builtin of BUILTIN_TOOL_NAMES) {
+			assert.ok(
+				!registeredToolNames.includes(builtin),
+				`Expected built-in tool '${builtin}' to be disabled`,
+			);
+		}
+		assert.deepEqual(registeredToolNames, ["mirla_worker_control"]);
+		assert.equal(info.tools.dynamic.length, 0);
+
+		// User principal cannot inspect operator /eve/v1/info
+		await assert.rejects(
+			() => clientA.info(),
+			(error) => error?.status === 403,
+		);
+
+		// Unauthenticated caller cannot create a session
+		await assert.rejects(
+			() => unauthClient.sessions.create({ message: "no-effect: unauth" }),
+			(error) => error instanceof ClientError && error.status === 401,
+		);
+	});
+
+	test("no-effect turn completes via Eve HTTP client with zero worker operations (PA-01/02/12/13)", async () => {
+		const clientA = makeClient(eveServer.baseUrl, tokenA);
+		const { session, delivery } = await clientA.sessions.create({
+			message: "no-effect: check itinerary status",
+		});
+		const result = await delivery.result();
+		assert.equal(result.status, "completed");
+		assert.equal(result.outcome, "handled");
+		assert.equal(result.reply, "no-effect-ack:check itinerary status");
+		assert.ok(session.id.length > 0);
+
+		assert.equal((await control("state")).data.executions, 0);
+	});
+	function control(action, payload = {}) {
+		return callControlEndpoint({
+			baseUrl: bunControl.url,
+			secret: admin,
+			caller: "compat-harness",
+			path: `/control/v1/${action}`,
+			payload,
+		});
+	}
+
+	test("second principal is denied snapshot, stream, send, and cancel on Principal A's session (PA-01/02)", async () => {
+		const clientA = makeClient(eveServer.baseUrl, tokenA);
+		const clientB = makeClient(eveServer.baseUrl, tokenB);
+
+		const { session: sessionA, delivery } = await clientA.sessions.create({
+			message: "no-effect: private note",
+		});
+		const result = await delivery.result();
+		assert.equal(result.status, "completed");
+
+		const sessionB = clientB.sessions.attach(sessionA.id);
+
+		await assert.rejects(
+			async () => {
+				for await (const _event of sessionB.stream({
+					follow: false,
+					reconnect: false,
+				})) {
+					// should never yield
+				}
+			},
+			(error) => error instanceof ClientError && error.status === 404,
+		);
+
+		const prewarmB = await sessionB.prewarm();
+		assert.equal(prewarmB.status, "no_active_session");
+
+		await assert.rejects(
+			() => sessionB.send("no-effect: hijack attempt"),
+			(error) =>
+				error instanceof SessionNotActiveError &&
+				error.code === "session_not_active",
+		);
+
+		await assert.rejects(
+			() => sessionB.cancel(),
+			(error) =>
+				error instanceof SessionNotActiveError &&
+				error.code === "session_not_active",
+		);
+	});
+
+	test("cursor reconnect resumes live stream from saved streamIndex without loss or duplication (PA-12/13/16)", async () => {
+		const clientA = makeClient(eveServer.baseUrl, tokenA);
+		const { session } = await clientA.sessions.create({
+			message: "stream:slow:alpha|beta|gamma|delta",
+		});
+
+		const abortDisconnect = new AbortController();
+		const prefixEvents = [];
+		let savedCursor = 0;
+		let sawDelta = false;
+
+		try {
+			for await (const event of session.stream({
+				signal: abortDisconnect.signal,
+			})) {
+				prefixEvents.push(event);
+				if (event.type === "content.delta") {
+					sawDelta = true;
+				}
+				if (event.meta.endOfLine !== false) {
+					savedCursor = event.meta.next ?? event.meta.position.line + 1;
+					if (sawDelta) {
+						abortDisconnect.abort(new Error("simulated client disconnect"));
+						break;
+					}
+				}
+			}
+		} catch (error) {
+			if (!abortDisconnect.signal.aborted) throw error;
+		}
+
+		assert.ok(prefixEvents.length > 0, "Expected events before disconnect");
+		assert.ok(savedCursor > 0, "Expected positive streamIndex cursor");
+
+		// Reconnect from exact saved streamIndex using a fresh Client + ClientSession handle
+		const reconnectClientA = makeClient(eveServer.baseUrl, tokenA);
+		const resumedSession = reconnectClientA.sessions.attach(session.id, {
+			streamIndex: savedCursor,
+		});
+		const suffixEvents = [];
+		let sawTurnSettled = false;
+		for await (const event of resumedSession.stream()) {
+			suffixEvents.push(event);
+			if (event.type === "turn.settled") {
+				sawTurnSettled = true;
+			}
+			if (sawTurnSettled && event.meta.endOfLine !== false) {
+				break;
+			}
+		}
+
+		assert.ok(suffixEvents.length > 0, "Expected events after reconnect");
+		assert.equal(
+			suffixEvents[0].meta.position.line,
+			savedCursor,
+			"Expected exact cursor handoff at saved streamIndex without overlap or gap",
+		);
+
+		const combined = [...prefixEvents, ...suffixEvents];
+		// Verify no duplicate (line, index) events across the disconnect/reconnect boundary
+		const seenCoords = new Set();
+		for (const event of combined) {
+			const coord = `${event.meta.position.line}:${event.meta.position.index}`;
+			assert.ok(!seenCoords.has(coord), `Duplicate event coordinate ${coord}`);
+			seenCoords.add(coord);
+		}
+
+		const fullText = combined
+			.filter((event) => event.type === "content.delta")
+			.map((event) => event.data.delta)
+			.join("");
+		assert.equal(fullText, "alpha beta gamma delta");
+
+		const snapshot = await reconnectClientA.sessions
+			.attach(session.id)
+			.snapshot();
+		assert.equal(snapshot.events.length, combined.length);
+	});
+
+	test("cancel stops an in-flight turn cleanly and keeps session usable (PA-12/16)", async () => {
+		const clientA = makeClient(eveServer.baseUrl, tokenA);
+		const { session, delivery } = await clientA.sessions.create({
+			message: "cancel:hold:long-work",
+		});
+
+		let activeTurnId = null;
+		const seenText = [];
+		for await (const event of delivery.stream()) {
+			if (event.type === "delivery.consumed" && event.data?.turnId) {
+				activeTurnId = event.data.turnId;
+			}
+			if (event.type === "content.delta" && event.data?.delta) {
+				seenText.push(event.data.delta);
+			}
+			if (activeTurnId && seenText.length > 0) {
+				break;
+			}
+		}
+		assert.ok(activeTurnId, "Expected turnId from delivery.consumed");
+
+		const cancelDelivery = await session.cancel({ turnId: activeTurnId });
+		const cancelResult = await cancelDelivery.result();
+		assert.equal(cancelResult.status, "completed");
+
+		const originalResult = await delivery.result();
+		assert.equal(originalResult.status, "cancelled");
+		assert.ok(
+			!(originalResult.reply ?? "").includes("completed-after-hold"),
+			"Cancelled turn must not complete post-hold output",
+		);
+
+		// Session remains usable for a subsequent turn
+		const followUp = await session.send("no-effect: after-cancel");
+		const followUpResult = await followUp.result();
+		assert.equal(followUpResult.status, "completed");
+		assert.equal(followUpResult.reply, "no-effect-ack:after-cancel");
+	});
+
+	test("interruption and durable resume across SIGKILL + server restart (PA-13/19)", async () => {
+		const clientA = makeClient(eveServer.baseUrl, tokenA);
+		const { session, delivery } = await clientA.sessions.create({
+			message: "resume:turn1:venue=Redwood",
+		});
+		const turn1 = await delivery.result();
+		assert.equal(turn1.status, "completed");
+		assert.equal(turn1.reply, "recorded-turn1:venue=Redwood");
+
+		const beforeCrash = await session.snapshot();
+		const beforeCount = beforeCrash.events.length;
+		assert.ok(beforeCount > 0);
+
+		// Hard kill the live Eve server process to prove durability outside process memory
+		await eveServer.killHard();
+		assert.equal(await getFreeLoopbackPort(evePort), evePort);
+
+		// Restart a fresh Eve server process against the same persisted Workflow World directory
+		eveServer = await startEveServer({
+			port: evePort,
+			workflowDataDir,
+			authSecret,
+			controlUrl: bunControl.url,
+			controlSecret,
+		});
+
+		const restartedClientA = makeClient(eveServer.baseUrl, tokenA);
+		const resumedSession = restartedClientA.sessions.attach(session.id);
+
+		const afterRestart = await resumedSession.snapshot();
+		assert.equal(
+			afterRestart.events.length,
+			beforeCount,
+			"Expected Turn 1 events to survive SIGKILL + restart",
+		);
+
+		const turn2Delivery = await resumedSession.send("resume:turn2:verify");
+		const turn2 = await turn2Delivery.result();
+		assert.equal(turn2.status, "completed");
+		assert.equal(
+			turn2.reply,
+			"resumed-turn2:saw=resume:turn1:venue=Redwood|count=2",
+		);
+	});
+
+	test("duplicate input yields a single operation across Eve idempotency and Bun worker control (PA-16/19)", async () => {
+		const createOpId = `create-op-${randomUUID().slice(0, 8)}`;
+
+		// 1) Duplicate session creation with identical operationId returns the same sessionId + deliveryId
+		const createReq = () =>
+			fetch(`${eveServer.baseUrl}/eve/v1/session`, {
+				method: "POST",
+				headers: {
+					authorization: `Bearer ${tokenA}`,
+					"content-type": "application/json",
+				},
+				body: JSON.stringify({
+					message: "no-effect: idempotent-create",
+					operationId: createOpId,
+				}),
+			});
+		const [c1Res, c2Res] = await Promise.all([createReq(), createReq()]);
+		assert.equal(c1Res.status, 202);
+		assert.equal(c2Res.status, 202);
+		const c1 = await c1Res.json();
+		const c2 = await c2Res.json();
+		assert.equal(c1.sessionId, c2.sessionId);
+		assert.equal(c1.deliveryId, c2.deliveryId);
+
+		// Wait for create turn to settle before follow-up
+		const clientA = makeClient(eveServer.baseUrl, tokenA);
+		const session = clientA.sessions.attach(c1.sessionId);
+		for await (const event of session.stream()) {
+			if (event.type === "turn.settled") break;
+		}
+
+		const admission = { session: session.id, attempts: 1, wake: "commitments" };
+		assert.equal(
+			(await control("admit", { ...admission, attempts: 2 })).status,
+			400,
+		);
+		assert.equal(
+			(await control("admit", { ...admission, wake: "other" })).status,
+			400,
+		);
+		const admit = await control("admit", admission);
+		assert.equal(admit.status, 200);
+		assert.equal((await control("admit", admission)).status, 409);
+		const workerDirective = admit.data.input;
+		const other = await makeClient(eveServer.baseUrl, tokenB).sessions.create({
+			message: workerDirective,
+		});
+		assert.match((await other.delivery.result()).reply, /"code":"denied"/);
+		assert.equal((await control("state")).data.executions, 0);
+		// 3) Send the exact same follow-up input twice with identical idempotencyKey
+		const idempotencyKey = `idem-${randomUUID().slice(0, 8)}`;
+		const sendFollowUp = () =>
+			fetch(`${eveServer.baseUrl}/eve/v1/session/${session.id}`, {
+				method: "POST",
+				headers: {
+					authorization: `Bearer ${tokenA}`,
+					"content-type": "application/json",
+				},
+				body: JSON.stringify({
+					message: workerDirective,
+					idempotencyKey,
+				}),
+			});
+
+		const firstRes = await sendFollowUp();
+		const secondRes = await sendFollowUp();
+		assert.equal(firstRes.status, 202);
+		assert.equal(secondRes.status, 202);
+		const first = await firstRes.json();
+		const second = await secondRes.json();
+		assert.equal(
+			first.deliveryId,
+			second.deliveryId,
+			"Duplicate follow-up with same idempotencyKey must return the original deliveryId",
+		);
+
+		// Wait until the single follow-up turn settles on Eve's stream
+		let settledCount = 0;
+		for await (const event of clientA.sessions.attach(session.id).stream()) {
+			if (event.type === "turn.settled") {
+				settledCount += 1;
+				if (settledCount === 2) break;
+			}
+		}
+
+		const firstLedger = {
+			total: 1,
+			settled: 1,
+			pending: 0,
+			spent: 1,
+			held: 0,
+			executions: 1,
+			resumes: 0,
+		};
+		assert.deepEqual((await control("state")).data, firstLedger);
+		const replay = await (await session.send(workerDirective)).result();
+		assert.match(replay.reply, /"replayed":true/);
+		assert.deepEqual((await control("state")).data, firstLedger);
+		const pending = await session.send("cancel:hold:before-rollback");
+		let interrupted = false;
+		for await (const event of pending.stream()) {
+			if (event.type === "content.delta") {
+				interrupted = true;
+				break;
+			}
+		}
+		assert.ok(interrupted);
+		await eveServer.killHard();
+		assert.equal(await getFreeLoopbackPort(evePort), evePort);
+		const rollback = await control("rollback");
+		assert.equal(rollback.status, 200);
+		const expected = { ...firstLedger, total: 2, spent: 2, resumes: 1 };
+		assert.deepEqual(rollback.data, expected);
+		const late = await callControlEndpoint({
+			baseUrl: bunControl.url,
+			secret: controlSecret,
+			caller: "eve-host",
+			path: "/control/v1/operation",
+			payload: {
+				principal: "mirla-compat:user:principal-a",
+				session: session.id,
+			},
+		});
+		assert.equal(late.status, 409);
+		assert.equal(late.data.code, "fenced");
+		console.log("Synthetic rollback ledger", JSON.stringify(rollback.data));
+		assert.equal((await control("rollback")).status, 409);
+		assert.equal((await control("admit", admission)).status, 409);
+		assert.deepEqual((await control("state")).data, expected);
+	});
+	test("control rejects tampering, replay and the tool credential on admin routes", async () => {
+		assert.throws(() => assertLoopbackUrl("https://example.test"));
+		const path = "/control/v1/state";
+		const request = (secret, body = "{}") =>
+			signControlRequest({
+				secret,
+				path,
+				body,
+				method: "POST",
+				caller: "compat-harness",
+			});
+		const post = (headers) =>
+			fetch(bunControl.url + path, { headers, method: "POST", body: "{}" });
+		const signed = request(admin);
+		assert.equal((await post({})).status, 400);
+		const unsigned = request(admin);
+		delete unsigned["x-mirla-signature"];
+		assert.equal((await post(unsigned)).status, 401);
+		assert.equal((await post(request(controlSecret))).status, 401);
+		assert.equal((await post(request(admin, "[]"))).status, 401);
+		assert.equal((await post(signed)).status, 200);
+		assert.equal((await post(signed)).status, 401);
+	});
+});
