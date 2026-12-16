@@ -107,7 +107,15 @@ function runServer() {
 		} catch {
 			return [400, "{}", false];
 		}
-		if (!isObj(msg) || typeof msg.method !== "string" || !isObj(msg.params))
+		if (
+			!isObj(msg) ||
+			msg.jsonrpc !== "2.0" ||
+			!(typeof msg.id === "string"
+				? msg.id.length > 0
+				: Number.isSafeInteger(msg.id)) ||
+			typeof msg.method !== "string" ||
+			!isObj(msg.params)
+		)
 			return [400, "{}", false];
 		const p = msg.params;
 		const meta = isObj(p._meta) ? p._meta : null;

@@ -485,6 +485,37 @@ test("A30 allowed reads, cross-tenant denials with south control, scoped handles
 			body: "{",
 		});
 		expect((await proc.send(malformed)).status).toBe(400);
+		const protocol = "2026-07-28";
+		const call = async (jsonrpc: string | undefined, id: unknown) => {
+			const response = await proc.send(
+				new Request(`${proc.origin}/mcp`, {
+					method: "POST",
+					redirect: "error",
+					headers: {
+						authorization: `Bearer ${proc.tokens.north}`,
+						"MCP-Protocol-Version": protocol,
+						"Mcp-Method": "tools/call",
+						"Mcp-Name": "read_north",
+						"Content-Type": "application/json",
+					},
+					body: JSON.stringify({
+						jsonrpc,
+						id,
+						method: "tools/call",
+						params: {
+							name: "read_north",
+							arguments: { scope: "north" },
+							_meta: { "io.modelcontextprotocol/protocolVersion": protocol },
+						},
+					}),
+				}),
+			);
+			return response.status;
+		};
+		expect(await call("2.0", 1)).toBe(200);
+		expect(await call(undefined, 1)).toBe(400);
+		expect(await call("1.0", 1)).toBe(400);
+		expect(await call("2.0", null)).toBe(400);
 		expect(proc.pid).toBe(pid);
 		const start = proc.trace.length;
 		const nT = await readOk(n.client, cN, n.handle("Tool"));
