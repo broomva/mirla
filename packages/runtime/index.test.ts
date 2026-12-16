@@ -410,36 +410,48 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		expect(f.sent).toEqual(["kept"]);
 	});
 	for (const source of ["direct", "lookup"]) {
-		test(`A32 invalid ${source} usage freezes spending even with blank evidence`, async () => {
-			const f = await fixture(() => answer("ready"));
-			f.runtime.delivery.run = async (_, d) => {
-				await d.guard();
-				return { actual: source === "direct" ? 2 : 1, evidence: " " };
-			};
-			expect(await run(f.runtime, await f.turn())).toBe("uncertain");
-			if (source === "lookup") {
-				f.runtime.lookup = async () => ({
-					actual: 2,
-					result: { evidence: " " },
-				});
-				await goals.wake(f.execution, f.task, 1, "lookup");
+		for (const [reported, evidence] of [
+			[2, " "],
+			[null, " "],
+			[null, "confirmed"],
+		] as const) {
+			test(`A32 invalid ${source} usage ${reported} freezes spending with ${evidence.trim() || "blank"} evidence`, async () => {
+				const actual = reported as number;
+				let deliveries = 0;
+				const f = await fixture(() => answer("ready"));
+				f.runtime.delivery.run = async (_, d) => {
+					await d.guard();
+					deliveries++;
+					return source === "direct"
+						? { actual, evidence }
+						: { actual: 1, evidence: " " };
+				};
 				expect(await run(f.runtime, await f.turn())).toBe("uncertain");
-			}
-			expect(
-				(await billing.inspect(f.execution)).receipts.some(
-					(r) => r.invalid && r.held === 1,
-				),
-			).toBe(true);
-			f.runtime.lookup = async () => ({
-				actual: 1,
-				result: { evidence: "confirmed" },
+				if (source === "lookup") {
+					f.runtime.lookup = async () => ({
+						actual,
+						result: { evidence },
+					});
+					await goals.wake(f.execution, f.task, 1, "lookup");
+					expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+				}
+				expect(
+					(await billing.inspect(f.execution)).receipts.some(
+						(r) => r.invalid && r.held === 1,
+					),
+				).toBe(true);
+				f.runtime.lookup = async () => ({
+					actual: 1,
+					result: { evidence: "confirmed" },
+				});
+				await goals.wake(f.execution, f.task, 1, "verified");
+				expect(await run(f.runtime, await f.turn())).toBe("complete");
+				expect(deliveries).toBe(1);
+				expect(
+					(await billing.inspect(f.execution)).receipts.some((r) => r.invalid),
+				).toBe(false);
 			});
-			await goals.wake(f.execution, f.task, 1, "verified");
-			expect(await run(f.runtime, await f.turn())).toBe("complete");
-			expect(
-				(await billing.inspect(f.execution)).receipts.some((r) => r.invalid),
-			).toBe(false);
-		});
+		}
 	}
 	test("A31 conflicting lookup cannot resubmit a delivered answer", async () => {
 		const f = await fixture(() => answer("ready"));
