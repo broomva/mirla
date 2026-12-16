@@ -374,6 +374,57 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		expect(f.sent).toEqual(["Corrected"]);
 		expect(f.contexts.at(-1)?.recent).toHaveLength(8);
 	});
+	test("A31 a crash after reservation before dispatch releases the hold", async () => {
+		const f = await fixture(() => answer("original"), 2);
+		f.runtime.goals = {
+			available: goals.available.bind(goals),
+			checkpoint: goals.checkpoint.bind(goals),
+			recover: goals.recover.bind(goals),
+			async start(...args) {
+				const started = await goals.start(...args);
+				if (args[3] === "notify") throw Error("Worker lost");
+				return started;
+			},
+		};
+		await expect(run(f.runtime, await f.turn())).rejects.toThrow("Worker lost");
+		await db`update commitment_task set lease_end=now() where id=${f.task}`;
+		f.runtime.goals = goals;
+		let lookups = 0;
+		f.runtime.lookup = async () => {
+			lookups++;
+			return null;
+		};
+		expect(await run(f.runtime, await f.turn())).toBe("complete");
+		expect(lookups).toBe(0);
+		expect(f.sent).toEqual(["original"]);
+		expect(f.contexts).toHaveLength(1);
+		expect(
+			(await billing.inspect(f.execution)).receipts.map((r) => r.spent).sort(),
+		).toEqual([0, 1, 1]);
+	});
+	for (const proof of [
+		'{"failure":"Timeout","evidence":"Delivered"}',
+		"invalid JSON",
+	])
+		test(`A31 invalid settled proof never repeats delivery: ${proof}`, async () => {
+			const f = await fixture(() => answer("result"));
+			let delivered = "";
+			f.runtime.delivery.run = async (text, d) => {
+				await d.guard();
+				delivered = d.id;
+				f.sent.push(text);
+				throw Error("Disconnected");
+			};
+			expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+			await goals.recover(delivered, async () => ({
+				actual: 1,
+				evidence: proof,
+			}));
+			await goals.wake(f.execution, f.task, 1, "settled");
+			expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+			expect(f.contexts).toHaveLength(1);
+			expect(f.sent).toEqual(["result"]);
+		});
 	test("A31 a crash before reservation preserves a funded answer", async () => {
 		const f = await fixture(() => answer("original"), 2);
 		f.runtime.goals = {

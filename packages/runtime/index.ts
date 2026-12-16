@@ -194,9 +194,22 @@ function encode(proof: Proof, proposal: Proposal, recovery = false) {
 	try {
 		const evidence = JSON.stringify(structuredClone(proof.result));
 		if (!evidence) return unresolved;
+		return decode(evidence, proposal, recovery)
+			? { actual, evidence }
+			: unresolved;
+	} catch {
+		return unresolved;
+	}
+}
+function decode(
+	evidence: string,
+	proposal: Proposal,
+	recovery = true,
+): Result | null {
+	try {
 		const result: Result = JSON.parse(evidence);
 		if (!result || typeof result !== "object" || Array.isArray(result))
-			return unresolved;
+			return null;
 		const keys = Object.keys(result);
 		const valid =
 			"failure" in result
@@ -207,9 +220,9 @@ function encode(proof: Proof, proposal: Proposal, recovery = false) {
 						validDecision(result.decision)
 					: keys.every((k) => k === "evidence" || k === "artifact") &&
 						observation(result);
-		return valid ? { actual, evidence } : unresolved;
+		return valid ? result : null;
 	} catch {
-		return unresolved;
+		return null;
 	}
 }
 
@@ -425,6 +438,9 @@ export async function run(runtime: Runtime, turn: Turn) {
 			let proof: string | null = null;
 			if (receipt) {
 				proof = await reconcile(id, async (key) => {
+					// The dispatch checkpoint must commit before any adapter runs.
+					if (state.reason === "proposed")
+						return { actual: 0, evidence: undispatched };
 					if (signal.aborted) return null;
 					try {
 						const found = await interruptible(
@@ -452,11 +468,11 @@ export async function run(runtime: Runtime, turn: Turn) {
 					note(`Denied: ${proposal.name}`);
 				else if (proposal.kind !== "model") state.decision = proposal;
 				delete state.pending;
-			} else if (
-				proof &&
-				(await accept(proposal, JSON.parse(proof), revised))
-			) {
-				return await stop("complete");
+			} else {
+				const result = proof && decode(proof, proposal);
+				if (!result) return await stop("uncertain");
+				if (await accept(proposal, result, revised))
+					return await stop("complete");
 			}
 		}
 		if (!model.levels.has(state.level)) {
@@ -680,9 +696,9 @@ export async function run(runtime: Runtime, turn: Turn) {
 			}
 			const encoded = encode(proof, proposal);
 			const committed = await reconcile(id, async () => encoded);
-			if (!committed) return await stop("uncertain");
-			if (await accept(proposal, JSON.parse(committed)))
-				return await stop("complete");
+			const result = committed && decode(committed, proposal);
+			if (!result) return await stop("uncertain");
+			if (await accept(proposal, result)) return await stop("complete");
 			await save("observed");
 		}
 	} catch (error) {
