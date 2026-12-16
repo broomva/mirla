@@ -10,17 +10,50 @@ function units(value: number) {
 		throw Error("Invalid resource balance");
 	return value;
 }
-export function validateLive({
-	resource,
-	remaining,
-	spent,
-	held,
-	unknown,
-	elapsedMs,
-	leaseMs,
-	deadlineMs,
-	mandateMs,
-}: Context) {
+function text(value: unknown) {
+	return typeof value === "string" && value.trim().length > 0;
+}
+
+function strings(value: unknown) {
+	if (!Array.isArray(value)) return false;
+	for (const item of value) if (!text(item)) return false;
+	return true;
+}
+
+function validateProfile(
+	profile: Pick<Context, "capabilities" | "effort" | "level">,
+	assignment: Context["assignment"],
+) {
+	if (
+		!strings(assignment?.capabilities) ||
+		!strings(profile?.capabilities) ||
+		!strings(profile.effort) ||
+		!text(profile.level) ||
+		!profile.effort.includes(profile.level)
+	)
+		throw Error("Invalid context profile");
+}
+
+export function validateLive(live: Context) {
+	validateProfile(live, live.assignment);
+	if (
+		!live.capabilities.every((name) =>
+			live.assignment.capabilities.includes(name),
+		) ||
+		![live.events, live.artifacts, live.evidence, live.questions].every(strings)
+	)
+		throw Error("Invalid context references");
+	const {
+		resource,
+		remaining,
+		spent,
+		held,
+		unknown,
+		elapsedMs,
+		leaseMs,
+		deadlineMs,
+		mandateMs,
+	} = live;
 	if (
 		!Number.isFinite(elapsedMs) ||
 		elapsedMs < 0 ||
@@ -75,6 +108,16 @@ export async function recoverContext(
 	verify: (revision: string) => Promise<boolean>,
 ): Promise<Context> {
 	const [e, c, profile] = structuredClone([execution, claim, adapter] as const);
+	validateProfile(profile, c.assignment);
+	const checkpoint = c.checkpoint;
+	if (
+		checkpoint !== null &&
+		(!text(checkpoint?.progress) ||
+			!strings(checkpoint.artifacts) ||
+			!strings(checkpoint.evidence) ||
+			!strings(checkpoint.questions))
+	)
+		throw Error("Invalid checkpoint");
 	const artifacts = [];
 	for (const ref of c.checkpoint?.artifacts ?? []) {
 		if ((await verify(ref)) !== true)

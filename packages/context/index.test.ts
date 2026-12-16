@@ -226,6 +226,54 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 		await db`update commitment_task set lease_end=now() where id=${task}`;
 		const replacement = await claim(e, task, 2);
 		const fresh = snapshot(replacement);
+		let verifications = 0;
+		const verify = async () => {
+			verifications++;
+			return true;
+		};
+		for (const malformed of [
+			undefined,
+			null,
+			"overwrite",
+			new Array(1),
+			["valid", " "],
+			[42],
+		]) {
+			await expect(
+				recoverContext(
+					goals,
+					billing,
+					e,
+					replacement,
+					Object.assign({ ...fresh.live }, { capabilities: malformed }),
+					verify,
+				),
+			).rejects.toThrow("Invalid context");
+			for (const field of ["artifacts", "evidence", "questions"]) {
+				if (!replacement.checkpoint) throw Error("Missing test checkpoint");
+				const checkpoint = { ...replacement.checkpoint, [field]: malformed };
+				await expect(
+					recoverContext(
+						goals,
+						billing,
+						e,
+						{ ...replacement, checkpoint },
+						fresh.live,
+						verify,
+					),
+				).rejects.toThrow("Invalid checkpoint");
+			}
+		}
+		expect(verifications).toBe(0);
+		const restricted = await recoverContext(
+			goals,
+			billing,
+			e,
+			replacement,
+			{ ...fresh.live, capabilities: ["overwrite", "inspect"] },
+			verify,
+		);
+		expect(restricted.capabilities).toEqual(["inspect"]);
 		await expect(
 			recoverContext(
 				goals,
