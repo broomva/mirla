@@ -50,6 +50,8 @@ Read the destination workspace’s AGENTS.md before editing, including when star
 - **Toolchain.** Keep Bun workspace manifests, [lockfile](bun.lock), [Turbo graph](turbo.json), [check runner](scripts/check.sh), [CI](.github/workflows/check.yml) and [setup instructions](README.md#development) aligned. Check the stable release and compatibility before pinning an upgrade. Verify a frozen install.
 - **Engineering controls.** Keep [policy](.control/policy.yaml), [rules and examples](.control/rules.yaml), [validation](scripts/workspace.py), [regression tests](scripts/test_workspace.py) and [operator instructions](METALAYER.md) consistent when changing a gate.
 
+- **Local configuration.** Update [.env.example](.env.example) and [setup instructions](README.md#development) with every environment change. Include placeholders and safe defaults only. Preserve unrelated local values and verify that `.env` stays ignored.
+
 ## Keep the indexes current
 
 Update guidance in the same change as the code it describes.
@@ -66,3 +68,5 @@ Update guidance in the same change as the code it describes.
 - Keep code, paths, tests, prompts, documentation and commits in English. Localize user-facing copy and multilingual fixtures separately.
 - This repository is public. Use synthetic data. Keep secrets, private logs, user messages, tracker metadata and internal paths out of commits, PRs and CI logs. Real delivery, billed calls, raw collection and live pilots require explicit scope and permission.
 - Include affected PA and acceptance IDs, commands, outcomes, skips and limits in the PR. Public calibration, integrated runtime evidence, sealed evaluation and consented live use each need their own receipts.
+
+For each changed behavior, exercise the running service with synthetic inputs and inspect the actual result, including a failure or recovery path. For model decisions use an authorized live model within the shared budget. Record revision, observed outcome, side effects, usage and gaps separately from automated checks and reviews. Keep blocked journeys pending and private receipts out of source control.
