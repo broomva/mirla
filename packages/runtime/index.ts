@@ -117,6 +117,36 @@ interface State {
 	decision?: Decision;
 	reason: string;
 }
+function validDecision(d: Decision) {
+	return (
+		(d?.kind === "answer" && typeof d.text === "string") ||
+		(d?.kind === "call" && reference(d.name) && typeof d.input === "string") ||
+		(d?.kind === "yield" && reference(d.question)) ||
+		(d?.kind === "effort" && reference(d.level))
+	);
+}
+function validState(s: State) {
+	const p = s.pending;
+	return (
+		Number.isSafeInteger(s.started) &&
+		Number.isSafeInteger(s.revision) &&
+		reference(s.level) &&
+		reference(s.reason) &&
+		Array.isArray(s.events) &&
+		s.events.every(reference) &&
+		Array.isArray(s.recent) &&
+		s.recent.every((v) => typeof v === "string") &&
+		(s.decision === undefined || validDecision(s.decision)) &&
+		(p === undefined ||
+			(p &&
+				!s.decision &&
+				reference(p.id) &&
+				(p.proposal?.kind === "model"
+					? p.proposal.level === s.level
+					: (p.proposal?.kind === "answer" || p.proposal?.kind === "call") &&
+						validDecision(p.proposal))))
+	);
+}
 export interface Turn {
 	execution: Execution;
 	claim: Claim;
@@ -190,7 +220,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 		} catch {
 			return "incompatible";
 		}
-		if (!restored) return "incompatible";
+		if (!restored || !validState(restored)) return "incompatible";
 	}
 	const state: State = restored ?? {
 		version: 1,
@@ -306,16 +336,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 			if (!("decision" in result)) throw Error("Invalid model receipt");
 			if (!stale) {
 				const d = result.decision;
-				const valid =
-					(d?.kind === "answer" && typeof d.text === "string") ||
-					(d?.kind === "call" &&
-						typeof d.name === "string" &&
-						typeof d.input === "string") ||
-					(d?.kind === "yield" &&
-						typeof d.question === "string" &&
-						d.question.trim()) ||
-					(d?.kind === "effort" && typeof d.level === "string");
-				if (valid) state.decision = d;
+				if (validDecision(d)) state.decision = d;
 				else note("Invalid response");
 			}
 		} else {
@@ -441,45 +462,51 @@ export async function run(runtime: Runtime, turn: Turn) {
 				if (proposal.kind === "model") state.level = "default";
 				return await stop("budget");
 			}
+			async function guard(source?: Execution) {
+				signal.throwIfAborted();
+				if (
+					source &&
+					(source.personId !== e.personId ||
+						source.workspaceId !== e.workspaceId ||
+						source.goalId !== e.goalId ||
+						(e.sourceId !== null
+							? source.sourceId !== e.sourceId ||
+								source.grantRevision !== e.grantRevision
+							: source.sourceId === null
+								? source.grantRevision !== e.grantRevision
+								: !source.grantRevision.startsWith(e.grantRevision + "/")))
+				)
+					throw Error("Source outside goal");
+				if ((await permission()) !== "allow") throw Error("Permission changed");
+				await save("dispatch");
+				signal.throwIfAborted();
+			}
+			// Only the first adapter guard can prove a commit was never authorized.
+			// A later failure after a successful guard still requires reconciliation.
+			let authorizedCommit = false;
+			const rejected = new Error("Commit guard rejected");
 			const dispatch: Dispatch = {
 				id,
 				signal,
 				maximum,
 				async guard(source) {
-					signal.throwIfAborted();
-					if (
-						source &&
-						(source.personId !== e.personId ||
-							source.workspaceId !== e.workspaceId ||
-							source.goalId !== e.goalId)
-					)
-						throw Error("Source outside goal");
-					if ((await permission()) !== "allow")
-						throw Error("Permission changed");
-					await save("dispatch");
-					signal.throwIfAborted();
+					try {
+						await guard(source);
+						authorizedCommit = true;
+					} catch (error) {
+						if (!authorizedCommit) throw rejected;
+						throw error;
+					}
 				},
 			};
 			let proof: Proof;
+			let invoked = false;
 			try {
-				await dispatch.guard();
-			} catch (error) {
-				await goals.recover(id, async () =>
-					encode(
-						{ actual: 0, result: { failure: "Dispatch stopped" } },
-						proposal,
-					),
-				);
-				delete state.pending;
-				if (signal.aborted) return await stop("interrupted");
-				if (error instanceof Error && error.message === "Permission changed")
-					return await stop("denied");
-				throw error;
-			}
-			try {
+				await guard();
 				if (proposal.kind === "model") {
 					const input = await context();
 					signal.throwIfAborted();
+					invoked = true;
 					const stream = model.stream(input, dispatch);
 					let chunk = await interruptible(stream.next(), signal);
 					while (!chunk.done) {
@@ -493,6 +520,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 					};
 				} else {
 					if (!tool) throw Error("Unavailable tool");
+					invoked = true;
 					const { actual, evidence, artifact } = await interruptible(
 						tool.run(
 							proposal.kind === "answer" ? proposal.text : proposal.input,
@@ -502,7 +530,26 @@ export async function run(runtime: Runtime, turn: Turn) {
 					);
 					proof = { actual, result: { evidence, artifact } };
 				}
-			} catch {
+			} catch (error) {
+				if (
+					!invoked ||
+					(proposal.kind !== "model" && error === rejected && !authorizedCommit)
+				) {
+					await goals.recover(id, async () =>
+						encode(
+							{ actual: 0, result: { failure: "Dispatch stopped" } },
+							proposal,
+						),
+					);
+					delete state.pending;
+					if (signal.aborted) return await stop("interrupted");
+					if (
+						error === rejected ||
+						(error instanceof Error && error.message === "Permission changed")
+					)
+						return await stop("denied");
+					throw error;
+				}
 				await goals.recover(id, async () => null);
 				return await stop(signal.aborted ? "interrupted" : "uncertain");
 			}

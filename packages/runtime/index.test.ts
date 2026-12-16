@@ -513,6 +513,118 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 			"pending",
 		);
 	});
+	test("A12 cross-goal broker guard releases the reservation before source access", async () => {
+		const f = await fixture(() => call("plugin"));
+		let attempts = 0;
+		f.tools.set("plugin", () =>
+			brokerTool(
+				{
+					use: async () => {
+						attempts++;
+						throw Error("Unexpected access");
+					},
+				},
+				{ ...f.execution, goalId: "another", sourceId: "files" },
+				{ operation: "connector.read", destination: "file", handle: "unused" },
+				1,
+			),
+		);
+		expect(await run(f.runtime, await f.turn())).toBe("denied");
+		expect(attempts).toBe(0);
+		expect(
+			(await billing.inspect(f.execution)).receipts.map((r) => r.spent).sort(),
+		).toEqual([0, 1]);
+	});
+	test("A12 a source grant extends the current goal revision only", async () => {
+		for (const current of [false, true]) {
+			const f = await fixture((c) =>
+				c.evidence.length ? wait : call("plugin"),
+			);
+			f.tools.set("plugin", () => ({
+				maximum: 1,
+				async run(_, d) {
+					await d.guard({
+						...f.execution,
+						sourceId: "files",
+						grantRevision:
+							(current ? f.execution.grantRevision : "stale") + "/source",
+					});
+					return { actual: 1, evidence: "read" };
+				},
+			}));
+			expect(await run(f.runtime, await f.turn())).toBe(
+				current ? "waiting" : "denied",
+			);
+		}
+	});
+	test("A27 a second guard rejection cannot release an earlier possible commit", async () => {
+		const f = await fixture(() => answer("draft"));
+		f.runtime.delivery.run = async (_, d) => {
+			await d.guard();
+			f.grant.notify = false;
+			await d.guard();
+			throw Error("Unexpected delivery");
+		};
+		expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+		expect(
+			(await billing.inspect(f.execution)).receipts.some((r) => r.held === 1),
+		).toBe(true);
+	});
+	test("A27 denied delivery guard releases the hold and allows a fresh wake", async () => {
+		const f = await fixture(() => answer("ready"));
+		const deliver = f.runtime.delivery.run;
+		f.runtime.delivery.run = async (text, d) => {
+			f.grant.notify = false;
+			return deliver(text, d);
+		};
+		expect(await run(f.runtime, await f.turn())).toBe("denied");
+		expect(f.sent).toEqual([]);
+		expect(
+			(await billing.inspect(f.execution)).receipts.map((r) => r.spent).sort(),
+		).toEqual([0, 1]);
+		f.grant.notify = true;
+		f.runtime.delivery.run = deliver;
+		await goals.wake(f.execution, f.task, 1, "permission");
+		expect(await run(f.runtime, await f.turn())).toBe("complete");
+		expect(f.sent).toEqual(["ready"]);
+	});
+	test("A13 abort during model input preparation costs zero", async () => {
+		const f = await fixture(() => wait);
+		let reads = 0;
+		f.runtime.billing = {
+			async inspect(e) {
+				const view = await billing.inspect(e);
+				if (++reads === 3) f.controller.abort();
+				return view;
+			},
+		};
+		expect(await run(f.runtime, await f.turn())).toBe("interrupted");
+		expect(f.contexts).toHaveLength(0);
+		expect(
+			(await billing.inspect(f.execution)).receipts.map((r) => r.spent),
+		).toEqual([0]);
+	});
+	test("A31 malformed portable state fails before inference", async () => {
+		const f = await fixture(() => wait);
+		const turn = await f.turn();
+		const { lease } = turn.claim;
+		const checkpoint = {
+			progress: JSON.stringify({
+				version: 1,
+				task: lease.task,
+				profile: "local",
+				grant: f.execution.grantRevision,
+				revision: lease.revision,
+			}),
+			evidence: [],
+			artifacts: [],
+			questions: [],
+		};
+		expect(
+			await run(f.runtime, { ...turn, claim: { ...turn.claim, checkpoint } }),
+		).toBe("incompatible");
+		expect(f.contexts).toHaveLength(0);
+	});
 	test("A27 recover a lost delivery receipt without sending or inferring twice", async () => {
 		const f = await fixture(() => answer("result"));
 		let delivered = "";
