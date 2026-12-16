@@ -47,6 +47,28 @@ test("expectedArtifact is deterministic, distinct from source and rejects NUL by
 });
 
 describe.skipIf(!hasPostgres)("artifact controls with PostgreSQL", () => {
+	test("invalid expiry and malformed authority never authorize publication", async () => {
+		await withFixture(async (f) => {
+			const valid = await f.identity.recheck(f.execution);
+			if (!valid) throw Error("Missing control");
+			await requireAuthority(f);
+			for (const override of [
+				{ expiresAt: new Date(NaN) },
+				{ expiresAt: new Date(0) },
+				{ role: "viewer" as const },
+				{ paused: undefined },
+				{ work: 1 },
+			]) {
+				const identity = {
+					...f.identity,
+					recheck: async () => ({ ...valid, ...override }) as typeof valid,
+				};
+				await expect(requireAuthority({ ...f, identity })).rejects.toThrow(
+					"Authorization withdrawn",
+				);
+			}
+		});
+	});
 	test("artifactInput formats strict computer.run JSON pinned to fixture revision", async () => {
 		await withFixture(async (f) => {
 			const raw = artifactInput(f);

@@ -386,6 +386,10 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 				() => assertNoPrivateBody({ events: [{ data: leaked }] }),
 				/Unexpected private content/,
 			);
+			assert.throws(
+				() => assertNoPrivateBody({ text: "mirla-artifact/1" }),
+				/Unexpected private content/,
+			);
 			checkProjection({ verified: true });
 		});
 		test("private tools, withdrawal, compaction and recovery", async (t) => {
@@ -530,6 +534,11 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 				signal: AbortSignal.timeout(5000),
 			});
 			assertNoPrivateBody(snapshot);
+			for (const { handle } of granted.data)
+				assert.ok(
+					!JSON.stringify(snapshot).includes(handle),
+					"Handle captured in snapshot",
+				);
 			assert.deepEqual(await invoke("state"), after);
 			console.log(
 				"Verified artifact parity and interrupted operation",

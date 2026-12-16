@@ -12,6 +12,7 @@ import {
 	type CatalogName,
 	createCatalog,
 } from "./catalog";
+import { authorizedResponse } from "./private";
 
 const REVISION_ID = "11111111-1111-4111-8111-111111111111";
 const PROJECT_ID = "22222222-2222-4222-8222-222222222222";
@@ -760,3 +761,22 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 		});
 	},
 );
+
+test("a denied release is a 403 while unexpected failures remain fatal", async () => {
+	for (const error of [
+		new CatalogAccessDenied(),
+		new Error("Workspace access denied"),
+		new Error("Stale lease"),
+	]) {
+		const response = await authorizedResponse(async () => {
+			throw error;
+		});
+		expect(response.status).toBe(403);
+		expect(await response.json()).toEqual({});
+	}
+	await expect(
+		authorizedResponse(async () => {
+			throw Error("Unexpected failure");
+		}),
+	).rejects.toThrow("Unexpected failure");
+});

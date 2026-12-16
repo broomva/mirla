@@ -136,7 +136,7 @@ function boundResult(
 	return safe;
 }
 
-function authorizedExpiry(
+export function authorizedExpiry(
 	authority: Authority | null | undefined,
 	now: () => number,
 ): number | null {

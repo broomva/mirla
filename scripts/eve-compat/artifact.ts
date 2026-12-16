@@ -1,6 +1,7 @@
 import { type Computer, compute } from "../../apps/agent/computer";
 import type { Fixture } from "../../apps/agent/fixture";
 import { digest } from "../../packages/sandbox";
+import { authorizedExpiry } from "./catalog";
 
 export interface ComputerResult {
 	text: string;
@@ -39,6 +40,7 @@ const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 // Runs inside the isolated container as UID 65534 with --network=none and fresh tmpfs mounts.
 const ARTIFACT_CODE = [
+	"set -euo pipefail",
 	'test "$(id -u)" = 65534',
 	"test ! -e /sys/class/net/eth0",
 	"test ! -e /scratch/ephemeral-work",
@@ -69,12 +71,7 @@ function assertComputerResult(value: unknown): ComputerResult {
 
 export async function requireAuthority(f: Fixture): Promise<void> {
 	const authority = await f.identity.recheck(f.execution);
-	if (
-		!authority?.work ||
-		authority.state !== "active" ||
-		authority.paused ||
-		authority.expiresAt.getTime() <= Date.now()
-	)
+	if (authorizedExpiry(authority, Date.now) === null)
 		throw Error("Authorization withdrawn");
 }
 

@@ -11,7 +11,7 @@ import {
 	publishAndVerify,
 	runArtifact,
 } from "./artifact";
-import { createCatalog } from "./catalog";
+import { CatalogAccessDenied, createCatalog } from "./catalog";
 
 function requiredComputer() {
 	const computer = localComputer();
@@ -21,6 +21,27 @@ function requiredComputer() {
 type Route = (path: string, body: Record<string, unknown>) => Promise<Response>;
 const answer = (status: number, data: unknown = {}) =>
 	Response.json(data, { status });
+
+// Expected withdrawals can occur at dispatch or during the final release check.
+// Keep assertion and storage failures visible to the fixture's fatal handler.
+export async function authorizedResponse(run: () => Promise<Response>) {
+	try {
+		return await run();
+	} catch (error) {
+		if (
+			error instanceof CatalogAccessDenied ||
+			(error instanceof Error &&
+				[
+					"Authorization withdrawn",
+					"Workspace access denied",
+					"Stale lease",
+					"Goal access denied",
+				].includes(error.message))
+		)
+			return answer(403);
+		throw error;
+	}
+}
 
 // Run the original portable worker in a separate database. Compare published bytes,
 // not session identifiers, model text or claims about tool success.
@@ -129,7 +150,7 @@ export async function privateComparison(
 			controller.signal.throwIfAborted();
 			await goals.available(execution, lease);
 			const entries = await catalog.current();
-			if (entries.length !== 4) throw Error("Denied");
+			if (entries.length !== 4) throw new CatalogAccessDenied();
 		};
 		let issued = await catalog.list();
 		assert.equal(issued.length, 4);
@@ -199,11 +220,10 @@ export async function privateComparison(
 				body.principal !== "mirla-compat:user:principal-a"
 			)
 				return answer(403);
-			try {
-				await check();
-			} catch {
-				return answer(403);
-			}
+			return authorizedResponse(() => operate(body));
+		}
+		async function operate(body: Record<string, unknown>) {
+			await check();
 			// Discovery and recall share the same issuance. Neither rotates a live tool during execution.
 			const entries = issued;
 			if (body.action === "list")

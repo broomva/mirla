@@ -24,9 +24,10 @@ export default defineDynamic(async (ctx) => {
 	const current = await request(ctx, "list");
 	if (!current.ok) return {};
 	let hit = true;
-	const names = await ctx.memo(ctx.session.id, async () => {
+	const liveNames = current.data.map((row) => row.name);
+	const names = await ctx.memo([ctx.session.id, liveNames], async () => {
 		hit = false;
-		return current.data.map((row) => row.name);
+		return liveNames;
 	});
 	return Object.fromEntries(
 		current.data
@@ -38,7 +39,9 @@ export default defineDynamic(async (ctx) => {
 					inputSchema: z.strictObject({}),
 					async execute(_, tool) {
 						const response = await request(tool, "read", handle);
-						return { verified: response.ok && response.data.verified === true };
+						return {
+							verified: response.ok && response.data?.verified === true,
+						};
 					},
 				}),
 			]),

@@ -1,7 +1,7 @@
 // Synthetic canaries only. Keep the offending body out of assertion diagnostics.
 export function assertNoPrivateBody(value) {
 	if (
-		/Hall B|Verify workspace digest|itinerary\.txt|Read the published workspace revision|confirm the (SHA-256 )?digest before reporting/i.test(
+		/mirla-artifact\/1|source_sha256=|Hall B|Verify workspace digest|itinerary\.txt|Read the published workspace revision|confirm the (SHA-256 )?digest before reporting/i.test(
 			JSON.stringify(value),
 		)
 	)
