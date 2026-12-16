@@ -505,4 +505,77 @@ select person_id,workspace_id,goal_id,grant_revision,session_id from identity_ex
 			expect(await f.attempt()).toBe("denied");
 			expect(await f.accepted()).toBe(2);
 		});
+
+	test("A6/A46 session renewal during roster wait cannot deliver a reply past original expiry", async () => {
+		const f = await fixture();
+		await db`update delivery_policy set reply_execution=${f.e.executionId},reply_fence=${f.l.fence} where goal=${f.key}`;
+		try {
+			const [session] =
+				await db`update "session" set "expiresAt"=clock_timestamp()+interval '1 second' where id='session' returning "expiresAt"`;
+			const [task] =
+				await db`select lease_end from commitment_task where id=${f.l.task}`;
+			expect(task.lease_end.getTime()).toBeGreaterThan(
+				session.expiresAt.getTime(),
+			);
+			const result = await f.save();
+			const d = await f.reserve();
+			let pending: ReturnType<ReturnType<Delivery["tool"]>["run"]> | undefined;
+			let settled = false;
+			try {
+				await db.begin(async (tx) => {
+					await tx`select 1 from agent_roster where person_id=${f.e.personId} for update`;
+					pending = delivery.tool(f.e, f.l, result).run(artifact, d);
+					void pending.then(
+						() => {
+							settled = true;
+						},
+						() => {
+							settled = true;
+						},
+					);
+					const end = Date.now() + 3000;
+					while (true) {
+						const [blocked] =
+							await tx`select 1 from pg_locks l join pg_stat_activity a on a.pid=l.pid
+ where not l.granted and pg_backend_pid()=any(pg_blocking_pids(l.pid))
+ and a.datname=current_database() and a.wait_event_type='Lock'
+ and a.query ilike '%agent_roster%' and a.query ilike '%for share%' limit 1`;
+						if (blocked) break;
+						if (settled || Date.now() > end)
+							throw Error("Delivery did not block on agent_roster FOR SHARE");
+						await Bun.sleep(5);
+					}
+					const [active] =
+						await tx`select clock_timestamp()<${session.expiresAt} as ok`;
+					expect(active.ok).toBe(true);
+					await tx`select pg_sleep_until(${new Date(session.expiresAt.getTime() + 25)})`;
+					await tx`update "session" set "expiresAt"=clock_timestamp()+interval '1 day' where id='session'`;
+				});
+			} catch (error) {
+				await pending?.catch(() => {});
+				throw error;
+			}
+			if (!pending) throw Error("Missing delivery attempt");
+			const receipt = await pending;
+			expect(await f.recover(d.id)).toBe(receipt.evidence);
+			expect(JSON.parse(receipt.evidence).outcome).toBe("stale");
+			expect(await f.accepted()).toBe(0);
+			expect(
+				await db`select allowed,reply_execution,reply_fence from delivery_policy where goal=${f.key}`,
+			).toEqual([
+				{
+					allowed: true,
+					reply_execution: f.e.executionId,
+					reply_fence: f.l.fence,
+				},
+			]);
+			expect(await f.attempt()).toBe("accepted");
+			expect(await f.accepted()).toBe(1);
+			expect(
+				await db`select allowed,reply_execution,reply_fence from delivery_policy where goal=${f.key}`,
+			).toEqual([{ allowed: false, reply_execution: null, reply_fence: null }]);
+		} finally {
+			await db`update "session" set "expiresAt"=now()+interval '1 day' where id='session'`;
+		}
+	});
 });
