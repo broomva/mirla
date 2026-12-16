@@ -191,6 +191,8 @@ export function privateSkills(
 					!d.required.every((c) => caps.includes(c))
 				)
 					return false;
+				const prior = await head(tx, goal, topic);
+				if (prior && prior.kind !== d.kind) return false;
 				const [blocked] =
 					await tx`select from skill_rejection where goal=${goal} and topic=${topic}`;
 				return !blocked && (await eligible(tx, goal, lease, e.executionId));
@@ -234,6 +236,7 @@ export function privateSkills(
 					if (!pattern) return null;
 					const body = d.kind === "instruction" ? pattern.pattern : d.procedure;
 					const prior = await head(tx, goal, topic);
+					if (prior && prior.kind !== d.kind) return null;
 					const expiry = new Date(
 						rows.reduce(
 							(a, r) => Math.min(a, r.expires_at.getTime()),

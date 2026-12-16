@@ -265,6 +265,16 @@ describe.skipIf(!socket)("PA-07, PA-13, PA-19 private learning", () => {
 		expect(await skills.load(e, subject, uuid())).toBeNull();
 		expect(await skills.inspect(e, id)).toBeNull();
 	});
+	test("A24 incompatible draft kinds cannot consume another reflection charge", async () => {
+		const { e, skills, observe, propose, turn } = await fixture();
+		await observe("trim");
+		await observe("trim");
+		expect(await skills.promote(e, await propose("trim"))).toBeTrue();
+		expect(
+			await skills.reflect(turn, { ...instruction, required: [] }, uuid()),
+		).toBeNull();
+		expect((await billing.inspect(e)).receipts).toHaveLength(1);
+	});
 	test("A24 improvement, stale comparisons, pinned runs and rollback after a field regression", async () => {
 		const { e, skills, observe, propose } = await fixture();
 		await observe("trim");
