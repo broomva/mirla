@@ -12,6 +12,7 @@ Start with Mirla alone. When a responsibility needs its own history, you can [cr
 
 - [How we evaluate different kinds of work](docs/specs/personal-agent.md#evaluation-portfolio)
 - [Architecture and feature map](docs/specs/personal-agent.md)
+- [Eve integration proposal and framework audit](docs/specs/execution-frameworks.md)
 - [Optional domain providers](docs/specs/personal-agent.md#domain-providers)
 - [Acceptance scenarios](docs/specs/personal-agent.md#acceptance-criteria)
 
