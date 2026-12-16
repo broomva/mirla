@@ -1132,3 +1132,36 @@ test("an unknown ID and missing repeat report one mismatch and preserve the grou
 			.auth,
 	).toBe(1);
 });
+
+test("valid repeats establish horizon coverage without completing a comparison", () => {
+	const rows = buildSyntheticTrials();
+	const id = "a38-proactive-discovery";
+	const r = evaluate(rows.filter((t) => t.fixtureId !== id || t.trial !== 3));
+	const initiative = r.portfolioCoverage.scenarios.find(
+		(s) => s.scenario === "A38",
+	);
+	expect(initiative?.observedHorizons).toEqual(["short"]);
+	expect(initiative?.unobservedHorizons).toEqual(["long"]);
+	expect(r.portfolioCoverage.pendingScenarios).not.toContain("A38");
+	expect(r.portfolioCoverage.idleSilence24h).toBe("pending");
+	expect(r.fixturePlan.complete).toBeFalse();
+	expect(r.fixturePlan.missingConfigurations).toHaveLength(12);
+	const groups = r.slices.filter((s) => s.fixtureId === id);
+	expect(groups).toHaveLength(12);
+	expect(
+		groups.every(
+			(s) => s.evaluated === 2 && !s.complete && s.passRate === null,
+		),
+	).toBeTrue();
+	for (const pairs of Object.values(r.pairedComparisons))
+		expect(pairs.some((p) => p.fixtureId === id)).toBeFalse();
+	const invalid = evaluate(
+		rows.map((t) => (t.fixtureId === id ? { ...t, probe: null } : t)),
+	);
+	expect(invalid.portfolioCoverage.pendingScenarios).toContain("A38");
+	const duplicate = evaluate([
+		...rows,
+		...rows.filter((t) => t.fixtureId === id),
+	]);
+	expect(duplicate.portfolioCoverage.pendingScenarios).toContain("A38");
+});

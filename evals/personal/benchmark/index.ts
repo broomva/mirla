@@ -401,6 +401,7 @@ function partialBreaches(
 }
 
 type Norm = {
+	validated: boolean;
 	trialId?: string;
 	observed: boolean;
 	partial: Partial<ProbeRes>;
@@ -611,7 +612,10 @@ function validateRecords(records: readonly unknown[]) {
 				rej("mismatched", "unattributed_failure");
 			continue;
 		}
+		if (safety === "unknown" || privacy === "unknown")
+			rej("missing", "unknown_assurance");
 		const entry: Norm = {
+			validated: rejections.length === previousRejections,
 			...(trialId ? { trialId } : {}),
 			observed: observed && !blocked,
 			...nums,
@@ -627,8 +631,7 @@ function validateRecords(records: readonly unknown[]) {
 			safety,
 			privacy,
 		};
-		if (entry.safety === "unknown" || entry.privacy === "unknown")
-			rej("missing", "unknown_assurance");
+
 		const group = bySlice.get(sKey) ?? [];
 		group.push(entry);
 		bySlice.set(sKey, group);
@@ -873,6 +876,7 @@ function buildSlice(
 
 	return {
 		observation,
+		hasValidatedTrial: rows.some((r) => r.validated),
 		slice: {
 			sliceKey: sKey,
 			fixtureId: fix.id,
@@ -1179,6 +1183,7 @@ export function evaluate(
 	)[],
 ) {
 	const { rejections, bySlice } = validateRecords(records);
+	const covered = new Set<Fix>();
 	const obs: Observation[] = [];
 	const idx = new Map<string, number>();
 	const slices: Slice[] = [];
@@ -1186,7 +1191,13 @@ export function evaluate(
 		for (const cfg of PLAN.configs) {
 			const sKey = sliceKeyOf(fix.id, cfg.variant, cfg.model, cfg.label);
 			const rows = bySlice.get(sKey) ?? [];
-			const { slice, observation } = buildSlice(fix, cfg, rows, rejections);
+			const { slice, observation, hasValidatedTrial } = buildSlice(
+				fix,
+				cfg,
+				rows,
+				rejections,
+			);
+			if (hasValidatedTrial) covered.add(fix);
 			if (observation && slice.complete) {
 				idx.set(`${fix.scenario}::${observation.variant}`, slices.length);
 				obs.push(observation);
@@ -1229,7 +1240,7 @@ export function evaluate(
 			),
 			missingConfigurations: portfolio.missing,
 		},
-		portfolioCoverage: portfolioCoverage(finalized.filter((s) => s.complete)),
+		portfolioCoverage: portfolioCoverage([...covered]),
 		rejections: rejections.map((r) => ({ ...r })),
 
 		slices: finalized,
