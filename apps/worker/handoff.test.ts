@@ -775,6 +775,44 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 					expect(await inbox(db, root, parent.lease)).toEqual([]);
 				});
 			});
+		for (const expiry of ["deadline", "session"] as const)
+			test(`A45 the inbox hides replies once host time reaches a shortened ${expiry}`, async () => {
+				await scenario(async ({ db, host, root, peer, task }, steps) => {
+					await db`insert into "session"(id,"expiresAt",token,"updatedAt","userId") values('peer',now()+interval '1 day','peer',now(),'owner')`;
+					await db`update identity_execution set session_id='peer' where execution_id=${peer.executionId}`;
+					steps.push(
+						call("agents.delegate", { ...draft, recipient: peer.agentId }),
+					);
+					await createWorker(host, root).dispatch(signal, "request");
+					const [{ id: cause, branch }] =
+						await db`select id,branch from agent_event`;
+					steps.push(
+						call("agents.message", {
+							kind: "work.completed",
+							requestId: "done",
+							cause,
+							gap: "Unavailable",
+						}),
+					);
+					expect(await runBranch(host, peer, branch, 1, signal)).toBe(
+						"complete",
+					);
+					const parent = await new Goals(db).claim(root, task, 1, 60000);
+					if (!parent) throw Error("Missing parent lease");
+					let now = new Date();
+					const clock = () => now;
+					expect(await inbox(db, root, parent.lease, clock)).toHaveLength(1);
+					const cutoff = new Date(parent.leaseEndsAt.getTime() - 30000);
+					if (expiry === "deadline")
+						await db`update commitment_goal set deadline=${cutoff}`;
+					else
+						await db`update "session" set "expiresAt"=${cutoff} where id='session'`;
+					now = new Date(cutoff.getTime() - 1);
+					expect(await inbox(db, root, parent.lease, clock)).toHaveLength(1);
+					now = cutoff;
+					expect(await inbox(db, root, parent.lease, clock)).toEqual([]);
+				});
+			});
 		test("A45 a parent withdrawal cannot finalize an interrupted decline", async () => {
 			await scenario(async ({ db, host, root, peer, task }, steps) => {
 				steps.push(
