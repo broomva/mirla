@@ -622,6 +622,11 @@ select person_id,workspace_id,goal_id,grant_revision,session_id from identity_ex
 					await tx`update "session" set "expiresAt"=clock_timestamp() where id=${sourceSession}`;
 				},
 			);
+			expect(receipt.deferred).toBe(true);
+			expect((await delivery.lookup(d.id))?.result).toEqual({
+				evidence: receipt.evidence,
+				deferred: true,
+			});
 			expect(await f.recover(d.id)).toBe(receipt.evidence);
 			expect(JSON.parse(receipt.evidence).outcome).toBe("stale");
 			expect(await f.accepted()).toBe(0);

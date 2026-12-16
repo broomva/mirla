@@ -46,3 +46,5 @@ Check that each session or link belongs to the execution owner when refreshing d
 Forward the root turn’s earliest cutoff and host clock through the runtime to delivery. Renew a session and advance the host to the pinned expiry after the dispatch guard. Expect a stale receipt and an unconsumed reply.
 
 For A46 bind a separate file session and expire it while delivery waits on the roster. Forward the complete dispatch to the adapter. Verify a stale receipt and an intact reply.
+
+For A45/A46 propose a root answer while a child is open. Run `bun run check apps/worker/handoff.test.ts packages/runtime packages/delivery`. Expect a released lease and no notification attempt. Close the child, resume on its event and verify a fresh decision. A new lease cannot inherit the prior reply fence.

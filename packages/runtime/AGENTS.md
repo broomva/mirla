@@ -15,3 +15,5 @@ For A45 run `bun run check packages/runtime apps/worker/handoff.test.ts`. Interr
 For A46 run `bun run check packages/runtime packages/delivery`. Advance the host clock after the adapter guard and check that dispatch exposes the new time without extending the original claim.
 
 For source-bound A46 delivery, preserve the worker-supplied deliverySource when forwarding dispatch. Run `bun run check apps/worker packages/delivery` and verify expiry during a roster wait leaves the reply available.
+
+For A46 run `bun run check packages/runtime packages/delivery`. Lose the worker after settling a deferred answer. Supply a new event before recovery and verify one fresh decision with the receipt in evidence. Without a wake the task must wait.

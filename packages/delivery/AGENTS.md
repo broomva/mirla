@@ -14,3 +14,5 @@ Require a bound agent and roster before comparing routing IDs, including for a d
 For A46 hold the roster lock across session renewal until the original session expires. After the wait, check database, process and host time against the worker cutoff and the original and live session limits. Expect a stale receipt and an intact reply. A fresh authorized attempt can consume it once.
 
 For A46 use a distinct file session on a source-bound turn. Shorten only that session while the roster is locked. Run `bun run check packages/delivery` and verify a stale receipt preserves the direct reply. Restore authority and verify exactly one fresh acceptance.
+
+For A46 a stale local receipt carries `deferred: true` on dispatch and lookup. Run `bun run check packages/delivery packages/runtime`. Lose the response and recover the same evidence. A fresh lease needs its own verified reply binding or separately authorized contact. A child event cannot renew the old permission.

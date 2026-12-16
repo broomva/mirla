@@ -41,7 +41,10 @@ function proof(
 ): Proof & { result: { evidence: string } } {
 	return {
 		actual: 0,
-		result: { evidence: JSON.stringify({ operation: id, outcome }) },
+		result: {
+			evidence: JSON.stringify({ operation: id, outcome }),
+			...(outcome === "stale" ? { deferred: true as const } : {}),
+		},
 	};
 }
 

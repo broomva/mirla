@@ -54,6 +54,8 @@ export interface EveModel {
 	): AsyncGenerator<string, { decision: Decision; actual: number }>;
 }
 export interface Observation {
+	// A settled delivery that requires a fresh decision on a later wake.
+	deferred?: true;
 	evidence: string;
 	artifact?: string;
 }
@@ -112,6 +114,7 @@ export interface Runtime {
 	profile: string;
 	tools: ReadonlyMap<string, () => EveTool>;
 	delivery: EveTool;
+	deferAnswer?(): Promise<boolean>;
 	commitWindow?: Dispatch["commitWindow"];
 	policy(
 		proposal: Proposal,
@@ -235,8 +238,15 @@ function decode(
 					? keys.length === 1 &&
 						"decision" in result &&
 						validDecision(result.decision)
-					: keys.every((k) => k === "evidence" || k === "artifact") &&
-						observation(result);
+					: keys.every(
+							(k) =>
+								k === "evidence" ||
+								k === "artifact" ||
+								(k === "deferred" &&
+									proposal.kind === "answer" &&
+									"deferred" in result &&
+									result.deferred === true),
+						) && observation(result);
 		return valid ? result : null;
 	} catch {
 		return null;
@@ -420,7 +430,12 @@ export async function run(runtime: Runtime, turn: Turn) {
 			),
 		});
 	}
-	async function accept(proposal: Proposal, result: Result, stale = false) {
+	async function accept(
+		proposal: Proposal,
+		result: Result,
+		stale = false,
+		recovering = false,
+	) {
 		if (proposal.kind === "model") state.level = "default";
 		if ("failure" in result) {
 			note(result.failure);
@@ -465,7 +480,12 @@ export async function run(runtime: Runtime, turn: Turn) {
 			if (result.artifact) artifacts.push(result.artifact);
 		}
 		delete state.pending;
-		return !stale && proposal.kind === "answer" ? "answer" : null;
+		if (stale || proposal.kind !== "answer") return null;
+		if ("deferred" in result && result.deferred) {
+			// A recovered receipt may already have the wake it was waiting for.
+			return recovering && c.events.length > 0 ? null : await stop("waiting");
+		}
+		return "answer";
 	}
 	// Billing validates usage against the durable reservation and freezes
 	// the account on invalid reports. Preserve the operation for a corrected lookup.
@@ -555,7 +575,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 			} else {
 				const result = decode(proof, proposal);
 				if (!result) return await stop("uncertain");
-				const finished = await accept(proposal, result, revised);
+				const finished = await accept(proposal, result, revised, true);
 				if (finished === "answer") return await stop("complete");
 				if (finished) return finished;
 			}
@@ -582,6 +602,13 @@ export async function run(runtime: Runtime, turn: Turn) {
 				kind: "model",
 				level: state.level,
 			};
+			// A later wake must reconsider the answer against new evidence.
+			if (
+				proposal.kind === "answer" &&
+				runtime.deferAnswer &&
+				(await interruptible(runtime.deferAnswer(), signal))
+			)
+				return await stop("waiting");
 			const capability =
 				proposal.kind === "model"
 					? "compute"

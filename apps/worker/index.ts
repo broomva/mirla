@@ -250,6 +250,14 @@ export function createWorker(
 			const runtime = withCommitments(
 				{
 					...adapters,
+					async deferAnswer() {
+						const [pending] =
+							await db`select from commitment_task where parent=${claim.lease.task}
+ and revision=${claim.lease.revision} and state in ('ready','waiting')
+ union all select from commitment_event where task=${claim.lease.task} and revision=${claim.lease.revision}
+ and not processed and observed_by is distinct from ${claim.lease.fence} limit 1`;
+						return !!pending || (await adapters.deferAnswer?.()) === true;
+					},
 					delivery: source
 						? {
 								maximum: adapters.delivery.maximum,
