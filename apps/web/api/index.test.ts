@@ -273,6 +273,14 @@ describe.skipIf(!host)("PA-01/02/05/10/18/21–23 authenticated controls", () =>
 		const e = await admit("report"),
 			linked = await admit("report", chat);
 		const root = await goals.create(e, mandate, future(40), "tokens", 10);
+		const other = await admit("other");
+		const otherRoot = await goals.create(
+			other,
+			mandate,
+			future(30),
+			"tokens",
+			10,
+		);
 		const lease = (await goals.claim(e, root, 1, 60000))?.lease;
 		if (!lease) throw Error();
 		const deadline = future(35);
@@ -304,7 +312,7 @@ describe.skipIf(!host)("PA-01/02/05/10/18/21–23 authenticated controls", () =>
 		await expect(
 			goals.publish(e, lease, "report", null, "late"),
 		).rejects.toThrow("Stale lease");
-		await goals.create(await admit("other"), mandate, future(30), "tokens", 10);
+		expect(await goals.claim(other, otherRoot, 1, 60000)).not.toBeNull();
 		expect(
 			(await request({ op: "goal", ...scope, goalId: "other" })).status,
 		).toBe("active");
