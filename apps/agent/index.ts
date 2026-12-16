@@ -1,0 +1,177 @@
+import type { Execution } from "../../packages/identity";
+import type {
+	Context,
+	Dispatch,
+	EveTool,
+	Runtime,
+} from "../../packages/runtime";
+import { digest } from "../../packages/sandbox";
+import { createWorker, type Host } from "../worker";
+import { type Computer, compute } from "./computer";
+import { type ReadServices, readers } from "./reads";
+
+type Adapters = Pick<
+	Runtime,
+	"identity" | "profile" | "model" | "policy" | "lookup"
+>;
+export interface AgentHost
+	extends Pick<Host, "db" | "key" | "leaseMs" | "clock"> {
+	start(turn: Parameters<Host["start"]>[0]): Adapters;
+}
+type Services = ReadServices & { computer?: Computer };
+
+function bounded(value: unknown) {
+	const json = JSON.stringify(value);
+	if (!json || Buffer.byteLength(json) > 64 * 1024)
+		throw Error("Result unavailable");
+	return json;
+}
+
+function live(d: Dispatch) {
+	d.signal.throwIfAborted();
+	const window = d.commitWindow?.();
+	if (!window || !(window.now < window.cutoff))
+		throw Error("Expired operation");
+}
+
+function local(
+	adapters: Adapters,
+	services: Services,
+	execution: Execution,
+): ReturnType<Host["start"]> {
+	const { model, profile, identity } = adapters;
+	const reads = readers(services, execution);
+	const tools = new Map<string, () => EveTool>();
+	// This closure belongs to one lease. Durable observations carry no private payload.
+	let pending: ((context: Context, d: Dispatch) => Promise<string>) | undefined;
+	const computer = services.computer;
+	type Refresh = () => Promise<string>;
+	function register(
+		name: string,
+		prepare: (
+			input: string,
+			id: string,
+			check: () => Promise<void>,
+		) => Promise<Refresh>,
+	) {
+		tools.set(name, () => ({
+			maximum: 1,
+			async run(input, d) {
+				const check = async () => {
+					await d.guard(execution);
+					live(d);
+				};
+				await check();
+				const id = d.id;
+				const unavailable = JSON.stringify({ name, id, status: "unavailable" });
+				try {
+					const refresh = await prepare(input, id, check);
+					await check();
+					pending = async (context, next) => {
+						const permitted = async () =>
+							(await adapters.policy(
+								{ kind: "call", name, input },
+								structuredClone(context),
+								next.signal,
+							)) === "allow";
+						if (!(await permitted())) return unavailable;
+						await next.guard(execution);
+						live(next);
+						try {
+							const value = await refresh();
+							if (!(await permitted())) return unavailable;
+							live(next);
+							return JSON.stringify({ name, id, untrusted: JSON.parse(value) });
+						} catch {
+							return unavailable;
+						}
+					};
+					return {
+						actual: 1,
+						evidence: JSON.stringify({ name, id, status: "private" }),
+					};
+				} catch {
+					return { actual: 1, evidence: unavailable };
+				}
+			},
+		}));
+	}
+	for (const [name, read] of reads) {
+		register(name, async (input, id) => {
+			const fingerprint = digest(bounded(await read(input, id)));
+			return async () => {
+				// Rebuild for this request, including erasures and skill withdrawals.
+				const current = bounded(await read(input, id));
+				if (digest(current) !== fingerprint) throw Error("Result changed");
+				return current;
+			};
+		});
+	}
+	if (computer)
+		register("computer.run", async (input, _id, check) => {
+			const value = bounded(
+				await compute(computer, services.workspace, execution, input, check),
+			);
+			// Only validated inputs reach this point. Never rerun the program.
+			const { inputs } = JSON.parse(input);
+			return async () => {
+				for (const pin of inputs) {
+					const file = await services.workspace.export(
+						execution,
+						pin.revisionId,
+					);
+					if (digest(file.content) !== pin.sha256) throw Error("Input changed");
+				}
+				return value;
+			};
+		});
+	return {
+		profile,
+		identity,
+		tools,
+		policy: (proposal, context, signal) =>
+			proposal.kind === "answer"
+				? Promise.resolve("deny")
+				: adapters.policy(proposal, context, signal),
+		lookup: (id, signal) => adapters.lookup(id, signal),
+		delivery: {
+			maximum: 1,
+			async run() {
+				throw Error("No delivery route");
+			},
+		},
+		model: {
+			profile: model.profile,
+			levels: model.levels,
+			async *stream(context, d) {
+				const result = pending;
+				pending = undefined;
+				if (result) context.recent.push(await result(context, d));
+				return yield* model.stream(context, d);
+			},
+		},
+	};
+}
+
+export function createAgent(
+	host: AgentHost,
+	execution: Execution,
+	services: Services,
+	files: Execution | null = null,
+) {
+	const { db, clock, key, leaseMs } = host;
+	return createWorker(
+		{
+			db,
+			clock,
+			key,
+			leaseMs,
+			start(turn) {
+				const scope = structuredClone(turn.execution);
+				return local(host.start(turn), services, scope);
+			},
+		},
+		execution,
+		files,
+	);
+}

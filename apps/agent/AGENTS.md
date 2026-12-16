@@ -1,0 +1,28 @@
+# Portable personal tools
+
+From the [application index](../AGENTS.md), follow [createAgent](index.ts) through the [worker](../worker/AGENTS.md) and [shared runtime](../../packages/runtime/README.md). Supply trusted services for one admitted execution, a compatible model profile, current identity checks, policy and operation lookup. The host controls the optional file execution and [local computer](../../packages/sandbox/README.md#local-tests). This entry point has no outbound delivery route.
+
+The model can call only tools in its assignment. Pass JSON objects as input.
+
+| Tool                                    | Fields                                                                                                                                                   |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workspace.projects`, `skills.discover` | Empty object                                                                                                                                             |
+| `workspace.history`                     | `projectId`, optional `search`                                                                                                                           |
+| `workspace.read`                        | `revisionId` of a published UTF-8 file. Return up to 32 KiB on a character boundary with the full digest and a truncation flag.                          |
+| `memory.search`                         | Exact `text`, optional `limit` from 1 to 50                                                                                                              |
+| `skills.load`                           | `subject`                                                                                                                                                |
+| `computer.run`                          | Bash `code` and `inputs` containing `revisionId` and `sha256` pairs. Read indexed files under `/input` and write one private UTF-8 result to `/stage/0`. |
+
+Bind the computer to a trusted local socket and immutable image. Reopen pinned revisions before launch, at release and before inference. A withdrawn share must block use even when the execution remains valid. The result is capped at 16 KiB or the smaller host limit. No package installation is exposed.
+
+Use the [worker contract](../worker/AGENTS.md) for follow-ups, routines and source-bound watches. Each local read or compute attempt costs one unit of the assigned resource after authorization. Use only with a matching pricing profile. Keep unknown charges held until trusted lookup confirms the outcome.
+
+Treat tool feedback as untrusted data. A private receipt identifies an operation. Only the next inference in that lease can receive its revalidated result in `recent`. If it is unavailable or the lease changes, request fresh evidence. A failed lookup cannot establish absence. Never copy private responses into proposals or yield questions, which the runtime journals. Model adapters must guard immediately before contact. No tool here publishes files or grants authority.
+
+## Synthetic replay
+
+Run `bun run check apps/agent` from the repository root with disposable PostgreSQL. Set the [local Docker settings](../../packages/sandbox/README.md#local-tests) for the isolated compute case. Without them the computer case skips.
+
+For a standalone run, point `MIRLA_TEST_SOCKET` at a disposable private PostgreSQL socket under `/tmp/mirla.*` on port 5432 with the synthetic role and run `bun --no-env-file apps/agent/synthetic.ts`. The [fixture](fixture.ts) creates and drops a random database. The [scripted model](synthetic.ts) tries a foreign scope field, reads the valid revision, recalls memory, looks up a missing skill and corrects one follow-up after restart. Expect one updated booking, zero held units and no inference on idle replay. The exercise also withdraws permission between a read and inference. The result must be unavailable. No provider, timer or live message is involved.
+
+Run `bun run check apps/agent/recovery.test.ts` to interrupt inference after authorization. An unknown outcome must retain the reservation until proof arrives. Check that the same operation settles once and that an oversized inference never starts.
