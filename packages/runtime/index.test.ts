@@ -894,11 +894,13 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 	test("A32 unsupported effort, denied renewal and retained partial work", async () => {
 		const f = await fixture(
 			(c) =>
-				!c.evidence.length
-					? call("sheet")
-					: !c.recent.length
-						? { kind: "effort", level: "other" }
-						: { kind: "effort", level: "deep" },
+				c.recent.includes("Denied effort: deep")
+					? wait
+					: !c.evidence.length
+						? call("sheet")
+						: !c.recent.length
+							? { kind: "effort", level: "other" }
+							: { kind: "effort", level: "deep" },
 			5,
 		);
 		f.tools.set("sheet", () => ({
@@ -908,7 +910,12 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		expect(await run(f.runtime, await f.turn())).toBe("budget");
 		expect(f.contexts.at(-1)?.recent).toContain("Unsupported effort");
 		await goals.wake(f.execution, f.task, 1, "resume");
-		expect((await f.turn()).claim.checkpoint?.evidence).toEqual(["partial"]);
+		const resumed = await f.turn();
+		expect(resumed.claim.checkpoint?.evidence).toEqual(["partial"]);
+		expect(await run(f.runtime, resumed)).toBe("waiting");
+		expect(f.contexts.at(-1)?.level).toBe("default");
+		expect(f.contexts.at(-1)?.recent).toContain("Denied effort: deep");
+		expect(f.contexts.at(-1)?.evidence).toEqual(["partial"]);
 	});
 	test("Malformed grants and unknown triggers cannot start work or deliver", async () => {
 		const f = await fixture(() =>

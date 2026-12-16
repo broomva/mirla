@@ -604,7 +604,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 					throw error;
 				delete state.pending;
 				state.decision = decision;
-				if (proposal.kind === "model") state.level = "default";
+				if (proposal.kind === "model") denyEffort();
 				return await stop("budget");
 			}
 			const denied = new Error("Dispatch denied");
