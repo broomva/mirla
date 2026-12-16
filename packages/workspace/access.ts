@@ -44,7 +44,7 @@ async function pin(client: PoolClient, e: Execution, write: boolean) {
 	const credential =
 		row.session_id !== null
 			? await client.query(
-					'select from "session" where id=$1 and "userId"=$2 and "expiresAt">clock_timestamp() for share',
+					'select "expiresAt" from "session" where id=$1 and "userId"=$2 and "expiresAt">clock_timestamp() for share',
 					[row.session_id, e.personId],
 				)
 			: await client.query(
@@ -52,6 +52,12 @@ async function pin(client: PoolClient, e: Execution, write: boolean) {
 					[row.link_id, e.personId],
 				);
 	if (!credential.rowCount) denied();
+	return credential.rows[0].expiresAt as Date | undefined;
+}
+
+export interface AccessBounds {
+	shares: Set<string>;
+	requireUntil(expiry: Date): void;
 }
 
 export function access(db: Pool, identity: Identity) {
@@ -61,7 +67,7 @@ export function access(db: Pool, identity: Identity) {
 		operation: (
 			client: PoolClient,
 			e: Execution,
-			shares: Set<string>,
+			bounds: AccessBounds,
 		) => Promise<T>,
 	): Promise<T> {
 		const e = structuredClone(execution);
@@ -76,16 +82,23 @@ export function access(db: Pool, identity: Identity) {
 				e.agentId,
 			]);
 			const shares = new Set<string>();
-			const result = await operation(client, e, shares);
-			await pin(client, e, write);
-			// Share locks prevent revocation, but time can pass while pin waits.
-			if (shares.size) {
-				const current = await client.query(
-					"select 1 from workspace_share where share_id=any($1::uuid[]) and revoked_at is null having count(*)=cardinality($1::uuid[]) and min(expires_at)>clock_timestamp()",
-					[[...shares]],
-				);
-				if (!current.rowCount) denied();
-			}
+			let deadline = authority.expiresAt.getTime();
+			const result = await operation(client, e, {
+				shares,
+				requireUntil(expiry) {
+					deadline = Math.min(deadline, expiry.getTime());
+				},
+			});
+			const sessionExpiry = await pin(client, e, write);
+			if (sessionExpiry) deadline = Math.min(deadline, sessionExpiry.getTime());
+			if (!Number.isFinite(deadline)) denied();
+			// Locks prevent revocation, but each deadline can pass while pin waits.
+			const current = await client.query(
+				`select 1 from workspace_share where share_id=any($1::uuid[]) and revoked_at is null
+				 having count(*)=cardinality($1::uuid[]) and least(min(expires_at),$2::timestamptz)>clock_timestamp()`,
+				[[...shares], new Date(deadline)],
+			);
+			if (!current.rowCount) denied();
 			await client.query("commit");
 			return result;
 		} catch (error) {

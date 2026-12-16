@@ -249,8 +249,14 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 		);
 		expect((await memory.open(viewer, record.revision)).status).toBe("found");
 	});
-	for (const kind of ["download", "memory"]) {
-		test(`A43 ${kind} denies a share that expires during the final assignment check`, async () => {
+	for (const [kind, expires] of [
+		["download", "share"],
+		["open", "share"],
+		["open", "annotation"],
+		["readEvidence", "annotation"],
+		["payload", "annotation"],
+	] as const) {
+		test(`A43 ${kind} denies access when the ${expires} expires during the final assignment check`, async () => {
 			const { a, b, baseId } = await setup();
 			const memory = createMemory(db, service);
 			const shareId = await workspace.share(alice, scope, baseId, bob.id);
@@ -262,16 +268,31 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 			expect(await workspace.download(b, baseId)).toEqual(data);
 			expect((await memory.open(b, note.revision)).status).toBe("found");
 			const lock = await db.connect();
-			const read = async () =>
-				kind === "download"
-					? workspace.download(b, baseId).then(
-							() => "found",
-							(error) => {
-								if (error.message !== "Workspace access denied") throw error;
-								return "unavailable";
-							},
-						)
-					: (await memory.open(b, note.revision)).status;
+			const read = async () => {
+				switch (kind) {
+					case "open":
+						return (await memory.open(b, note.revision)).status;
+					case "readEvidence":
+						return (await memory.readEvidence(b, [note.revision])).status;
+					case "payload":
+						return (await memory.payload(b, { text: "summary" })).status;
+					case "download":
+						try {
+							await workspace.download(b, baseId);
+							return "found";
+						} catch (error) {
+							if (
+								!(error instanceof Error) ||
+								error.message !== "Workspace access denied"
+							)
+								throw error;
+							return "unavailable";
+						}
+				}
+			};
+			const target = expires === "share" ? "workspace_share" : "memory_record";
+			const key = expires === "share" ? "share_id" : "revision";
+			const id = expires === "share" ? shareId : note.revision;
 			let pending: Promise<string>;
 			try {
 				await lock.query("begin");
@@ -280,8 +301,8 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 					[b.agentId],
 				);
 				await db.query(
-					"update workspace_share set expires_at=clock_timestamp()+interval '1 second' where share_id=$1",
-					[shareId],
+					`update ${target} set expires_at=clock_timestamp()+interval '1 second' where ${key}=$1`,
+					[id],
 				);
 				pending = read();
 				const until = Date.now() + 2000;
@@ -296,14 +317,16 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 					await Bun.sleep(5);
 				}
 				await lock.query(
-					"select pg_sleep_until(expires_at) from workspace_share where share_id=$1",
-					[shareId],
+					`select pg_sleep_until(expires_at) from ${target} where ${key}=$1`,
+					[id],
 				);
 			} finally {
 				await lock.query("rollback");
 				lock.release();
 			}
 			expect(await pending).toBe("unavailable");
+			if (expires === "annotation")
+				expect(await workspace.download(b, baseId)).toEqual(data);
 			expect(await workspace.download(a, baseId)).toEqual(data);
 		});
 	}

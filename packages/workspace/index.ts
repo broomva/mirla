@@ -206,7 +206,7 @@ export function createWorkspace(db: Pool, identity: Identity, verify: Verify) {
 	}
 
 	async function read(execution: Execution, id: string, preview: boolean) {
-		return run(execution, false, async (client, e, shares) => {
+		return run(execution, false, async (client, e, { shares }) => {
 			const {
 				rows: [row],
 			} = await client.query<{

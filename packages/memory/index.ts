@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { Execution, Scope } from "@mirla/identity";
 import type { Manifest } from "@mirla/workspace";
 import {
+	type AccessBounds,
 	access,
 	denied,
 	type Identity,
@@ -58,7 +59,7 @@ async function visible(
 	client: PoolClient,
 	e: Execution,
 	id: string | string[] | null,
-	shares: Set<string>,
+	bounds: AccessBounds,
 ) {
 	const rows = (
 		await client.query<Stored>(
@@ -84,7 +85,10 @@ async function visible(
 			[...scope(e), typeof id === "string" ? [id] : id],
 		)
 	).rows;
-	for (const row of rows) if (row.shareId) shares.add(row.shareId);
+	for (const row of rows) {
+		bounds.requireUntil(row.expiresAt);
+		if (row.shareId) bounds.shares.add(row.shareId);
+	}
 	return rows;
 }
 function evidence({ owned, shareId, ...item }: Stored): Evidence {
@@ -137,7 +141,7 @@ export function createMemory(
 	) {
 		const input = structuredClone(claim);
 		const action = structuredClone(change);
-		return run(execution, true, async (client, e, shares) => {
+		return run(execution, true, async (client, e, bounds) => {
 			if (
 				!(input.expiresAt instanceof Date) ||
 				!Number.isFinite(input.expiresAt.getTime())
@@ -151,7 +155,7 @@ export function createMemory(
 				const correcting = "correct" in action;
 				const id = correcting ? action.correct : action.derive;
 				revisionHandle(id);
-				const [prior] = await visible(client, e, id, shares);
+				const [prior] = await visible(client, e, id, bounds);
 				if (!prior?.owned) denied();
 				source =
 					prior.collection === "shared"
@@ -173,7 +177,7 @@ export function createMemory(
 				} else parent = prior.revision;
 				if (parent) {
 					const ancestor = correcting
-						? (await visible(client, e, parent, shares))[0]
+						? (await visible(client, e, parent, bounds))[0]
 						: prior;
 					if (!ancestor || input.expiresAt > ancestor.expiresAt) denied();
 				}
@@ -219,7 +223,7 @@ export function createMemory(
 					supersedes,
 				],
 			);
-			const [stored] = await visible(client, e, row.revision, shares);
+			const [stored] = await visible(client, e, row.revision, bounds);
 			return evidence(stored ?? denied());
 		});
 	}
@@ -229,7 +233,7 @@ export function createMemory(
 		operation: (
 			client: PoolClient,
 			e: Execution,
-			shares: Set<string>,
+			bounds: AccessBounds,
 		) => Promise<T>,
 	) {
 		try {
@@ -290,19 +294,19 @@ export function createMemory(
 		// Reopen a whole evidence set under one visibility check without loading files.
 		readEvidence(execution: Execution, revisions: string[]) {
 			const ids = structuredClone(revisions);
-			return retrieve(execution, async (client, e, shares) => {
+			return retrieve(execution, async (client, e, bounds) => {
 				if (!Array.isArray(ids)) denied();
 				for (const id of ids) revisionHandle(id);
-				const rows = await visible(client, e, ids, shares);
+				const rows = await visible(client, e, ids, bounds);
 				const byId = new Map(rows.map((row) => [row.revision, evidence(row)]));
 				const items = ids.map((id) => byId.get(id.toLowerCase()) ?? denied());
 				return { status: "found" as const, items };
 			});
 		},
 		open(execution: Execution, revision: string) {
-			return retrieve(execution, async (client, e, shares) => {
+			return retrieve(execution, async (client, e, bounds) => {
 				revisionHandle(revision);
-				const [row] = await visible(client, e, revision, shares);
+				const [row] = await visible(client, e, revision, bounds);
 				if (!row) denied();
 				if (!row.original)
 					return { status: "found" as const, item: evidence(row) };
@@ -318,7 +322,7 @@ export function createMemory(
 		// Build a fresh view independently at each model and worker boundary.
 		payload(execution: Execution, query: Query) {
 			const q = structuredClone(query);
-			return retrieve(execution, async (client, e, shares) => {
+			return retrieve(execution, async (client, e, bounds) => {
 				if (
 					typeof q?.text !== "string" ||
 					(q.mode !== undefined && q.mode !== "exact" && q.mode !== "semantic")
@@ -329,7 +333,7 @@ export function createMemory(
 				const limit = q.limit ?? 8;
 				if (!Number.isSafeInteger(limit) || limit < 1)
 					throw Error("Invalid limit");
-				const rows = await visible(client, e, null, shares);
+				const rows = await visible(client, e, null, bounds);
 				const ranked = rows
 					.map((row) => ({ row, score: rank(e, q, row) }))
 					.filter((hit) => hit.score > 0)
