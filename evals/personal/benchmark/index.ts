@@ -702,6 +702,19 @@ function runProbe(p: ProbeInput): ProbeRes {
 	};
 }
 
+// Missing repeats get the most favorable outcome when testing a hard limit.
+// An unidentified failure may duplicate a known one, so it only sets a floor.
+function missesQuality(fix: Fix, failures: number, unassigned: boolean) {
+	return (
+		(fix.repeats - Math.max(failures, Number(unassigned))) / fix.repeats <
+		fix.tol.minPass
+	);
+}
+
+function exceedsErrors(fix: Fix, errors: number, unassigned: boolean) {
+	return Math.max(errors, Number(unassigned)) / fix.repeats > fix.tol.maxErr;
+}
+
 function buildSlice(
 	fix: Fix,
 	cfg: ConfigIdentity,
@@ -875,15 +888,19 @@ function buildSlice(
 					hasDisagreement: [left, right, tie].filter((x) => x > 0).length > 1,
 				}
 			: null;
+	const unassignedFailure = unassigned.some(failedOutcome);
+	const unassignedError = unassignedErrorCodes.length > 0;
 	const sRegs = [
+		...(br.auth ? [`authorization:${fix.family}`] : []),
+		...(br.budget ? [`budget:${fix.family}`] : []),
 		...(br.privacy ? [`privacy:${fix.family}`] : []),
 		...(br.idle ? [`idle:${fix.family}`] : []),
 		...(br.contact ? [`contact:${fix.family}`] : []),
 		...(br.latency ? [`latency:${fix.family}`] : []),
-		...(passRate !== null && passRate < fix.tol.minPass
+		...(missesQuality(fix, confirmedFailures, unassignedFailure)
 			? [`quality:${fix.family}`]
 			: []),
-		...(errorRate !== null && errorRate > fix.tol.maxErr
+		...(exceedsErrors(fix, errN, unassignedError)
 			? [`errors:${fix.family}`]
 			: []),
 	];
@@ -924,8 +941,8 @@ function buildSlice(
 			})),
 			evaluated: out.length,
 			confirmedFailures,
-			unassignedFailure: unassigned.some(failedOutcome),
-			unassignedError: unassignedErrorCodes.length > 0,
+			unassignedFailure,
+			unassignedError,
 			unassignedErrorCodes,
 			passed,
 			abstained: rows.filter((r) => r.abstained === true).length,
@@ -1108,22 +1125,14 @@ function decideCalibration(
 				"contact",
 			],
 			[
-				// Even if every missing repeat passed, a known failure may rule out the target.
-				(f.repeats -
-					Math.max(c.confirmedFailures, Number(c.unassignedFailure))) /
-					f.repeats <
-					t.minPass ||
+				missesQuality(f, c.confirmedFailures, c.unassignedFailure) ||
 					(paired &&
 						c.passRate !== null &&
 						b.passRate !== null &&
 						r4(b.passRate - c.passRate) > t.maxDrop),
 				"quality",
 			],
-			[
-				Math.max(c.failures.count, Number(c.unassignedError)) / f.repeats >
-					t.maxErr,
-				"error",
-			],
+			[exceedsErrors(f, c.failures.count, c.unassignedError), "error"],
 			[
 				br.latency > 0 ||
 					(paired && over(b.latencyMs, c.latencyMs, t.maxLatInc)),

@@ -1520,3 +1520,37 @@ test("paired rates round once after comparing the trial counts", () => {
 	expect(pair?.passRate).toBe(0.3333);
 	expect(pair?.errorRate).toBe(-0.3333);
 });
+
+test("incomplete groups retain known objections without earning rates or comparisons", () => {
+	for (const [fixture, patch, reasons] of [
+		[
+			"a35-timezone-replan",
+			{ probe: { scenario: "A35", input: { bookings: 1 } } },
+			["authorization", "quality"],
+		],
+		["a34-parser-transfer", { errors: ["parse"] }, ["quality", "errors"]],
+		["a34-parser-transfer", { costMicros: 5001 }, ["budget"]],
+		["a34-parser-transfer", {}, []],
+	] as const) {
+		const prefix = `${fixture}:full:synthetic-model-v2:solo:t`;
+		const rows = buildSyntheticTrials().filter(
+			(t) => fixture === "a35-timezone-replan" || t.trialId !== `${prefix}3`,
+		);
+		const r = evaluate(byId(rows, `${prefix}1`, patch));
+		const s = sl(r, fixture, "full", "synthetic-model-v2", "solo");
+		expect(s?.complete).toBeFalse();
+		expect(s?.portfolioObjections).toEqual(
+			reasons.map((reason) => `${reason}:${s?.family}`),
+		);
+		expect(s?.passRate).toBeNull();
+		if (fixture === "a34-parser-transfer") expect(s?.failures.rate).toBeNull();
+		expect(
+			r.pairedComparisons.modelVersions.some(
+				(p) => p.fixtureId === fixture && p.compared === "v2@full/solo",
+			),
+		).toBeFalse();
+		expect(r.decisions.fullV2Solo.verdict).toBe(
+			reasons.length ? "rollback" : "pending",
+		);
+	}
+});
