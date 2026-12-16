@@ -281,6 +281,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 	if (
 		state.version !== 1 ||
 		state.task !== lease.task ||
+		!reference(state.profile) ||
 		state.profile !== runtime.profile ||
 		model.profile !== state.profile ||
 		!model.levels.has("default") ||

@@ -745,6 +745,18 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		expect(await run(f.runtime, await f.turn())).toBe("complete");
 		expect(attempts).toBe(1);
 	});
+	test("A27 rejects missing and blank profiles before reservation", async () => {
+		const f = await fixture(() => answer("ready"));
+		const turn = await f.turn();
+		for (const profile of ["", "   ", undefined as unknown as string]) {
+			const model = { ...f.runtime.model, profile };
+			expect(await run({ ...f.runtime, profile, model }, turn)).toBe(
+				"incompatible",
+			);
+		}
+		expect(f.contexts).toHaveLength(0);
+		expect((await billing.inspect(f.execution)).receipts).toHaveLength(0);
+	});
 	test("A27/A31 interrupted dispatch recovers once under compatible replacement", async () => {
 		const f = await fixture((c) =>
 			c.artifacts.length ? answer(c.artifacts[0]) : call("sheet"),
