@@ -86,8 +86,8 @@ function runServer() {
 		boolean,
 	] {
 		reqs++;
-		const url = new URL(rawUrl);
-		if (url.origin !== `https://${profile}.example.test`)
+		const url = URL.parse(rawUrl);
+		if (url?.origin !== `https://${profile}.example.test`)
 			return [400, "{}", false];
 		const a = hdr.authorization;
 		let t: "north" | "south" | null = null;
@@ -101,7 +101,12 @@ function runServer() {
 		}
 		if (method !== "POST" || url.pathname !== "/mcp" || !rawBody)
 			return [400, "{}", false];
-		const msg: unknown = JSON.parse(rawBody);
+		let msg: unknown;
+		try {
+			msg = JSON.parse(rawBody);
+		} catch {
+			return [400, "{}", false];
+		}
 		if (!isObj(msg) || typeof msg.method !== "string" || !isObj(msg.params))
 			return [400, "{}", false];
 		const p = msg.params;

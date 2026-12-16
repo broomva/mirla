@@ -477,6 +477,15 @@ test("A30 allowed reads, cross-tenant denials with south control, scoped handles
 		const n = await mount(proc, cN, NORTH, "north");
 		const s = await mount(proc, cS, SOUTH, "south");
 
+		const pid = proc.pid;
+		const malformed = new Request(`${proc.origin}/mcp`, {
+			method: "POST",
+			redirect: "error",
+			headers: { authorization: `Bearer ${proc.tokens.north}` },
+			body: "{",
+		});
+		expect((await proc.send(malformed)).status).toBe(400);
+		expect(proc.pid).toBe(pid);
 		const start = proc.trace.length;
 		const nT = await readOk(n.client, cN, n.handle("Tool"));
 		expect(nT.text).toBe("atlas-north-r1");
@@ -621,9 +630,9 @@ test("A30 outage and restart recover cleanly without disrupting sibling provider
 		expect(await a.client.read(cA, httpA)).toEqual({ status: "denied" });
 		expect(pA.dispatches).toBe(d0);
 		if (cat2.status === "completed") {
-			expect((await readOk(a.client, cA, cat2.value[0].handle)).text).toBe(
-				"atlas-north-r3",
-			);
+			const recovered = await readOk(a.client, cA, cat2.value[0].handle);
+			clean([cat2, recovered], [...pA.secrets, ...pB.secrets]);
+			expect(recovered.text).toBe("atlas-north-r3");
 			expect(pA.reqs).toBe(r0 + 1);
 		}
 		a.client.disconnect();
