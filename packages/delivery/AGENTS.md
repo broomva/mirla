@@ -12,3 +12,5 @@ For A46 apply [016](../agents/migrations/016_handoffs.sql) after 015. Trusted in
 Require a bound agent and roster before comparing routing IDs, including for a direct reply. Claim a child and verify delivery remains stale. A live lease leaves its task ready until it checkpoints. Check the same permission again after withdrawal.
 
 For A46 hold the roster lock across session renewal until the original session expires. After the wait, check database, process and host time against the worker cutoff and the original and live session limits. Expect a stale receipt and an intact reply. A fresh authorized attempt can consume it once.
+
+For A46 use a distinct file session on a source-bound turn. Shorten only that session while the roster is locked. Run `bun run check packages/delivery` and verify a stale receipt preserves the direct reply. Restore authority and verify exactly one fresh acceptance.

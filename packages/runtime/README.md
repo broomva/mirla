@@ -19,3 +19,5 @@ With the roster installed, pass the complete server admission to Goals and the r
 A host may supply finishCall for a bounded worker. It runs after settlement and independent checks on a current tool observation, including replay. Return null to continue. Return complete or declined only after durably closing the lease. Authenticate the original operation and destination event before closing. This hook never handles a model decision or a user-facing answer.
 
 After waiting for locks, local delivery samples `dispatch.commitWindow()` inside the transaction. The runtime combines process and host time and retains the earliest claim and worker cutoff in epoch milliseconds. This synchronous check avoids calling the asynchronous guard while holding locks it needs. The adapter still checks live authority and database time before accepting.
+
+On a source-bound root the worker adds `deliverySource` only to the delivery dispatch. Forward this trusted execution to the adapter so it can lock and recheck the file grant and session in the receipt transaction.

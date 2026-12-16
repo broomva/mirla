@@ -1,7 +1,8 @@
 import type { SQL, TransactionSQL } from "bun";
 import type { Lease } from "../commitments/goals";
 import { pinTask } from "../commitments/goals/agents";
-import type { Execution } from "../identity";
+import { pin } from "../commitments/goals/authority";
+import { type Execution, ExecutionDenied } from "../identity";
 import type { EveTool, Proof } from "../runtime";
 
 export interface Review {
@@ -133,19 +134,28 @@ export class Delivery {
 			maximum: 1,
 			run: async (text, d) => {
 				const id = d.id;
+				const source = structuredClone(d.deliverySource);
 				await d.guard();
 				const receipt = await this.db.begin(async (tx) => {
 					// Observe the original session without locking ahead of retirement.
 					// Standalone callers may have no enclosing worker turn.
 					const [initial] =
-						await tx`select s."expiresAt" as expiry from identity_execution x
+						await tx`select min(s."expiresAt") as expiry from identity_execution x
  join "session" s on s.id=x.session_id and s."userId"=x.person_id
- where x.execution_id=${e.executionId} and x.person_id=${e.personId}`;
+ where x.execution_id in (${e.executionId},${source?.executionId ?? null}) and x.person_id=${e.personId}`;
 					// Match retirement order and keep the primary stable through acceptance.
 					const [roster] =
 						await tx`select primary_id from agent_roster where person_id=${e.personId} for share`;
 					const g = await lock(tx, e);
 					const authority = await pinTask(tx, e, g.id, undefined, true);
+					// Lock the bound source through receipt insertion. The earlier
+					// guard cannot observe revocation or shortening during the wait.
+					const files = source
+						? await pin(tx, source).catch((error) => {
+								if (error instanceof ExecutionDenied) return null;
+								throw error;
+							})
+						: undefined;
 					const [r] =
 						await tx`select artifact from delivery_result where id=${result} and goal=${g.id} and grant_revision=${e.grantRevision}
  and fence=${l.fence} and goal_revision=${l.revision}`;
@@ -188,7 +198,9 @@ export class Delivery {
 						Math.min(
 							authority.mandateExpiresAt.getTime(),
 							authority.sessionExpiresAt?.getTime() ?? Infinity,
-							initial?.expiry.getTime() ?? Infinity,
+							files?.sessionExpiresAt?.getTime() ?? Infinity,
+							files?.mandateExpiresAt.getTime() ?? Infinity,
+							initial.expiry?.getTime() ?? Infinity,
 							window?.cutoff ?? Infinity,
 						),
 					);
@@ -196,7 +208,7 @@ export class Delivery {
 						await tx`with instant as materialized (select clock_timestamp() as at_time)
  insert into delivery_receipt(operation_id,result,goal,evidence,link,channel,outcome)
  select ${id},r.id,g.id,r.evidence,p.link,p.channel,
- case when g.status<>'active' or g.revision<>r.goal_revision or p.revision is distinct from r.policy
+ case when ${files === null} or g.status<>'active' or g.revision<>r.goal_revision or p.revision is distinct from r.policy
  or greatest(at_time,${now}::timestamptz)>=least(g.deadline,t.lease_end,p.fresh_until,${cutoff}::timestamptz)
  or exists(select from commitment_task child where child.parent=t.id and child.revision=g.revision and child.state in ('ready','waiting'))
  or exists(select from commitment_event where task=t.id and not processed and revision=g.revision and observed_by is distinct from t.fence)

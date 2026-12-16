@@ -40,6 +40,8 @@ export interface Dispatch {
 	maximum: number;
 	// Adapters must fence again at commit and deduplicate by id.
 	guard(source?: Execution): Promise<void>;
+	// Only the trusted root worker supplies this to the delivery adapter.
+	readonly deliverySource?: Execution;
 	// Sample synchronously after lock waits. Both values are epoch milliseconds.
 	commitWindow?(): { now: number; cutoff: number };
 }

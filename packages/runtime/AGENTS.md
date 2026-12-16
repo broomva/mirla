@@ -13,3 +13,5 @@ For A47, migration 014 marks existing root checkpoints with the original agent I
 For A45 run `bun run check packages/runtime apps/worker/handoff.test.ts`. Interrupt the receiver after settlement and resume under a new lease. The [worker](../../apps/worker/index.ts) must close once without another model call. A stale result cannot close the new revision.
 
 For A46 run `bun run check packages/runtime packages/delivery`. Advance the host clock after the adapter guard and check that dispatch exposes the new time without extending the original claim.
+
+For source-bound A46 delivery, preserve the worker-supplied deliverySource when forwarding dispatch. Run `bun run check apps/worker packages/delivery` and verify expiry during a roster wait leaves the reply available.

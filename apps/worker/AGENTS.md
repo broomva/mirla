@@ -44,3 +44,5 @@ Publish a citation before declining the remaining work. Resume the parent and ve
 Check that each session or link belongs to the execution owner when refreshing deadlines. A savepoint inherits isolation. Reject mismatched outer transactions for both read committed and repeatable read before invoking nested work. With no active goal, check both credentials before returning idle. Pause a goal and verify that expiry of either session returns denied without starting adapters.
 
 Forward the root turn’s earliest cutoff and host clock through the runtime to delivery. Renew a session and advance the host to the pinned expiry after the dispatch guard. Expect a stale receipt and an unconsumed reply.
+
+For A46 bind a separate file session and expire it while delivery waits on the roster. Forward the complete dispatch to the adapter. Verify a stale receipt and an intact reply.

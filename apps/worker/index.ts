@@ -250,6 +250,17 @@ export function createWorker(
 			const runtime = withCommitments(
 				{
 					...adapters,
+					delivery: source
+						? {
+								maximum: adapters.delivery.maximum,
+								run(text, dispatch) {
+									return adapters.delivery.run(text, {
+										...dispatch,
+										deliverySource: structuredClone(source),
+									});
+								},
+							}
+						: adapters.delivery,
 					identity: guard.identity,
 					commitWindow: () => ({
 						now: clock().getTime(),
