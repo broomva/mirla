@@ -80,6 +80,7 @@ async function fixture(provider: string) {
 		paginated: false,
 		drift: false,
 		forbidden: false,
+		cancelled: 0,
 		removed: false,
 		wait: async (_signal: AbortSignal) => {},
 	};
@@ -113,7 +114,15 @@ async function fixture(provider: string) {
 			calls.push(request.method);
 			if (state.offline) throw Error(token);
 			await state.wait(request.signal);
-			if (state.forbidden) return new Response(null, { status: 403 });
+			if (state.forbidden)
+				return new Response(
+					new ReadableStream({
+						cancel() {
+							state.cancelled++;
+						},
+					}),
+					{ status: 403 },
+				);
 			if (request.method === "GET") {
 				if (!state.paginated)
 					return Response.json(row, {
@@ -241,6 +250,18 @@ test("A29/A30 trusted registration, isolated tenants and the same evidence over 
 	client.disconnect();
 });
 
+test("A30 a completed read may return no value", async () => {
+	const connection = await open();
+	if (!connection) throw Error();
+	const result = await connection.read(
+		execution,
+		"event",
+		async () => undefined,
+	);
+	expect(result.status).toBe("completed");
+	connection.disconnect();
+});
+
 test("A30 JSON media types allow case and whitespace variations", async () => {
 	const { client, handles, state, e } = await fixture("archive");
 	for (const type of [
@@ -268,6 +289,7 @@ test("A30 paginated exports pin one revision and transport denials never fall ba
 		expect((await client.read(e, handle)).status).toBe("denied");
 		expect(calls.length).toBe(before + 1);
 	}
+	expect(state.cancelled).toBe(handles.length);
 	client.disconnect();
 });
 

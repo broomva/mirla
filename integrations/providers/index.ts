@@ -18,18 +18,22 @@ function requireValid(value: unknown): asserts value {
 }
 
 async function json(response: Response) {
-	if (response.status === 401 || response.status === 403)
-		throw new AccessDenied();
-	requireValid(
-		response.status === 200 &&
-			!response.redirected &&
-			response.headers
-				.get("content-type")
-				?.split(";")[0]
-				.trim()
-				.toLowerCase() === "application/json" &&
-			response.body,
-	);
+	const type = response.headers
+		.get("content-type")
+		?.split(";")[0]
+		.trim()
+		.toLowerCase();
+	if (
+		response.status !== 200 ||
+		response.redirected ||
+		type !== "application/json" ||
+		!response.body
+	) {
+		void response.body?.cancel().catch(() => {});
+		if (response.status === 401 || response.status === 403)
+			throw new AccessDenied();
+		throw Error("Invalid provider response");
+	}
 	const reader = response.body.getReader();
 	const decoder = new TextDecoder("utf8", { fatal: true });
 	let body = "",
@@ -236,21 +240,22 @@ export function providers(
 		}
 		const catalog = await connection.read(caller, "catalog", async () => {
 			requireValid(epoch === generation);
-			return routes
-				.filter((r) => r.kind === "http" || found.has(r))
-				.map((route) => {
-					const handle = crypto.randomUUID();
-					active.set(handle, route);
-					return {
-						handle,
-						label: route.label,
-						kind: route.kind,
-						reference: route.reference,
-						version: route.kind === "http" ? "1" : protocol,
-					};
-				});
+			return routes.filter((r) => r.kind === "http" || found.has(r));
 		});
-		return epoch === generation ? catalog : ({ status: "revoked" } as const);
+		if (epoch !== generation) return { status: "revoked" } as const;
+		if (catalog.status !== "completed") return catalog;
+		const value = catalog.value.map((route) => {
+			const handle = crypto.randomUUID();
+			active.set(handle, route);
+			return {
+				handle,
+				label: route.label,
+				kind: route.kind,
+				reference: route.reference,
+				version: route.kind === "http" ? "1" : protocol,
+			};
+		});
+		return { ...catalog, value };
 	}
 
 	async function read(caller: Execution, handle: string) {

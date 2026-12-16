@@ -101,7 +101,7 @@ export async function connect(
 	) {
 		const once = new AbortController();
 		const operation = "connector.read" as const;
-		let staged: T | undefined;
+		let staged: { value: T } | undefined;
 		let denied = false;
 		try {
 			const handle = await broker.issue(execution, {
@@ -112,7 +112,7 @@ export async function connect(
 				signal: AbortSignal.any([lifetime, once.signal]),
 				async run(_, abort) {
 					try {
-						staged = await run(credentials, abort);
+						staged = { value: await run(credentials, abort) };
 					} catch (error) {
 						denied = error instanceof AccessDenied;
 						throw error;
@@ -138,7 +138,7 @@ export async function connect(
 				return { status: "revoked" } as const;
 			return {
 				status: "completed",
-				value: staged,
+				value: staged.value,
 				receipt: receipt.id,
 			} as const;
 		} finally {
