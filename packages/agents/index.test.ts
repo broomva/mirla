@@ -363,6 +363,64 @@ describe.skipIf(!socket)("PA-24 / PA-25 / PA-27 durable teammates", () => {
 		await expect(f.limit(f.teammate, 2)).rejects.toThrow();
 	});
 
+	const waiting = {
+		progress: "waiting",
+		evidence: [],
+		artifacts: [],
+		questions: [],
+	};
+	for (const action of ["pause", "retire"] as const) {
+		test(`A47 receiver ${action} wakes its waiting parent once`, async () => {
+			const f = await team(),
+				{ e, l } = await f.root(),
+				receiver = await f.execution(f.teammate);
+			const branch = await f.goals.delegate(e, l, work, 3, receiver);
+			await f.goals.checkpoint(e, l, waiting, { reason: "child", at: null });
+			await f.change(f.teammate, action);
+			if (action === "pause") await f.change(f.teammate, "resume");
+			const resumed = await f.goals.claim(e, l.task, 1, 60000);
+			expect(resumed?.events).toEqual([`child/${branch}`]);
+			if (!resumed) throw Error("Missing parent");
+			expect(resumed.results).toHaveLength(0);
+			await f.goals.checkpoint(e, resumed.lease, waiting, {
+				reason: "done",
+				at: null,
+			});
+			expect(await f.goals.claim(e, l.task, 1, 60000)).toBeNull();
+		});
+	}
+	test("A47 configuration and pause preserve a scheduled root wake", async () => {
+		const f = await team(),
+			{ e, l } = await f.root("goal", f.teammate);
+		const at = new Date(Date.now() + 30000);
+		await f.goals.checkpoint(e, l, waiting, { reason: "scheduled", at });
+		await f.service.configure(
+			f.h,
+			f.teammate.agentId,
+			await f.revision(),
+			"Reader",
+			true,
+		);
+		await f.change(f.teammate, "pause");
+		await f.change(f.teammate, "resume");
+		const current = await f.execution(
+			(await f.list()).agents.find((a) => a.agentId === f.teammate.agentId) ??
+				f.teammate,
+		);
+		const [row] =
+			await db`select state,reason,wake_at from commitment_task where id=${l.task}`;
+		expect(row).toMatchObject({
+			state: "waiting",
+			reason: "scheduled",
+			wake_at: at,
+		});
+		expect(await f.goals.claim(current, l.task, 1, 60000)).toBeNull();
+		await db`update commitment_task set wake_at=now() where id=${l.task}`;
+		expect((await f.goals.claim(current, l.task, 1, 60000))?.reason).toBe(
+			"scheduled",
+		);
+	});
+
 	test("A47 pause fences the sender and every descendant through resume and retirement", async () => {
 		const f = await team(),
 			g = f.goals,

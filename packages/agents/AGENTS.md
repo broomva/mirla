@@ -11,3 +11,5 @@ Current assignments allow self-inspection, proposals and owner grant management 
 Use `pinAgent` inside autonomous write transactions. It requires current work and initiative and fences stale assignments after configuration or lifecycle changes. An existing commitment must still be active and within its deadline. Changing an agent revision clears dependent leases and cancels open branches. Keep unresolved charges until [goal recovery](../commitments/goals/index.ts) has destination evidence. This package does not dispatch tools or grant access to a home.
 
 From the [repository root](../../AGENTS.md) run `bun run check packages/agents`. The [PostgreSQL tests](index.test.ts) cover the roster portions of A40–A42, A44 and A47. Replay a consumed request and try a new one with the exhausted grant. Only the replay should return the existing ID. A synthetic session resolver stands in for Better Auth.
+
+For A47 verify that a cancelled branch signals its parent once without fabricating a result. An unrelated scheduled root keeps its original wake time and reason across configuration or pause. Fresh admission is still required after resume.
