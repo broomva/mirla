@@ -11,11 +11,15 @@ Mirla starts as the primary agent. A person can hand over an outcome, close the 
 
 Open the [living world study](world/conversation.html#flock) with a travel specialist already present. Try **Play activity**, enter either chat, then use the portrait to switch. **World** lets you vary the evidence behind the scene. The [specialist proposal](world/conversation.html#specialist) starts before consent. Choose **Restart**, then **Specialist study** to repeat the decision. Everything runs in memory with synthetic examples. The study makes no model calls, provider requests, deliveries or schedules.
 
-### Replay a failure case
+### Replay failure and recovery
 
 Open the established study with **Play activity**. Stop the preview and open Wayfinder’s conversation. Choose **Resume**. The check starts again without adding a message from you. Open Wayfinder’s limits and leave them open until the check finishes. The working pose should stop there and in the conversation.
 
 In Mirla’s chat, choose a Friday time and bookmark the request for approval. Before approving, switch to Wayfinder. Turn Calendar off and back on in agent settings. Return to Mirla. The old approval must be unavailable and the bookmark must still be selected.
+
+For a second Calendar check, approve a private Friday hold at 9:00. Disconnect Calendar and try **Remove hold**. Reconnect, request another time and approve 10:30. The earlier retry must disappear. Only the new hold’s own removal control can cancel it.
+
+Open **World**, clear the request and enable **Keep work details out of the landscape**. Save and reopen. The scene should remain private without requiring text. With privacy off, an empty request must stay in the editor.
 
 ## Design decisions
 
@@ -102,7 +106,7 @@ The [transparent pose sheet](world/residents.webp) contains six 512 px cells. Mi
 
 The HTML study uses one painted lake, a seeded SVG renderer, two painted residents, a small vocabulary of tasks and an example reflection. The **World** form stands in for incoming context. Supported chat requests also change the scene. It does not learn from real history, generate arbitrary habitats or implement production authority. Check the direction by switching mid-task, stopping just one agent, correcting a preference, undoing a reflection and retiring the specialist.
 
-The [agent design guide](DESIGN.md) owns visual tokens, materials, spacing, type, voice, accessibility and component rules. Review at the rendered size with the real background. Validate the guide with `npx @google/design.md@0.4.0 lint docs/design/DESIGN.md` from the repository root.
+The [study palette](world/palette.css) supplies the shared reading and focus colors for the two lake studies. The [agent design guide](DESIGN.md) owns visual tokens, materials, spacing, type, voice, accessibility and component rules. Review at the rendered size with the real background. Validate the guide with `npx @google/design.md@0.4.0 lint docs/design/DESIGN.md` from the repository root.
 
 ## Design review against the specification
 

@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Mirla by the lake · Interaction study</title>
+    <link rel="stylesheet" href="palette.css" />
     <style>
       @font-face {
         font-family: Geist;
@@ -52,7 +53,7 @@
         filter: brightness(0.91);
       }
       :focus-visible {
-        outline: 3px solid #095fe1;
+        outline: 3px solid var(--focus-ring);
         outline-offset: 2px;
         box-shadow: 0 0 0 5px white;
       }
@@ -109,13 +110,10 @@
         box-shadow: 0 1px 5px #0b312426;
       }
       #world {
-        --ink: #172b29;
-        --paper: #fcfbf7;
-        --muted: #50615f;
-        --accent: #124e42;
+        --muted: var(--secondary-ink);
+        --accent: var(--primary-ink);
         --on: #fff;
-        --soft: #e9efea;
-        --line: #dce3de;
+        --soft: var(--mist);
         --serif: Newsreader, Georgia, serif;
         --glass: #142f36a3;
         isolation: isolate;
@@ -129,13 +127,7 @@
         min-height: 42rem;
       }
       #world.dusk {
-        --ink: #f6f4ec;
-        --paper: #121e2a;
-        --muted: #bcc9d4;
-        --accent: #f6db9b;
-        --on: #182736;
-        --line: #344351;
-        --soft: #243442;
+        --on: var(--paper);
         --glass: #0e1c35a6;
       }
       .scene {

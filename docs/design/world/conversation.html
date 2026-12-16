@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <link rel="preload" as="image" href="residents.webp" />
     <title>Mirla · A conversation by the lake</title>
+    <link rel="stylesheet" href="palette.css" />
     <style>
       @font-face {
         font-family: Geist;
@@ -56,7 +57,7 @@
         filter: brightness(1.12);
       }
       :focus-visible {
-        outline: 3px solid #1764d1;
+        outline: 3px solid var(--focus-ring);
         outline-offset: 2px;
         box-shadow: 0 0 0 5px white;
       }
@@ -369,12 +370,8 @@
         transition-delay: 0s, 310ms;
       }
       #conversation {
-        --paper: #fdfdfc;
-        --ink: #1e2427;
-        --soft: #5e686c;
-        --mist: #f1f3f2;
-        --line: #e6e9e7;
-        --pine: #21594e;
+        --soft: var(--secondary-ink);
+        --pine: var(--primary-ink);
         z-index: 3;
         position: absolute;
         inset: 0;
@@ -1172,8 +1169,7 @@
       }
 
       .ticket {
-        background: #f1f5f3;
-        --soft: #536261;
+        background: var(--mist);
       }
       .destination {
         margin: -17px -17px 0;
@@ -2713,6 +2709,7 @@
         route: false,
         plan: null,
         slot: null,
+        holdRevision: 0,
         meet: false,
         quiet: false,
         paused: false,
@@ -3130,6 +3127,7 @@
       function explain() {
         const draft = readWorld(),
           w = composeWorld(draft, hasAgent());
+        $("intent").required = !draft.privateMode;
         $("explain").textContent =
           (w.visible
             ? {
@@ -3170,8 +3168,9 @@
       $("worldForm").oninput = explain;
       $("worldForm").onsubmit = (e) => {
         e.preventDefault();
-        if (!readWorld().request) return $("intent").focus();
-        updateWorld(readWorld());
+        const draft = readWorld();
+        if (!draft.privateMode && !draft.request) return $("intent").focus();
+        updateWorld(draft);
         editor.close();
       };
       $("undoWorld").onclick = () => {
@@ -3369,6 +3368,7 @@
         }
         if (k === "cancel") {
           state.slot = null;
+          state.holdRevision++;
           return [
             "<p>Removed your private hold. Mara hasn’t been notified.</p>",
           ];
@@ -3426,6 +3426,10 @@
               true,
             );
         const el = message("");
+        // A later decision must also retire actions on failed and stopped replies.
+        const group = category(k);
+        if (group) el.dataset.group = group;
+        if (k === "cancel") el.dataset.hold = String(state.holdRevision);
         el.hidden = true;
         const needsCalendar =
           context.some((a) => a.icon === "calendar") ||
@@ -3443,6 +3447,12 @@
           const reading =
             log.scrollHeight - log.clientHeight - log.scrollTop > 110;
           owner.job = null;
+          if (k === "cancel" && (!state.slot || el.dataset.hold !== String(state.holdRevision))) {
+            complete(el, "<p>That hold changed. No calendar changes were made.</p>");
+            updateComposer();
+            homeList();
+            return;
+          }
           const skill =
             k === "list"
               ? 0
@@ -3495,13 +3505,11 @@
               (k === "creative" || k === "route")
             )
               updateWorld({ ...garden, request: text.slice(0, 128) });
-            const group = category(k);
             if (group)
               for (const previous of pane.querySelectorAll(
                 `[data-group="${group}"] .actions`,
               ))
                 previous.remove();
-            if (group) el.dataset.group = group;
             if (owner === guideChat && (k === "route" || k === "decide"))
               owner.completions++;
             complete(
@@ -3713,8 +3721,9 @@
  </dl>`;
       }
       function travelPanel(view) {
-        const status = travelStatus(),
-          blocked = status !== "Waiting for a change";
+        const permission = travelStatus();
+        const blocked = permission !== "Waiting for a change";
+        const status = guideChat.job ? statusText(guideChat.job.k) : permission;
         switch (view) {
           case "switcher":
             return pickAgent();
@@ -3925,7 +3934,7 @@
                   .join("") +
                 (state.plan === "new"
                   ? row(
-                      "inspect:3",
+                      view === "library" ? "inspect:3" : "doc:3",
                       "train",
                       "Updated itinerary",
                       "Saved privately",
@@ -4228,6 +4237,10 @@
           case "retry": {
             const node = button.closest(".response");
             button.closest(".actions").remove();
+            if (arg === "cancel" && node.dataset.hold !== String(state.holdRevision)) {
+              complete(node, "<p>That hold changed. No calendar changes were made.</p>");
+              break;
+            }
             send(
               arg,
               node.previousElementSibling?.textContent ||
@@ -4296,6 +4309,7 @@
             const el = button.closest(".response");
             if (cmd === "allow" && state.calendar) {
               state.slot = slots[arg];
+              state.holdRevision++;
               complete(
                 el,
                 `<p>Held <strong>Friday at ${state.slot}</strong> for 30 minutes. Only you can see it. Mara hasn’t been notified.</p>${buttons(action("change", "Change time"), action("cancel", "Remove hold"))}`,
