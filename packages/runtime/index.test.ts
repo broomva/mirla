@@ -304,6 +304,69 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		expect(f.sent).toEqual(["Corrected"]);
 		expect(f.contexts.at(-1)?.recent).toHaveLength(8);
 	});
+	test("A31 a crash before reservation preserves a funded answer", async () => {
+		const f = await fixture(() => answer("original"), 2);
+		f.runtime.goals = {
+			checkpoint: goals.checkpoint.bind(goals),
+			recover: goals.recover.bind(goals),
+			async start(...args) {
+				if (args[3] === "notify") throw Error("Worker lost");
+				return goals.start(...args);
+			},
+		};
+		await expect(run(f.runtime, await f.turn())).rejects.toThrow("Worker lost");
+		await db`update commitment_task set lease_end=now() where id=${f.task}`;
+		f.runtime.goals = goals;
+		expect(await run(f.runtime, await f.turn())).toBe("complete");
+		expect(f.sent).toEqual(["original"]);
+		expect(f.contexts).toHaveLength(1);
+	});
+	test("A32 recovered deep inference spends its effort selection once", async () => {
+		const f = await fixture(
+			(c) =>
+				c.evidence.length ? answer("ready") : { kind: "effort", level: "deep" },
+			14,
+		);
+		const stream = f.runtime.model.stream;
+		f.runtime.model.stream = async function* (c, d) {
+			if (c.level === "deep") throw Error("Lost response");
+			return yield* stream(c, d);
+		};
+		f.tools.set("plugin", () => ({
+			maximum: 1,
+			run: async () => ({ actual: 1, evidence: "checked" }),
+		}));
+		expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+		f.runtime.lookup = async () => ({
+			actual: 10,
+			result: { decision: call("plugin") },
+		});
+		await goals.wake(f.execution, f.task, 1, "replacement");
+		expect(await run(f.runtime, await f.turn())).toBe("complete");
+		expect(f.contexts.map((c) => c.level)).toEqual(["default", "default"]);
+	});
+	test("A31 malformed direct and recovered delivery evidence retains the hold", async () => {
+		const f = await fixture(() => answer("private"));
+		let attempts = 0;
+		f.runtime.delivery.run = async () => {
+			attempts++;
+			return { actual: 1, evidence: null as unknown as string };
+		};
+		expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+		f.runtime.lookup = async () => ({ actual: 1, result: { evidence: " " } });
+		await goals.wake(f.execution, f.task, 1, "bad-proof");
+		expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+		expect(
+			(await billing.inspect(f.execution)).receipts.some((r) => r.held === 1),
+		).toBe(true);
+		f.runtime.lookup = async () => ({
+			actual: 1,
+			result: { evidence: "confirmed" },
+		});
+		await goals.wake(f.execution, f.task, 1, "receipt");
+		expect(await run(f.runtime, await f.turn())).toBe("complete");
+		expect(attempts).toBe(1);
+	});
 	test("A27/A31 interrupted dispatch recovers once under compatible replacement", async () => {
 		const f = await fixture((c) =>
 			c.artifacts.length ? answer(c.artifacts[0]) : call("sheet"),

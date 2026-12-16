@@ -124,8 +124,36 @@ export interface Turn {
 	// Trusted intake filters idle or immaterial changes before inference.
 	trigger: "request" | "change" | "idle";
 }
-function encode(proof: Proof) {
-	return { actual: proof.actual, evidence: JSON.stringify(proof.result) };
+function reference(value: unknown) {
+	return (
+		typeof value === "string" &&
+		value.trim().length > 0 &&
+		!/[\uD800-\uDFFF]/u.test(value) &&
+		!value.includes("\0")
+	);
+}
+function observation(result: Result): result is Observation {
+	return (
+		"evidence" in result &&
+		reference(result.evidence) &&
+		(result.artifact === undefined || reference(result.artifact))
+	);
+}
+function encode(proof: Proof, proposal: Proposal) {
+	const evidence = JSON.stringify(proof.result);
+	if (!evidence) return null;
+	const result: Result = JSON.parse(evidence);
+	if (!result || typeof result !== "object" || Array.isArray(result))
+		return null;
+	if (
+		"failure" in result
+			? !reference(result.failure)
+			: proposal.kind === "model"
+				? !("decision" in result)
+				: !observation(result)
+	)
+		return null;
+	return { actual: proof.actual, evidence };
 }
 
 // A stalled provider may ignore cancellation. Leave its charge unresolved
@@ -268,6 +296,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 	}
 	let remaining = c.remaining;
 	async function accept(proposal: Proposal, result: Result, stale = false) {
+		if (proposal.kind === "model") state.level = "default";
 		if ("failure" in result) {
 			note(result.failure);
 			delete state.pending;
@@ -290,7 +319,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 				else note("Invalid response");
 			}
 		} else {
-			if (!("evidence" in result)) throw Error("Invalid effect receipt");
+			if (!observation(result)) throw Error("Invalid effect receipt");
 			evidence.push(result.evidence);
 			if (result.artifact) artifacts.push(result.artifact);
 			if (!stale && proposal.kind === "call") {
@@ -317,12 +346,16 @@ export async function run(runtime: Runtime, turn: Turn) {
 			if (receipt) {
 				const proof = await goals.recover(id, async (key) => {
 					const found = await runtime.lookup(key);
-					return found && encode(found);
+					return found && encode(found, proposal);
 				});
 				if (!proof) return await stop("uncertain");
 				if (await accept(proposal, JSON.parse(proof), revised))
 					return await stop("complete");
-			} else delete state.pending; // No reservation was committed before interruption.
+			} else {
+				// No dispatch was possible. Recheck permission before reserving again.
+				if (!revised && proposal.kind !== "model") state.decision = proposal;
+				delete state.pending;
+			}
 		}
 		state.revision = lease.revision;
 		if (!model.levels.has(state.level)) {
@@ -389,10 +422,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 			const id = crypto.randomUUID();
 			state.pending = { id, proposal };
 			await save("proposed");
-			if (signal.aborted) {
-				delete state.pending;
-				return await stop("interrupted");
-			}
+			if (signal.aborted) return await stop("interrupted");
 			try {
 				if (!(await goals.start(e, lease, id, capability, maximum)))
 					return await stop("blocked");
@@ -435,7 +465,10 @@ export async function run(runtime: Runtime, turn: Turn) {
 				await dispatch.guard();
 			} catch (error) {
 				await goals.recover(id, async () =>
-					encode({ actual: 0, result: { failure: "Dispatch stopped" } }),
+					encode(
+						{ actual: 0, result: { failure: "Dispatch stopped" } },
+						proposal,
+					),
 				);
 				delete state.pending;
 				if (signal.aborted) return await stop("interrupted");
@@ -458,7 +491,6 @@ export async function run(runtime: Runtime, turn: Turn) {
 						actual: chunk.value.actual,
 						result: { decision: structuredClone(chunk.value.decision) },
 					};
-					state.level = "default";
 				} else {
 					if (!tool) throw Error("Unavailable tool");
 					const { actual, evidence, artifact } = await interruptible(
@@ -474,7 +506,9 @@ export async function run(runtime: Runtime, turn: Turn) {
 				await goals.recover(id, async () => null);
 				return await stop(signal.aborted ? "interrupted" : "uncertain");
 			}
-			const committed = await goals.recover(id, async () => encode(proof));
+			const committed = await goals.recover(id, async () =>
+				encode(proof, proposal),
+			);
 			if (!committed) return await stop("uncertain");
 			remaining -= proof.actual;
 			if (await accept(proposal, JSON.parse(committed)))
