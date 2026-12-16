@@ -1,0 +1,27 @@
+{
+	"$schema": "https://turborepo.dev/schema.json",
+	"remoteCache": { "enabled": false },
+	"tasks": {
+		"//#lint": {},
+		"//#typecheck": {},
+		"test": {
+			"dependsOn": ["^test"],
+			"cache": false,
+			"passThroughEnv": [
+				"MIRLA_TEST_SOCKET",
+				"PGPORT",
+				"MIRLA_DOCKER_SOCKET",
+				"MIRLA_TEST_IMAGE"
+			]
+		},
+		"//#test": {
+			"cache": false,
+			"passThroughEnv": [
+				"MIRLA_TEST_SOCKET",
+				"PGPORT",
+				"MIRLA_DOCKER_SOCKET",
+				"MIRLA_TEST_IMAGE"
+			]
+		}
+	}
+}

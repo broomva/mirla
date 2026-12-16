@@ -1,0 +1,11 @@
+{
+	"name": "@mirla/observability",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "bun --no-env-file test"
+	},
+	"dependencies": {
+		"@mirla/billing": "workspace:*"
+	}
+}
