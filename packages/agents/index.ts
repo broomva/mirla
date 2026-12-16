@@ -56,14 +56,22 @@ export async function pinAgent(
 	tx: TransactionSQL,
 	execution: Execution,
 ): Promise<Actor> {
+	return pinAssignment(tx, execution, true);
+}
+
+async function pinAssignment(
+	tx: TransactionSQL,
+	execution: Execution,
+	autonomous: boolean,
+): Promise<Actor> {
 	const e = { ...execution };
 	const { initiative } = await pin(tx, e);
-	requireCurrent(initiative);
+	if (autonomous) requireCurrent(initiative);
 	const [row] =
 		await tx`select a.agent_id as "agentId",b.execution_id as "executionId"
  from agent_assignment b join agent_identity a using(person_id,agent_id)
  where b.execution_id=${e.executionId} and b.person_id=${e.personId}
- and a.state='active' and a.initiative and a.revision=b.agent_revision for share`;
+ and a.state='active' and (not ${autonomous}::boolean or a.initiative) and a.revision=b.agent_revision for share`;
 	requireCurrent(row);
 	return row;
 }
@@ -227,9 +235,10 @@ export function agents(db: SQL, auth: ReturnType<typeof createAuth>) {
 			}));
 		},
 		inspect(headers: Headers, id: string) {
-			return owner(
-				headers,
-				async (tx, r) => (await discover(tx, r, id))[0] ?? null,
+			return owner(headers, async (tx, r) =>
+				typeof id === "string"
+					? ((await discover(tx, r, id))[0] ?? null)
+					: null,
 			);
 		},
 		create(headers: Headers, input: Request) {
@@ -294,7 +303,7 @@ export function agents(db: SQL, auth: ReturnType<typeof createAuth>) {
 						limit >= 0 &&
 						limit < r.capacity,
 				);
-				const actor = await pinAgent(tx, e);
+				const actor = await pinAssignment(tx, e, false);
 				requireCurrent(actor.agentId === id);
 				const [updated] =
 					await tx`update agent_assignment set grant_id=gen_random_uuid(), responsibility=${responsibility},remaining=${limit},expires_at=${deadline}
@@ -309,7 +318,7 @@ export function agents(db: SQL, auth: ReturnType<typeof createAuth>) {
 				const draft = structuredClone(input);
 				return db.begin(async (tx) => {
 					const r = await lock(tx, e.personId);
-					const actor = await pinAgent(tx, e);
+					const actor = await pinAssignment(tx, e, create);
 					return request(tx, r, draft, actor, create);
 				});
 			}
@@ -317,7 +326,7 @@ export function agents(db: SQL, auth: ReturnType<typeof createAuth>) {
 			async function self() {
 				return db.begin(async (tx) => {
 					const r = await lock(tx, e.personId);
-					const actor = await pinAgent(tx, e);
+					const actor = await pinAssignment(tx, e, false);
 					return {
 						revision: r.revision,
 						agents: await discover(tx, r, actor.agentId),

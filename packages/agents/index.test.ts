@@ -169,6 +169,43 @@ describe.skipIf(!socket)("PA-24 / PA-25 durable teammates", () => {
 		await expect(a.list()).rejects.toThrow();
 	});
 
+	test("A41 owner inspection never defaults missing IDs to the primary", async () => {
+		const f = await fixture();
+		for (const id of [null, undefined, ""]) {
+			expect(await f.service.inspect(f.h, id as string)).toBeNull();
+		}
+		expect(await f.service.inspect(f.h, f.primary.agentId)).toEqual(f.primary);
+	});
+
+	test("A42 assigned teammates may inspect and propose without autonomous creation", async () => {
+		const f = await fixture();
+		await f.service.create(f.h, await f.input());
+		const child = (await f.list()).agents[1];
+		const e = await f.execution(child);
+		const tools = f.service.forAgent(e);
+		expect((await tools.discover()).agents).toEqual([child]);
+		expect(await tools.inspect(child.agentId)).toEqual(child);
+		expect(await tools.inspect(f.primary.agentId)).toBeNull();
+		await tools.propose({ ...(await f.input()), terms });
+		expect((await f.list()).proposals).toHaveLength(1);
+		await f.service.grant(
+			f.h,
+			await f.revision(),
+			e,
+			child.agentId,
+			"Research",
+			1,
+			new Date(Date.now() + 60000),
+		);
+		await expect(tools.create(await f.input())).rejects.toThrow();
+		await f.change(child, "pause");
+		await expect(tools.discover()).rejects.toThrow();
+		await expect(
+			tools.propose({ ...(await f.input()), terms }),
+		).rejects.toThrow();
+		expect((await f.list()).agents).toHaveLength(2);
+	});
+
 	test("A41 proposals survive retries and confer no authority", async () => {
 		const f = await fixture(),
 			e = await f.execution(),
