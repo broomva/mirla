@@ -132,6 +132,7 @@ export function privateSkills(
 			goal: string,
 			capabilities: string[],
 			initiative: boolean,
+			unclassified: ReadonlySet<string>,
 		) => Promise<T>,
 	) {
 		const e = structuredClone(execution);
@@ -153,14 +154,26 @@ export function privateSkills(
  where person_id=${e.personId} and workspace_id=${e.workspaceId} and goal_id=${e.goalId}
  and source_id is null and collection='private' and confidence is null and parent is null
  and supersedes is not null and expires_at>clock_timestamp() for share`;
-			const applicable = corrections
-				.filter((r) => origin(r.revision) === "experience")
-				.map((r) => ({ revision: r.revision, topic: topicFor(r.subject) }));
+			const unclassified = new Set<string>();
+			const applicable: { revision: string; topic: string }[] = [];
+			for (const { revision, subject } of corrections) {
+				const topic = topicFor(subject);
+				const source = origin(revision);
+				if (source === "experience") applicable.push({ revision, topic });
+				else if (source !== "sealed" && source !== "grader")
+					unclassified.add(topic);
+			}
 			if (applicable.length)
 				await tx`delete from skill_version v using jsonb_to_recordset(${tx.json(applicable)}) as c(revision uuid,topic text)
  where v.goal=${g.id} and v.topic=c.topic and not exists
  (select from skill_support s where s.version=v.id and s.revision=c.revision)`;
-			return fn(tx, g.id, g.mandate.capabilities, authority.initiative);
+			return fn(
+				tx,
+				g.id,
+				g.mandate.capabilities,
+				authority.initiative,
+				unclassified,
+			);
 		});
 	}
 	async function eligible(
@@ -198,19 +211,23 @@ export function privateSkills(
 			)
 				return null;
 			const topic = topicFor(d.subject);
-			const ready = await scoped(e, async (tx, goal, caps, initiative) => {
-				if (
-					!initiative ||
-					!caps.includes("initiative") ||
-					!d.required.every((c) => caps.includes(c))
-				)
-					return false;
-				const prior = await head(tx, goal, topic);
-				if (prior && prior.kind !== d.kind) return false;
-				const [blocked] =
-					await tx`select from skill_rejection where goal=${goal} and topic=${topic}`;
-				return !blocked && (await eligible(tx, goal, lease, e.executionId));
-			});
+			const ready = await scoped(
+				e,
+				async (tx, goal, caps, initiative, unclassified) => {
+					if (
+						unclassified.has(topic) ||
+						!initiative ||
+						!caps.includes("initiative") ||
+						!d.required.every((c) => caps.includes(c))
+					)
+						return false;
+					const prior = await head(tx, goal, topic);
+					if (prior && prior.kind !== d.kind) return false;
+					const [blocked] =
+						await tx`select from skill_rejection where goal=${goal} and topic=${topic}`;
+					return !blocked && (await eligible(tx, goal, lease, e.executionId));
+				},
+			);
 			if (
 				!ready ||
 				signal.aborted ||
@@ -218,60 +235,65 @@ export function privateSkills(
 			)
 				return null;
 			try {
-				return await scoped(e, async (tx, goal, caps, initiative) => {
-					if (
-						!initiative ||
-						!caps.includes("initiative") ||
-						!d.required.every((c) => caps.includes(c)) ||
-						!(await eligible(tx, goal, lease, e.executionId))
-					)
-						return null;
-					const [blocked] =
-						await tx`select from skill_rejection where goal=${goal} and topic=${topic}`;
-					if (blocked || signal.aborted) return null;
-					const handles: { revision: string; subject: string }[] =
-						await tx`select revision,subject
+				return await scoped(
+					e,
+					async (tx, goal, caps, initiative, unclassified) => {
+						if (
+							unclassified.has(topic) ||
+							!initiative ||
+							!caps.includes("initiative") ||
+							!d.required.every((c) => caps.includes(c)) ||
+							!(await eligible(tx, goal, lease, e.executionId))
+						)
+							return null;
+						const [blocked] =
+							await tx`select from skill_rejection where goal=${goal} and topic=${topic}`;
+						if (blocked || signal.aborted) return null;
+						const handles: { revision: string; subject: string }[] =
+							await tx`select revision,subject
  from memory_record where person_id=${e.personId} and workspace_id=${e.workspaceId} and goal_id=${e.goalId}
  and source_id is null and collection='private' and confidence is null and parent is null
  and expires_at>clock_timestamp()`;
-					const allowed = handles
-						.filter(
-							(r) =>
-								origin(r.revision) === "experience" &&
-								topicFor(r.subject) === topic,
-						)
-						.map((r) => r.revision);
-					if (!allowed.length) return null;
-					const rows: Sample[] =
-						await tx`select revision,assertion,supersedes is not null as correction,observed_at::text as observed,expires_at
+						const allowed = handles
+							.filter(
+								(r) =>
+									origin(r.revision) === "experience" &&
+									topicFor(r.subject) === topic,
+							)
+							.map((r) => r.revision);
+						if (!allowed.length) return null;
+						const rows: Sample[] =
+							await tx`select revision,assertion,supersedes is not null as correction,observed_at::text as observed,expires_at
  from memory_record where revision in (select value::uuid from jsonb_array_elements_text(${tx.json(allowed)}))
  and expires_at>clock_timestamp() order by observed_at desc,revision for share`;
-					// A concurrent correction can replace a row while the lock is pending.
-					// Never infer from the partial set left by a deleted or expired revision.
-					if (rows.length !== allowed.length) return null;
-					const pattern = infer(rows);
-					if (!pattern) return null;
-					const body = d.kind === "instruction" ? pattern.pattern : d.procedure;
-					const prior = await head(tx, goal, topic);
-					if (prior && prior.kind !== d.kind) return null;
-					const expiry = new Date(
-						rows.reduce(
-							(a, r) => Math.min(a, r.expires_at.getTime()),
-							Infinity,
-						),
-					);
-					const [v] =
-						await tx`insert into skill_version(goal,topic,kind,subject,pattern,body,required,confidence,expires_at,operation_id,baseline)
+						// A concurrent correction can replace a row while the lock is pending.
+						// Never infer from the partial set left by a deleted or expired revision.
+						if (rows.length !== allowed.length) return null;
+						const pattern = infer(rows);
+						if (!pattern) return null;
+						const body =
+							d.kind === "instruction" ? pattern.pattern : d.procedure;
+						const prior = await head(tx, goal, topic);
+						if (prior && prior.kind !== d.kind) return null;
+						const expiry = new Date(
+							rows.reduce(
+								(a, r) => Math.min(a, r.expires_at.getTime()),
+								Infinity,
+							),
+						);
+						const [v] =
+							await tx`insert into skill_version(goal,topic,kind,subject,pattern,body,required,confidence,expires_at,operation_id,baseline)
  values(${goal},${topic},${d.kind},${d.subject},${pattern.pattern},${body},${tx.json(d.required)},${pattern.confidence},${expiry},${operationId},${prior?.id ?? null}) returning id`;
-					for (const r of rows)
-						await tx`insert into skill_support values(${v.id},${r.revision},${r.assertion === pattern.pattern})`;
-					if (
-						signal.aborted ||
-						!(await eligible(tx, goal, lease, e.executionId))
-					)
-						throw Error("Reflection interrupted");
-					return v.id as string;
-				});
+						for (const r of rows)
+							await tx`insert into skill_support values(${v.id},${r.revision},${r.assertion === pattern.pattern})`;
+						if (
+							signal.aborted ||
+							!(await eligible(tx, goal, lease, e.executionId))
+						)
+							throw Error("Reflection interrupted");
+						return v.id as string;
+					},
+				);
 			} finally {
 				await goals.recover(
 					operationId,
@@ -281,10 +303,10 @@ export function privateSkills(
 			}
 		},
 		inspect(e: Execution, id: string) {
-			return scoped(e, async (tx, goal) => {
+			return scoped(e, async (tx, goal, _caps, _initiative, unclassified) => {
 				const [v] =
 					await tx`select * from skill_version where goal=${goal} and id=${id} and expires_at>clock_timestamp() for share`;
-				if (!v) return null;
+				if (!v || unclassified.has(v.topic)) return null;
 				const sources =
 					await tx`select revision,supports from skill_support where version=${id}`;
 				return { ...v, sources };
@@ -301,12 +323,13 @@ export function privateSkills(
 			});
 		},
 		promote(e: Execution, id: string, confirmed = false) {
-			return scoped(e, async (tx, goal, caps) => {
+			return scoped(e, async (tx, goal, caps, _initiative, unclassified) => {
 				const [v]: Version[] =
 					await tx`select * from skill_version where goal=${goal} and id=${id}
  and promoted is null and expires_at>clock_timestamp() for update`;
 				if (
 					!v ||
+					unclassified.has(v.topic) ||
 					(v.kind === "instruction" && confirmed !== true) ||
 					!v.required.every((c) => caps.includes(c))
 				)
@@ -336,7 +359,7 @@ export function privateSkills(
 			});
 		},
 		discover(e: Execution) {
-			return scoped(e, async (tx, goal, caps) => {
+			return scoped(e, async (tx, goal, caps, _initiative, unclassified) => {
 				const versions: Pick<
 					Version,
 					"id" | "subject" | "kind" | "required"
@@ -344,14 +367,17 @@ export function privateSkills(
 					await tx`select distinct on (topic) id,subject,kind,required from skill_version
  where goal=${goal} and promoted is not null and not withdrawn and expires_at>clock_timestamp()
  order by topic,promoted desc`;
-				return versions.filter((v) =>
-					v.required.every((c) => caps.includes(c)),
+				return versions.filter(
+					(v) =>
+						!unclassified.has(topicFor(v.subject)) &&
+						v.required.every((c) => caps.includes(c)),
 				);
 			});
 		},
 		load(e: Execution, subject: string, run: string) {
 			const topic = topicFor(subject);
-			return scoped(e, async (tx, goal, caps) => {
+			return scoped(e, async (tx, goal, caps, _initiative, unclassified) => {
+				if (unclassified.has(topic)) return null;
 				const v = await head(tx, goal, topic);
 				if (!v?.required.every((c) => caps.includes(c))) return null;
 				const [use] =

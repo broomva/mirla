@@ -268,7 +268,7 @@ values('owner','space',${e.goalId},${e.executionId},'private',${subject},'trim',
 		).toBeNull();
 	});
 	test("A37 corrections to later observations retire pending and promoted advice", async () => {
-		const { e, skills, observe, propose, origins } = await fixture();
+		const { e, turn, skills, observe, propose, origins } = await fixture();
 		await observe("fold");
 		await observe("fold");
 		const active = await propose();
@@ -280,6 +280,15 @@ values('owner','space',${e.goalId},${e.executionId},'private',${subject},'trim',
 			assertion: "trim",
 			expiresAt: deadline,
 		});
+		expect(await skills.load(e, subject, uuid())).toBeNull();
+		expect(await skills.discover(e)).toEqual([]);
+		expect(await skills.inspect(e, pending)).toBeNull();
+		expect(await skills.promote(e, pending, true)).toBeFalse();
+		const before = (await billing.inspect(e)).receipts.length;
+		expect(
+			await skills.reflect(turn, { ...instruction, required: [] }, uuid()),
+		).toBeNull();
+		expect((await billing.inspect(e)).receipts).toHaveLength(before);
 		origins.set(revision, "experience");
 		expect(await skills.promote(e, pending, true)).toBeFalse();
 		expect(await skills.inspect(e, pending)).toBeNull();
