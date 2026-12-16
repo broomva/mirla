@@ -70,10 +70,12 @@ export async function connect(
 		!(verified.webhookKey instanceof Uint8Array) ||
 		verified.webhookKey.byteLength < 32 ||
 		signal.aborted ||
-		!(await broker.current(execution, expiresAt)) ||
+		!(await broker.current(execution, expiresAt).catch(() => false)) ||
 		signal.aborted
-	)
+	) {
+		if (verified?.webhookKey instanceof Uint8Array) verified.webhookKey.fill(0);
 		return null;
+	}
 	const stop = new AbortController();
 	const lifetime = AbortSignal.any([signal, stop.signal]);
 	const credentials = {
@@ -125,6 +127,7 @@ export async function connect(
 				operation,
 				destination,
 			});
+			if (lifetime.aborted) return { status: "revoked" } as const;
 			if (denied && receipt.outcome === "failed")
 				return { status: "denied" } as const;
 			if (receipt.outcome !== "completed")

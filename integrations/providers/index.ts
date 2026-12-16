@@ -59,6 +59,9 @@ function snapshot(
 	token: string,
 ) {
 	const { provider, tenant, subject } = connection.binding;
+	requireValid(
+		data !== null && typeof data === "object" && !Array.isArray(data),
+	);
 	const row = data as Record<string, unknown>;
 	if (
 		row?.provider !== provider ||

@@ -75,6 +75,7 @@ async function fixture(provider: string) {
 	};
 	const state = {
 		offline: false,
+		malformed: undefined as unknown,
 		contentType: "application/json",
 		isError: undefined as unknown,
 		paginated: false,
@@ -168,7 +169,9 @@ async function fixture(provider: string) {
 						});
 			if (method === "resources/list")
 				return reply({ resources: [{ name: "forecast", uri }] });
-			const text = JSON.stringify(row);
+			const text = JSON.stringify(
+				state.malformed === undefined ? row : state.malformed,
+			);
 			if (
 				method === "resources/read" &&
 				params.uri === uri &&
@@ -225,6 +228,11 @@ test("A29/A30 trusted registration, isolated tenants and the same evidence over 
 	expect(snapshots[1]).toEqual(snapshots[0]);
 	expect(snapshots[2]).toEqual(snapshots[0]);
 	expect(JSON.stringify([receipts, snapshots])).not.toContain(token);
+	for (const malformed of [null, [], 1]) {
+		state.malformed = malformed;
+		expect((await client.read(e, handles[0])).status).toBe("failed");
+	}
+	state.malformed = undefined;
 	for (const flag of [null, 0, "", true]) {
 		state.isError = flag;
 		expect((await client.read(e, handles[0])).status).toBe("failed");
@@ -293,6 +301,22 @@ test("A30 paginated exports pin one revision and transport denials never fall ba
 	client.disconnect();
 });
 
+test("A31 aborting a transport during disconnect revokes the pending read", async () => {
+	const { client, handles, state, e } = await fixture("archive");
+	const started = Promise.withResolvers<void>();
+	state.wait = async (signal) => {
+		started.resolve();
+		await new Promise<void>((_, reject) =>
+			signal.addEventListener("abort", () => reject(signal.reason), {
+				once: true,
+			}),
+		);
+	};
+	const pending = client.read(e, handles[2]);
+	await started.promise;
+	client.disconnect();
+	expect((await pending).status).toBe("revoked");
+});
 test("A29/A31/A33 compare conflicting dated snapshots, correct a local draft and disconnect mid-read", async () => {
 	const first = await fixture("weather"),
 		second = await fixture("observatory");
