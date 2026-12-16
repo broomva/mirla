@@ -1,0 +1,480 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { SQL } from "bun";
+import { Workbook } from "exceljs";
+import { Billing } from "../billing";
+import { createBroker } from "../capabilities/broker";
+import { Goals } from "../commitments/goals";
+import type { Authority, Execution } from "../identity";
+import {
+	brokerTool,
+	type Context,
+	type Decision,
+	type EveTool,
+	type Runtime,
+	run,
+	type Turn,
+} from "./index";
+
+const socket = process.env.MIRLA_TEST_SOCKET;
+if (socket && !socket.startsWith("/")) throw Error("Local socket required");
+const database = `runtime_${crypto.randomUUID().replaceAll("-", "")}`;
+const options = { path: socket, database, username: "synthetic", port: 5432 };
+let admin: SQL, db: SQL, goals: Goals, billing: Billing;
+const deadline = new Date(Date.now() + 3600000);
+const answer = (text: string): Decision => ({ kind: "answer", text });
+const call = (name: string, input = ""): Decision => ({
+	kind: "call",
+	name,
+	input,
+});
+const wait: Decision = { kind: "yield", question: "Review draft" };
+function authority(): Authority {
+	return {
+		work: true,
+		notify: true,
+		initiative: true,
+		role: "owner",
+		state: "active",
+		paused: false,
+		expiresAt: deadline,
+	};
+}
+test("A12 revoking a broker handle prevents further source reads", async () => {
+	const source = {
+		executionId: "session",
+		sourceId: "files",
+		personId: "owner",
+		workspaceId: "space",
+		goalId: "goal",
+		grantRevision: "1",
+	};
+	const controller = new AbortController();
+	let reads = 0;
+	const broker = createBroker({ recheck: async () => authority() }, () => {});
+	const route = { operation: "connector.read", destination: "file" } as const;
+	const handle = await broker.issue(source, {
+		...route,
+		sourceId: "files",
+		expiresAt: deadline.getTime(),
+		signal: controller.signal,
+		run: async () => reads++,
+	});
+	if (!handle) throw Error();
+	const plugin = brokerTool(broker, source, { ...route, handle }, 1);
+	const dispatch = {
+		id: "op",
+		maximum: 1,
+		signal: new AbortController().signal,
+		guard: async () => {},
+	};
+	expect((await plugin.run("", dispatch)).evidence).toContain("completed");
+	controller.abort();
+	expect((await plugin.run("", dispatch)).evidence).toContain("denied");
+	expect(reads).toBe(1);
+});
+
+async function fixture(choose: (c: Context) => Decision, limit = 30) {
+	const goal = crypto.randomUUID();
+	await db`insert into identity_goal(person_id,workspace_id,goal_id,work,notify,initiative,expires_at) values('owner','space',${goal},true,true,true,now()+interval '1 day')`;
+	const [row] =
+		await db`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id)
+ select person_id,workspace_id,goal_id,revision,'session' from identity_authority where goal_id=${goal}
+ returning execution_id as "executionId",person_id as "personId",workspace_id as "workspaceId",goal_id as "goalId",grant_revision as "grantRevision",source_id as "sourceId"`;
+	const execution: Execution = row;
+	const task = await goals.create(
+		execution,
+		{
+			outcome: "Prepare meeting",
+			success: "Editable",
+			stop: "Done",
+			audience: "owner",
+			inputs: { sheet: "v1" },
+			capabilities: [
+				"compute",
+				"notify",
+				"initiative",
+				"sheet",
+				"skill",
+				"plugin",
+				"publish",
+			],
+		},
+		deadline,
+		"tokens",
+		limit,
+	);
+	const grant = authority();
+	const controller = new AbortController();
+	const sent: string[] = [],
+		contexts: Context[] = [],
+		chunks: string[] = [];
+	const tools = new Map<string, () => EveTool>();
+	const runtime: Runtime = {
+		goals,
+		billing,
+		identity: { recheck: async () => grant },
+		profile: "local",
+		model: {
+			profile: "local",
+			levels: new Map([
+				["default", 1],
+				["deep", 10],
+			]),
+			async *stream(c) {
+				contexts.push(c);
+				yield "partial";
+				return { actual: 1, decision: choose(c) };
+			},
+		},
+		tools,
+		delivery: {
+			maximum: 1,
+			async run(text, d) {
+				await d.guard();
+				sent.push(text);
+				return { actual: 1, evidence: "delivered" };
+			},
+		},
+		policy: async () => "allow",
+		lookup: async () => null,
+		delta: (chunk) => chunks.push(chunk),
+	};
+	async function turn(
+		revision = 1,
+		trigger: Turn["trigger"] = "request",
+	): Promise<Turn> {
+		const claim = await goals.claim(execution, task, revision, 60000);
+		if (!claim) throw Error("Missing claim");
+		return { execution, claim, signal: controller.signal, trigger };
+	}
+	return {
+		runtime,
+		tools,
+		turn,
+		contexts,
+		sent,
+		chunks,
+		controller,
+		task,
+		execution,
+		grant,
+	};
+}
+describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
+	beforeAll(async () => {
+		admin = new SQL({ ...options, database: "postgres" });
+		await admin`create database ${admin(database)}`.simple();
+		db = new SQL(options);
+		goals = new Goals(db);
+		billing = new Billing(db);
+		for (const file of [
+			"identity/migrations/001_identity.sql",
+			"billing/migrations/002_billing.sql",
+			"commitments/goals/migrations/005_goals.sql",
+		])
+			await db.file(`${import.meta.dir}/../${file}`);
+		await db
+			.unsafe(`insert into "user"(id,name,email,"emailVerified") values('owner','Owner','owner@example.test',true);
+ insert into "session"(id,"expiresAt",token,"updatedAt","userId") values('session',now()+interval '1 day','synthetic',now(),'owner');
+ insert into identity_person(person_id,work,notify,initiative) values('owner',true,true,true);
+ insert into identity_workspace(workspace_id,work,notify,initiative) values('space',true,true,true);
+ insert into identity_member(person_id,workspace_id,role) values('owner','space','owner');`)
+			.simple();
+		for (const kind of ["person", "workspace"] as const)
+			await billing.setLimit(
+				kind,
+				kind === "person" ? "owner" : "space",
+				"tokens",
+				1000,
+			);
+	});
+	afterAll(async () => {
+		await db.close();
+		await admin`drop database ${admin(database)}`.simple();
+		await admin.close();
+	});
+
+	test("A13/A32 direct answer finishes early and still requires funded delivery", async () => {
+		for (const limit of [1, 30]) {
+			const f = await fixture(() => answer("Four"), limit);
+			f.tools.set("plugin", () => {
+				throw Error("Eager discovery");
+			});
+			expect(await run(f.runtime, await f.turn())).toBe(
+				limit === 1 ? "budget" : "complete",
+			);
+			expect(f.sent).toEqual(limit === 1 ? [] : ["Four"]);
+			expect(f.chunks).toEqual(["partial"]);
+			expect(f.contexts).toHaveLength(1);
+		}
+	});
+	test("A11 alternate schemas and optional skill lead to editable meeting rows", async () => {
+		for (const skill of [true, false]) {
+			const row = skill ? { owner: "A", hour: 9 } : { person: "A", start: 9 };
+			const files = new Map<
+				string,
+				Awaited<ReturnType<Workbook["xlsx"]["writeBuffer"]>>
+			>();
+			const f = await fixture((c) => {
+				if (c.artifacts.length) return answer(c.artifacts[0]);
+				if (!c.capabilities.includes("skill") && !c.recent.length)
+					return call("suggested");
+				if (c.capabilities.includes("skill") && !c.evidence.length)
+					return call("skill");
+				return call(
+					"sheet",
+					JSON.stringify([
+						"owner" in row ? row.owner : row.person,
+						"hour" in row ? row.hour : row.start,
+					]),
+				);
+			});
+			if (skill)
+				f.tools.set("skill", () => ({
+					maximum: 1,
+					run: async () => ({ actual: 1, evidence: "Use owner and hour" }),
+				}));
+			f.tools.set("sheet", () => ({
+				maximum: 1,
+				async run(input) {
+					const book = new Workbook();
+					book.addWorksheet("Meeting").addRow(JSON.parse(input));
+					files.set("draft", await book.xlsx.writeBuffer());
+					return { actual: 1, evidence: "row 1", artifact: "draft" };
+				},
+			}));
+			expect(await run(f.runtime, await f.turn())).toBe("complete");
+			const bytes = files.get(f.sent[0]);
+			if (!bytes) throw Error("Missing meeting");
+			const opened = new Workbook();
+			await opened.xlsx.load(bytes);
+			const sheet = opened.worksheets[0];
+			expect(sheet.getCell("A1").value).toBe("A");
+			expect(sheet.getCell("B1").value).toBe(9);
+			sheet.getCell("B1").value = 10;
+			expect(sheet.getCell("B1").value).toBe(10);
+		}
+	});
+	test("A12 plugin denial allows another route and approval blocks publication", async () => {
+		const f = await fixture((c) =>
+			c.evidence.length
+				? answer("publish")
+				: c.recent.length
+					? call("plugin")
+					: call("publish"),
+		);
+		f.tools.set("publish", () => {
+			throw Error("Denied tool loaded");
+		});
+		f.tools.set("plugin", () => ({
+			maximum: 1,
+			run: async () => ({ actual: 1, evidence: "private result" }),
+		}));
+		f.runtime.policy = async (p) =>
+			p.kind === "answer"
+				? "approval"
+				: p.kind === "call" && p.name === "publish"
+					? "deny"
+					: "allow";
+		expect(await run(f.runtime, await f.turn())).toBe("approval");
+		expect(f.contexts.at(-1)?.evidence).toEqual(["private result"]);
+		expect(f.sent).toEqual([]);
+	});
+	test("A13 steering fences an in-flight response and retains the corrected intent", async () => {
+		let attempts = 0;
+		const f = await fixture((c) =>
+			++attempts <= 10 ? call("unavailable") : answer(c.assignment.outcome),
+		);
+		const original = f.runtime.model.stream;
+		f.runtime.model.stream = async function* () {
+			yield "old";
+			await goals.steer(f.execution, 1, { outcome: "Corrected", deadline });
+			f.controller.abort();
+			return { decision: answer("stale"), actual: 1 };
+		};
+		expect(await run(f.runtime, await f.turn())).toBe("interrupted");
+		f.runtime.model.stream = original;
+		f.runtime.lookup = async () => ({
+			actual: 1,
+			result: { failure: "Interrupted" },
+		});
+		const next = await f.turn(2);
+		next.signal = new AbortController().signal;
+		expect(await run(f.runtime, next)).toBe("complete");
+		expect(f.sent).toEqual(["Corrected"]);
+		expect(f.contexts.at(-1)?.recent).toHaveLength(8);
+	});
+	test("A27/A31 interrupted dispatch recovers once under compatible replacement", async () => {
+		const f = await fixture((c) =>
+			c.artifacts.length ? answer(c.artifacts[0]) : call("sheet"),
+		);
+		let writes = 0;
+		const files = new Map<string, string>();
+		f.tools.set("sheet", () => ({
+			maximum: 1,
+			async run(_, d) {
+				writes++;
+				files.set(d.id, "A,9");
+				throw Error("Lost receipt");
+			},
+		}));
+		expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+		await goals.wake(f.execution, f.task, 1, "recovery");
+		const next = await f.turn();
+		expect(
+			await run(
+				{ ...f.runtime, model: { ...f.runtime.model, profile: "remote" } },
+				next,
+			),
+		).toBe("incompatible");
+		f.runtime.lookup = async (id) =>
+			files.has(id)
+				? { actual: 1, result: { evidence: "row", artifact: id } }
+				: null;
+		expect(
+			await run({ ...f.runtime, model: { ...f.runtime.model } }, next),
+		).toBe("complete");
+		expect(files.get(f.sent[0])).toBe("A,9");
+		expect(writes).toBe(1);
+		const { receipts } = await billing.inspect(f.execution);
+		expect(receipts.map((r) => r.spent)).toEqual([1, 1, 1, 1]);
+	});
+	test("A31 independent discrepancy, provider failure and revised solution", async () => {
+		const f = await fixture((c) =>
+			c.recent.includes("Wrong hour")
+				? call("sheet", "10")
+				: c.artifacts.includes("10")
+					? answer("10")
+					: call("sheet", "9"),
+		);
+		f.tools.set("sheet", () => ({
+			maximum: 1,
+			run: async (input) => ({ actual: 1, evidence: "row", artifact: input }),
+		}));
+		f.runtime.check = async (result) =>
+			result.artifact === "9" ? "Wrong hour" : null;
+		const model = f.runtime.model;
+		f.runtime.model = {
+			...model,
+			async *stream(c, d) {
+				if (c.artifacts.includes("10")) {
+					yield "unfinished";
+					throw Error("Offline");
+				}
+				return yield* model.stream(c, d);
+			},
+		};
+		expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+		expect(f.sent).toEqual([]);
+		await goals.steer(f.execution, 1, { outcome: "Keep hour 10", deadline });
+		f.runtime.lookup = async () => ({
+			actual: 1,
+			result: { failure: "Offline" },
+		});
+		f.runtime.model = model;
+		expect(await run(f.runtime, await f.turn(2))).toBe("complete");
+		expect(f.sent).toEqual(["10"]);
+		expect(f.contexts.at(-1)?.artifacts).toEqual(["9", "10"]);
+	});
+	test("A32 unsupported effort, denied renewal and retained partial work", async () => {
+		const f = await fixture(
+			(c) =>
+				!c.evidence.length
+					? call("sheet")
+					: !c.recent.length
+						? { kind: "effort", level: "other" }
+						: { kind: "effort", level: "deep" },
+			5,
+		);
+		f.tools.set("sheet", () => ({
+			maximum: 1,
+			run: async () => ({ actual: 1, evidence: "partial" }),
+		}));
+		expect(await run(f.runtime, await f.turn())).toBe("budget");
+		expect(f.contexts.at(-1)?.recent).toContain("Unsupported effort");
+		await goals.wake(f.execution, f.task, 1, "resume");
+		expect((await f.turn()).claim.checkpoint?.evidence).toEqual(["partial"]);
+	});
+	test("A38 noise and revoked initiative stay silent, useful change yields private evidence", async () => {
+		const f = await fixture((c) => (c.evidence.length ? wait : call("plugin")));
+		f.tools.set("plugin", () => ({
+			maximum: 1,
+			run: async () => ({ actual: 1, evidence: "Useful change" }),
+		}));
+		const turn = await f.turn(1, "change");
+		expect(await run(f.runtime, { ...turn, trigger: "idle" })).toBe("idle");
+		f.grant.initiative = false;
+		expect(await run(f.runtime, turn)).toBe("denied");
+		expect(f.contexts).toHaveLength(0);
+		f.grant.initiative = true;
+		expect(await run(f.runtime, turn)).toBe("waiting");
+		expect(f.contexts.at(-1)?.evidence).toEqual(["Useful change"]);
+		expect(f.sent).toEqual([]);
+	});
+
+	test("A13 cancellation interrupts a stalled stream without sending provisional text", async () => {
+		const f = await fixture(() => answer("ignored"));
+		f.runtime.model.stream = async function* () {
+			yield "draft";
+			f.controller.abort();
+			await new Promise<void>(() => {});
+			return { decision: answer("late"), actual: 1 };
+		};
+		expect(await run(f.runtime, await f.turn())).toBe("interrupted");
+		expect(f.sent).toEqual([]);
+		expect((await billing.inspect(f.execution)).receipts[0].state).toBe(
+			"pending",
+		);
+	});
+	test("A27 recover a lost delivery receipt without sending or inferring twice", async () => {
+		const f = await fixture(() => answer("result"));
+		let delivered = "";
+		f.runtime.delivery.run = async (text, d) => {
+			await d.guard();
+			delivered = d.id;
+			f.sent.push(text);
+			throw Error("Disconnected");
+		};
+		expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+		f.runtime.lookup = async (id) =>
+			id === delivered
+				? { actual: 1, result: { evidence: "Delivered" } }
+				: null;
+		await goals.wake(f.execution, f.task, 1, "lookup");
+		expect(await run(f.runtime, await f.turn())).toBe("complete");
+		expect(f.contexts).toHaveLength(1);
+		expect(f.sent).toEqual(["result"]);
+	});
+	test("A32 concurrent workers contend for the same last unit", async () => {
+		const pair = await Promise.all([fixture(() => wait), fixture(() => wait)]);
+		const balance = (await billing.inspect(pair[0].execution)).balances.find(
+			(b) => b.kind === "workspace" && b.resource === "tokens",
+		);
+		if (!balance) throw Error("Missing shared balance");
+		await billing.setLimit(
+			"workspace",
+			"space",
+			"tokens",
+			balance.spent + balance.reserved + 1,
+		);
+		try {
+			const outcomes = await Promise.all(
+				pair.map(async (f) => run(f.runtime, await f.turn())),
+			);
+			expect(outcomes.sort()).toEqual(["budget", "waiting"]);
+			expect(pair.flatMap((f) => f.contexts)).toHaveLength(1);
+		} finally {
+			await billing.setLimit("workspace", "space", "tokens", 1000);
+		}
+	});
+	test("A32 supported effort reserves its upper bound once and returns unused units", async () => {
+		const f = await fixture((c) =>
+			c.level === "deep" ? answer("done") : { kind: "effort", level: "deep" },
+		);
+		expect(await run(f.runtime, await f.turn())).toBe("complete");
+		expect(f.contexts.at(-1)?.held).toBe(10);
+		expect(
+			(await billing.inspect(f.execution)).receipts.map((r) => r.spent),
+		).toEqual([1, 1, 1]);
+	});
+});

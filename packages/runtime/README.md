@@ -1,0 +1,13 @@
+# Leased model loop
+
+The server calls `run` once per fresh Goals claim. It supplies the authenticated execution, a trusted trigger, an abort signal, policy and adapters. Filter noise before claiming. A change uses an initiative-enabled standing mandate. On steering, commit the new goal revision, abort the old turn and claim the new revision. A waiting checkpoint needs an authenticated wake or steering event.
+
+The Eve model adapter maps provider streaming to private deltas and one decision with measured usage. Only the delivery adapter can send an answer. The model sees available names and can load a procedure through a tool. Tool factories, policy, diagnostics and independent checks must be local and side-effect free. Bind each effect to its own capability. Provision broker handles server-side and connect revocation to their abort signals.
+
+Each named effort level bounds one inference in the goal's resource. The default level must exist. Goals checks the lease and reserves the maximum against the task and shared billing ceilings. A larger request uses the same atomic reservation. Denial yields with progress intact. The adapter must enforce its bound and report actual usage.
+
+Use an approved compatibility profile covering data policy, residency, required capabilities and cost. Supply only adapters authorized for that profile. Store references suitable for the entire grant lifetime in evidence and artifacts. Grant changes require fresh context. The checkpoint keeps the pending proposal, recent feedback, event IDs and verified references. The current assignment and lease come from Goals.
+
+Effect adapters must honor cancellation, call the dispatch guard immediately before committing, enforce destination version fences and deduplicate by operation ID. A guard alone cannot make a remote write atomic. On unknown outcomes the runtime retains the reservation and yields. Trusted lookup returns measured usage plus the original result or a confirmed failure. Return null while uncertain. Never resubmit from lookup.
+
+The colocated tests exercise PA-02, PA-13, PA-16 and PA-21 through PA-23 with synthetic adapters and the CI PostgreSQL socket. They cover scoped A11–A13, A27, A31, A32 and A38. Live SDK wiring, channel delivery, event admission and destination guarantees belong to the host.

@@ -1,0 +1,491 @@
+import type { Billing, Resource } from "../billing";
+import type { createBroker, Request } from "../capabilities/broker";
+import type { Assignment, Goals } from "../commitments/goals";
+import type { createIdentity, Execution } from "../identity";
+
+type Claim = NonNullable<Awaited<ReturnType<Goals["claim"]>>>;
+export type Decision =
+	| { kind: "call"; name: string; input: string }
+	| { kind: "answer"; text: string }
+	| { kind: "yield"; question: string }
+	| { kind: "effort"; level: string };
+export interface Context {
+	assignment: Assignment;
+	revision: number;
+	events: string[];
+	evidence: string[];
+	artifacts: string[];
+	questions: string[];
+	recent: string[];
+	capabilities: string[];
+	effort: string[];
+	level: string;
+	elapsedMs: number;
+	deadlineMs: number;
+	leaseMs: number;
+	mandateMs: number;
+	resource: Resource;
+	remaining: number;
+	spent: number;
+	held: number;
+	unknown: number;
+}
+export interface Dispatch {
+	id: string;
+	signal: AbortSignal;
+	maximum: number;
+	// Adapters must fence again at commit and deduplicate by id.
+	guard(source?: Execution): Promise<void>;
+}
+export interface EveModel {
+	profile: string;
+	levels: ReadonlyMap<string, number>;
+	stream(
+		context: Context,
+		dispatch: Dispatch,
+	): AsyncGenerator<string, { decision: Decision; actual: number }>;
+}
+export interface Observation {
+	evidence: string;
+	artifact?: string;
+}
+export interface EveTool {
+	maximum: number;
+	run(
+		input: string,
+		dispatch: Dispatch,
+	): Promise<Observation & { actual: number }>;
+}
+
+// Provisioning binds a source execution and an exact route outside model context.
+export function brokerTool(
+	broker: Pick<ReturnType<typeof createBroker>, "use">,
+	source: Execution,
+	request: Request,
+	cost: number,
+): EveTool {
+	return {
+		maximum: cost,
+		async run(_, dispatch) {
+			await dispatch.guard(source);
+			const receipt = await broker.use(source, request);
+			return { actual: cost, evidence: JSON.stringify(receipt) };
+		},
+	};
+}
+
+type Proposal =
+	| Extract<Decision, { kind: "call" | "answer" }>
+	| { kind: "model"; level: string };
+type Result = { failure: string } | { decision: Decision } | Observation;
+export interface Proof {
+	result: Result;
+	actual: number;
+}
+export interface Runtime {
+	goals: Pick<Goals, "checkpoint" | "start" | "recover">;
+	billing: Pick<Billing, "inspect">;
+	identity: Pick<ReturnType<typeof createIdentity>, "recheck">;
+	model: EveModel;
+	// Server-approved privacy, residency, capability and pricing profile.
+	profile: string;
+	tools: ReadonlyMap<string, () => EveTool>;
+	delivery: EveTool;
+	policy(
+		proposal: Proposal,
+		context: Context,
+	): Promise<"allow" | "approval" | "deny">;
+	lookup(id: string): Promise<Proof | null>;
+	// Private diagnostics only. Deltas are provisional and never sent to a channel.
+	delta?(chunk: string): void;
+	check?(
+		observation: Observation,
+		assignment: Assignment,
+	): Promise<string | null>;
+}
+interface State {
+	version: 1;
+	profile: string;
+	grant: string;
+	task: string;
+	revision: number;
+	started: number;
+	recent: string[];
+	events: string[];
+	level: string;
+	pending?: { id: string; proposal: Proposal };
+	decision?: Decision;
+	reason: string;
+}
+export interface Turn {
+	execution: Execution;
+	claim: Claim;
+	signal: AbortSignal;
+	// Trusted intake filters idle or immaterial changes before inference.
+	trigger: "request" | "change" | "idle";
+}
+function encode(proof: Proof) {
+	return { actual: proof.actual, evidence: JSON.stringify(proof.result) };
+}
+
+// A stalled provider may ignore cancellation. Leave its charge unresolved
+// until the trusted lookup supplies a receipt.
+async function interruptible<T>(work: Promise<T>, signal: AbortSignal) {
+	let interrupt: () => void = () => {};
+	const cancelled = new Promise<never>((_, reject) => {
+		interrupt = () => reject(signal.reason);
+		signal.addEventListener("abort", interrupt, { once: true });
+		if (signal.aborted) interrupt();
+	});
+	try {
+		return await Promise.race([work, cancelled]);
+	} finally {
+		signal.removeEventListener("abort", interrupt);
+	}
+}
+
+export async function run(runtime: Runtime, turn: Turn) {
+	const { goals, billing, model } = runtime;
+	const { execution: e, claim: c } = structuredClone({
+		execution: turn.execution,
+		claim: turn.claim,
+	});
+	const { lease, assignment, checkpoint } = c;
+	if (turn.trigger === "idle") return "idle";
+	const signal = turn.signal;
+	let restored: State | undefined;
+	if (checkpoint) {
+		try {
+			restored = JSON.parse(checkpoint.progress);
+		} catch {
+			return "incompatible";
+		}
+		if (!restored) return "incompatible";
+	}
+	const state: State = restored ?? {
+		version: 1,
+		profile: runtime.profile,
+		grant: e.grantRevision,
+		task: lease.task,
+		revision: lease.revision,
+		started: Date.now(),
+		recent: [],
+		events: [],
+		level: "default",
+		reason: "admitted",
+	};
+	if (
+		state.version !== 1 ||
+		state.task !== lease.task ||
+		state.profile !== runtime.profile ||
+		model.profile !== state.profile ||
+		!model.levels.has("default") ||
+		state.grant !== e.grantRevision
+	)
+		return "incompatible";
+	const { evidence = [], artifacts = [], questions = [] } = checkpoint ?? {};
+	const revised = state.revision !== lease.revision;
+	if (revised) {
+		state.recent = [];
+		state.events = [];
+		delete state.decision;
+		state.level = "default";
+	}
+	state.events = [...new Set([...state.events, ...c.events])];
+	function note(message: string) {
+		state.recent = [...state.recent.slice(-7), message];
+	}
+	function save(reason: string, release = false) {
+		state.reason = reason;
+		return goals.checkpoint(
+			e,
+			lease,
+			{ progress: JSON.stringify(state), evidence, artifacts, questions },
+			release
+				? reason === "complete"
+					? "complete"
+					: { reason, at: null }
+				: undefined,
+		);
+	}
+	async function authorized() {
+		const a = await runtime.identity.recheck(e);
+		return (
+			!!a?.work &&
+			!a.paused &&
+			a.state === "active" &&
+			(a.role === "owner" || a.role === "editor") &&
+			a.expiresAt.getTime() > Date.now() &&
+			(turn.trigger !== "change" ||
+				(a.initiative && assignment.capabilities.includes("initiative"))) &&
+			a
+		);
+	}
+	async function context(): Promise<Context> {
+		const { receipts, balances } = await billing.inspect(e);
+		const now = Date.now();
+		let spent = 0,
+			held = 0,
+			unknown = 0;
+		for (const r of receipts) {
+			if (r.resource !== c.resource) continue;
+			spent += r.spent ?? 0;
+			held += r.held;
+			if (r.state === "pending") unknown += r.held;
+		}
+		return structuredClone({
+			assignment,
+			revision: lease.revision,
+			events: state.events,
+			evidence,
+			artifacts,
+			questions,
+			recent: state.recent,
+			capabilities: assignment.capabilities.filter((name) =>
+				runtime.tools.has(name),
+			),
+			effort: [...model.levels.keys()],
+			level: state.level,
+			elapsedMs: now - state.started,
+			deadlineMs: c.deadline.getTime() - now,
+			leaseMs: c.leaseEndsAt.getTime() - now,
+			mandateMs: c.mandateExpiresAt.getTime() - now,
+			resource: c.resource,
+			spent,
+			held,
+			unknown,
+			remaining: Math.min(
+				remaining,
+				...balances
+					.filter((b) => b.resource === c.resource)
+					.map((b) => b.available),
+			),
+		});
+	}
+	let remaining = c.remaining;
+	async function accept(proposal: Proposal, result: Result, stale = false) {
+		if ("failure" in result) {
+			note(result.failure);
+			delete state.pending;
+			return false;
+		}
+		if (proposal.kind === "model") {
+			if (!("decision" in result)) throw Error("Invalid model receipt");
+			if (!stale) {
+				const d = result.decision;
+				const valid =
+					(d?.kind === "answer" && typeof d.text === "string") ||
+					(d?.kind === "call" &&
+						typeof d.name === "string" &&
+						typeof d.input === "string") ||
+					(d?.kind === "yield" &&
+						typeof d.question === "string" &&
+						d.question.trim()) ||
+					(d?.kind === "effort" && typeof d.level === "string");
+				if (valid) state.decision = d;
+				else note("Invalid response");
+			}
+		} else {
+			if (!("evidence" in result)) throw Error("Invalid effect receipt");
+			evidence.push(result.evidence);
+			if (result.artifact) artifacts.push(result.artifact);
+			if (!stale && proposal.kind === "call") {
+				const discrepancy = await runtime.check?.(
+					structuredClone(result),
+					structuredClone(assignment),
+				);
+				if (discrepancy) note(discrepancy);
+			}
+		}
+		delete state.pending;
+		return !stale && proposal.kind === "answer";
+	}
+	async function stop(reason: string) {
+		await save(reason, true);
+		return reason;
+	}
+	try {
+		if (!(await authorized())) return "denied";
+		if (state.pending) {
+			const { id, proposal } = state.pending;
+			const { receipts } = await billing.inspect(e);
+			const receipt = receipts.find((r) => r.operationId === id);
+			if (receipt) {
+				const proof = await goals.recover(id, async (key) => {
+					const found = await runtime.lookup(key);
+					return found && encode(found);
+				});
+				if (!proof) return await stop("uncertain");
+				if (await accept(proposal, JSON.parse(proof), revised))
+					return await stop("complete");
+			} else delete state.pending; // No reservation was committed before interruption.
+		}
+		state.revision = lease.revision;
+		if (!model.levels.has(state.level)) {
+			state.level = "default";
+			note("Unsupported effort");
+		}
+		while (true) {
+			if (signal.aborted) return await stop("interrupted");
+			if (!(await authorized())) return "denied";
+			const decision = state.decision;
+			delete state.decision;
+			if (decision?.kind === "yield") {
+				questions.push(decision.question);
+				return await stop("waiting");
+			}
+			if (decision?.kind === "effort") {
+				if (model.levels.has(decision.level)) state.level = decision.level;
+				else note("Unsupported effort");
+				continue;
+			}
+			const proposal: Proposal = decision ?? {
+				kind: "model",
+				level: state.level,
+			};
+			const capability =
+				proposal.kind === "model"
+					? "compute"
+					: proposal.kind === "answer"
+						? "notify"
+						: proposal.name;
+			async function permission() {
+				const authority = await authorized();
+				if (
+					!authority ||
+					signal.aborted ||
+					!assignment.capabilities.includes(capability) ||
+					(proposal.kind === "answer" && !authority.notify) ||
+					(proposal.kind === "call" &&
+						(!runtime.tools.has(proposal.name) ||
+							["compute", "notify", "initiative"].includes(proposal.name)))
+				)
+					return "deny";
+				return runtime.policy(structuredClone(proposal), await context());
+			}
+			const permissionResult = await permission();
+			if (permissionResult !== "allow") {
+				if (permissionResult === "approval") {
+					state.decision = decision;
+					return await stop("approval");
+				}
+				if (proposal.kind === "model") return await stop("denied");
+				note(`Denied: ${capability}`);
+				continue;
+			}
+			const tool =
+				proposal.kind === "call"
+					? runtime.tools.get(proposal.name)?.()
+					: proposal.kind === "answer"
+						? runtime.delivery
+						: undefined;
+			const maximum = tool?.maximum ?? model.levels.get(state.level);
+			if (!maximum || !Number.isSafeInteger(maximum) || maximum < 1)
+				throw Error("Invalid bound");
+			const id = crypto.randomUUID();
+			state.pending = { id, proposal };
+			await save("proposed");
+			if (signal.aborted) {
+				delete state.pending;
+				return await stop("interrupted");
+			}
+			try {
+				if (!(await goals.start(e, lease, id, capability, maximum)))
+					return await stop("blocked");
+			} catch (error) {
+				if (
+					!(error instanceof Error) ||
+					![
+						"Share unavailable",
+						"Budget unavailable",
+						"Operation unavailable",
+					].includes(error.message)
+				)
+					throw error;
+				delete state.pending;
+				state.decision = decision;
+				if (proposal.kind === "model") state.level = "default";
+				return await stop("budget");
+			}
+			const dispatch: Dispatch = {
+				id,
+				signal,
+				maximum,
+				async guard(source) {
+					signal.throwIfAborted();
+					if (
+						source &&
+						(source.personId !== e.personId ||
+							source.workspaceId !== e.workspaceId ||
+							source.goalId !== e.goalId)
+					)
+						throw Error("Source outside goal");
+					if ((await permission()) !== "allow")
+						throw Error("Permission changed");
+					await save("dispatch");
+					signal.throwIfAborted();
+				},
+			};
+			let proof: Proof;
+			try {
+				await dispatch.guard();
+			} catch (error) {
+				await goals.recover(id, async () =>
+					encode({ actual: 0, result: { failure: "Dispatch stopped" } }),
+				);
+				delete state.pending;
+				if (signal.aborted) return await stop("interrupted");
+				if (error instanceof Error && error.message === "Permission changed")
+					return await stop("denied");
+				throw error;
+			}
+			try {
+				if (proposal.kind === "model") {
+					const input = await context();
+					signal.throwIfAborted();
+					const stream = model.stream(input, dispatch);
+					let chunk = await interruptible(stream.next(), signal);
+					while (!chunk.done) {
+						signal.throwIfAborted();
+						runtime.delta?.(chunk.value);
+						chunk = await interruptible(stream.next(), signal);
+					}
+					proof = {
+						actual: chunk.value.actual,
+						result: { decision: structuredClone(chunk.value.decision) },
+					};
+					state.level = "default";
+				} else {
+					if (!tool) throw Error("Unavailable tool");
+					const { actual, evidence, artifact } = await interruptible(
+						tool.run(
+							proposal.kind === "answer" ? proposal.text : proposal.input,
+							dispatch,
+						),
+						signal,
+					);
+					proof = { actual, result: { evidence, artifact } };
+				}
+			} catch {
+				await goals.recover(id, async () => null);
+				return await stop(signal.aborted ? "interrupted" : "uncertain");
+			}
+			const committed = await goals.recover(id, async () => encode(proof));
+			if (!committed) return await stop("uncertain");
+			remaining -= proof.actual;
+			if (await accept(proposal, JSON.parse(committed)))
+				return await stop("complete");
+			await save("observed");
+		}
+	} catch (error) {
+		if (
+			signal.aborted ||
+			(error instanceof Error &&
+				["Stale lease", "Goal access denied", "Credential expired"].includes(
+					error.message,
+				))
+		)
+			return "interrupted";
+		throw error;
+	}
+}
