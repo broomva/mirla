@@ -16,15 +16,15 @@ A verified result might leave a drop of light on a leaf. If you stop the compari
 
 ## Decisions guiding the draft
 
-| Decision | Experience to preserve |
-| --- | --- |
-| The awakening | Begin in a finished, sparsely inhabited landscape with Mirla already there. Offer one gentle invitation and immediate access to chat. No questionnaire, invented history or required connections. Use local art until personalization is available. Ask for access when a chosen task needs it. |
-| Individual geography | Keep one artistic language across many worlds. Each person can have distinct landmarks, habitats and history. Start with directly linked places. Every place has an accessible route home and to chat. Free roaming can wait. |
-| Autonomous authorship | Mirla may independently shape geography, inhabitants and history within existing grants, quality rules and budgets. People can guide her conversationally, see what changed, undo an edit, pause evolution or choose a plain view. |
-| Adaptive appearance | Let time and place influence light, reflections and accents. Respect the person's choice of system, light or dark interface independently. Preserve legibility, focus and the meanings of warning, success and danger. |
-| Embodied presence | Mirla can move between places, interact with objects and residents, and develop recognizable habits. Give her room to rest. No attention demands, maintenance chores or penalties for absence. |
-| An open cast | Keep Mirla recognizable as the white thrush with a golden beak and golden eye ring. Welcome animals, botanical life, spirits and invented forms. A permanent resident, a visiting worker, a decorative creature and a linked object have distinct roles. |
-| An inspectable computer | Begin with conversation. Reveal projects, files, applications, executions and evidence when useful. Use a focused view on compact screens or adjacent inspection where space permits. Preserve the option of richer multitasking later. |
+| Decision                | Experience to preserve                                                                                                                                                                                                                                                                          |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The awakening           | Begin in a finished, sparsely inhabited landscape with Mirla already there. Offer one gentle invitation and immediate access to chat. No questionnaire, invented history or required connections. Use local art until personalization is available. Ask for access when a chosen task needs it. |
+| Individual geography    | Keep one artistic language across many worlds. Each person can have distinct landmarks, habitats and history. Start with directly linked places. Every place has an accessible route home and to chat. Free roaming can wait.                                                                   |
+| Autonomous authorship   | Mirla may independently shape geography, inhabitants and history within existing grants, quality rules and budgets. People can guide her conversationally, see what changed, undo an edit, pause evolution or choose a plain view.                                                              |
+| Adaptive appearance     | Let time and place influence light, reflections and accents. Respect the person's choice of system, light or dark interface independently. Preserve legibility, focus and the meanings of warning, success and danger.                                                                          |
+| Embodied presence       | Mirla can move between places, interact with objects and residents, and develop recognizable habits. Give her room to rest. No attention demands, maintenance chores or penalties for absence.                                                                                                  |
+| An open cast            | Keep Mirla recognizable as the white thrush with a golden beak and golden eye ring. Welcome animals, botanical life, spirits and invented forms. A permanent resident, a visiting worker, a decorative creature and a linked object have distinct roles.                                        |
+| An inspectable computer | Begin with conversation. Reveal projects, files, applications, executions and evidence when useful. Use a focused view on compact screens or adjacent inspection where space permits. Preserve the option of richer multitasking later.                                                         |
 
 ## Candidate behavior
 
@@ -34,19 +34,19 @@ Use authorized work, workspace context, explicit preferences and grounded reflec
 
 The following vocabulary connects the design studies to the agent. It leaves the persistence format open.
 
-| Primitive | Meaning and limits |
-| --- | --- |
-| World | Versioned composition with an opaque seed, entry place, artistic rules and neutral fallback. Never encode personal data in a seed. |
-| Place | Region with a recognizable silhouette, landmark, safe interaction areas and links to other places. |
-| Entity | Inhabitant with stable visual identity and an optional binding to an authorized agent. |
-| Object | Element with material, scale, state and an optional reference to accessible work. Opening a letter cannot send it. |
-| Anchor | Position or attachment region with support, capacity and a fallback when the layout changes. |
-| Atmosphere | Local light, depth, wind and season. Location and weather require separate permission. |
-| Material | Surface response to light. Preserve the distinction between painted scenery, interactive glass and opaque reading surfaces. |
-| Relationship | Directed connection between compatible elements. Validate endpoints. Places may link both ways. Containment cannot form a cycle. |
-| Event | Authenticated fact with a scoped subject, cause, revision and deduplication key. |
-| Behavior | Action with an actor, trigger, target, preconditions, interruption rule, stopping condition and still alternative. |
-| Trace | Optional lasting detail tied to evidence, with a removal rule and a limit on visual density. |
+| Primitive    | Meaning and limits                                                                                                                 |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| World        | Versioned composition with an opaque seed, entry place, artistic rules and neutral fallback. Never encode personal data in a seed. |
+| Place        | Region with a recognizable silhouette, landmark, safe interaction areas and links to other places.                                 |
+| Entity       | Inhabitant with stable visual identity and an optional binding to an authorized agent.                                             |
+| Object       | Element with material, scale, state and an optional reference to accessible work. Opening a letter cannot send it.                 |
+| Anchor       | Position or attachment region with support, capacity and a fallback when the layout changes.                                       |
+| Atmosphere   | Local light, depth, wind and season. Location and weather require separate permission.                                             |
+| Material     | Surface response to light. Preserve the distinction between painted scenery, interactive glass and opaque reading surfaces.        |
+| Relationship | Directed connection between compatible elements. Validate endpoints. Places may link both ways. Containment cannot form a cycle.   |
+| Event        | Authenticated fact with a scoped subject, cause, revision and deduplication key.                                                   |
+| Behavior     | Action with an actor, trigger, target, preconditions, interruption rule, stopping condition and still alternative.                 |
+| Trace        | Optional lasting detail tied to evidence, with a removal rule and a limit on visual density.                                       |
 
 Persist identities, relationships, accepted changes and their origins. Resolve animation frames and temporary poses locally. Never spend model tokens merely because Home is visible, a place is opened or time passes.
 
@@ -64,14 +64,14 @@ Distinguish three kinds of behavior. **Ambient** movement uses local conditions 
 
 One verified state feeds Home, the portrait, the status above the composer and Activity. Provide a readable verb, performer and direct route to controls. Never infer progress from elapsed time. Suspend gestures when the connection goes stale.
 
-| Observed condition | Presentation and available action |
-| --- | --- |
-| Idle or waiting | Show rest and the next eligible condition. An open commitment can be idle. |
-| Running or delegated | Show who is doing what. Open the relevant execution or stop that task alone. |
-| Awaiting consent | Show consequences, actor, audience, limits and expiry. Dismissal leaves the action unapproved. |
+| Observed condition          | Presentation and available action                                                                                                                     |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Idle or waiting             | Show rest and the next eligible condition. An open commitment can be idle.                                                                            |
+| Running or delegated        | Show who is doing what. Open the relevant execution or stop that task alone.                                                                          |
+| Awaiting consent            | Show consequences, actor, audience, limits and expiry. Dismissal leaves the action unapproved.                                                        |
 | Paused, denied or exhausted | End motion. Explain the cause. Keep inspection, cancellation and revocation available. Distinguish spent, reserved, unresolved and available amounts. |
-| Interrupted or uncertain | Preserve the verified checkpoint. Reconcile unknown effects and costs before offering retry. |
-| Complete | Link the evidence. Permit at most one trace per verified outcome. A private result can stay quiet. |
+| Interrupted or uncertain    | Preserve the verified checkpoint. Reconcile unknown effects and costs before offering retry.                                                          |
+| Complete                    | Link the evidence. Permit at most one trace per verified outcome. A private result can stay quiet.                                                    |
 
 A single conversation system serves every persistent agent. The portrait selects a recipient. Preserve each conversation's draft, attachments, history, bookmarks, scroll position, progress and stop target. A switch never forwards context. A goal can span threads through authorized references. Direct replies confer no new proactive contact rights. Apply the existing delivery gates to every notification.
 
@@ -95,17 +95,17 @@ Opening from chat or the workspace must resolve to the same authorized record. S
 
 The following names are design vocabulary. The transport, schema, rendering engine, model and provider remain open.
 
-| Candidate operation | Boundary |
-| --- | --- |
-| `world.compose` | Create an initial composition from a minimal permitted brief. Offer a neutral fallback. |
-| `world.evolve` | Describe a bounded change against a known revision, with its reason and undo path. |
-| `world.restore` | Append a revalidated presentation revision. Skip withdrawn sources. Never replay work, restore grants or duplicate charges. |
-| `entity.design` | Propose a consistent family of visual assets independently of roster creation. |
-| `entity.place` | Attach an authorized portrayal to a suitable anchor without obscuring controls. |
-| `behavior.compose` | Describe a safe gesture and still equivalent. The runtime supplies the actual task condition. |
-| `environment.adjust` | Adapt light, density and atmosphere within the person's accessibility and privacy preferences. |
-| `interface.compose` | Select registered components and scoped actions. The client controls rendering and input. |
-| `artifact.present` | Present a permitted revision and evidence. Check separately before sharing, exporting or restoring work. |
+| Candidate operation  | Boundary                                                                                                                    |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `world.compose`      | Create an initial composition from a minimal permitted brief. Offer a neutral fallback.                                     |
+| `world.evolve`       | Describe a bounded change against a known revision, with its reason and undo path.                                          |
+| `world.restore`      | Append a revalidated presentation revision. Skip withdrawn sources. Never replay work, restore grants or duplicate charges. |
+| `entity.design`      | Propose a consistent family of visual assets independently of roster creation.                                              |
+| `entity.place`       | Attach an authorized portrayal to a suitable anchor without obscuring controls.                                             |
+| `behavior.compose`   | Describe a safe gesture and still equivalent. The runtime supplies the actual task condition.                               |
+| `environment.adjust` | Adapt light, density and atmosphere within the person's accessibility and privacy preferences.                              |
+| `interface.compose`  | Select registered components and scoped actions. The client controls rendering and input.                                   |
+| `artifact.present`   | Present a permitted revision and evidence. Check separately before sharing, exporting or restoring work.                    |
 
 A proposed change carries a schema version, request key, world and base revision, target, reason, scoped evidence references, bounded edits and readable fallback. Derive the actor and audience from trusted context. Verify authority, provenance, endpoint compatibility, layout, accessibility, artistic continuity and available resources outside the model. Reject executable content, arbitrary external URLs and unrecognized actions.
 
@@ -115,21 +115,21 @@ A retry with identical scope, key and payload returns the previous outcome after
 
 These W identifiers correspond to the living-world design study. They are proposed observations, separate from the approved A-series gates. No results are claimed. Use controlled clocks, synthetic identities, rendered evidence and independent service receipts. Verify behavior again through actual runs before making release claims.
 
-| Case | Candidates | Observable outcome |
-| --- | --- | --- |
-| W1 · Continuity | PA-29 | Give two people different briefs. Confirm distinct geographies within one artistic language. Move between connected places, restart and check stable landmarks, IDs, drafts and direct chat access. Navigation makes zero model calls. |
-| W2 · Residents | PA-30 | Review animal, botanical and invented forms at full size, 35 px and 56 px. Verify recognizable features, physical support at each anchor and access by name with art hidden. Only authorized agents have chats. |
-| W3 · Authority | PA-30 | Race two creations for one slot. Commit one identity. Preview allocates none. Transfer primary, retire and reuse a name. Recover no old rights, drafts or private previews. |
-| W4 · Work | PA-31 | Start two tasks, switch chat and stop one. Replay its stale completion 100 times. The other continues. Show zero traces for the stopped task and at most one for the verified result. Block retries of uncertain delivery. |
-| W5 · Reflection | PA-32 | Introduce contrary evidence, dismiss one proposal and correct another. Confirm no repeat from unchanged evidence. Withdraw the source and restore an old scene. No withdrawn detail returns. |
-| W6 · Silence | PA-29, PA-31 | Advance 24 idle hours. Require zero model tokens, work starts and unsolicited deliveries. Verify that replying directly never grants future contact. |
-| W7 · Control | PA-29, PA-33 | Exhaust the allowance with an unresolved charge. Show the held amount and current revision. Keep pause, revoke and inspection reachable. Restore without retrying work or charges. |
-| W8 · Access | PA-30, PA-31, PA-33 | Check 320, 390, 728 and 1080 px widths, 200% text, keyboard, opaque surfaces and reduced motion. Require visible focus, 44 px targets, 4.5 to 1 body contrast, still status and safe fallback for unknown components. |
-| W9 · First arrival | PA-29, PA-33 | Begin with no history, services or generated assets. Reach chat in one action. Decline a connection and complete a local task without invented familiarity. |
-| W10 · Autonomy | PA-29, PA-32 | Observe an eligible autonomous world change. Inspect, undo and pause evolution. Repeat with revoked access and exhausted resources. Observe no unauthorized generation, agent creation, policy change or notification. |
-| W11 · Appearance | PA-29, PA-33 | Cross light and dark panes with morning and night scenes. Preserve contrast, place and draft in all four combinations. An explicit override survives a system theme change. |
-| W12 · Cast | PA-30, PA-31 | Show a resident, visitor, ambient creature and linked object. Follow Mirla between anchors with and without motion. End the visit and transfer primary. Verify correct attribution, no duplicate chat and no false work state. |
-| W13 · Inspection | PA-33 | Open the same file revision and execution from chat and workspace. Match actor, revision and evidence. Preserve the unsent draft. Revoke access and invalidate both previews. |
+| Case               | Candidates          | Observable outcome                                                                                                                                                                                                                     |
+| ------------------ | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| W1 · Continuity    | PA-29               | Give two people different briefs. Confirm distinct geographies within one artistic language. Move between connected places, restart and check stable landmarks, IDs, drafts and direct chat access. Navigation makes zero model calls. |
+| W2 · Residents     | PA-30               | Review animal, botanical and invented forms at full size, 35 px and 56 px. Verify recognizable features, physical support at each anchor and access by name with art hidden. Only authorized agents have chats.                        |
+| W3 · Authority     | PA-30               | Race two creations for one slot. Commit one identity. Preview allocates none. Transfer primary, retire and reuse a name. Recover no old rights, drafts or private previews.                                                            |
+| W4 · Work          | PA-31               | Start two tasks, switch chat and stop one. Replay its stale completion 100 times. The other continues. Show zero traces for the stopped task and at most one for the verified result. Block retries of uncertain delivery.             |
+| W5 · Reflection    | PA-32               | Introduce contrary evidence, dismiss one proposal and correct another. Confirm no repeat from unchanged evidence. Withdraw the source and restore an old scene. No withdrawn detail returns.                                           |
+| W6 · Silence       | PA-29, PA-31        | Advance 24 idle hours. Require zero model tokens, work starts and unsolicited deliveries. Verify that replying directly never grants future contact.                                                                                   |
+| W7 · Control       | PA-29, PA-33        | Exhaust the allowance with an unresolved charge. Show the held amount and current revision. Keep pause, revoke and inspection reachable. Restore without retrying work or charges.                                                     |
+| W8 · Access        | PA-30, PA-31, PA-33 | Check 320, 390, 728 and 1080 px widths, 200% text, keyboard, opaque surfaces and reduced motion. Require visible focus, 44 px targets, 4.5 to 1 body contrast, still status and safe fallback for unknown components.                  |
+| W9 · First arrival | PA-29, PA-33        | Begin with no history, services or generated assets. Reach chat in one action. Decline a connection and complete a local task without invented familiarity.                                                                            |
+| W10 · Autonomy     | PA-29, PA-32        | Observe an eligible autonomous world change. Inspect, undo and pause evolution. Repeat with revoked access and exhausted resources. Observe no unauthorized generation, agent creation, policy change or notification.                 |
+| W11 · Appearance   | PA-29, PA-33        | Cross light and dark panes with morning and night scenes. Preserve contrast, place and draft in all four combinations. An explicit override survives a system theme change.                                                            |
+| W12 · Cast         | PA-30, PA-31        | Show a resident, visitor, ambient creature and linked object. Follow Mirla between anchors with and without motion. End the visit and transfer primary. Verify correct attribution, no duplicate chat and no false work state.         |
+| W13 · Inspection   | PA-33               | Open the same file revision and execution from chat and workspace. Match actor, revision and evidence. Preserve the unsent draft. Revoke access and invalidate both previews.                                                          |
 
 ## Before implementation
 
