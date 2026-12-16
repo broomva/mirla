@@ -1,5 +1,6 @@
 import { MockLanguageModelV4 } from "ai/test";
 import { defineAgent } from "eve";
+import { assertNoPrivateBody, checkProjection } from "../privacy.mjs";
 
 const RESPONSE_TIMESTAMP = new Date("2026-12-16T00:00:00.000Z");
 
@@ -87,12 +88,8 @@ function buildPlan(options) {
 			chunks: [JSON.stringify(value)],
 			delayMs: 0,
 		});
-		if (
-			/Hall B|Verify workspace digest|itinerary\.txt/.test(
-				JSON.stringify([options.prompt, options.tools]),
-			)
-		)
-			throw Error("Private body in model request");
+		assertNoPrivateBody([options.prompt, options.tools]);
+		for (const result of toolResults) checkProjection(result.value);
 		const names = (options.tools ?? []).map((tool) => tool.name).sort();
 		if (lastUser.startsWith("read ")) {
 			const toolName = lastUser.slice(5);

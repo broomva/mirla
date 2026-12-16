@@ -87,7 +87,22 @@ export async function privateComparison(
 		const source = await provision(f);
 		const scoped = { ...f, execution: source };
 		const controller = new AbortController();
-		const catalog = await createCatalog(f, source, controller.signal);
+		let sourceDenials = 0;
+		const catalog = createCatalog(
+			{
+				...f,
+				identity: {
+					async recheck(e) {
+						const authority = await f.identity.recheck(e);
+						if (e.executionId === source.executionId && authority === null)
+							sourceDenials++;
+						return authority;
+					},
+				},
+			},
+			source,
+			controller.signal,
+		);
 		const goals = new Goals(db);
 		const operation = crypto.randomUUID();
 		const computeHandle = crypto.randomUUID();
@@ -97,9 +112,11 @@ export async function privateComparison(
 		async function ledger() {
 			const sql =
 				"select state, (state='settled')::int as settled,held::int,spent::int from billing_usage where operation_id=$1";
-			const [row] = await db.unsafe(sql, [operation]);
+			const bunRows = await db.unsafe(sql, [operation]);
 			const { rows } = await observer.query(sql, [operation]);
-			assert(row);
+			assert.equal(bunRows.length, 1);
+			assert.equal(rows.length, 1);
+			const [row] = bunRows;
 			assert.deepEqual({ ...row }, rows[0]);
 			assert.equal(row.state, row.settled ? "settled" : "pending");
 			assert.equal(row.spent ?? 0, row.settled);
@@ -114,7 +131,7 @@ export async function privateComparison(
 			const entries = await catalog.current();
 			if (entries.length !== 4) throw Error("Denied");
 		};
-		const issued = await catalog.list();
+		let issued = await catalog.list();
 		assert.equal(issued.length, 4);
 		async function route(path: string, body: Record<string, unknown>) {
 			switch (path) {
@@ -128,12 +145,18 @@ export async function privateComparison(
 						!owner ||
 						typeof body.session !== "string" ||
 						!body.session ||
-						body.session === owner ||
-						(await f.identity.recheck(source))
+						body.session === owner
 					)
 						return answer(409);
+					// Re-issue for the new binding. A prior denial cannot stand in for a fresh check.
 					owner = body.session;
+					sourceDenials = 0;
+					issued = await catalog.list();
+					assert.equal(issued.length, 0);
+					assert(sourceDenials > 0);
 					return answer(200);
+				case "/control/v1/denials":
+					return answer(200, { sourceDenied: sourceDenials > 0 });
 				case "/control/v1/digests":
 					assert(published && published.sha256 === baseline.output);
 					return answer(200, baseline);
@@ -164,10 +187,6 @@ export async function privateComparison(
 				}
 				case "/control/v1/withdraw":
 					await db`update identity_source set active=false where source_id='files'`;
-					assert.equal(await f.identity.recheck(source), null);
-					assert.deepEqual(await catalog.list(), []);
-					for (const entry of issued)
-						await assert.rejects(async () => catalog.read(entry.handle));
 					return answer(200);
 				case "/control/v1/operation":
 					break;

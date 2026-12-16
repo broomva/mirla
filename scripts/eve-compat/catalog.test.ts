@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import type { Fixture } from "../../apps/agent/fixture";
+import { type Fixture, withFixture } from "../../apps/agent/fixture";
 import { MAX_RESULT_BYTES } from "../../apps/agent/reads";
 import type { Authority, Execution } from "../../packages/identity";
 import { digest } from "../../packages/sandbox";
+import { provision } from "./artifact";
 import {
 	CATALOG_NAMES,
 	type Catalog,
@@ -732,3 +733,30 @@ describe("eve-compat dynamic catalog", () => {
 		expect(catalog.receipts()).toHaveLength(1);
 	});
 });
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"a live broker handle detects storage withdrawal without discovery or prior invalidation",
+	async () => {
+		await withFixture(async (f) => {
+			const source = await provision(f);
+			const stop = new AbortController();
+			try {
+				const catalog = createCatalog(f, source, stop.signal);
+				const entries = await catalog.list();
+				const handle = handleFor(entries, "workspace.read");
+				expect(await catalog.read(handle)).toMatchObject({
+					revisionId: f.revisionId,
+				});
+				await f.db`update identity_source set active=false where source_id='files'`;
+				await expect(catalog.read(handle)).rejects.toThrow(CatalogAccessDenied);
+				expect(catalog.receipts().at(-1)).toMatchObject({
+					name: "workspace.read",
+					outcome: "revoked",
+				});
+				expect(await f.identity.recheck(f.execution)).not.toBeNull();
+			} finally {
+				stop.abort();
+			}
+		});
+	},
+);

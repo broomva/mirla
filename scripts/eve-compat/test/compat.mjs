@@ -8,6 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client, ClientError, SessionNotActiveError } from "eve/client";
+import { assertNoPrivateBody, checkProjection } from "../privacy.mjs";
 import {
 	assertLoopbackUrl,
 	callControlEndpoint,
@@ -299,7 +300,7 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 	let eveServer;
 
 	before(async () => {
-		for (const file of ["agent", "protocol.mjs", "package.json"])
+		for (const file of ["agent", "privacy.mjs", "protocol.mjs", "package.json"])
 			cpSync(join(COMPAT_ROOT, file), join(tempRoot, file), {
 				recursive: true,
 			});
@@ -367,6 +368,26 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 	});
 
 	if (privateMode) {
+		test("advice alone fails both model and snapshot controls", () => {
+			const leaked = {
+				verified: true,
+				advice:
+					"Read the published workspace revision and confirm the digest before reporting.",
+			};
+			assert.throws(
+				() => checkProjection(leaked),
+				/Unexpected private tool result/,
+			);
+			assert.throws(
+				() => assertNoPrivateBody([{ output: leaked }]),
+				/Unexpected private content/,
+			);
+			assert.throws(
+				() => assertNoPrivateBody({ events: [{ data: leaked }] }),
+				/Unexpected private content/,
+			);
+			checkProjection({ verified: true });
+		});
 		test("private tools, withdrawal, compaction and recovery", async (t) => {
 			const { baseUrl, command, restart, toolKey, controlUrl } =
 				await isolatedHost(t, true);
@@ -483,8 +504,7 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 				memoHit: true,
 			});
 			await invoke("withdraw");
-			for (const { handle } of granted.data)
-				assert.equal((await probe({ action: "read", handle })).status, 403);
+
 			const denied = {
 				names: [],
 				warm: true,
@@ -493,6 +513,9 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 				memoHit: false,
 			};
 			assert.deepEqual(await inspect(resumed, "catalog"), denied);
+			assert.deepEqual(await invoke("denials"), { sourceDenied: true });
+			for (const { handle } of granted.data)
+				assert.equal((await probe({ action: "read", handle })).status, 403);
 			const fresh = await client.sessions.create({
 				message: "no-effect: fresh",
 			});
@@ -506,11 +529,7 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 			const snapshot = await resumed.snapshot({
 				signal: AbortSignal.timeout(5000),
 			});
-			assert.ok(
-				!/Hall B|Verify workspace digest|itinerary.txt/.test(
-					JSON.stringify(snapshot),
-				),
-			);
+			assertNoPrivateBody(snapshot);
 			assert.deepEqual(await invoke("state"), after);
 			console.log(
 				"Verified artifact parity and interrupted operation",
