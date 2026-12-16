@@ -4,6 +4,8 @@
 
 ## What runs today
 
+The [isolated Node 26 comparison](../../scripts/eve-compat/README.md) now exercises local sessions and rollback to the Bun worker with synthetic identities and a model double. Its npm lock stays outside the product dependency graph. Production adoption remains pending.
+
 At [1392aac](https://github.com/broomva/mirla/tree/1392aacc19c5ad1be4dcbca6b1d749b06f623dfc), the [portable agent](../../apps/agent/index.ts) calls the [worker](../../apps/worker/index.ts). The [runtime](../../packages/runtime/index.ts) defines its own `EveModel` and `EveTool`, streams decisions and checkpoints leased work. Those names describe local interfaces. The [agent manifest](../../apps/agent/package.json) and [lockfile](../../bun.lock) contain no Eve framework dependency. The terminal, HTTP API and native evaluations below are future integration targets. A local tool test, Gateway call or use of an Eve sandbox image cannot establish framework integration.
 
 This review used the [Eve 1.16.0 package](https://registry.npmjs.org/eve/1.16.0) and its bundled docs. The package requires Node 24 or newer. [Eve setup](https://eve.dev/docs/getting-started) recommends Node 26. Mirla pins Bun 1.4.5 and uses Bun SQL transactions and [Bun-specific hashing](../../packages/agents/index.ts). Before adoption check the stable tag, package age policy, peer ranges, runtime support, service status, data retention and pricing. Pin the compatible versions actually tested. Record the runtime and lockfile digest with the results.

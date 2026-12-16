@@ -38,6 +38,8 @@ Turborepo follows direct dependencies in Bun workspace manifests. Inspect the gr
 
 ### Focused checks
 
+For the optional [Eve comparison](scripts/eve-compat/README.md), use Node 26 and npm 11.19 alongside Bun. Run `(cd scripts/eve-compat && npm ci --ignore-scripts --no-audit --no-fund)` and then `bash scripts/check.sh eve`.
+
 Run `bun run check apps/agent` for the [portable tool exercise](apps/agent/AGENTS.md#synthetic-replay) with a scripted model, private workspace, memory, skills and a recoverable follow-up. Isolated compute requires the optional local Docker settings.
 
 ```sh

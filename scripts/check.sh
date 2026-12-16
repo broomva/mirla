@@ -8,17 +8,26 @@ fail() {
 }
 trap 'fail "See the error above and rerun the same command."' ERR
 mode=${1:-}
-[[ $mode == fast || $mode == full ]] || fail "Expected fast or full. Run bun run check or bun run check:fast."
+[[ $mode == fast || $mode == full || $mode == eve ]] || fail "Expected fast, full or eve. Run bun run check or bun run check:fast."
 shift
 for tool in biome tsc turbo; do
   [[ -x node_modules/.bin/$tool ]] || fail "Missing $tool. Run bun install --frozen-lockfile."
 done
 
+if [[ $mode == eve ]]; then
+  [[ $# == 0 ]] || fail "The Eve comparison takes no arguments."
+  node_major=$(node -p 'process.versions.node.split(".")[0]') || fail "Could not determine the Node version. Use Node 26 for the Eve comparison."
+  [[ $node_major == 26 ]] || fail "Use Node 26 for the Eve comparison."
+  [[ -x scripts/eve-compat/node_modules/.bin/eve ]] || fail "Run npm ci in scripts/eve-compat."
+fi
+
 phase="static checks"
 node_modules/.bin/turbo run lint typecheck --cache=local:rw
 
 run_tests() {
-  if (( $# )); then
+  if [[ $mode == eve ]]; then
+    env -i PATH="$PATH" MIRLA_TEST_SOCKET="$MIRLA_TEST_SOCKET" node --test --test-timeout=30000 scripts/eve-compat/test/compat.mjs
+  elif (( $# )); then
     bun --no-env-file test "$@"
   else
     node_modules/.bin/turbo run test --cache=local:rw
