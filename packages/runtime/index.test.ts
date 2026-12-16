@@ -395,6 +395,30 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		await goals.wake(f.execution, f.task, 1, "resume");
 		expect((await f.turn()).claim.checkpoint?.evidence).toEqual(["partial"]);
 	});
+	test("Malformed grants and unknown triggers cannot start work or deliver", async () => {
+		const f = await fixture(() =>
+			f.contexts.length === 1 ? answer("private") : wait,
+		);
+		const turn = await f.turn(1, "change");
+		expect(
+			await run(f.runtime, { ...turn, trigger: "unknown" as Turn["trigger"] }),
+		).toBe("denied");
+		const original = { ...f.grant };
+		for (const invalid of [
+			{ paused: undefined },
+			{ work: "false" },
+			{ initiative: 1 },
+			{ expiresAt: 1 },
+		]) {
+			Object.assign(f.grant, original, invalid);
+			expect(await run(f.runtime, turn)).toBe("denied");
+		}
+		expect(f.contexts).toHaveLength(0);
+		Object.assign(f.grant, original, { notify: "false" });
+		expect(await run(f.runtime, turn)).toBe("waiting");
+		expect(f.sent).toEqual([]);
+	});
+
 	test("A38 noise and revoked initiative stay silent, useful change yields private evidence", async () => {
 		const f = await fixture((c) => (c.evidence.length ? wait : call("plugin")));
 		f.tools.set("plugin", () => ({

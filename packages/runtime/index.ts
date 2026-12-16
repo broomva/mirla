@@ -151,7 +151,9 @@ export async function run(runtime: Runtime, turn: Turn) {
 		claim: turn.claim,
 	});
 	const { lease, assignment, checkpoint } = c;
-	if (turn.trigger === "idle") return "idle";
+	const trigger = turn.trigger;
+	if (trigger === "idle") return "idle";
+	if (trigger !== "request" && trigger !== "change") return "denied";
 	const signal = turn.signal;
 	let restored: State | undefined;
 	if (checkpoint) {
@@ -211,13 +213,15 @@ export async function run(runtime: Runtime, turn: Turn) {
 	async function authorized() {
 		const a = await runtime.identity.recheck(e);
 		return (
-			!!a?.work &&
-			!a.paused &&
+			a?.work === true &&
+			a.paused === false &&
 			a.state === "active" &&
 			(a.role === "owner" || a.role === "editor") &&
+			a.expiresAt instanceof Date &&
 			a.expiresAt.getTime() > Date.now() &&
-			(turn.trigger !== "change" ||
-				(a.initiative && assignment.capabilities.includes("initiative"))) &&
+			(trigger !== "change" ||
+				(a.initiative === true &&
+					assignment.capabilities.includes("initiative"))) &&
 			a
 		);
 	}
@@ -355,7 +359,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 					!authority ||
 					signal.aborted ||
 					!assignment.capabilities.includes(capability) ||
-					(proposal.kind === "answer" && !authority.notify) ||
+					(proposal.kind === "answer" && authority.notify !== true) ||
 					(proposal.kind === "call" &&
 						(!runtime.tools.has(proposal.name) ||
 							["compute", "notify", "initiative"].includes(proposal.name)))
