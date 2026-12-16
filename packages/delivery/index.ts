@@ -1,6 +1,6 @@
 import type { SQL, TransactionSQL } from "bun";
 import type { Lease } from "../commitments/goals";
-import { pin } from "../commitments/goals/authority";
+import { pinTask } from "../commitments/goals/agents";
 import type { Execution } from "../identity";
 import type { EveTool, Proof } from "../runtime";
 
@@ -52,7 +52,7 @@ export class Delivery {
 		const e = structuredClone(execution);
 		return this.db.begin(async (tx) => {
 			const g = await lock(tx, e);
-			await pin(tx, e, true);
+			await pinTask(tx, e, g.id, undefined, true);
 			const [row] =
 				await tx`select revision,evidence,previous,preferences,interruption_cost as "interruptionCost",acknowledged from delivery_policy where goal=${g.id}`;
 			if (!row || g.status !== "active") throw Error("Review unavailable");
@@ -78,7 +78,7 @@ export class Delivery {
 				required(detail);
 		return this.db.begin(async (tx) => {
 			const g = await lock(tx, e);
-			await pin(tx, e, true);
+			await pinTask(tx, e, g.id, undefined, true);
 			const [saved] =
 				await tx`insert into delivery_result(goal,goal_revision,fence,grant_revision,policy,evidence,artifact,judgment)
  select g.id,g.revision,t.fence,${e.grantRevision},p.revision,p.evidence,${artifact},${j}
@@ -98,7 +98,7 @@ export class Delivery {
 		const e = structuredClone(execution);
 		return this.db.begin(async (tx) => {
 			const g = await lock(tx, e);
-			await pin(tx, e, true);
+			await pinTask(tx, e, g.id, undefined, true);
 			const [row] =
 				await tx`select artifact,judgment from delivery_result where goal=${g.id} and id=${id} and grant_revision=${e.grantRevision}`;
 			return row ?? null;
@@ -136,11 +136,11 @@ export class Delivery {
 				await d.guard();
 				const receipt = await this.db.begin(async (tx) => {
 					const g = await lock(tx, e);
+					const authority = await pinTask(tx, e, g.id, undefined, true);
 					const [r] =
 						await tx`select artifact from delivery_result where id=${result} and goal=${g.id} and grant_revision=${e.grantRevision}
  and fence=${l.fence} and goal_revision=${l.revision}`;
 					if (!r || text !== r.artifact) throw Error("Result mismatch");
-					const authority = await pin(tx, e, true);
 					d.signal.throwIfAborted();
 					const [prior] =
 						await tx`select result,outcome from delivery_receipt where operation_id=${id} and goal=${g.id}`;

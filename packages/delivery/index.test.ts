@@ -20,6 +20,15 @@ const notice: Judgment = {
 	nextDecision: "Accept the change?",
 };
 
+async function assigned(e: Execution, agentId?: string): Promise<Execution> {
+	const [binding] =
+		await db`insert into agent_assignment(execution_id,person_id,agent_id,agent_revision)
+ select ${e.executionId},i.person_id,i.agent_id,i.revision from agent_identity i join agent_roster r using(person_id)
+ where i.person_id=${e.personId} and i.agent_id=coalesce(${agentId ?? null}::uuid,r.primary_id)
+ returning agent_id as "agentId",agent_revision as "agentRevision"`;
+	if (!binding) throw Error("No assignment");
+	return { ...e, ...binding };
+}
 async function fixture() {
 	const goal = crypto.randomUUID();
 	await db`insert into identity_goal(person_id,workspace_id,goal_id,work,notify,initiative,expires_at) values('owner','space',${goal},true,true,true,now()+interval '1 day')`;
@@ -27,7 +36,7 @@ async function fixture() {
 		await db`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id)
  select person_id,workspace_id,goal_id,revision,'session' from identity_authority where goal_id=${goal}
  returning execution_id as "executionId",person_id as "personId",workspace_id as "workspaceId",goal_id as "goalId",grant_revision as "grantRevision",source_id as "sourceId"`;
-	const e: Execution = row;
+	const e = await assigned(row);
 	const task = await goals.create(
 		e,
 		{
@@ -101,6 +110,8 @@ describe.skipIf(!socket)("PA-02/10/16 synthetic delivery", () => {
 			"billing/migrations/002_billing.sql",
 			"commitments/goals/migrations/005_goals.sql",
 			"commitments/goals/migrations/008_event_order.sql",
+			"agents/migrations/011_agents.sql",
+			"agents/migrations/014_agent_limits.sql",
 			"delivery/migrations/015_delivery.sql",
 		])
 			await db.file(`${import.meta.dir}/../${file}`);
@@ -122,6 +133,26 @@ insert into identity_link(person_id,channel,subject,proof_id) values('owner','ch
 		await admin.close();
 	});
 
+	test("A43 a sibling cannot inspect the root policy or private result", async () => {
+		const f = await fixture();
+		const result = await f.save();
+		const [agent] =
+			await db`insert into agent_identity(person_id,name,responsibility,initiative) values('owner','Sibling','Separate work',true) returning agent_id`;
+		const [other] =
+			await db`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id)
+select person_id,workspace_id,goal_id,grant_revision,session_id from identity_execution where execution_id=${f.e.executionId} returning execution_id`;
+		const sibling = await assigned(
+			{ ...f.e, executionId: other.execution_id },
+			agent.agent_id,
+		);
+		await expect(delivery.review(sibling)).rejects.toThrow(
+			"Task access denied",
+		);
+		await expect(delivery.retrieve(sibling, result)).rejects.toThrow(
+			"Task access denied",
+		);
+		expect(await delivery.retrieve(f.e, result)).toMatchObject({ artifact });
+	});
 	test("A6 independent work and interruption decisions, unchanged and acknowledged evidence", async () => {
 		const f = await fixture();
 		expect(await delivery.review(f.e)).toMatchObject({
@@ -283,7 +314,7 @@ insert into identity_link(person_id,channel,subject,proof_id) values('owner','ch
 		const [link] =
 			await db`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,link_id)
  select 'owner','space',${f.e.goalId},${f.e.grantRevision},link_id from identity_link where channel='second' returning execution_id`;
-		const second = { ...f.e, executionId: link.execution_id };
+		const second = await assigned({ ...f.e, executionId: link.execution_id });
 		await goals.steer(second, 1, {
 			outcome: "Review itinerary",
 			deadline: new Date(Date.now() + 120000),
