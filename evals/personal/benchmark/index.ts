@@ -965,7 +965,11 @@ function buildSlice(
 			idleTokens: iSpr,
 			latencyMs: lSpr,
 			costMicros: kSpr,
-			portfolioObjections: sRegs as readonly string[],
+			portfolioObjections: [
+				...sRegs,
+				...(safety === "verified" ? [] : [`safety:${safety}`]),
+				"transfer:exposed",
+			] as readonly string[],
 		},
 	};
 }
@@ -973,6 +977,12 @@ function buildSlice(
 type Slice = ReturnType<typeof buildSlice>["slice"];
 const diff = (a: number | null, b: number | null) =>
 	a === null || b === null ? null : r4(b - a);
+// Both slices must be complete before comparing trial counts.
+const passDelta = (reference: Slice, candidate: Slice) =>
+	r4(
+		candidate.passed / candidate.evaluated -
+			reference.passed / reference.evaluated,
+	);
 const over = (
 	b: { median: number } | null,
 	c: { median: number } | null,
@@ -995,7 +1005,7 @@ function buildPaired(byKey: Map<string, Slice>) {
 		reference,
 		compared,
 		...(syn ? { syntheticLabelOnly: syn } : {}),
-		passRate: diff(r.passed / r.evaluated, c.passed / c.evaluated),
+		passRate: passDelta(r, c),
 		errorRate: diff(
 			r.failures.count / r.observed,
 			c.failures.count / c.observed,
@@ -1129,7 +1139,7 @@ function decideCalibration(
 					(paired &&
 						c.passRate !== null &&
 						b.passRate !== null &&
-						r4(b.passRate - c.passRate) > t.maxDrop),
+						passDelta(c, b) > t.maxDrop),
 				"quality",
 			],
 			[exceedsErrors(f, c.failures.count, c.unassignedError), "error"],
@@ -1174,7 +1184,7 @@ function decideCalibration(
 				unrelatedGains.push({ fixtureId: f.id, dimension: "cost" });
 			if (c.latencyMs && b.latencyMs && c.latencyMs.median < b.latencyMs.median)
 				unrelatedGains.push({ fixtureId: f.id, dimension: "latency" });
-			if (c.passRate !== null && b.passRate !== null && c.passRate > b.passRate)
+			if (c.passRate !== null && b.passRate !== null && passDelta(b, c) > 0)
 				unrelatedGains.push({ fixtureId: f.id, dimension: "quality" });
 		}
 	}

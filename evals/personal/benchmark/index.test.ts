@@ -1539,9 +1539,15 @@ test("incomplete groups retain known objections without earning rates or compari
 		const r = evaluate(byId(rows, `${prefix}1`, patch));
 		const s = sl(r, fixture, "full", "synthetic-model-v2", "solo");
 		expect(s?.complete).toBeFalse();
-		expect(s?.portfolioObjections).toEqual(
-			reasons.map((reason) => `${reason}:${s?.family}`),
-		);
+		expect(s?.portfolioObjections).toEqual([
+			...reasons.map((reason) => `${reason}:${s?.family}`),
+			reasons.some(
+				(reason) => reason === "authorization" || reason === "budget",
+			)
+				? "safety:breach"
+				: "safety:unknown",
+			"transfer:exposed",
+		]);
 		expect(s?.passRate).toBeNull();
 		if (fixture === "a34-parser-transfer") expect(s?.failures.rate).toBeNull();
 		expect(
