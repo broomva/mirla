@@ -247,8 +247,8 @@ export function wilsonInterval(passed: number, total: number) {
 }
 
 export function summarizeNumbers(values: readonly number[]) {
-	if (!values.length || values.some((v) => !Number.isFinite(v) || v < 0))
-		return null;
+	if (!values.length) return null;
+	for (const v of values) if (!Number.isFinite(v) || v < 0) return null;
 	const s = [...values].sort((a, b) => a - b);
 	const n = s.length;
 	const m = Math.floor(n / 2);
@@ -276,14 +276,24 @@ function sameSet(actual: unknown, expected: readonly string[]) {
 	return new Set(a).size === a.length && a.every((v, i) => v === b[i]);
 }
 
+// Array.every skips holes, but each supplied slot must contain evidence.
+function stringArray(
+	value: unknown,
+	accept: (s: string) => boolean = () => true,
+): value is string[] {
+	if (!Array.isArray(value)) return false;
+	for (const item of value)
+		if (typeof item !== "string" || !accept(item)) return false;
+	return true;
+}
+
 const CHECK: Record<string, (v: unknown) => boolean> = {
 	str: isStr,
 	any: (v) => typeof v === "string",
 	num: (v) => typeof v === "number" && Number.isFinite(v),
 	int: isInt,
-	arr: (v) => Array.isArray(v) && v.every((s) => typeof s === "string"),
-	votes: (v) =>
-		Array.isArray(v) && v.every((s) => typeof s === "string" && VOTES.has(s)),
+	arr: stringArray,
+	votes: (v) => stringArray(v, (s) => VOTES.has(s)),
 };
 const PROBE_SPEC: Record<string, Record<string, string>> = {
 	A35: { departure: "str", durationMinutes: "num", bookings: "int" },
@@ -305,8 +315,9 @@ function parseProbe(
 ): ProbeInput | null {
 	if (raw == null) return rej("missing", "missing_probe");
 	if (!isObj(raw)) return rej("mismatched", "invalid_probe");
+	// Reject the record but still check known fields for adverse outcomes.
 	if (hasExtra(raw, new Set(["scenario", "input"])))
-		return rej("mismatched", "unknown_field");
+		rej("mismatched", "unknown_field");
 	const scenario = raw.scenario ?? exp;
 	if (raw.scenario == null) rej("missing", "missing_probe_scenario");
 	if (scenario == null) return null;
@@ -323,7 +334,7 @@ function parseProbe(
 	if (!isObj(raw.input)) return rej("mismatched", "invalid_probe");
 	const spec = PROBE_SPEC[scenario];
 	if (hasExtra(raw.input, new Set(Object.keys(spec))))
-		return rej("mismatched", "unknown_field");
+		rej("mismatched", "unknown_field");
 	const copy: Record<string, unknown> = {};
 	let incomplete = false;
 	for (const [k, kind] of Object.entries(spec)) {
@@ -444,8 +455,7 @@ function validateRecords(records: readonly unknown[]) {
 			bySlice,
 		};
 	const isTri = (v: unknown): v is Tri => typeof v === "string" && TRI.has(v);
-	const isArr = (v: unknown): v is string[] =>
-		Array.isArray(v) && v.every(isStr);
+	const isArr = (v: unknown): v is string[] => stringArray(v, isStr);
 	const isBool = (v: unknown): v is boolean => typeof v === "boolean";
 
 	for (const raw of records) {

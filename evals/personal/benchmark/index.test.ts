@@ -1218,3 +1218,61 @@ test("unassigned evidence prevents clean summaries even with three valid repeats
 	]).toEqual(Array(7).fill(null));
 	expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
 });
+
+test("rejecting an extra field cannot erase an independently known parser failure", () => {
+	const rows = buildSyntheticTrials();
+	const id = "a34-parser-transfer:full:synthetic-model-v2:solo:t1";
+	for (const input of ["decimal", "grouped"]) {
+		const r = evaluate(
+			byId(rows, id, { probe: { scenario: "A34", input, extra: true } }),
+		);
+		const s = sl(
+			r,
+			"a34-parser-transfer",
+			"full",
+			"synthetic-model-v2",
+			"solo",
+		);
+		expect(r.rejections.map((x) => x.code)).toContain("unknown_field");
+		expect(s?.observed).toBe(2);
+		expect(s?.confirmedFailures).toBe(input === "decimal" ? 1 : 0);
+		expect(
+			r.decisions.fullV2Solo.regressions.some((x) => x.category === "quality"),
+		).toBe(input === "decimal");
+		expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
+	}
+});
+
+test("sparse in-memory votes cannot qualify a group for comparison", () => {
+	const rows = buildSyntheticTrials();
+	const fixtureId = "a36-visual-brief";
+	const r = evaluate(
+		rows.map((t) =>
+			t.trialId.startsWith(`${fixtureId}:full:synthetic-model-v2:solo:`)
+				? {
+						...t,
+						probe: {
+							scenario: "A36",
+							input: {
+								reopenedTitle: "Edited title",
+								imagesWithoutAlt: 0,
+								blindVotes: new Array(3),
+							},
+						},
+					}
+				: t,
+		),
+	);
+	const s = sl(r, fixtureId, "full", "synthetic-model-v2", "solo");
+	expect(s?.complete).toBeFalse();
+	expect(s?.observed).toBe(0);
+	expect(r.rejections.filter((x) => x.code === "invalid_probe")).toHaveLength(
+		3,
+	);
+	expect(
+		r.pairedComparisons.modelVersions.some(
+			(p) => p.fixtureId === fixtureId && p.compared === "v2@full/solo",
+		),
+	).toBeFalse();
+	expect(summarizeNumbers(new Array(3))).toBeNull();
+});
