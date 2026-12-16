@@ -591,6 +591,57 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 			(await db`select * from context_checkpoint where task=${task}`)[0],
 		).toEqual(saved);
 	});
+	test("A15 host metadata stays out of requests, deltas and worker evidence", async () => {
+		const { e, task } = await person("projection");
+		const c = await claim(e, task);
+		const current = snapshot(c);
+		const memory = createMemory(pool, identity);
+		const note = await memory.remember(
+			e,
+			{ collection: "private" },
+			{ subject: "report", assertion: "checked", expiresAt },
+		);
+		current.query = { text: "report" };
+		current.state.sources = [note.revision];
+		const host = { internalNote: "host-only" };
+		Object.assign(current.live, host);
+		Object.assign(current.live.assignment, host);
+		const ctx = createContext(
+			db,
+			{
+				...memory,
+				async payload(execution, query) {
+					const result = await memory.payload(execution, query);
+					if ("items" in result)
+						for (const item of result.items) Object.assign(item, host);
+					return Object.assign(result, host);
+				},
+				async readEvidence(execution, ids) {
+					const result = await memory.readEvidence(execution, ids);
+					if ("items" in result)
+						for (const item of result.items) Object.assign(item, host);
+					return result;
+				},
+			},
+			e,
+			c.lease,
+			async () => current,
+		);
+		for (const render of [ctx.beforeModel, ctx.compact]) {
+			const view = await render(wide);
+			expect(view.request).not.toContain("host-only");
+			expect(JSON.stringify(view.delta)).not.toContain("host-only");
+			expect(JSON.parse(view.request).current.assignment).toMatchObject({
+				outcome: "Prepare report",
+				success: "Reviewed",
+				audience: "owner",
+			});
+			expect(view.request).toContain("checked");
+		}
+		const worker = await ctx.beforeOperation([note.revision]);
+		expect(worker.status).toBe("found");
+		expect(JSON.stringify(worker)).not.toContain("host-only");
+	});
 	test("A15 model identity is captured before retrieval and invalid requests preserve the delta base", async () => {
 		const { e, task } = await person("model");
 		const c = await claim(e, task);

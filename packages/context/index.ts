@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { SQL } from "bun";
 import type { Lease } from "../commitments/goals";
 import type { Execution } from "../identity";
-import type { createMemory, Query } from "../memory";
+import type { createMemory, Evidence, Query } from "../memory";
 import type { Context } from "../runtime";
 import { type Continuity, journal, validate } from "./checkpoint";
 
@@ -42,6 +42,22 @@ function units(n: number) {
 	return n;
 }
 
+// Only declared evidence fields may cross the model or worker boundary.
+function evidence(item: Evidence): Evidence {
+	return {
+		revision: item.revision,
+		supersedes: item.supersedes,
+		parent: item.parent,
+		collection: item.collection,
+		original: item.original,
+		subject: item.subject,
+		assertion: item.assertion,
+		observedAt: item.observedAt,
+		expiresAt: item.expiresAt,
+		confidence: item.confidence,
+	};
+}
+
 function assemble(
 	snapshot: Snapshot,
 	recall: Awaited<ReturnType<Memory["payload"]>> | null,
@@ -56,32 +72,43 @@ function assemble(
 	};
 	const limit =
 		units(window.capacity) - units(window.output) - units(window.observation);
-	const {
-		recent,
-		elapsedMs,
-		deadlineMs,
-		leaseMs,
-		mandateMs,
-		resource,
-		remaining,
-		spent,
-		held,
-		unknown,
-		...current
-	} = live;
+	const { recent, assignment } = live;
+	// Root tasks also carry the mandate's success criteria and audience.
+	const current = {
+		assignment: {
+			outcome: assignment.outcome,
+			stop: assignment.stop,
+			inputs: assignment.inputs,
+			capabilities: assignment.capabilities,
+			...("success" in assignment && typeof assignment.success === "string"
+				? { success: assignment.success }
+				: {}),
+			...("audience" in assignment && typeof assignment.audience === "string"
+				? { audience: assignment.audience }
+				: {}),
+		},
+		revision: live.revision,
+		events: live.events,
+		evidence: live.evidence,
+		artifacts: live.artifacts,
+		questions: live.questions,
+		capabilities: live.capabilities,
+		effort: live.effort,
+		level: live.level,
+	};
 	const budget = {
-		elapsedMs,
-		deadlineMs,
-		leaseMs,
-		mandateMs,
-		resource,
-		remaining,
-		spent,
-		held,
-		unknown,
+		elapsedMs: live.elapsedMs,
+		deadlineMs: live.deadlineMs,
+		leaseMs: live.leaseMs,
+		mandateMs: live.mandateMs,
+		resource: live.resource,
+		remaining: live.remaining,
+		spent: live.spent,
+		held: live.held,
+		unknown: live.unknown,
 	};
 	const { pairs, ...required } = state;
-	const items = recall && "items" in recall ? recall.items : [];
+	const items = recall && "items" in recall ? recall.items.map(evidence) : [];
 	const removableHistory = Math.max(0, recent.length - 2);
 	function render(drop: number) {
 		const retained = Math.max(0, items.length - drop);
@@ -91,11 +118,12 @@ function assemble(
 		const data =
 			recall && "items" in recall
 				? {
-						...recall,
+						status: recall.status,
+						kind: recall.kind,
 						items: items.slice(0, retained),
 						more: recall.more || retained < items.length,
 					}
-				: recall;
+				: recall && { status: recall.status };
 		const sections = {
 			prefix,
 			current,
@@ -293,7 +321,7 @@ export function createContext(
 		return {
 			status: result.status,
 			kind: "data" as const,
-			item: result.item,
+			item: evidence(result.item),
 			file: file && {
 				path: file.path,
 				offset,
@@ -330,7 +358,7 @@ export function createContext(
 				return { status: "unavailable" as const };
 			const result = await memory.readEvidence(e, requested);
 			if (result.status !== "found") return result;
-			const data = result.items;
+			const data = result.items.map(evidence);
 			await checkGeneration(generation);
 			return {
 				status: "found" as const,
