@@ -1,6 +1,6 @@
 import type { TransactionSQL } from "bun";
 import type { Execution } from "../../identity";
-import { pin } from "./authority";
+import { ledger, pin } from "./authority";
 
 // The goal lock serializes handoffs. Pin both original credentials even
 // after the sender yields its lease to wait for a result.
@@ -85,4 +85,37 @@ export async function agentRemaining(
 		await tx`select min(b.available) as available from agent_task a join agent_balance b
  on b.agent_id in (a.agent_id,a.root_id) where a.task=${task} and b.resource=${resource}`;
 	return (row.available ?? Number.MAX_SAFE_INTEGER) as number;
+}
+
+// Owner retirement is terminal. The caller holds the retired identity row.
+// Cancel only goals rooted here, never the sender of an incoming branch.
+export async function retireRoots(
+	tx: TransactionSQL,
+	person: string,
+	agent: string,
+) {
+	const [schema] =
+		await tx`select to_regclass('agent_task') is not null as installed,
+to_regclass('personal_commitment') is not null as events`;
+	if (!schema.installed) return;
+	const roots = await tx`select g.id,g.workspace_id,g.goal_id,i.revision
+from commitment_goal g join commitment_task t on t.goal=g.id and t.parent is null
+join agent_task a on a.task=t.id join agent_identity i on i.agent_id=a.agent_id
+where g.person_id=${person} and i.person_id=g.person_id and i.agent_id=${agent}
+and i.state='retired' and g.status in ('active','paused') order by g.id for update of g`;
+	for (const root of roots) {
+		await tx`update commitment_goal set status='cancelled',revision=revision+1 where id=${root.id}`;
+		await tx`insert into commitment_revision select id,revision,person_id,'web',status,mandate,deadline from commitment_goal where id=${root.id}`;
+		await tx`update commitment_task set state='cancelled',reason='agent retired',wake_at=null,
+execution=null,lease_end=null,fence=null,revision=revision+1 where goal=${root.id} and parent is null`;
+		if (schema.events)
+			await tx`update personal_commitment set state='cancelled',next_at=null
+where task in (select id from commitment_task where goal=${root.id}) and state in ('active','paused')`;
+		await ledger(tx).cancel({
+			personId: person,
+			workspaceId: root.workspace_id,
+			goalId: root.goal_id,
+			grantRevision: root.revision,
+		});
+	}
 }

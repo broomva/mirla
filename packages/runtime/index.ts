@@ -261,7 +261,6 @@ export async function run(runtime: Runtime, turn: Turn) {
 	if (trigger !== "request" && trigger !== "change") return "denied";
 	const signal = turn.signal;
 	let restored: State | undefined;
-	let adopted = false;
 	if (checkpoint) {
 		try {
 			restored = JSON.parse(checkpoint.progress);
@@ -277,7 +276,6 @@ export async function run(runtime: Runtime, turn: Turn) {
 			restored.agentRevision === undefined
 		) {
 			restored.agentId = c.legacyAgentId;
-			adopted = true;
 		}
 	}
 	const state: State = restored ?? {
@@ -310,12 +308,10 @@ export async function run(runtime: Runtime, turn: Turn) {
 	// Keep the old operation bound to its original revision while new events accumulate.
 	if (state.pending) state.pending.revision ??= state.revision;
 	if (state.agentRevision !== e.agentRevision) {
-		// Keep the mandate revision for an already dispatched legacy answer.
+		// Keep the mandate revision for an already dispatched answer.
 		// Confirmed delivery ends that turn without sending a second answer.
 		const dispatchedAnswer =
-			adopted &&
-			state.pending?.proposal.kind === "answer" &&
-			state.reason === "dispatch";
+			state.pending?.proposal.kind === "answer" && state.reason === "dispatch";
 		if (state.pending && !dispatchedAnswer) state.pending.revision = 0;
 		state.agentRevision = e.agentRevision;
 		state.revision = 0;

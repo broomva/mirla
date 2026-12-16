@@ -1,4 +1,5 @@
 import type { SQL, TransactionSQL } from "bun";
+import { retireRoots } from "../commitments/goals/agents";
 import { pin } from "../commitments/goals/authority";
 import type { createAuth, Execution } from "../identity";
 
@@ -222,6 +223,7 @@ export function agents(db: SQL, auth: ReturnType<typeof createAuth>) {
 						? "active"
 						: "retired";
 			await tx`update agent_identity set state=${state} where person_id=${r.person} and agent_id=${id}`;
+			if (state === "retired") await retireRoots(tx, r.person, id);
 			await advance(tx, r);
 		});
 	}

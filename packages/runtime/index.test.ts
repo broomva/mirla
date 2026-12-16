@@ -290,70 +290,94 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		await admin.close();
 	});
 
-	test("A47 upgrade reconciles the original agent's pending delivery once", async () => {
-		const name = database + "_upgrade";
-		await admin`create database ${admin(name)}`.simple();
-		const store = new SQL({ ...options, database: name });
-		try {
-			await setup(store);
-			const f = await fixture(() => answer("ready"), 30, store);
-			let operation = "";
-			f.runtime.delivery.run = async (text, d) => {
-				await d.guard();
-				operation = d.id;
-				f.sent.push(text);
-				throw Error("Lost reply");
-			};
-			expect(await run(f.runtime, await f.turn())).toBe("uncertain");
-			const goals = new Goals(store);
-			await goals.wake(f.execution, f.task, 1, "resume");
-			await store.begin(async (tx) => {
-				for (const file of [
-					"011_agents",
-					"014_agent_limits",
-					"014_agent_limits",
-				])
-					await tx.file(`${import.meta.dir}/../agents/migrations/${file}.sql`);
-			});
-			const [binding] =
-				await store`insert into agent_assignment(execution_id,person_id,agent_id,agent_revision)
+	for (const upgrade of [true, false])
+		test(`A47 ${upgrade ? "upgrade" : "pause and resume"} reconciles the original agent's pending delivery once`, async () => {
+			const name = database + "_upgrade";
+			await admin`create database ${admin(name)}`.simple();
+			const store = new SQL({ ...options, database: name });
+			try {
+				await setup(store);
+				const f = await fixture(() => answer("ready"), 30, store);
+				async function migrate() {
+					await store.begin(async (tx) => {
+						for (const file of [
+							"011_agents",
+							"014_agent_limits",
+							"014_agent_limits",
+						])
+							await tx.file(
+								`${import.meta.dir}/../agents/migrations/${file}.sql`,
+							);
+					});
+				}
+				async function bind() {
+					const [binding] =
+						await store`insert into agent_assignment(execution_id,person_id,agent_id,agent_revision)
 select ${f.execution.executionId},person_id,agent_id,revision from agent_identity where person_id='owner'
 returning agent_id as "agentId",agent_revision as "agentRevision"`;
-			Object.assign(f.execution, binding);
-			const turn = await f.turn();
-			expect(
-				await run(f.runtime, {
-					...turn,
-					claim: { ...turn.claim, legacyAgentId: undefined },
-				}),
-			).toBe("incompatible");
-			expect(
-				await run(f.runtime, {
-					...turn,
-					execution: { ...f.execution, agentId: crypto.randomUUID() },
-				}),
-			).toBe("incompatible");
-			const lookedUp: string[] = [];
-			f.runtime.lookup = async (id) => {
-				lookedUp.push(id);
-				return { actual: 1, result: { evidence: "Accepted before upgrade" } };
-			};
-			expect(await run(f.runtime, turn)).toBe("complete");
-			expect(lookedUp).toEqual([operation]);
-			expect(f.sent).toEqual(["ready"]);
-			expect(f.contexts).toHaveLength(1);
-			const [row] =
-				await store`select checkpoint from commitment_task where id=${f.task}`;
-			expect(row.checkpoint.legacyAgentId).toBeUndefined();
-			expect(row.checkpoint.evidence).toContain("Accepted before upgrade");
-			expect(JSON.parse(row.checkpoint.progress).agentRevision).toBe(
-				binding.agentRevision,
-			);
-		} finally {
-			await store.close();
-			await admin`drop database ${admin(name)}`.simple();
-		}
-	});
+					Object.assign(f.execution, binding);
+					return binding;
+				}
+
+				if (!upgrade) {
+					await migrate();
+					await bind();
+				}
+				let operation = "";
+				f.runtime.delivery.run = async (text, d) => {
+					await d.guard();
+					operation = d.id;
+					f.sent.push(text);
+					throw Error("Lost reply");
+				};
+				expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+				const goals = new Goals(store);
+				await goals.wake(f.execution, f.task, 1, "resume");
+				if (upgrade) await migrate();
+				else {
+					await store`update agent_identity set state='paused' where agent_id=${f.execution.agentId}`;
+					await store`update agent_identity set state='active' where agent_id=${f.execution.agentId}`;
+					const [fresh] =
+						await store`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id)
+select person_id,workspace_id,goal_id,grant_revision,session_id from identity_execution where execution_id=${f.execution.executionId} returning execution_id as "executionId"`;
+					Object.assign(f.execution, fresh);
+				}
+				const binding = await bind();
+				const turn = await f.turn();
+				if (upgrade)
+					expect(
+						await run(f.runtime, {
+							...turn,
+							claim: { ...turn.claim, legacyAgentId: undefined },
+						}),
+					).toBe("incompatible");
+				expect(
+					await run(f.runtime, {
+						...turn,
+						execution: { ...f.execution, agentId: crypto.randomUUID() },
+					}),
+				).toBe("incompatible");
+				const lookedUp: string[] = [];
+				f.runtime.lookup = async (id) => {
+					lookedUp.push(id);
+					return { actual: 1, result: { evidence: "Accepted before upgrade" } };
+				};
+				expect(await run(f.runtime, turn)).toBe("complete");
+				expect(lookedUp).toEqual([operation]);
+				expect(f.sent).toEqual(["ready"]);
+				expect(f.contexts).toHaveLength(1);
+				const [row] =
+					await store`select checkpoint from commitment_task where id=${f.task}`;
+				expect(row.checkpoint.legacyAgentId).toBeUndefined();
+				expect(row.checkpoint.evidence).toContain("Accepted before upgrade");
+				expect(JSON.parse(row.checkpoint.progress).agentRevision).toBe(
+					binding.agentRevision,
+				);
+			} finally {
+				await store.close();
+				await admin`drop database ${admin(name)}`.simple();
+			}
+		});
 	test("A13/A32 direct answer finishes early and still requires funded delivery", async () => {
 		for (const limit of [1, 30]) {
 			const f = await fixture(() => answer("Four"), limit);

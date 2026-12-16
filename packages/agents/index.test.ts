@@ -133,6 +133,7 @@ describe.skipIf(!socket)("PA-24 / PA-25 / PA-27 durable teammates", () => {
 			"billing/migrations/002_billing.sql",
 			"commitments/goals/migrations/005_goals.sql",
 			"commitments/goals/migrations/008_event_order.sql",
+			"commitments/events/migrations/007_events.sql",
 		])
 			await db.file(`${import.meta.dir}/../${file}`);
 		await db.begin(async (tx) => {
@@ -421,6 +422,35 @@ describe.skipIf(!socket)("PA-24 / PA-25 / PA-27 durable teammates", () => {
 		);
 	});
 
+	test("A47 retiring a root cancels future wakes and retains late usage", async () => {
+		const f = await team(),
+			{ e, l } = await f.root("goal", f.teammate),
+			op = uuid();
+		await f.goals.start(e, l, op, "compute", 4);
+		await f.goals.checkpoint(e, l, waiting, {
+			reason: "scheduled",
+			at: new Date(Date.now() + 30000),
+		});
+		await db`insert into personal_commitment(person_id,workspace_id,goal_id,source,grant_revision,booking,original_booking,task,revision,reason,kind,cursor,next_at,expires_at)
+values(${f.person},'space','goal','direct',${e.grantRevision},'sample','{}',${l.task},1,'scheduled','once',0,now()+interval '1 minute',now()+interval '1 hour')`;
+		await f.change(f.teammate, "retire");
+		const [row] =
+			await db`select g.status,t.state,t.wake_at,p.state as subscription,p.next_at,b.state as receipt from commitment_goal g join commitment_task t on t.goal=g.id join personal_commitment p on p.task=t.id join billing_receipts b on b.operation_id=${op} where t.id=${l.task}`;
+		expect(row).toEqual({
+			status: "cancelled",
+			state: "cancelled",
+			wake_at: null,
+			subscription: "cancelled",
+			next_at: null,
+			receipt: "pending",
+		});
+		expect(
+			await f.goals.recover(op, async () => ({ actual: 3, evidence: "late" })),
+		).toBe("late");
+		const [usage] =
+			await db`select spent::int,held::int from billing_usage where operation_id=${op}`;
+		expect(usage).toEqual({ spent: 3, held: 0 });
+	});
 	test("A47 pause fences the sender and every descendant through resume and retirement", async () => {
 		const f = await team(),
 			g = f.goals,
