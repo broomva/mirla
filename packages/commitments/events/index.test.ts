@@ -295,16 +295,37 @@ describe.skipIf(!socket)("PA-08/09/17/21–23 personal events", () => {
 		await expect(send(second.e, 1)).rejects.toThrow();
 		expect(await goals.claim(second.direct, second.task, 1, 60000)).toBeNull();
 	});
-	test("A23 renewed grant needs its own authenticated replay", async () => {
-		const { e } = await assigned("renewed");
-		const old = await events.book(e, watch());
+	test("A23 direct sweep retracts revoked source wakes and keeps a live timer", async () => {
+		const { e, direct, task } = await assigned("withdraw-revoked");
+		await events.book(e, watch());
 		await send(e, 1);
-		await events.edit(e, old, "cancel");
+		await events.book(direct, {
+			kind: "once",
+			key: "timer",
+			reason: "Timer",
+			at: after(1),
+			expiresAt: after(60),
+			revision: 1,
+		});
+		now = after(1);
+		const { wakes } = await events.due(direct);
+		expect(wakes).toHaveLength(1);
+		await db`update identity_source set active=false where goal_id='withdraw-revoked'`;
+		await restart().due(direct);
+		expect((await goals.claim(direct, task, 1, 60000))?.events).toEqual(wakes);
+	});
+	test("A23 renewed grant needs its own authenticated replay", async () => {
+		const { e, direct, task } = await assigned("renewed");
+		await events.book(e, watch());
+		const [old] = (await send(e, 1)).wakes;
 		await db`update identity_source set active=true where goal_id='renewed'`;
 		const [fresh] =
 			await db`insert into identity_execution(person_id,workspace_id,goal_id,source_id,grant_revision,session_id)
  select a.person_id,a.workspace_id,a.goal_id,s.source_id,concat_ws('/',a.revision,s.revision),a.person_id from identity_authority a join identity_source s using(person_id,workspace_id,goal_id) where a.goal_id='renewed' returning execution_id as "executionId",grant_revision as "grantRevision"`;
 		const renewed = { ...e, ...fresh };
+		await restart().due(renewed);
+		expect(await goals.claim(direct, task, 1, 60000)).toBeNull();
+		await expect(events.evidence(renewed, old)).rejects.toThrow();
 		const id = await events.book(renewed, { ...watch(), key: "new" });
 		expect((await send(renewed, 2)).gaps).toEqual([
 			{ subscription: id, missing: 1 },

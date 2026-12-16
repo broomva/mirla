@@ -336,7 +336,7 @@ export class Events {
 			throw Error("Invalid signature");
 		return this.dispatch(e, c);
 	}
-	// Sweep each source on startup, before claiming work and at the next due or
+	// Sweep the direct grant and each source on startup, before claiming work and at the next due or
 	// expiry instant. Withdrawal only applies to work no lease has observed.
 	async due(execution: Execution) {
 		return this.dispatch(structuredClone(execution));
@@ -344,6 +344,20 @@ export class Events {
 	private async dispatch(e: Execution, c?: Change) {
 		return this.db.begin(async (tx) => {
 			const ctx = await scope(tx, e);
+			// A revoked source cannot sweep itself. The direct grant can retract
+			// stale wakes across this goal without admitting their evidence.
+			if (!c && ctx.goal) {
+				const stale: Subscription[] =
+					await tx`select s.* from personal_commitment s
+ left join identity_source a on a.person_id=s.person_id and a.workspace_id=s.workspace_id
+ and a.goal_id=s.goal_id and a.source_id=s.source and a.active
+ where s.task=${ctx.goal.task} and s.person_id=${e.personId} and s.workspace_id=${e.workspaceId} and s.goal_id=${e.goalId}
+ and ${e.sourceId === null ? tx`s.grant_revision <> concat_ws('/',${e.grantRevision}::text,a.revision)` : tx`s.source=${e.sourceId} and s.grant_revision<>${e.grantRevision}`}
+ and exists(select from personal_batch b join commitment_event ev on ev.event_id=b.id::text
+ where b.subscription=s.id and ev.task=s.task and ev.revision=${ctx.goal.revision}
+ and not ev.processed and ev.observed_by is null) order by s.id for update of s`;
+				for (const s of stale) await withdraw(tx, s, ctx.goal.revision);
+			}
 			const all = await records(tx, e);
 			const now = this.clock();
 			for (const s of all) {
