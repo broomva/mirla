@@ -141,11 +141,27 @@ export function synthetic(computer?: Computer) {
 			effects.length === calls + reads + 3 &&
 				effects.every((row: { evidence: string | null }) => row.evidence),
 		);
-		assert(
-			!JSON.stringify([task, effects]).includes(
-				JSON.stringify(original.content.toString()).slice(1, -1),
-			),
-		);
+		// These fragments survive repeated JSON encoding, including the file's trailing newline.
+		for (const [index, marker] of [
+			[4, "Synthetic itinerary: Venue Hall B"],
+			[5, "Saved itinerary lists Venue Hall B"],
+			[8, "Read the published workspace revision"],
+		] as const) {
+			const feedback = JSON.stringify(result(index));
+			assert(feedback.includes(marker));
+			const checkPrivacy = (records: unknown) =>
+				assert(
+					!JSON.stringify(records).includes(marker),
+					"Private feedback persisted",
+				);
+			// A deliberately leaked copy must fail without writing it to the database.
+			const leaked = { evidence: JSON.stringify({ evidence: feedback }) };
+			assert.throws(
+				() => checkPrivacy([task, [...effects, leaked]]),
+				/Private feedback persisted/,
+			);
+			checkPrivacy([task, effects]);
+		}
 		const { receipts } = await new Billing(db).inspect(execution);
 		const spent = receipts.reduce((sum, r) => sum + (r.spent ?? 0), 0);
 		const held = receipts.reduce((sum, r) => sum + r.held, 0);
