@@ -183,8 +183,19 @@ export function createContext(
 		const recall = initial.query
 			? await memory.payload(e, initial.query)
 			: null;
+		if (recall && "items" in recall && recall.items.length) {
+			const checked = await memory.readEvidence(
+				e,
+				recall.items.map((item) => item.revision),
+			);
+			if (
+				checked.status !== "found" ||
+				!isDeepStrictEqual(checked.items, recall.items)
+			)
+				throw Error("Context changed");
+		}
 		const retrievalMs = performance.now() - start;
-		// Retrieval can consume time and budget without a journal write.
+		// Both memory reads can consume time and budget without a journal write.
 		let snapshot = initial;
 		if (initial.query) {
 			const current = await refresh();
@@ -202,17 +213,6 @@ export function createContext(
 			)
 				throw Error("Context changed");
 			snapshot = current.snapshot;
-		}
-		if (recall && "items" in recall && recall.items.length) {
-			const checked = await memory.readEvidence(
-				e,
-				recall.items.map((item) => item.revision),
-			);
-			if (
-				checked.status !== "found" ||
-				!isDeepStrictEqual(checked.items, recall.items)
-			)
-				throw Error("Context changed");
 		}
 		const view = assemble(snapshot, recall, window);
 		const checkpointed =

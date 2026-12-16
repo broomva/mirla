@@ -810,6 +810,56 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 			}
 		}
 	});
+	test("A15 final evidence reads count toward retrieval time and live limits", async () => {
+		const { e, task } = await person("limits");
+		const c = await claim(e, task);
+		const memory = createMemory(pool, identity);
+		const note = await memory.remember(
+			e,
+			{ collection: "private" },
+			{ subject: "notes", assertion: "checked", expiresAt },
+		);
+		const live = snapshot(c);
+		live.query = { text: "notes" };
+		live.state.sources = [note.revision];
+		let readMs = 0;
+		let remainingMs = 4000;
+		const ctx = createContext(
+			db,
+			{
+				...memory,
+				async readEvidence(execution, ids) {
+					const start = performance.now();
+					await Bun.sleep(10);
+					const result = await memory.readEvidence(execution, ids);
+					readMs = performance.now() - start;
+					Object.assign(live.live, {
+						leaseMs: remainingMs,
+						remaining: 65,
+						spent: 20,
+					});
+					return result;
+				},
+			},
+			e,
+			c.lease,
+			async () => live,
+		);
+		for (const render of [ctx.beforeModel, ctx.compact]) {
+			remainingMs = 4000;
+			Object.assign(live.live, { leaseMs: 10000, remaining: 85, spent: 0 });
+			const view = await render(wide);
+			expect(JSON.parse(view.request).budget).toMatchObject({
+				leaseMs: 4000,
+				remaining: 65,
+				spent: 20,
+			});
+			expect(readMs).toBeGreaterThan(0);
+			expect(view.metrics.retrievalMs).toBeGreaterThanOrEqual(readMs);
+			remainingMs = 0;
+			await expect(render(wide)).rejects.toThrow("Expired context");
+		}
+	});
 	test("A15 retrieval refreshes budgets and invalidates stale recall before rendering", async () => {
 		const { e, task } = await person("retrieval");
 		const c = await claim(e, task);
