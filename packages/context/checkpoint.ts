@@ -20,6 +20,11 @@ export interface Continuity {
 function validRef(s: unknown) {
 	return typeof s === "string" && s.trim().length > 0;
 }
+function dense<T>(values: T[], valid: (value: T) => boolean) {
+	if (!Array.isArray(values)) return false;
+	for (const value of values) if (!valid(value)) return false;
+	return true;
+}
 export function validate(c: Continuity) {
 	if (
 		!c ||
@@ -35,9 +40,9 @@ export function validate(c: Continuity) {
 			c.pendingCalls,
 			c.uncertainEffects,
 			c.sources,
-		].every((a) => Array.isArray(a) && a.every(validRef)) ||
-		!Array.isArray(c.pairs) ||
-		!c.pairs.every(
+		].every((a) => dense(a, validRef)) ||
+		!dense(
+			c.pairs,
 			(p) =>
 				p != null &&
 				typeof p === "object" &&

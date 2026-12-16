@@ -537,6 +537,18 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 			c.lease,
 			async () => current,
 		);
+		for (const field of [
+			"steering",
+			"approvals",
+			"pendingCalls",
+			"uncertainEffects",
+			"sources",
+			"pairs",
+		]) {
+			current.state = { ...snapshot(c).state, [field]: new Array(1) };
+			await expect(ctx.beforeModel(wide)).rejects.toThrow("Invalid continuity");
+		}
+		current.state = snapshot(c).state;
 		for (const field of ["remaining", "spent", "held", "unknown"]) {
 			for (const value of [NaN, Infinity, -1, undefined, "1", 0.1]) {
 				current.live = { ...snapshot(c).live, [field]: value };
