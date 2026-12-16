@@ -1,0 +1,30 @@
+:root {
+	--ink: #102e40;
+	--night: #10354b;
+	--gold: #ffbf34;
+	--mist: #e6f1f2;
+	--paper: #fff;
+	--muted: #486473;
+	--action: #075f67;
+	--line: #718993;
+	--focus: #1751bc;
+	--warning: #774000;
+	--wash: #fff2d5;
+	--danger: #9f3030;
+	--success: #14624b;
+	--xs: 4px;
+	--sm: 8px;
+	--md: 16px;
+	--lg: 24px;
+	--xl: 32px;
+	--xxl: 48px;
+	--radius: 12px;
+	--body: system-ui, sans-serif;
+	--display: Georgia, serif;
+	--fast: 140ms;
+}
+@media (prefers-reduced-motion: reduce) {
+	:root {
+		--fast: 0ms;
+	}
+}
