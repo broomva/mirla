@@ -1026,5 +1026,177 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				).toHaveLength(1);
 			});
 		});
+		for (const decline of [false, true])
+			test(`A45/A46 early answer with open child waits without delivery and resumes fresh, decline=${decline}`, async () => {
+				await scenario(
+					async ({ db, host, root, peer, task, version }, steps, seen) => {
+						await db`update identity_person set notify=true where person_id='owner'`;
+						await db`update identity_workspace set notify=true where workspace_id='space'`;
+						await db`update identity_goal set notify=true where person_id='owner' and workspace_id='space' and goal_id='goal'`;
+						const [{ revision: grantRevision }] =
+							await db`select revision from identity_authority where person_id='owner' and workspace_id='space' and goal_id='goal'`;
+						await db`update identity_execution set grant_revision=${grantRevision}`;
+						const notifyRoot = { ...root, grantRevision };
+						const notifyPeer = { ...peer, grantRevision };
+						host.targets = [notifyPeer];
+						await db`update commitment_task set assignment=jsonb_set(assignment,'{capabilities}',(assignment->'capabilities')||'["notify"]'::jsonb) where id=${task}`;
+						await db`update commitment_goal set mandate=jsonb_set(mandate,'{capabilities}',(mandate->'capabilities')||'["notify"]'::jsonb) where goal_id='goal'`;
+
+						const deliveries: string[] = [];
+						const start = host.start;
+						host.start = (turn) => ({
+							...start(turn),
+							delivery: {
+								maximum: 1,
+								async run(text, d) {
+									await d.guard();
+									deliveries.push(text);
+									return {
+										actual: 0,
+										evidence: JSON.stringify({ delivered: text }),
+									};
+								},
+							},
+						});
+
+						const earlyAnswer = "Premature answer before branch result";
+						const finalAnswer = decline
+							? "Final answer after branch declined"
+							: "Final answer after verified branch completion";
+						steps.push(
+							call("agents.delegate", {
+								...draft,
+								recipient: notifyPeer.agentId,
+								inputs: { report: version },
+							}),
+							{ kind: "answer", text: earlyAnswer },
+						);
+
+						const first = await createWorker(host, notifyRoot).dispatch(
+							signal,
+							"request",
+						);
+						expect(first.status).toBe("waiting");
+						expect(seen).toHaveLength(2);
+						expect(deliveries).toEqual([]);
+						const [rootAfterFirst] =
+							await db`select state,fence,lease_end,execution from commitment_task where id=${task}`;
+						expect(rootAfterFirst).toEqual({
+							state: "waiting",
+							fence: null,
+							lease_end: null,
+							execution: null,
+						});
+						const [goalAfterFirst] =
+							await db`select status from commitment_goal where goal_id='goal'`;
+						expect(goalAfterFirst.status).toBe("active");
+						expect(
+							await db`select from commitment_effect where evidence is null`,
+						).toHaveLength(0);
+						expect(await db`select from delivery_receipt`).toHaveLength(0);
+						const [heldAfterFirst] =
+							await db`select coalesce(sum(held),0)::int as held from billing_usage`;
+						expect(heldAfterFirst.held).toBe(0);
+						expect(
+							(await createWorker(host, notifyRoot).dispatch(signal)).status,
+						).toBe("idle");
+						expect(seen).toHaveLength(2);
+						expect(deliveries).toEqual([]);
+
+						const [{ id: cause, branch, revision }] =
+							await db`select id,branch,revision from agent_event where cause is null`;
+						steps.push(
+							decline
+								? call("agents.message", {
+										kind: "work.declined",
+										requestId: "done",
+										cause,
+										gap: "Citation inaccessible",
+									})
+								: call("agents.message", {
+										kind: "work.completed",
+										requestId: "done",
+										cause,
+										resource: "report",
+										version,
+									}),
+						);
+						expect(
+							await runBranch(host, notifyPeer, branch, revision, signal),
+						).toBe(decline ? "declined" : "complete");
+						expect(
+							await db`select event_id from commitment_event where task=${task} and not processed`,
+						).toEqual([{ event_id: `child/${branch}` }]);
+
+						const beforeResume = seen.length;
+						steps.push({ kind: "answer", text: finalAnswer });
+						const resumed = await createWorker(host, notifyRoot).dispatch(
+							signal,
+						);
+						expect(resumed).toMatchObject({
+							status: "complete",
+							reason: `child/${branch}`,
+						});
+						expect(seen).toHaveLength(beforeResume + 1);
+						const resumedContext = seen[beforeResume];
+						expect(resumedContext.events).toContain(`child/${branch}`);
+						expect(messages(resumedContext)).toEqual([
+							expect.objectContaining(
+								decline
+									? {
+											kind: "work.declined",
+											cause,
+											sender: notifyPeer.agentId,
+											gap: "Citation inaccessible",
+										}
+									: {
+											kind: "work.completed",
+											cause,
+											sender: notifyPeer.agentId,
+											artifact: "Synthetic citation",
+											version,
+										},
+							),
+						]);
+						expect(deliveries).toEqual([finalAnswer]);
+						expect(deliveries).not.toContain(earlyAnswer);
+						expect(
+							await db`select from commitment_task where parent is not null`,
+						).toHaveLength(1);
+						expect(
+							await db`select from agent_event where cause is null`,
+						).toHaveLength(1);
+						expect(
+							await db`select from agent_event where finalized`,
+						).toHaveLength(1);
+						expect(
+							await db`select from commitment_event where event_id like 'child/%'`,
+						).toHaveLength(1);
+						const [goalAfterResume] =
+							await db`select status from commitment_goal where goal_id='goal'`;
+						expect(goalAfterResume.status).toBe("complete");
+						const [rootAfterResume] =
+							await db`select state,fence,lease_end,execution from commitment_task where id=${task}`;
+						expect(rootAfterResume).toEqual({
+							state: "complete",
+							fence: null,
+							lease_end: null,
+							execution: null,
+						});
+						const afterResume = seen.length;
+						expect(
+							(await createWorker(host, notifyRoot).dispatch(signal)).status,
+						).toBe("idle");
+						expect(
+							await runBranch(host, notifyPeer, branch, revision, signal),
+						).toBe("idle");
+						expect(seen).toHaveLength(afterResume);
+						expect(deliveries).toEqual([finalAnswer]);
+						const [heldAfterResume] =
+							await db`select coalesce(sum(held),0)::int as held from billing_usage`;
+						expect(heldAfterResume.held).toBe(0);
+					},
+				);
+			});
 	},
 );
