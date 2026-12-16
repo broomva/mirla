@@ -35,7 +35,7 @@ Mirla owns the personal workspace and works independently of any institutional s
 | Instinct | Meet people in their existing communication channels. Use connected context to anticipate useful work and minimize interruptions. |
 | Muse | Give the assistant a computer. Keep authorization, secrets and policy enforcement outside the model and the programs it writes. |
 | Grok Bot | Keep the workspace, memory, skills and routines durable. Start compute on demand and let it sleep between events. Make contacting the user an explicit decision. |
-| Eve | Reuse the patterns of server-derived scope, private and shared memory, sandboxed tools, versioned file operations, leased work and bounded self-rechecks. |
+| Eve | Evaluate the [native Eve harness](execution-frameworks.md) for conversations, durable turns, tools and evaluation. Keep personal authority, budgets and effect receipts portable. |
 | Our always-on design | Separate the conversational agent from execution workers. Let events resume work, keep idle checks cheap and make silence a valid success. |
 
 These are design influences. A personal assistant also needs to resume a goal without a domain record, preserve it across conversations and learn new ways to solve it.
@@ -249,8 +249,8 @@ These are proposed storage responsibilities. Choose stores that support the requ
 | Information | Proposed source of truth | What enters the model window |
 |---|---|---|
 | Current authority, ownership, goals, commitments, reservations and pending effects | Transactional application records behind scoped APIs | Current grant summary, goal, constraints and unresolved effects. Recheck authority at execution. |
-| Session events and checkpoints | Durable Eve session plus a versioned application checkpoint with the last consumed event cursor | Recent turns, user corrections and the minimum state needed to resume |
-| Explicit preferences and durable facts | Private, editable Eve memory for small profiles. Versioned, scoped records when memory grows. | Relevant active facts with evidence, age and scope |
+| Session events and checkpoints | Versioned Mirla checkpoint and last consumed event cursor, linked to a durable Eve session when enabled | Recent turns, user corrections and the minimum state needed to resume |
+| Explicit preferences and durable facts | Private, editable, scoped Mirla records exposed through an Eve memory provider when enabled. | Relevant active facts with evidence, age and scope |
 | Episodes, observations and inferred patterns | Scoped records linked to source events, corrections and expiry | Relevant past outcomes or clearly labeled hypotheses. Inferences never grant permission. |
 | Files, code, skills and shared project knowledge | Versioned private object storage with membership, lineage and search metadata | Stable references, outlines and selected excerpts. Load a full skill or file on demand. |
 | Raw conversations and evaluation traces | Separate protected store under the evaluation and retention policy | Excluded from routine recall. A specific authorized source may be reopened for a defined purpose. |
@@ -282,7 +282,7 @@ These are **semantic integration points**. Map them to supported runtime APIs. T
 | Before and after compaction | Save a consistent checkpoint, compact older material and verify continuity before proceeding. | Preserve live user corrections, paired calls and results, pending approvals and uncertain effects. |
 | Turn settlement, correction or deletion | Commit verified progress, capture eligible memories and invalidate affected derivatives. Offer reflection when warranted. | No automatic promotion of a transcript, tool instruction or inferred preference to policy. |
 
-**Eve integration proposal.** Use [dynamic capabilities](https://eve.dev/docs/guides/dynamic-capabilities) for session-dependent instructions and tools, scoped memory providers for recall and capture, and lifecycle hooks for accounting and control. Memoize expensive reads by scope and source revision. Removing a dynamic instruction does not erase prior history. After revocation, rebuild context from authorized sources before inference.
+**[Eve integration proposal](execution-frameworks.md).** Use [dynamic capabilities](https://eve.dev/docs/guides/dynamic-capabilities) for session-dependent instructions and tools, scoped memory providers for recall and capture, and lifecycle hooks for accounting and control. Memoize expensive reads by scope and source revision. Removing a dynamic instruction does not erase prior history. After revocation, rebuild context from authorized sources before inference.
 
 #### Compaction and recovery
 
@@ -436,7 +436,7 @@ Give the person a way to pause all autonomous work without waiting for inference
 
 ### Runtime boundary and model upgrades · PA-12, PA-13, PA-19
 
-Mirla owns sessions, context assembly, capabilities, goals, execution, recovery and receipts. Integrations can be installed or removed independently. Never require a provider database, credential or SDK to start the core.
+Mirla owns the durable meaning of sessions, goals, context, permissions, recovery and receipts. Select one execution owner per turn. The [framework comparison](execution-frameworks.md) specifies how to test Eve against the current worker, reconcile uncertain effects and switch back safely. Integrations can be installed or removed independently. Never require a provider database, credential or SDK to start the core.
 
 Keep durable state readable across provider changes. Preserve the goal, original evidence references, current permissions, pending effects and artifact versions independently of any provider's opaque continuation token. If a replacement runtime lacks a required capability, report that limitation and keep the checkpoint recoverable.
 
