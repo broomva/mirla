@@ -488,6 +488,16 @@ describe.skipIf(!socket)("Personal commitment worker", () => {
 		expect(state.artifacts).toHaveLength(0);
 		expect(state.remaining).toBe(57);
 	});
+	test("A31 deferral distinguishes a live lease from recoverable work", async () => {
+		const f = await fixture();
+		expect(await f.goals.claim(f.direct, f.task, 1, 60000)).not.toBeNull();
+		const defer = () => f.restart().dispatch(signal, "defer");
+		expect((await defer()).status).toBe("idle");
+		await db`update commitment_task set lease_end=clock_timestamp()-interval '1 second' where id=${f.task}`;
+		expect((await defer()).status).toBe("deferred");
+		expect(f.starts).toHaveLength(0);
+		expect((await f.wake()).status).toBe("waiting");
+	});
 	test("A31 a replacement lease recovers an observed change and fences the old writer", async () => {
 		const f = await fixture();
 		await f.request(watch);

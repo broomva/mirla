@@ -78,12 +78,12 @@ export function createWorker(
 						const { gaps } = await sweep.due(direct);
 						if (source) gaps.push(...(await sweep.due(source)).gaps);
 						const [root] =
-							await tx`select t.id,g.revision,t.reason,t.lease_end,t.assignment,
+							await tx`select t.id,g.revision,t.reason,t.lease_end<=clock_timestamp() as recoverable,t.assignment,
  exists(select from commitment_event ev where ev.task=t.id and ev.revision=g.revision and not ev.processed) as pending
  from commitment_goal g join commitment_task t on t.goal=g.id and t.parent is null
  where g.id=${goal.id}`;
 						if (!root) throw Error("Missing root task");
-						if (mode !== "request" && !root.pending && !root.lease_end)
+						if (mode !== "request" && !root.pending && !root.recoverable)
 							return { status: "idle", gaps };
 
 						if (
