@@ -3146,8 +3146,8 @@
             (w.routeLeaves === 1 ? "one leaf" : `${w.routeLeaves} leaves`) +
             " from recent route checks.";
         $("finding").textContent =
-          garden.reflection === "rejected"
-            ? "Dismissed. Restore this suggestion only if you want to revisit it."
+          draft.reflection === "rejected"
+            ? "This pattern will stay hidden unless you restore it."
             : "You asked for just the main change in three briefings. Should I lead with one thing and keep Home quieter?";
       }
       $("editWorld").onclick = () => {
@@ -3652,7 +3652,7 @@
         return `<div class="traveller">${cover(heading, proposal ? "Proposed travel specialist" : agent ? "Travel specialist" : "Managed by Mirla")}
  <div class="frost">${
    proposal
-     ? `<p>Watch return trains across trips and flag changes that put a connection at risk.</p><div class="pair">${btn("review", "Review limits", "pill primary")}${btn("solo", "Keep with Mirla", "pill")}</div>`
+     ? `<p>Watch return trains across trips and flag changes that put a connection at risk.</p><div class="pair">${btn("review", "Review limits", "pill")}${btn("solo", "Keep with Mirla", "pill")}</div>`
      : `<div class="condition">${icon("time")}${agent && guideChat.job ? statusText(guideChat.job.k) : travelStatus()}</div>${row(agent ? "guide" : "responsibility", "file", "Return train · 6:15 pm", agent ? "Inspect specialist" : "View trip details")}`
  }</div></div>`;
       }
