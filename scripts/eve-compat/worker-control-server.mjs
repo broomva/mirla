@@ -190,10 +190,18 @@ await syntheticTeam(
 					body: raw,
 				});
 				if (!auth.ok) return answer(auth.status, { code: auth.code });
+				let body;
+				try {
+					body = JSON.parse(raw);
+				} catch {
+					return answer(400, { code: "invalid_body" });
+				}
+				if (body === null || typeof body !== "object" || Array.isArray(body))
+					return answer(400, { code: "invalid_body" });
 				if (busy) return answer(409, {});
 				busy = true;
 				try {
-					return await route(path, JSON.parse(raw));
+					return await route(path, body);
 				} catch (error) {
 					// Keep request bodies, assertion values and stack traces out of diagnostics.
 					const kind =

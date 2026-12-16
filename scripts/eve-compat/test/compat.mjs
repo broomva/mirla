@@ -73,28 +73,43 @@ async function runCommand(cmd, args, { cwd, env }) {
 	});
 }
 
-async function waitForHealth(url, timeoutMs = 15_000) {
-	const deadline = Date.now() + timeoutMs;
-	let lastError = null;
-	while (Date.now() < deadline) {
-		try {
-			const res = await fetch(url);
-			if (res.ok) {
-				return await res.json();
+async function waitForHealth(url, child) {
+	const controller = new AbortController();
+	const signal = AbortSignal.any([
+		controller.signal,
+		AbortSignal.timeout(15000),
+	]);
+	const onExit = (code, reason) =>
+		controller.abort(
+			new Error(`Eve exited during startup (${reason ?? code})`),
+		);
+	const onError = () => controller.abort(new Error("Eve failed to start"));
+	child.once("exit", onExit);
+	child.once("error", onError);
+	try {
+		for (;;) {
+			signal.throwIfAborted();
+			try {
+				const res = await fetch(url, { signal, redirect: "error" });
+				if (res.ok && (await res.json()).ok === true) {
+					signal.throwIfAborted();
+					return;
+				}
+				await res.body?.cancel();
+			} catch {
+				signal.throwIfAborted();
 			}
-			lastError = new Error(`HTTP ${res.status}`);
-		} catch (error) {
-			lastError = error;
+			await new Promise((resolve) => setTimeout(resolve, 100));
 		}
-		await new Promise((r) => setTimeout(r, 100));
+	} finally {
+		child.off("exit", onExit);
+		child.off("error", onError);
 	}
-	throw new Error(
-		`Timed out waiting for ${url}: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
-	);
 }
 
 async function stopChild(child, signal = "SIGTERM", graceMs = 3000) {
-	if (child.exitCode !== null || child.signalCode !== null) return;
+	if (!child.pid || child.exitCode !== null || child.signalCode !== null)
+		return;
 	const exited = new Promise((resolve) => child.once("exit", resolve));
 	const timer = setTimeout(() => child.kill("SIGKILL"), graceMs);
 	try {
@@ -209,7 +224,7 @@ async function startEveServer({
 	child.stdout.resume();
 	child.stderr.resume();
 	try {
-		await waitForHealth(`${baseUrl}/eve/v1/health`);
+		await waitForHealth(`${baseUrl}/eve/v1/health`, child);
 	} catch (error) {
 		await stopChild(child, "SIGKILL");
 		throw error;
@@ -731,8 +746,10 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 				}),
 			});
 
-		const firstRes = await sendFollowUp();
-		const secondRes = await sendFollowUp();
+		const [firstRes, secondRes] = await Promise.all([
+			sendFollowUp(),
+			sendFollowUp(),
+		]);
 		assert.equal(firstRes.status, 202);
 		assert.equal(secondRes.status, 202);
 		const first = await firstRes.json();
@@ -854,6 +871,16 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 			});
 		const post = (headers) =>
 			fetch(bunControl.url + path, { headers, method: "POST", body: "{}" });
+		for (const body of ["null", "false", "1", '"text"', "[]", "{"]) {
+			const invalid = await fetch(bunControl.url + path, {
+				headers: request(admin, body),
+				method: "POST",
+				body,
+				redirect: "error",
+			});
+			assert.equal(invalid.status, 400);
+			assert.deepEqual(await invalid.json(), { code: "invalid_body" });
+		}
 		const signed = request(admin);
 		assert.equal((await post({})).status, 400);
 		const unsigned = request(admin);
