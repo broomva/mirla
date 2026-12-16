@@ -101,7 +101,11 @@ export type Command = {
 export function parse(value: unknown): Command | null {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return null;
 	const data = value as Record<string, unknown>;
-	if (typeof data.op !== "string" || !Object.hasOwn(schemas, data.op))
+	if (
+		!Object.hasOwn(data, "op") ||
+		typeof data.op !== "string" ||
+		!Object.hasOwn(schemas, data.op)
+	)
 		return null;
 	const fields = Object.entries(schemas[data.op as keyof Fields]);
 	if (

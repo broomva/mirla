@@ -100,6 +100,7 @@ async function admit(
 test("strict controls reject injected authority, invalid scope and ambiguous dates", () => {
 	for (const command of [
 		{ op: "constructor" },
+		Object.assign(Object.create({ op: "personal" }), { extra: 1 }),
 		{ op: "personal", personId: "other" },
 		{ op: "goal", ...scope, workspaceId: " " },
 		{ op: "goal", ...scope, goalId: ["report"] },
@@ -170,6 +171,26 @@ describe.skipIf(!host)("PA-01/02/05/10/18/21–23 authenticated controls", () =>
 			(await api(new Request(url, { method: "POST", headers, body: "{" })))
 				.status,
 		).toBe(400);
+	});
+	test("personal reads once and scoped controls detect concurrent session revocation", async () => {
+		let reads = 0;
+		const tracked = new Proxy(auth, {
+			get(target, field) {
+				if (field !== "api") return Reflect.get(target, field);
+				return {
+					async getSession(options: { headers: Headers }) {
+						if (++reads === 2)
+							await db`delete from "session" where "userId"=${alice.id}`;
+						return target.api.getSession(options);
+					},
+				};
+			},
+		});
+		api = personalApi({ auth: tracked, origin, db, pool, channels, verify });
+		await request({ op: "personal" });
+		expect(reads).toBe(1);
+		reads = 0;
+		await request({ op: "directory" }, alice, 401);
 	});
 	test("session store failures are redacted service errors", async () => {
 		const unavailable = new Proxy(auth, {

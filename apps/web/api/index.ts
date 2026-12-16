@@ -65,13 +65,14 @@ export function personalApi(options: {
 		throw Error("No event intake");
 	});
 
-	async function run(headers: Headers, c: Command) {
+	async function run(
+		headers: Headers,
+		c: Exclude<Command, { op: "personal" }>,
+	) {
 		const origin = { headers };
 		switch (c.op) {
 			case "directory":
 				return records.directory(headers);
-			case "personal":
-				return identity.personal(headers);
 			case "setPersonal":
 				return identity.setPersonal(headers, c.revision, c);
 			case "sources":
@@ -172,9 +173,16 @@ export function personalApi(options: {
 		const command = parse(await request.json().catch(() => null));
 		if (!command) return reply(400, { error: "invalid_command" });
 		try {
-			if (!(await identity.personal(request.headers)))
-				return reply(401, { error: "unauthenticated" });
+			const personal = await identity.personal(request.headers);
+			if (!personal) return reply(401, { error: "unauthenticated" });
+			if (command.op === "personal") return reply(200, { result: personal });
 			const result = await run(request.headers, command);
+			// A scoped service can see a session revoked after initial authentication.
+			if (
+				(result === null || result === false) &&
+				!(await identity.personal(request.headers))
+			)
+				return reply(401, { error: "unauthenticated" });
 			if (result === null) return reply(403, { error: "unavailable" });
 			if (result === false) return reply(409, { error: "unchanged" });
 			return reply(200, { result });
