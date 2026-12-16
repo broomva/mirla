@@ -93,10 +93,10 @@ async function waitForHealth(url, timeoutMs = 15_000) {
 	);
 }
 
-async function stopChild(child, signal = "SIGTERM") {
+async function stopChild(child, signal = "SIGTERM", graceMs = 3000) {
 	if (child.exitCode !== null || child.signalCode !== null) return;
 	const exited = new Promise((resolve) => child.once("exit", resolve));
-	const timer = setTimeout(() => child.kill("SIGKILL"), 3000);
+	const timer = setTimeout(() => child.kill("SIGKILL"), graceMs);
 	try {
 		child.kill(signal);
 		await exited;
@@ -105,7 +105,7 @@ async function stopChild(child, signal = "SIGTERM") {
 	}
 }
 
-async function startBunWorkerControl({ secret }) {
+async function startBunWorkerControl({ secret, adminKey }) {
 	const child = spawn("bun", ["--no-env-file", WORKER_CONTROL_SCRIPT], {
 		cwd: COMPAT_ROOT,
 		env: {
@@ -113,7 +113,7 @@ async function startBunWorkerControl({ secret }) {
 			HOME: tempRoot,
 			TMPDIR: tempRoot,
 			MIRLA_CONTROL_SECRET: secret,
-			MIRLA_HARNESS_SECRET: admin,
+			MIRLA_HARNESS_SECRET: adminKey,
 			MIRLA_TEST_SOCKET: process.env.MIRLA_TEST_SOCKET,
 		},
 		stdio: ["ignore", "pipe", "pipe"],
@@ -173,7 +173,7 @@ async function startBunWorkerControl({ secret }) {
 
 async function startEveServer({
 	port,
-	workflowDataDir,
+	hostRoot,
 	authSecret,
 	controlUrl,
 	controlSecret,
@@ -184,11 +184,11 @@ async function startEveServer({
 		process.execPath,
 		[join(tempRoot, ".output", "server", "index.mjs")],
 		{
-			cwd: dirname(workflowDataDir),
+			cwd: hostRoot,
 			env: {
 				PATH: process.env.PATH,
-				HOME: dirname(workflowDataDir),
-				TMPDIR: dirname(workflowDataDir),
+				HOME: hostRoot,
+				TMPDIR: hostRoot,
 				HOST: "127.0.0.1",
 				NITRO_HOST: "127.0.0.1",
 				PORT: String(port),
@@ -196,7 +196,7 @@ async function startEveServer({
 				EVE_TELEMETRY_DISABLED: "1",
 				EVE_SCHEDULES_DISABLED: "1",
 				MIRLA_PAUSE_AFTER_RECEIPT: pause ? "1" : "0",
-				WORKFLOW_LOCAL_DATA_DIR: workflowDataDir,
+				WORKFLOW_LOCAL_DATA_DIR: join(hostRoot, ".eve", ".workflow-data"),
 				WORKFLOW_LOCAL_BASE_URL: baseUrl,
 				MIRLA_COMPAT_AUTH_SECRET: authSecret,
 				MIRLA_CONTROL_URL: controlUrl,
@@ -214,6 +214,7 @@ async function startEveServer({
 		await stopChild(child, "SIGKILL");
 		throw error;
 	}
+	let crashed = false;
 	return {
 		baseUrl,
 		async killHard() {
@@ -221,8 +222,16 @@ async function startEveServer({
 			assert.equal(child.signalCode, null);
 			await stopChild(child, "SIGKILL");
 			assert.equal(child.signalCode, "SIGKILL");
+			crashed = true;
 		},
-		stop: () => stopChild(child),
+		async stop() {
+			if (crashed) return;
+			assert.equal(child.exitCode, null, "Eve exited before teardown");
+			assert.equal(child.signalCode, null, "Eve terminated before teardown");
+			await stopChild(child, "SIGTERM", 12000);
+			assert.equal(child.signalCode, null, "Eve cleanup interrupted");
+			assert.equal(child.exitCode, 0, "Eve cleanup failed");
+		},
 	};
 }
 
@@ -238,7 +247,7 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 	const authSecret = randomBytes(32).toString("hex");
 	const controlSecret = randomBytes(32).toString("hex");
 
-	const workflowDataDir = join(tempRoot, "workflow-data");
+	const hostRoot = mkdtempSync(join(tempRoot, "shared-"));
 
 	const tokenA = createSyntheticJwt({
 		secret: authSecret,
@@ -293,12 +302,13 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 		);
 
 		bunControl = await startBunWorkerControl({
+			adminKey: admin,
 			secret: controlSecret,
 		});
 		const evePort = await getFreeLoopbackPort();
 		eveServer = await startEveServer({
 			port: evePort,
-			workflowDataDir,
+			hostRoot,
 			authSecret,
 			controlUrl: bunControl.url,
 			controlSecret,
@@ -374,6 +384,19 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 		});
 	}
 
+	async function expectMissingSession(session) {
+		await assert.rejects(
+			async () => {
+				for await (const _event of session.stream({
+					follow: false,
+					reconnect: false,
+				})) {
+					assert.fail("Unexpected session event");
+				}
+			},
+			(error) => error instanceof ClientError && error.status === 404,
+		);
+	}
 	test("second principal is denied stream, prewarm, send, and cancel on Principal A's session (PA-01/02)", async () => {
 		const clientA = makeClient(eveServer.baseUrl, tokenA);
 		const clientB = makeClient(eveServer.baseUrl, tokenB);
@@ -386,18 +409,7 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 
 		const sessionB = clientB.sessions.attach(sessionA.id);
 
-		await assert.rejects(
-			async () => {
-				for await (const _event of sessionB.stream({
-					follow: false,
-					reconnect: false,
-				})) {
-					assert.fail("Unexpected event for second principal");
-				}
-			},
-			(error) => error instanceof ClientError && error.status === 404,
-		);
-
+		await expectMissingSession(sessionB);
 		const prewarmB = await sessionB.prewarm();
 		assert.equal(prewarmB.status, "no_active_session");
 
@@ -539,7 +551,9 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 	});
 
 	async function isolatedHost(t, pause = false) {
-		const worker = await startBunWorkerControl({ secret: controlSecret });
+		const adminKey = randomBytes(32).toString("hex");
+		const toolKey = randomBytes(32).toString("hex");
+		const worker = await startBunWorkerControl({ secret: toolKey, adminKey });
 		let server;
 		t.after(async () => {
 			try {
@@ -551,15 +565,16 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 		const port = await getFreeLoopbackPort();
 		const options = {
 			port,
-			workflowDataDir: join(tempRoot, randomUUID()),
+			// Eve resolves its persisted workflow store relative to process.cwd().
+			hostRoot: mkdtempSync(join(tempRoot, "host-")),
 			authSecret,
 			controlUrl: worker.url,
-			controlSecret,
+			controlSecret: toolKey,
 		};
 		const command = (action, payload = {}) =>
 			callControlEndpoint({
 				baseUrl: worker.url,
-				secret: admin,
+				secret: adminKey,
 				caller: "compat-harness",
 				path: `/control/v1/${action}`,
 				payload,
@@ -571,6 +586,7 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 		}
 		return {
 			baseUrl: server.baseUrl,
+			toolKey,
 			controlUrl: worker.url,
 			command,
 			crash,
@@ -615,7 +631,16 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 	});
 
 	test("duplicate input yields a single operation across Eve idempotency and Bun worker control (PA-16/19)", async (t) => {
-		const { baseUrl, controlUrl, command, crash } = await isolatedHost(t);
+		const { baseUrl, controlUrl, command, crash, toolKey } =
+			await isolatedHost(t);
+		const foreign = await callControlEndpoint({
+			baseUrl: controlUrl,
+			secret: admin,
+			caller: "compat-harness",
+			path: "/control/v1/state",
+			payload: {},
+		});
+		assert.equal(foreign.status, 401);
 		const createOpId = `create-op-${randomUUID().slice(0, 8)}`;
 
 		// 1) Duplicate session creation with identical operationId returns the same sessionId + deliveryId
@@ -717,7 +742,9 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 		};
 		assert.deepEqual((await command("state")).data, firstLedger);
 		const replay = await (await session.send(workerDirective)).result();
+		assert.equal(replay.status, "completed");
 		assert.match(replay.reply, /"replayed":true/);
+		assert.ok(replay.reply.includes(admit.data.receipt));
 		// A deduplicated Bun receipt alone could hide an extra Eve turn.
 		const { events } = await session.snapshot({
 			signal: AbortSignal.timeout(5000),
@@ -734,6 +761,20 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 				deliveries,
 			);
 		}
+		const completed = records("turn.settled");
+		assert.equal(settled[1].outcome, "handled");
+		assert.equal(completed[1].outcome, "completed");
+		const originalReply = records("content.completed")
+			.filter(
+				(part) =>
+					part.kind === "text" &&
+					part.phase === "reply" &&
+					completed[1].reply?.includes(part.partId),
+			)
+			.map((part) => part.value)
+			.join("");
+		assert.match(originalReply, /"replayed":false/);
+		assert.ok(originalReply.includes(admit.data.receipt));
 		const turns = consumed.map((row) => row.turnId);
 		assert.equal(new Set(turns).size, 3);
 		assert.deepEqual(
@@ -741,7 +782,7 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 			turns,
 		);
 		assert.deepEqual(
-			records("turn.settled").map((row) => row.turnId),
+			completed.map((row) => row.turnId),
 			turns,
 		);
 
@@ -762,7 +803,7 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 		assert.deepEqual(rollback.data, expected);
 		const late = await callControlEndpoint({
 			baseUrl: controlUrl,
-			secret: controlSecret,
+			secret: toolKey,
 			caller: "eve-host",
 			path: "/control/v1/operation",
 			payload: {
@@ -845,6 +886,10 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 			tokenA,
 		).sessions.create({ message: "no-effect: setup" });
 		assert.equal((await delivery.result()).status, "completed");
+		// The same principal on the other host must not see this store.
+		await expectMissingSession(
+			makeClient(eveServer.baseUrl, tokenA).sessions.attach(session.id),
+		);
 		const admission = await command("admit", {
 			session: session.id,
 			attempts: 1,
@@ -889,6 +934,10 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 		assert.equal(count("delivery.admitted"), 2);
 		assert.equal(count("delivery.settled"), 2);
 		assert.equal(count("call.settled"), 1);
+		// Retire the recovered session before shutting down its workflow host.
+		const signal = AbortSignal.timeout(5000);
+		const end = await resumed.end({ signal });
+		assert.ok((await end.result({ signal })).sessionEnded);
 		const after = (await command("state")).data;
 		assert.deepEqual(after, before);
 		console.log(
