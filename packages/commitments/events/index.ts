@@ -284,6 +284,13 @@ export class Events {
 			}
 			const resuming = a === "resume" && s.state === "paused";
 			const wakes: string[] = [];
+			if (resuming && s.kind === "discovery") {
+				// Drain appends only newly created batches. Include unclaimed work first.
+				const held =
+					await tx`select ev.batch from personal_evidence ev join personal_batch b on b.id=ev.batch
+ where ev.subscription=${s.id} and not b.claimed group by ev.batch order by min(ev.version)`;
+				for (const row of held) wakes.push(row.batch);
+			}
 			if (resuming && s.kind === "watch") {
 				const held =
 					await tx`select b.id from personal_batch b where b.subscription=${s.id}

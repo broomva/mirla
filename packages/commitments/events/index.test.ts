@@ -451,6 +451,32 @@ describe.skipIf(!socket)("PA-08/09/17/21–23 personal events", () => {
 		expect((await send(e, 1)).wakes).toHaveLength(1);
 		expect(await send(e, 2)).toEqual({ wakes: [], gaps: [] });
 	});
+	test("A10 resume reports a held discovery batch once with all buffered changes", async () => {
+		const { e } = await identity("held-discovery");
+		const id = await events.book(e, {
+			kind: "discovery",
+			key: "scan",
+			reason: "Review",
+			resource: "folder",
+			cursor: 0,
+			revision: null,
+			expiresAt: after(2),
+		});
+		const [batch] = (await send(e, 1)).wakes;
+		await events.edit(e, id, "pause");
+		await send(e, 2);
+		expect(await restart().edit(e, id, "resume")).toEqual({
+			wakes: [batch],
+			gaps: [],
+		});
+		expect(await events.discover(e)).toMatchObject({ batch, cursor: 2 });
+		await events.edit(e, id, "pause");
+		expect(await restart().edit(e, id, "resume")).toEqual({
+			wakes: [],
+			gaps: [],
+		});
+		expect(await events.discover(e)).toBeNull();
+	});
 	test("A10 discovery drains signed changes immediately on resume without a timer", async () => {
 		const { e } = await identity("paused-discovery");
 		const id = await events.book(e, {
