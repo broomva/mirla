@@ -246,6 +246,20 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 				async () => "false" as unknown as boolean,
 			),
 		).rejects.toThrow("verification");
+		for (const field of ["leaseEndsAt", "deadline", "mandateExpiresAt"]) {
+			for (const date of [new Date(0), new Date(NaN)]) {
+				await expect(
+					recoverContext(
+						goals,
+						billing,
+						e,
+						{ ...replacement, [field]: date },
+						fresh.live,
+						async () => true,
+					),
+				).rejects.toThrow("Expired context");
+			}
+		}
 		const broken = await billing.inspect(e);
 		broken.balances[0].available = NaN;
 		await expect(

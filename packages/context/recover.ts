@@ -10,7 +10,24 @@ function units(value: number) {
 		throw Error("Invalid resource balance");
 	return value;
 }
-export function validateBudget({ remaining, spent, held, unknown }: Context) {
+export function validateLive({
+	remaining,
+	spent,
+	held,
+	unknown,
+	elapsedMs,
+	leaseMs,
+	deadlineMs,
+	mandateMs,
+}: Context) {
+	if (
+		!Number.isFinite(elapsedMs) ||
+		elapsedMs < 0 ||
+		![leaseMs, deadlineMs, mandateMs].every(
+			(ms) => Number.isFinite(ms) && ms > 0,
+		)
+	)
+		throw Error("Expired context");
 	for (const value of [remaining, spent, held, unknown]) units(value);
 	if (unknown > held) throw Error("Invalid resource balance");
 }
@@ -103,6 +120,6 @@ export async function recoverContext(
 			0,
 		),
 	};
-	validateBudget(context);
+	validateLive(context);
 	return context;
 }

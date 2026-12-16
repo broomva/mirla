@@ -7,7 +7,7 @@ import type { createMemory, Query } from "../memory";
 import type { Context } from "../runtime";
 import { type Continuity, journal, validate } from "./checkpoint";
 
-import { validateBudget } from "./recover";
+import { validateLive } from "./recover";
 
 export { recoverContext } from "./recover";
 export type { Continuity };
@@ -150,20 +150,10 @@ export function createContext(
 			await resolve(structuredClone(state), superseded),
 		);
 		validate(snapshot.state);
-		validateBudget(snapshot.live);
+		validateLive(snapshot.live);
 		if (snapshot.state.cursor < (state?.cursor ?? 0))
 			throw Error("Stale context cursor");
-		if (
-			snapshot.live.revision !== l.revision ||
-			!Number.isFinite(snapshot.live.elapsedMs) ||
-			snapshot.live.elapsedMs < 0 ||
-			![
-				snapshot.live.leaseMs,
-				snapshot.live.deadlineMs,
-				snapshot.live.mandateMs,
-			].every((ms) => Number.isFinite(ms) && ms > 0)
-		)
-			throw Error("Expired context");
+		if (snapshot.live.revision !== l.revision) throw Error("Expired context");
 		return { generation, snapshot, state };
 	}
 	async function checkGeneration(generation: number) {
