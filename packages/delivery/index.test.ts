@@ -1,0 +1,392 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { SQL } from "bun";
+import { Billing } from "../billing";
+import { Goals } from "../commitments/goals";
+import type { Execution } from "../identity";
+import { Delivery, type Judgment } from "./index";
+
+const socket = process.env.MIRLA_TEST_SOCKET;
+if (socket && !socket.startsWith("/")) throw Error("Local socket required");
+const database = `delivery_${crypto.randomUUID().replaceAll("-", "")}`;
+const options = { path: socket, database, username: "synthetic", port: 5432 };
+let db: SQL, admin: SQL, goals: Goals, delivery: Delivery;
+const artifact = "Review the revised itinerary";
+const notice: Judgment = {
+	work: false,
+	notify: true,
+	reason: "The owner requested time changes",
+	changed: "Earlier departure",
+	whyNow: "Booking closes today",
+	nextDecision: "Accept the change?",
+};
+
+async function assigned(e: Execution, agentId?: string): Promise<Execution> {
+	const [binding] =
+		await db`insert into agent_assignment(execution_id,person_id,agent_id,agent_revision)
+ select ${e.executionId},i.person_id,i.agent_id,i.revision from agent_identity i join agent_roster r using(person_id)
+ where i.person_id=${e.personId} and i.agent_id=coalesce(${agentId ?? null}::uuid,r.primary_id)
+ returning agent_id as "agentId",agent_revision as "agentRevision"`;
+	if (!binding) throw Error("No assignment");
+	return { ...e, ...binding };
+}
+async function fixture() {
+	const goal = crypto.randomUUID();
+	await db`insert into identity_goal(person_id,workspace_id,goal_id,work,notify,initiative,expires_at) values('owner','space',${goal},true,true,true,now()+interval '1 day')`;
+	const [row] =
+		await db`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id)
+ select person_id,workspace_id,goal_id,revision,'session' from identity_authority where goal_id=${goal}
+ returning execution_id as "executionId",person_id as "personId",workspace_id as "workspaceId",goal_id as "goalId",grant_revision as "grantRevision",source_id as "sourceId"`;
+	const e = await assigned(row);
+	const task = await goals.create(
+		e,
+		{
+			outcome: "Review itinerary",
+			success: "Updated",
+			stop: "Confirmed",
+			audience: "owner",
+			inputs: {},
+			capabilities: ["notify", "initiative"],
+		},
+		new Date(Date.now() + 3600000),
+		"toolCalls",
+		30,
+	);
+	const claim = await goals.claim(e, task, 1, 60000);
+	if (!claim) throw Error("Missing claim");
+	const l = claim.lease;
+	const [policy] =
+		await db`insert into delivery_policy(goal,evidence,previous,preferences,interruption_cost,allowed,link,channel,opens_at,closes_at,fresh_until,zone)
+ select g.id,'revision-two','revision-one','Only time changes','In a meeting',true,l.link_id,l.channel,now()-interval '2 hours',now()+interval '1 hour',now()+interval '1 hour','America/Bogota'
+ from commitment_goal g cross join identity_link l where g.goal_id=${goal} and l.person_id='owner' and l.channel='chat' returning goal`;
+	const key = policy.goal as string;
+	async function save(j: Judgment = notice) {
+		const review = await delivery.review(e);
+		return delivery.save(e, l, review.revision, artifact, j);
+	}
+	async function reserve() {
+		const id = crypto.randomUUID();
+		if (!(await goals.start(e, l, id, "notify", 1))) throw Error("Unavailable");
+		return {
+			id,
+			signal: new AbortController().signal,
+			maximum: 1,
+			guard: async () => {},
+		};
+	}
+	async function recover(id: string) {
+		return goals.recover(id, async (op) => {
+			const proof = await new Delivery(db).lookup(op);
+			if (!proof || !("evidence" in proof.result)) return null;
+			return { actual: proof.actual, evidence: proof.result.evidence };
+		});
+	}
+	async function attempt(
+		j: Judgment = notice,
+		mode: "accept" | "reject" = "accept",
+	) {
+		const result = await save(j);
+		const d = await reserve();
+		const receipt = await delivery.tool(e, l, result, mode).run(artifact, d);
+		expect(await recover(d.id)).toBe(receipt.evidence);
+		return JSON.parse(receipt.evidence).outcome;
+	}
+	async function accepted() {
+		return (
+			await db`select operation_id from delivery_receipt where goal=${key} and outcome='accepted'`
+		).length;
+	}
+	return { e, l, key, save, reserve, recover, attempt, accepted };
+}
+
+describe.skipIf(!socket)("PA-02/10/16 synthetic delivery", () => {
+	beforeAll(async () => {
+		admin = new SQL({ ...options, database: "postgres" });
+		await admin`create database ${admin(database)}`.simple();
+		db = new SQL({ ...options, max: 3 });
+		goals = new Goals(db);
+		delivery = new Delivery(db);
+		for (const file of [
+			"identity/migrations/001_identity.sql",
+			"billing/migrations/002_billing.sql",
+			"commitments/goals/migrations/005_goals.sql",
+			"commitments/goals/migrations/008_event_order.sql",
+			"agents/migrations/011_agents.sql",
+			"agents/migrations/014_agent_limits.sql",
+			"delivery/migrations/015_delivery.sql",
+		])
+			await db.file(`${import.meta.dir}/../${file}`);
+		await db
+			.unsafe(`insert into "user"(id,name,email,"emailVerified") values('owner','Owner','owner@example.test',true),('other','Other','other@example.test',true);
+insert into "session"(id,"expiresAt",token,"updatedAt","userId") values('session',now()+interval '1 day','synthetic',now(),'owner');
+insert into identity_person(person_id,work,notify,initiative) values('owner',true,true,true);
+insert into identity_workspace(workspace_id,work,notify,initiative) values('space',true,true,true);
+insert into identity_member(person_id,workspace_id,role) values('owner','space','owner');
+insert into identity_link(person_id,channel,subject,proof_id) values('owner','chat','one','a'),('owner','second','two','b'),('other','chat','three','c');`)
+			.simple();
+		const billing = new Billing(db);
+		await billing.setLimit("person", "owner", "toolCalls", 100);
+		await billing.setLimit("workspace", "space", "toolCalls", 100);
+	});
+	afterAll(async () => {
+		await db.close();
+		await admin`drop database ${admin(database)}`.simple();
+		await admin.close();
+	});
+
+	test("A43 a sibling cannot inspect the root policy or private result", async () => {
+		const f = await fixture();
+		const result = await f.save();
+		const [agent] =
+			await db`insert into agent_identity(person_id,name,responsibility,initiative) values('owner','Sibling','Separate work',true) returning agent_id`;
+		const [other] =
+			await db`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id)
+select person_id,workspace_id,goal_id,grant_revision,session_id from identity_execution where execution_id=${f.e.executionId} returning execution_id`;
+		const sibling = await assigned(
+			{ ...f.e, executionId: other.execution_id },
+			agent.agent_id,
+		);
+		await expect(delivery.review(sibling)).rejects.toThrow(
+			"Task access denied",
+		);
+		await expect(delivery.retrieve(sibling, result)).rejects.toThrow(
+			"Task access denied",
+		);
+		expect(await delivery.retrieve(f.e, result)).toMatchObject({ artifact });
+	});
+	test("A6 independent work and interruption decisions, unchanged and acknowledged evidence", async () => {
+		const f = await fixture();
+		expect(await delivery.review(f.e)).toMatchObject({
+			preferences: "Only time changes",
+			interruptionCost: "In a meeting",
+			previous: "revision-one",
+			evidence: "revision-two",
+		});
+		const quiet: Judgment = {
+			work: true,
+			notify: false,
+			reason: "Verify the change first",
+		};
+		const saved = await f.save(quiet);
+		expect(await f.accepted()).toBe(0);
+		expect(await delivery.retrieve(f.e, saved)).toEqual({
+			artifact,
+			judgment: quiet,
+		});
+		expect(await f.attempt(quiet)).toBe("silent");
+		await db`update delivery_policy set previous=evidence where goal=${f.key}`;
+		expect(await f.attempt()).toBe("silent");
+		await db`update delivery_policy set evidence='third',acknowledged=true where goal=${f.key}`;
+		expect(await f.attempt()).toBe("silent");
+		await db`update delivery_policy set acknowledged=false where goal=${f.key}`;
+		expect(await f.attempt()).toBe("accepted");
+		expect(await f.accepted()).toBe(1);
+	});
+
+	test("A6 reject an unknown zone before it can invalidate a review", async () => {
+		const f = await fixture();
+		const review = await delivery.review(f.e);
+		await expect(
+			db`update delivery_policy set zone='Unknown/Nowhere' where goal=${f.key}`.execute(),
+		).rejects.toThrow("time zone");
+		expect(await delivery.review(f.e)).toEqual(review);
+		expect(await f.attempt()).toBe("accepted");
+	});
+	test("A6 quiet hours include opening and exclude closing in local time", async () => {
+		const [row] = await db`select
+ delivery_quiet('America/Bogota','09:00','17:00','2032-01-15 14:00+00') as day_start,
+ delivery_quiet('America/Bogota','09:00','17:00','2032-01-15 22:00+00') as day_end,
+ delivery_quiet('UTC','22:00','06:00','2032-01-15 22:00+00') as night_start,
+ delivery_quiet('UTC','22:00','06:00','2032-01-16 01:00+00') as after_midnight,
+ delivery_quiet('UTC','22:00','06:00','2032-01-16 06:00+00') as night_end`;
+		expect(row).toEqual({
+			day_start: true,
+			day_end: false,
+			night_start: true,
+			after_midnight: true,
+			night_end: false,
+		});
+	});
+	test("A6 a future window and a revoked destination block delivery", async () => {
+		const f = await fixture();
+		await db`update delivery_policy set opens_at=now()+interval '15 minutes' where goal=${f.key}`;
+		expect(await f.attempt()).toBe("window");
+		const [route] =
+			await db`insert into identity_link(person_id,channel,subject,proof_id) values('owner','private','test','d') returning link_id`;
+		await db`update delivery_policy set opens_at=now(),channel='private',link=${route.link_id} where goal=${f.key}`;
+		const saved = await f.save(),
+			d = await f.reserve();
+		await db`update identity_link set revoked_at=now() where link_id=${route.link_id}`;
+		const receipt = await delivery.tool(f.e, f.l, saved).run(artifact, d);
+		expect(JSON.parse(receipt.evidence).outcome).toBe("denied");
+		await f.recover(d.id);
+		expect(await f.accepted()).toBe(0);
+	});
+	for (const expiry of ["session", "mandate"] as const) {
+		test(`A6 expired ${expiry} stops a reserved operation`, async () => {
+			const f = await fixture(),
+				saved = await f.save(),
+				d = await f.reserve();
+			try {
+				if (expiry === "session")
+					await db`update "session" set "expiresAt"=now() where id='session'`;
+				else
+					await db`update identity_goal set expires_at=now() where goal_id=${f.e.goalId}`;
+				await expect(
+					delivery.tool(f.e, f.l, saved).run(artifact, d),
+				).rejects.toThrow(
+					expiry === "session" ? "Credential expired" : "Goal access denied",
+				);
+				expect(await f.accepted()).toBe(0);
+				expect(await f.recover(d.id)).toContain("abandoned");
+			} finally {
+				if (expiry === "session")
+					await db`update "session" set "expiresAt"=now()+interval '1 day' where id='session'`;
+			}
+		});
+	}
+	test("A6 window, quiet hours, stale evidence, consent and wrong recipient block delivery", async () => {
+		const f = await fixture();
+		await db`update delivery_policy set closes_at=now() where goal=${f.key}`;
+		const result = await f.save();
+		expect(await f.attempt()).toBe("window");
+		expect(await new Delivery(db).retrieve(f.e, result)).toMatchObject({
+			artifact,
+		});
+		expect(await delivery.retrieve((await fixture()).e, result)).toBeNull();
+		await db`update delivery_policy set closes_at=now()+interval '1 hour',quiet_start='22:00',quiet_end='22:00' where goal=${f.key}`;
+		expect(await f.attempt()).toBe("quiet");
+		await db`update delivery_policy set quiet_start=null,quiet_end=null,fresh_until=now() where goal=${f.key}`;
+		expect(await f.attempt()).toBe("stale");
+		await db`update delivery_policy set fresh_until=now()+interval '1 hour',allowed=false where goal=${f.key}`;
+		expect(await f.attempt()).toBe("denied");
+		await db`update delivery_policy set allowed=true,link=(select link_id from identity_link where person_id='other') where goal=${f.key}`;
+		expect(await f.attempt()).toBe("denied");
+		expect(await f.accepted()).toBe(0);
+	});
+
+	test("A6 changed evidence at the guard and revocation after work", async () => {
+		const f = await fixture();
+		const review = await delivery.review(f.e);
+		const result = await f.save();
+		const d = await f.reserve();
+		const receipt = await delivery.tool(f.e, f.l, result).run(artifact, {
+			...d,
+			guard: async () => {
+				await db`update delivery_policy set evidence='third' where goal=${f.key}`;
+			},
+		});
+		expect(receipt.evidence).toContain("stale");
+		await f.recover(d.id);
+		await expect(
+			delivery.save(f.e, f.l, review.revision, artifact, notice),
+		).rejects.toThrow("Stale review");
+		expect(await f.attempt()).toBe("accepted");
+		const next = await f.save();
+		const pending = await f.reserve();
+		await expect(
+			delivery.tool(f.e, f.l, next).run(artifact, {
+				...pending,
+				guard: async () => {
+					await db`update identity_goal set state='revoked' where goal_id=${f.e.goalId}`;
+				},
+			}),
+		).rejects.toThrow("Goal access denied");
+		await expect(delivery.retrieve(f.e, next)).rejects.toThrow(
+			"Goal access denied",
+		);
+		expect(await f.recover(pending.id)).toContain("abandoned");
+		expect(await f.accepted()).toBe(1);
+	});
+
+	test("A7/A15 concurrent acceptance, lost response, pending usage and cross-channel deduplication", async () => {
+		const f = await fixture();
+		expect(await f.attempt(notice, "reject")).toBe("rejected");
+		const result = await f.save();
+		const d = await f.reserve();
+		const tool = delivery.tool(f.e, f.l, result, "lose-response");
+		const calls = await Promise.allSettled(
+			Array.from({ length: 5 }, () => tool.run(artifact, d)),
+		);
+		for (const c of calls) expect(c.status).toBe("rejected");
+		expect(await f.accepted()).toBe(1);
+		expect(await goals.recover(d.id, async () => null)).toBeNull();
+		const [pending] =
+			await db`select held::int from billing_usage where operation_id=${d.id}`;
+		expect(pending.held).toBe(1);
+		expect(await goals.start(f.e, f.l, crypto.randomUUID(), "notify", 1)).toBe(
+			false,
+		);
+		const recovered = await Promise.all([f.recover(d.id), f.recover(d.id)]);
+		expect(recovered[0]).toBe(recovered[1]);
+		expect(recovered[0]).toContain("accepted");
+		expect(recovered[0]).not.toContain(artifact);
+		await db`update delivery_policy set channel='second',link=(select link_id from identity_link where channel='second') where goal=${f.key}`;
+		expect(await f.attempt()).toBe("duplicate");
+		expect(await f.accepted()).toBe(1);
+	});
+
+	test("A7 crash before submission seals the operation against late workers", async () => {
+		const f = await fixture();
+		const result = await f.save();
+		const d = await f.reserve();
+		expect(await f.recover(d.id)).toContain("abandoned");
+		await expect(
+			delivery.tool(f.e, f.l, result).run(artifact, d),
+		).rejects.toThrow("Operation unavailable");
+		expect(await f.accepted()).toBe(0);
+		expect(await f.attempt()).toBe("accepted");
+	});
+
+	test("A6 a new event after claim invalidates an otherwise current result", async () => {
+		const f = await fixture();
+		const result = await f.save();
+		const d = await f.reserve();
+		const receipt = await delivery.tool(f.e, f.l, result).run(artifact, {
+			...d,
+			guard: async () => {
+				expect(await goals.wake(f.e, f.l.task, 1, "updated")).toBe(true);
+			},
+		});
+		expect(receipt.evidence).toContain("stale");
+		expect(await f.accepted()).toBe(0);
+	});
+
+	test("A6 abort and substitution cannot consume another result or bypass the guard", async () => {
+		const f = await fixture();
+		const result = await f.save();
+		const d = await f.reserve();
+		const tool = delivery.tool(f.e, f.l, result);
+		await expect(tool.run("different", d)).rejects.toThrow("Result mismatch");
+		const controller = new AbortController();
+		await expect(
+			tool.run(artifact, {
+				...d,
+				signal: controller.signal,
+				guard: async () => controller.abort(Error("Cancelled")),
+			}),
+		).rejects.toThrow("Cancelled");
+		expect(await f.accepted()).toBe(0);
+		expect(await f.recover(d.id)).toContain("abandoned");
+	});
+
+	test("A22 steering from another channel fences the previous lease and leaves other goals usable", async () => {
+		const f = await fixture();
+		const result = await f.save();
+		const d = await f.reserve();
+		const [link] =
+			await db`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,link_id)
+ select 'owner','space',${f.e.goalId},${f.e.grantRevision},link_id from identity_link where channel='second' returning execution_id`;
+		const second = await assigned({ ...f.e, executionId: link.execution_id });
+		await goals.steer(second, 1, {
+			outcome: "Review itinerary",
+			deadline: new Date(Date.now() + 120000),
+		});
+		await expect(
+			delivery.tool(f.e, f.l, result).run(artifact, d),
+		).rejects.toThrow("Operation unavailable");
+		await goals.steer(f.e, 2, "cancel");
+		expect(await goals.inspect(second)).toEqual(await goals.inspect(f.e));
+		expect(await f.accepted()).toBe(0);
+		expect(await (await fixture()).attempt()).toBe("accepted");
+	});
+});

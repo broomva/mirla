@@ -1,0 +1,16 @@
+{
+	"name": "@mirla/delivery",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "bun --no-env-file test"
+	},
+	"dependencies": {
+		"@mirla/commitments": "workspace:*",
+		"@mirla/identity": "workspace:*",
+		"@mirla/runtime": "workspace:*"
+	},
+	"devDependencies": {
+		"@mirla/billing": "workspace:*"
+	}
+}

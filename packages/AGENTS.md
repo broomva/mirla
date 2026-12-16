@@ -8,6 +8,7 @@ Use the [root commands](../AGENTS.md). Follow imports from a changed contract to
 - [Goals and events](commitments/AGENTS.md)
 - [Context recovery](context/AGENTS.md)
 - [Database controls](database/AGENTS.md)
+- [Notification delivery](delivery/AGENTS.md)
 - [Identity and enrollment](identity/AGENTS.md)
 - [Scoped memory](memory/AGENTS.md)
 - [Usage and replay](observability/AGENTS.md)
