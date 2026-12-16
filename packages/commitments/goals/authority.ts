@@ -1,0 +1,48 @@
+import type { TransactionSQL } from "bun";
+import { Billing } from "../../billing";
+import type { Execution } from "../../identity";
+
+export const billingIsolation = "ISOLATION LEVEL READ COMMITTED";
+
+// Billing only opens transactions. Join the enclosing fence transaction so
+// reservation, start and operation journal either all commit or all roll back.
+export function ledger(tx: TransactionSQL) {
+	const db = {
+		begin: (
+			options: string,
+			run: (client: TransactionSQL) => Promise<unknown>,
+		) => {
+			if (options !== billingIsolation)
+				throw Error("Unsupported billing transaction options");
+			return tx.savepoint(run);
+		},
+	};
+	return new Billing(db as unknown as import("bun").SQL);
+}
+
+// Pin the same grant contributors as identity.recheck through commit.
+export async function pin(tx: TransactionSQL, e: Execution, direct = false) {
+	const [row] =
+		await tx`select x.session_id,x.link_id,a.expires_at,a.notify,a.initiative
+ from identity_execution x join identity_authority a using(person_id,workspace_id,goal_id)
+ where x.execution_id=${e.executionId} and x.person_id=${e.personId} and x.workspace_id=${e.workspaceId}
+ and x.goal_id=${e.goalId} and x.source_id is not distinct from ${e.sourceId}
+ and x.grant_revision=${e.grantRevision} and a.work and a.state='active' and not a.paused
+ and a.expires_at>clock_timestamp() and x.grant_revision=concat_ws('/',a.revision,
+ (select s.revision from identity_source s where s.person_id=x.person_id and s.workspace_id=x.workspace_id
+ and s.goal_id=x.goal_id and s.source_id=x.source_id and s.active for share))
+ for share`;
+	if (!row || (direct && e.sourceId !== null))
+		throw Error("Goal access denied");
+	const [credential] =
+		row.session_id !== null
+			? await tx`select 'web' as channel from "session" where id=${row.session_id} and "userId"=${e.personId} and "expiresAt">clock_timestamp() for share`
+			: await tx`select channel from identity_link where link_id=${row.link_id} and person_id=${e.personId} and revoked_at is null for share`;
+	if (!credential) throw Error("Credential expired");
+	return {
+		channel: credential.channel as string,
+		mandateExpiresAt: row.expires_at as Date,
+		notify: row.notify as boolean,
+		initiative: row.initiative as boolean,
+	};
+}

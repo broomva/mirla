@@ -10,24 +10,29 @@ trap 'fail "See the error above and rerun the same command."' ERR
 mode=${1:-}
 [[ $mode == fast || $mode == full ]] || fail "Expected fast or full. Run bun run check or bun run check:fast."
 shift
-for tool in biome tsc; do
+for tool in biome tsc turbo; do
   [[ -x node_modules/.bin/$tool ]] || fail "Missing $tool. Run bun install --frozen-lockfile."
 done
 
-phase=Biome
-echo "Checking formatting and lint"
-node_modules/.bin/biome check .
-phase=TypeScript
-echo "Checking types"
-node_modules/.bin/tsc --noEmit
+phase="static checks"
+node_modules/.bin/turbo run lint typecheck --cache=local:rw
+
+run_tests() {
+  if (( $# )); then
+    bun --no-env-file test "$@"
+  else
+    node_modules/.bin/turbo run test --cache=local:rw
+  fi
+}
 
 # Never inherit a developer's database target, service file or credentials.
 for key in ${!PG@}; do unset "$key"; done
 unset MIRLA_TEST_SOCKET DATABASE_URL
 if [[ $mode == fast ]]; then
+  unset MIRLA_DOCKER_SOCKET MIRLA_TEST_IMAGE
   phase="service-free tests"
-  echo "Running service-free tests (PostgreSQL suites skipped)"
-  bun --no-env-file test "$@"
+  echo "Running service-free tests (PostgreSQL and Docker suites skipped)"
+  run_tests "$@"
   exit 0
 fi
 
@@ -79,4 +84,4 @@ pg_ctl -D "$data" -l "$socket/server.log" -o "-k $socket -c listen_addresses='' 
 
 phase="tests with PostgreSQL"
 echo "Running tests with disposable PostgreSQL"
-bun --no-env-file test "$@"
+run_tests "$@"

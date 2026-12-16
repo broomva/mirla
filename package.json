@@ -6,17 +6,21 @@
 	"workspaces": [
 		"apps/*",
 		"packages/*",
-		"integrations/*"
+		"integrations/*",
+		"evals/*"
 	],
 	"scripts": {
 		"check": "bash scripts/check.sh full",
-		"check:fast": "bash scripts/check.sh fast"
+		"check:fast": "bash scripts/check.sh fast",
+		"lint": "biome check .",
+		"typecheck": "tsc --noEmit",
+		"test": "bun --no-env-file scripts/test-root.ts"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.11",
 		"@types/bun": "1.4.5",
-		"exceljs": "4.4.0",
 		"oxc-parser": "0.163.0",
-		"typescript": "7.0.2"
+		"typescript": "7.0.2",
+		"turbo": "2.11.15"
 	}
 }
