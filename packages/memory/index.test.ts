@@ -249,6 +249,64 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 		);
 		expect((await memory.open(viewer, record.revision)).status).toBe("found");
 	});
+	for (const kind of ["download", "memory"]) {
+		test(`A43 ${kind} denies a share that expires during the final assignment check`, async () => {
+			const { a, b, baseId } = await setup();
+			const memory = createMemory(db, service);
+			const shareId = await workspace.share(alice, scope, baseId, bob.id);
+			const note = await memory.remember(
+				a,
+				{ collection: "shared", original: baseId, shareId },
+				claim("summary", "shared excerpt"),
+			);
+			expect(await workspace.download(b, baseId)).toEqual(data);
+			expect((await memory.open(b, note.revision)).status).toBe("found");
+			const lock = await db.connect();
+			const read = async () =>
+				kind === "download"
+					? workspace.download(b, baseId).then(
+							() => "found",
+							(error) => {
+								if (error.message !== "Workspace access denied") throw error;
+								return "unavailable";
+							},
+						)
+					: (await memory.open(b, note.revision)).status;
+			let pending: Promise<string>;
+			try {
+				await lock.query("begin");
+				await lock.query(
+					"select from agent_identity where agent_id=$1 for update",
+					[b.agentId],
+				);
+				await db.query(
+					"update workspace_share set expires_at=clock_timestamp()+interval '1 second' where share_id=$1",
+					[shareId],
+				);
+				pending = read();
+				const until = Date.now() + 2000;
+				while (
+					!(
+						await lock.query(
+							"select from pg_locks where not granted and pg_backend_pid()=any(pg_blocking_pids(pid)) limit 1",
+						)
+					).rowCount
+				) {
+					if (Date.now() > until) throw Error("Missing assignment wait");
+					await Bun.sleep(5);
+				}
+				await lock.query(
+					"select pg_sleep_until(expires_at) from workspace_share where share_id=$1",
+					[shareId],
+				);
+			} finally {
+				await lock.query("rollback");
+				lock.release();
+			}
+			expect(await pending).toBe("unavailable");
+			expect(await workspace.download(a, baseId)).toEqual(data);
+		});
+	}
 	test("A16 warm model and worker reads reauthorize every revision", async () => {
 		const { a, b, baseId, change } = await setup();
 		let calls = 0;

@@ -7,3 +7,5 @@ Warm retrieval before erasure in the [memory tests](index.test.ts). Verify the e
 From the [repository root](../../AGENTS.md) run `bun run check packages/memory`.
 
 Apply [013](../workspace/migrations/013_agent_isolation.sql) after memory and the roster. In A43 share one revision with a sibling and warm semantic retrieval. Revoke it, reopen the evidence from a fresh execution and verify that a new share cannot revive the old annotation.
+
+Keep the exact share IDs for the final expiry check after assignment locks. Run `bun run check packages/memory` for A43. Hold the reader assignment across expiry and verify that neither file bytes nor shared annotations are returned.

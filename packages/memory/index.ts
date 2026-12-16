@@ -58,8 +58,9 @@ async function visible(
 	client: PoolClient,
 	e: Execution,
 	id: string | string[] | null,
+	shares: Set<string>,
 ) {
-	return (
+	const rows = (
 		await client.query<Stored>(
 			`
  select m.revision,m.supersedes,m.parent,m.collection,m.original,m.subject,m.assertion,
@@ -83,6 +84,8 @@ async function visible(
 			[...scope(e), typeof id === "string" ? [id] : id],
 		)
 	).rows;
+	for (const row of rows) if (row.shareId) shares.add(row.shareId);
+	return rows;
 }
 function evidence({ owned, shareId, ...item }: Stored): Evidence {
 	return item;
@@ -134,7 +137,7 @@ export function createMemory(
 	) {
 		const input = structuredClone(claim);
 		const action = structuredClone(change);
-		return run(execution, true, async (client, e) => {
+		return run(execution, true, async (client, e, shares) => {
 			if (
 				!(input.expiresAt instanceof Date) ||
 				!Number.isFinite(input.expiresAt.getTime())
@@ -148,7 +151,7 @@ export function createMemory(
 				const correcting = "correct" in action;
 				const id = correcting ? action.correct : action.derive;
 				revisionHandle(id);
-				const [prior] = await visible(client, e, id);
+				const [prior] = await visible(client, e, id, shares);
 				if (!prior?.owned) denied();
 				source =
 					prior.collection === "shared"
@@ -170,7 +173,7 @@ export function createMemory(
 				} else parent = prior.revision;
 				if (parent) {
 					const ancestor = correcting
-						? (await visible(client, e, parent))[0]
+						? (await visible(client, e, parent, shares))[0]
 						: prior;
 					if (!ancestor || input.expiresAt > ancestor.expiresAt) denied();
 				}
@@ -216,14 +219,18 @@ export function createMemory(
 					supersedes,
 				],
 			);
-			const [stored] = await visible(client, e, row.revision);
+			const [stored] = await visible(client, e, row.revision, shares);
 			return evidence(stored ?? denied());
 		});
 	}
 
 	async function retrieve<T>(
 		execution: Execution,
-		operation: (client: PoolClient, e: Execution) => Promise<T>,
+		operation: (
+			client: PoolClient,
+			e: Execution,
+			shares: Set<string>,
+		) => Promise<T>,
 	) {
 		try {
 			return await run(execution, false, operation);
@@ -283,19 +290,19 @@ export function createMemory(
 		// Reopen a whole evidence set under one visibility check without loading files.
 		readEvidence(execution: Execution, revisions: string[]) {
 			const ids = structuredClone(revisions);
-			return retrieve(execution, async (client, e) => {
+			return retrieve(execution, async (client, e, shares) => {
 				if (!Array.isArray(ids)) denied();
 				for (const id of ids) revisionHandle(id);
-				const rows = await visible(client, e, ids);
+				const rows = await visible(client, e, ids, shares);
 				const byId = new Map(rows.map((row) => [row.revision, evidence(row)]));
 				const items = ids.map((id) => byId.get(id.toLowerCase()) ?? denied());
 				return { status: "found" as const, items };
 			});
 		},
 		open(execution: Execution, revision: string) {
-			return retrieve(execution, async (client, e) => {
+			return retrieve(execution, async (client, e, shares) => {
 				revisionHandle(revision);
-				const [row] = await visible(client, e, revision);
+				const [row] = await visible(client, e, revision, shares);
 				if (!row) denied();
 				if (!row.original)
 					return { status: "found" as const, item: evidence(row) };
@@ -311,7 +318,7 @@ export function createMemory(
 		// Build a fresh view independently at each model and worker boundary.
 		payload(execution: Execution, query: Query) {
 			const q = structuredClone(query);
-			return retrieve(execution, async (client, e) => {
+			return retrieve(execution, async (client, e, shares) => {
 				if (
 					typeof q?.text !== "string" ||
 					(q.mode !== undefined && q.mode !== "exact" && q.mode !== "semantic")
@@ -322,7 +329,7 @@ export function createMemory(
 				const limit = q.limit ?? 8;
 				if (!Number.isSafeInteger(limit) || limit < 1)
 					throw Error("Invalid limit");
-				const rows = await visible(client, e, null);
+				const rows = await visible(client, e, null, shares);
 				const ranked = rows
 					.map((row) => ({ row, score: rank(e, q, row) }))
 					.filter((hit) => hit.score > 0)

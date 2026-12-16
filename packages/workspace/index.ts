@@ -206,25 +206,30 @@ export function createWorkspace(db: Pool, identity: Identity, verify: Verify) {
 	}
 
 	async function read(execution: Execution, id: string, preview: boolean) {
-		return run(execution, false, async (client, e) => {
+		return run(execution, false, async (client, e, shares) => {
 			const {
 				rows: [row],
 			} = await client.query<{
+				shareId: string | null;
 				revisionId: string;
 				path: string;
 				digest: string;
 				size: number;
 				content: Buffer;
 			}>(
-				`select r.revision_id as "revisionId",r.path,r.digest,octet_length(r.content) as size,
+				`select reader.share_id as "shareId",r.revision_id as "revisionId",r.path,r.digest,octet_length(r.content) as size,
  substring(r.content from 1 for coalesce($5,octet_length(r.content))) as content
  from ${revisions} join workspace_publication using(revision_id)
+ left join lateral (select s.share_id from workspace_share s
+ where s.revision_id=r.revision_id and s.recipient=$1 and s.reader_id=${actor}
+ and s.expires_at>clock_timestamp() and s.revoked_at is null for share) reader on true
  where p.deleted_at is null and p.workspace_id=$2 and p.goal_id=$3 and r.revision_id=$4
- and ((p.person_id=$1 and p.agent_id=${actor}) or exists(select from workspace_share s
- where s.revision_id=r.revision_id and s.recipient=$1 and s.reader_id=${actor} and s.expires_at>clock_timestamp() and s.revoked_at is null for share)) for share of p`,
+ and ((p.person_id=$1 and p.agent_id=${actor}) or reader.share_id is not null) for share of p`,
 				[...scope(e), uuid(id), preview ? 4096 : null],
 			);
-			return row ?? denied();
+			const { shareId, ...file } = row ?? denied();
+			if (shareId) shares.add(shareId);
+			return file;
 		});
 	}
 

@@ -9,3 +9,5 @@ From the [repository root](../../AGENTS.md) run `bun run check packages/workspac
 For PA-26 apply [013](migrations/013_agent_isolation.sql) after [011](../agents/migrations/011_agents.sql) and the installed storage tables. In A43 replay after primary transfer and verify that only the original agent sees legacy projects. Check the [memory tests](../memory/index.test.ts) for warm share revocation and owner access after retirement. Replay 013 after installing memory, skills or checkpoints later. Verify each new store gets its agent columns without changing existing bindings.
 
 For A40 stop storage traffic before upgrading. Apply 011 and 013 before starting the new storage services. Reuse the authenticated session for fresh admission. Verify that the old execution is denied and the new one reopens the original project.
+
+Keep the exact share IDs for the final expiry check after assignment locks. Run `bun run check packages/memory` for A43. Hold the reader assignment across expiry and verify that neither file bytes nor shared annotations are returned.

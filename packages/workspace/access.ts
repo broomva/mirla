@@ -58,7 +58,11 @@ export function access(db: Pool, identity: Identity) {
 	return async function run<T>(
 		execution: Execution,
 		write: boolean,
-		operation: (client: PoolClient, e: Execution) => Promise<T>,
+		operation: (
+			client: PoolClient,
+			e: Execution,
+			shares: Set<string>,
+		) => Promise<T>,
 	): Promise<T> {
 		const e = structuredClone(execution);
 		if (!e.agentId || !e.agentRevision) denied();
@@ -71,8 +75,17 @@ export function access(db: Pool, identity: Identity) {
 			await client.query("select set_config('mirla.agent',$1,true)", [
 				e.agentId,
 			]);
-			const result = await operation(client, e);
+			const shares = new Set<string>();
+			const result = await operation(client, e, shares);
 			await pin(client, e, write);
+			// Share locks prevent revocation, but time can pass while pin waits.
+			if (shares.size) {
+				const current = await client.query(
+					"select 1 from workspace_share where share_id=any($1::uuid[]) and revoked_at is null having count(*)=cardinality($1::uuid[]) and min(expires_at)>clock_timestamp()",
+					[[...shares]],
+				);
+				if (!current.rowCount) denied();
+			}
 			await client.query("commit");
 			return result;
 		} catch (error) {
