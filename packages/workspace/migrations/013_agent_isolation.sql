@@ -26,7 +26,7 @@ begin
          where v.revision_id=s.revision_id and g.person_id=s.recipient),clock_timestamp())
         from agent_roster r where r.person_id=s.recipient;
     -- A removed recipient has no identity to inherit a grant.
-    update workspace_share set revoked_at=clock_timestamp(),expires_at=clock_timestamp() where reader_id is null;
+    update workspace_share set revoked_at=coalesce(revoked_at,clock_timestamp()),expires_at=clock_timestamp() where reader_id is null;
     alter table workspace_share alter column expires_at set not null,
         add check (isfinite(expires_at) and (reader_id is not null or revoked_at is not null));
     drop index workspace_live_share;

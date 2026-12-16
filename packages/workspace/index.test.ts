@@ -400,6 +400,9 @@ test.skipIf(!host)(
  select project_id,gen_random_uuid(),'legacy.txt','sample','{}',gen_random_uuid() from workspace_project;
  insert into workspace_publication(revision_id,checks) select revision_id,array['checked'] from workspace_revision;
  insert into workspace_share(revision_id,recipient) select revision_id,'reader' from workspace_publication;
+ insert into "user"(id,name,email,"emailVerified") values ('removed','Removed','removed@example.test',true);
+ insert into workspace_share(revision_id,recipient,revoked_at)
+ select revision_id,'removed','2025-01-01T00:00:00Z' from workspace_publication;
  insert into memory_record(person_id,workspace_id,goal_id,execution_id,collection,subject,assertion,expires_at)
  values ('legacy','one','report',gen_random_uuid(),'private','legacy','private',now()+interval '1 day');`);
 			await migrate("agents/migrations/011_agents.sql");
@@ -419,9 +422,13 @@ test.skipIf(!host)(
  from agent_roster r join memory_record m using(person_id) join identity_source s using(person_id)`);
 			expect(row.adopted).toBeTrue();
 			const bounded = await db.query(
-				"select s.expires_at=g.expires_at as bounded from workspace_share s join identity_goal g on g.person_id='legacy'",
+				"select s.expires_at=g.expires_at as bounded from workspace_share s join identity_goal g on g.person_id='legacy' where s.recipient='reader'",
 			);
 			expect(bounded.rows[0].bounded).toBeTrue();
+			const history = await db.query(
+				"select revoked_at='2025-01-01T00:00:00Z' and reader_id is null as preserved from workspace_share where recipient='removed'",
+			);
+			expect(history.rows[0].preserved).toBeTrue();
 		} finally {
 			await db.query(`drop schema if exists ${schema} cascade`);
 			await db.end();
