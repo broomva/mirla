@@ -170,9 +170,15 @@ export function createContext(
 	let rendering = false;
 	async function model(window: Window, force = false) {
 		if (rendering) throw Error("Context request in progress");
+		const { model, capacity, output, observation, count } = window;
+		if (typeof model !== "string" || !model.trim())
+			throw Error("Invalid model");
 		rendering = true;
 		try {
-			return await buildRequest(window, force);
+			return await buildRequest(
+				{ model, capacity, output, observation, count },
+				force,
+			);
 		} finally {
 			rendering = false;
 		}
@@ -298,15 +304,14 @@ export function createContext(
 	}
 	return {
 		beforeModel: (window: Window) => model(window),
-		async afterOperation(pair: Continuity["pairs"][number]) {
+		async afterOperation({ call, result }: Continuity["pairs"][number]) {
 			const { generation, snapshot } = await refresh();
-			const prior = snapshot.state.pairs.find((p) => p.call === pair.call);
-			if (prior && prior.result !== pair.result)
+			const prior = snapshot.state.pairs.find((p) => p.call === call);
+			if (prior && prior.result !== result)
 				throw Error("Conflicting operation result");
-			if (!prior)
-				snapshot.state.pairs.push({ call: pair.call, result: pair.result });
+			if (!prior) snapshot.state.pairs.push({ call, result });
 			snapshot.state.pendingCalls = snapshot.state.pendingCalls.filter(
-				(id) => id !== pair.call,
+				(id) => id !== call,
 			);
 			await store.save(generation, snapshot.state);
 		},

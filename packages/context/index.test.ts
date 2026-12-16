@@ -410,7 +410,11 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 		await expect(
 			goals.start(e, replacement.lease, crypto.randomUUID(), "write", 94),
 		).rejects.toThrow("Share unavailable");
-		await restart.afterOperation({ call: "check-2", result: "confirmed" });
+		const pair = { call: "check-2", result: "confirmed" };
+		const recording = restart.afterOperation(pair);
+		pair.call = "other";
+		pair.result = "changed";
+		await recording;
 		const resumed = createContext(
 			db,
 			memory,
@@ -586,6 +590,33 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 		expect(
 			(await db`select * from context_checkpoint where task=${task}`)[0],
 		).toEqual(saved);
+	});
+	test("A15 model identity is captured before retrieval and invalid requests preserve the delta base", async () => {
+		const { e, task } = await person("model");
+		const c = await claim(e, task);
+		const current = snapshot(c);
+		const ctx = createContext(
+			db,
+			createMemory(pool, identity),
+			e,
+			c.lease,
+			async () => current,
+		);
+		const window = { ...wide };
+		const first = ctx.beforeModel(window);
+		window.model = "other";
+		expect((await first).acknowledge()).toBeTrue();
+		for (const model of [undefined, null, 42, "", "  "]) {
+			const invalid = Object.assign({ ...wide }, { model });
+			await expect(ctx.beforeModel(invalid)).rejects.toThrow("Invalid model");
+			await expect(ctx.compact(invalid)).rejects.toThrow("Invalid model");
+		}
+		expect(
+			await db`select generation from context_checkpoint where task=${task}`,
+		).toHaveLength(0);
+		const next = await ctx.beforeModel(wide);
+		expect(next.reset).toBeFalse();
+		expect(next.delta).toEqual({});
 	});
 	test("A15 invalid request reasons cannot advance a checkpoint", async () => {
 		const { e, task } = await person("reason");
