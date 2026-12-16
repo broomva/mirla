@@ -32,8 +32,7 @@ async function inspect(
 	const book = await open(evidence.workbook);
 	const sheet = book.getWorksheet("Comparison");
 	if (
-		!sheet ||
-		sheet.state !== "visible" ||
+		sheet?.state !== "visible" ||
 		(sheet as { sheetProtection?: { sheet?: boolean } }).sheetProtection?.sheet
 	) {
 		errors.push("Missing, hidden or protected comparison");

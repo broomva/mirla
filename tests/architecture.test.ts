@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import ts from "typescript";
+import { type Argument, parseSync, Visitor } from "oxc-parser";
 
 const root = resolve(import.meta.dir, "..");
 const spec = readFileSync(
@@ -89,8 +89,65 @@ function integrationReference(
 				references.add(token);
 		}
 	} else if (!path.endsWith(".json")) {
-		for (const entry of ts.preProcessFile(source, true, true).importedFiles)
-			references.add(entry.fileName);
+		const parsed = parseSync(path, source);
+		if (parsed.errors.length)
+			throw new Error(`Cannot check provider imports in ${path}`);
+		function unwrap(node: Argument) {
+			while (
+				node.type === "TSAsExpression" ||
+				node.type === "TSTypeAssertion" ||
+				node.type === "TSSatisfiesExpression" ||
+				node.type === "TSNonNullExpression" ||
+				node.type === "TSInstantiationExpression" ||
+				node.type === "ParenthesizedExpression" ||
+				node.type === "ChainExpression"
+			)
+				node = node.expression;
+			return node;
+		}
+		function staticString(argument: Argument | undefined) {
+			const node = argument && unwrap(argument);
+			if (node?.type === "Literal" && typeof node.value === "string")
+				return node.value;
+			if (node?.type === "TemplateLiteral" && !node.expressions.length)
+				return node.quasis[0].value.cooked;
+		}
+		function collect(node: Argument | undefined) {
+			const value = staticString(node);
+			if (typeof value === "string") references.add(value);
+		}
+		new Visitor({
+			ImportDeclaration(node) {
+				references.add(node.source.value);
+			},
+			ExportAllDeclaration(node) {
+				references.add(node.source.value);
+			},
+			ExportNamedDeclaration(node) {
+				if (node.source) references.add(node.source.value);
+			},
+			TSExternalModuleReference(node) {
+				references.add(node.expression.value);
+			},
+			TSImportType(node) {
+				references.add(node.source.value);
+			},
+			ImportExpression(node) {
+				collect(node.source);
+			},
+			CallExpression({ callee: target, arguments: args }) {
+				const callee = unwrap(target);
+				if (
+					(callee.type === "Identifier" && callee.name === "require") ||
+					(callee.type === "MemberExpression" &&
+						(callee.computed
+							? staticString(callee.property) === "require"
+							: callee.property.type === "Identifier" &&
+								callee.property.name === "require"))
+				)
+					collect(args[0]);
+			},
+		}).visit(parsed.program);
 	}
 	for (const name of names) {
 		for (const reference of references) {
@@ -110,13 +167,32 @@ test("recognize package references without treating ordinary source strings as d
 		'import "@mirla/records"',
 		'import("archive/subpath")',
 		'require("archive")',
+		'require("archive" as const)',
+		'import("archive" as const)',
+		'require(<string>"archive")',
+		'require(("archive" satisfies string)!)',
+		'(require as any)("archive")',
+		'module[("require" as const)]("archive")',
+		'module.require!("archive")',
+		'module.require("archive")',
+		'module["require"]("archive")',
+		'module[`require`]("archive")',
+		"module[`require`](`archive/subpath`)",
+		"require(`archive`)",
+		"import(`archive`)",
 		'export * from "archive"',
+		'import type { X } from "archive"',
+		'export { X } from "archive"',
+		'type X = import("archive").X',
+		'import X = require("archive")',
 	]) {
 		expect(integrationReference("index.ts", text, names)).toBeDefined();
 	}
 	for (const text of [
 		'import "@mirla/records-extra"',
 		'const action = "archive"',
+		'module[`other`]("archive")',
+		`module[\`require\${suffix}\`]("archive")`,
 	]) {
 		expect(integrationReference("index.ts", text, names)).toBeUndefined();
 	}
