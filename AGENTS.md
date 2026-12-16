@@ -6,6 +6,8 @@ Mirla is a proactive, always-on personal agent with its own computer. The person
 
 A mandate can outlive a session. Preserve files, corrections, commitments and receipts across interruptions. Reconcile uncertain effects before retrying. Stay quiet and spend no model tokens when idle. For example, if a venue moves, revise the saved itinerary and interrupt the person only if a decision is needed.
 
+Mirla is the default primary agent. A [persistent teammate](docs/specs/personal-agent.md#persistent-agents) has its own identity, private history and bounded mandate. Use temporary workers for finite tasks and skills for reusable methods. Check the acting agent’s current grants and shared limits on every handoff and effect.
+
 These are [product goals](docs/specs/personal-agent.md#objective). Check [current status](README.md) and the relevant tests before describing a capability as available.
 
 ## How we work
@@ -43,7 +45,7 @@ Read the destination workspace’s AGENTS.md before editing, including when star
 
 ## Sources to maintain
 
-- **Product contract.** The [feature map](docs/specs/personal-agent.md#goals-and-feature-map) defines PA-01–23. The [operational contracts](docs/specs/personal-agent.md#operational-contracts) and [A1–A39](docs/specs/personal-agent.md#acceptance-criteria) define observable behavior. Record a design decision and update the affected test before changing a principle or pass condition. Keep the [README](README.md) and [architecture tests](tests/architecture.test.ts) consistent with approved changes.
+- **Product contract.** The [feature map](docs/specs/personal-agent.md#goals-and-feature-map) defines PA-01–28. The [operational contracts](docs/specs/personal-agent.md#operational-contracts) and [A1–A48](docs/specs/personal-agent.md#acceptance-criteria) define observable behavior. Record a design decision and update the affected test before changing a principle or pass condition. Keep the [README](README.md) and [architecture tests](tests/architecture.test.ts) consistent with approved changes.
 - **Evidence.** When a grader changes, reconcile the [portfolio](docs/specs/personal-agent.md#evaluation-portfolio), [public probes](evals/personal/portfolio.ts), [tests](evals/personal/portfolio.test.ts) and [fixture guide](evals/personal/fixtures/README.md). Report each family, variant and horizon separately. A gain elsewhere cannot offset a regression.
 - **Toolchain.** Keep Bun workspace manifests, [lockfile](bun.lock), [Turbo graph](turbo.json), [check runner](scripts/check.sh), [CI](.github/workflows/check.yml) and [setup instructions](README.md#development) aligned. Check the stable release and compatibility before pinning an upgrade. Verify a frozen install.
 - **Engineering controls.** Keep [policy](.control/policy.yaml), [rules and examples](.control/rules.yaml), [validation](scripts/workspace.py), [regression tests](scripts/test_workspace.py) and [operator instructions](METALAYER.md) consistent when changing a gate.

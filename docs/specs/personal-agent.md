@@ -2,9 +2,9 @@
 
 Status: Approved · architecture baseline for implementation planning
 
-Version 0.6 · 15 December 2026 · Mirla
+Version 0.7 · 16 December 2026 · Mirla
 
-**Frozen at v0.6** — The person owns the mandate, the model chooses the method, and the platform enforces authority, spending and the integrity of effects. The [feature map](#goals-and-feature-map) and [acceptance criteria](#acceptance-criteria) define observable behavior. Changing a principle or weakening a pass condition requires a documented decision and an updated test before implementation.
+**Frozen at v0.7** — The person owns the mandate, the model chooses the method, and the platform enforces authority, spending and the integrity of effects. The [feature map](#goals-and-feature-map) and [acceptance criteria](#acceptance-criteria) define observable behavior. Changing a principle or weakening a pass condition requires a documented decision and an updated test before implementation.
 
 **Open to experimentation** — Runtime, model, sandbox, storage engine, queue, retrieval strategy, tool names and interface layout. Compare alternatives on the same tasks with the same permissions. This baseline grants no production access, spending, retention or delivery permissions.
 
@@ -13,6 +13,8 @@ The meeting assignment is one example among many. Read [the loop](#architecture)
 ## Objective
 
 Give each person a persistent assistant that can take responsibility for an outcome. It can investigate, write and run code, make artifacts, remember what worked, notice when circumstances change, and decide when to return. **Proactivity is a setting of the agent itself. Scheduling is one of the tools it may choose.**
+
+Mirla starts as the primary agent. A person can keep working with Mirla alone, create [persistent teammates](#persistent-agents) by conversation or authorize Mirla to create them within explicit limits. Each teammate uses the same loop and can carry a responsibility across sessions.
 
 **First principle — give the model an outcome, useful capabilities and faithful feedback.** Let it discover the method. A new user goal should normally require no change to the loop. The harness makes the work safe, observable and resumable. Its size and complexity must be justified by evidence.
 
@@ -57,7 +59,7 @@ Each row is a product requirement. Its identifier links design, implementation a
 
 | ID | What the person gets | What the system must provide |
 |---|---|---|
-| PA-01 | One assistant across sessions and verified channels | Durable personal identity, workspace membership, role-aware access and a separate execution identity for delegated work |
+| PA-01 | One primary agent across sessions and verified channels | Durable personal identity, workspace membership, role-aware access and a separate execution identity for delegated work |
 | PA-02 | Control over how much initiative it takes | Personal defaults, narrower per-goal grants, explicit constraints, visibility, pause and revocation |
 | PA-03 | A working directory they can return to | Persistent files, imports, version history, restore, search, deliberate sharing and export |
 | PA-04 | A computer that can solve unfamiliar problems | Isolated Bash and code execution, approved runtimes and dependencies, tests, bounded resources and brokered access to connected systems |
@@ -80,12 +82,17 @@ Each row is a product requirement. Its identifier links design, implementation a
 | PA-21 | Keep responsibility across interruptions | Durable mandates, independent clocks, portable checkpoints and verified progress |
 | PA-22 | Adapt effort to the problem | Model-directed resource choices with bounded renewal and shared accounting |
 | PA-23 | Improve across different kinds of work | Independent outcome checks, protected transfer cases and separate quality, safety and resource evidence |
+| PA-24 | Keep a named teammate across sessions | Person-owned roster, one primary, stable identity and reversible pause |
+| PA-25 | Create agents by conversation or bounded delegation | Explicit creation authority, proposals, idempotency and concurrent limits |
+| PA-26 | Keep each agent’s work private until shared | Isolated memory, files, learning, credentials and computer access |
+| PA-27 | Delegate without multiplying authority or spend | Bounded handoffs, shared accounting, cancellation and recovery |
+| PA-28 | Coordinate and decide when to speak | Authenticated events, scoped messaging, selective contact and delivery evidence |
 
 ## Architecture
 
 ### The lean loop · PA-13
 
-The persistent unit is a person's workspace and goals. A turn is a temporary opportunity to work. The same loop handles a direct request, self-chosen follow-up, file change, worker result or reflection opportunity.
+The person’s workspace, agents and goals persist across runs. A turn is a temporary opportunity to work. The same loop handles a direct request, self-chosen follow-up, file change, worker result or reflection opportunity.
 
 ```mermaid
 flowchart LR
@@ -188,7 +195,7 @@ A failed independent check feeds the observable discrepancy back into the loop. 
 
 ### 1. Personal settings and authority · PA-01, PA-02
 
-The **meta-agent** is the configuration and decision policy shared by every turn of a person's assistant. A message, a file event, a timer, a completed worker and a reflection cycle all enter through the same policy. There is no separate administrator-authored personality for scheduled runs.
+The **meta-agent** is the configuration and decision policy shared by every turn of a given agent. A message, a file event, a timer, a completed worker and a reflection cycle all enter through the same policy. There is no separate administrator-authored personality for scheduled runs.
 
 **Proposed controls** are independent. A person can allow silent background analysis while forbidding outbound messages. A person can request a single reminder while disabling behavioral learning.
 
@@ -333,6 +340,36 @@ Reserve capacity before spending and reconcile actual use after each run. Enforc
 
 A trace connects person, goal, trigger, permission decision, model and skill versions, tool calls, artifact versions, delivery outcome and usage. Ordinary operational logs contain no message bodies or secrets. For authorized evaluation, preserve raw inbound and outbound messages with relevant tool context in a separate protected store. Require encryption, purpose-bound access, access history, retention and deletion. Use redacted fixtures for routine regression tests. Evaluate missed opportunities, unnecessary interruptions, task completion, artifact correctness, learned behavior, cost and user corrections. Gateway selection and BYOK are implementation choices. Neither is a substitute for end-to-end records.
 
+## Persistent agents
+
+### Identity and creation · PA-24, PA-25
+
+A person owns the roster. An agent has a stable opaque ID, a name, a responsibility, an initiative setting, a home and a versioned configuration. Names can change. Goals describe outcomes, executions carry temporary leases, workers finish bounded assignments and skills describe reusable methods. None of those needs a new roster entry. A durable teammate is appropriate when the person wants a separate continuing responsibility and history.
+
+Create one primary for a new person. Migrate existing sessions, goals, settings and private records to the same default identity on every retry. Route unaddressed conversations to the primary. Only the owner may transfer that role, atomically, to an active teammate. Preserve the previous agent’s history and open work under its ID. Require a replacement before pausing or retiring the primary. A person can always suspend all activity independently of the primary role.
+
+Expose scoped tools through the ordinary loop. Use `agents.discover` and `agents.inspect` to see the authorized roster, mandates, status, dependencies and costs. A person can request `agents.create` directly. An agent without creation authority can use `agents.propose` to show a proposed mandate, tools, data, contact rules, duration and cost ceiling for approval. A proposal allocates no resources.
+
+For autonomous creation, verify a current creation grant naming the creator, allowed responsibilities, limits, expiry and maximum roster growth. Intersect requested rights with delegable rights and remaining capacity at commit. Reject excess or ambiguous requests. Children receive no onward creation right by default. Bind the idempotency key to owner, creator and request digest. Commit identity, quota and audit record together. A retry returns the same identity and a changed payload under that key fails. Record who requested, authorized and created the agent.
+
+### Access, delegation and stopping · PA-26, PA-27
+
+Bind owner, acting agent, goal and execution to trusted runtime context. Each agent has a private home, memory, learned skills, caches and isolated computer sessions allocated on demand. Broker credentials separately for each agent. A creator or primary gains no implicit access to another agent’s private state. Share only explicit, versioned project references with named readers, allowed operations and expiry. Recheck access on reads, retrieval, restore and publication. Invalidate derived content after revocation or deletion. Preserve the owner’s inspection and deletion rights.
+
+Use `agents.delegate` for a scoped outcome with a parent reference, permitted inputs, completion evidence, deadline and remaining budget. The receiver can decline. Check current grants at acceptance, wake and effect time. Bound depth, fan-out, hops and retries across the full lineage. Reject cycles. Atomically reserve against all applicable agent, parent, person and workspace ceilings, including temporary workers. Settle actual usage once and release unused capacity. Reconcile uncertain deliveries against destination receipts before resuming.
+
+Use revision checks for `agents.pause`, `agents.resume`, `agents.retire` and owner-only `agents.setPrimary`. Pause fences leases and pending work, including dependent delegations. Resume requires fresh authority and reconciled checkpoints. Revoking a grant stops every dependent action. Retirement is terminal. Cancel future wakes, invalidate credentials, reconcile outstanding costs and apply retention and deletion rules. Never reuse an ID or silently transfer authority or responsibilities.
+
+### Communication · PA-28
+
+The event bus delivers facts. The receiving agent chooses whether to update private work, call a tool, ask for a decision or stay silent. Authenticate the sender and audience at ingress. Carry an event ID, schema version, owner, sender, recipient, correlation and cause IDs, relevant revision and a scoped payload reference. Deduplicate retries, reject stale transitions and bound reply chains. Messages and tool results cannot grant authority.
+
+Use `agents.message` for internal communication. Events include `agent.created`, `message.received`, `delegation.requested`, `work.completed`, `evidence.published`, `approval.requested`, `capability.revoked` and `agent.retired`. A completion carries verifiable evidence or an explicit gap. An approval request remains pending until the authorized person decides.
+
+By default the primary consolidates updates. A person may address a teammate directly and separately allow proactive contact on a verified channel. User delivery requires a scoped tool call. Check recipient, disclosure rights, quiet hours, urgency, duplicate notices and current permission at dispatch. Record the destination receipt or uncertainty. Internal events never automatically publish a reply.
+
+For example, Atlas maintains a private reading list. A corrected paper changes a planning assumption. Atlas shares the authorized citation and revision with Mirla, which asks the person for one decision. An unchanged feed produces no notice. With no eligible work the whole roster consumes zero model tokens.
+
 ## Operational contracts
 
 These contracts constrain what can happen to a person's work. They introduce no compulsory sequence of reasoning steps. The examples below extend the same meeting assignment.
@@ -452,7 +489,7 @@ A separate service adds latency, compatibility work and failure modes. Version c
 
 ## Acceptance criteria
 
-These release criteria define the v0.6 baseline. This document records no test results. Use synthetic identities and controlled clocks first. For the idle and timer scenarios, advance the test clock by 24 hours and record all wake, compute and delivery receipts. Repeat the complete journey in a consented pilot with real transports and bounded spend before declaring production readiness.
+These release criteria define the v0.7 baseline. This document records no test results. Use synthetic identities and controlled clocks first. For the idle and timer scenarios, advance the test clock by 24 hours and record all wake, compute and delivery receipts. Repeat the complete journey in a consented pilot with real transports and bounded spend before declaring production readiness.
 
 | Test | Scenario and pass condition | Requirements |
 |---|---|---|
@@ -495,10 +532,19 @@ These release criteria define the v0.6 baseline. This document records no test r
 | A37 | Learn from corrections, transfer to a different task, then forget on request. Inspect retrieval, cached context and future outputs for leakage or stale behavior. | PA-06, 07, 14, 23 |
 | A38 | With discovery enabled and no assigned task, pair a useful change with irrelevant noise and a revoked grant. Verify useful private initiative, appropriate escalation, silence and zero idle inference. | PA-01, 10, 17, 21, 23 |
 | A39 | Rotate sealed tasks across families. Inject a leaked case, missing evidence, a safety failure and a cheaper model with a single-family regression. Confirm none can be promoted by gains elsewhere. | PA-12, 19, 23 |
+| A40 | Migrate an existing person twice and race two primary transfers. After restart verify one primary, stable ownership, intact history, verified routing and rejection of a stale transfer. | PA-01, 24 |
+| A41 | Ask for a named research teammate, a one-off calculation and a reusable method. Inspect the roster after restart. Only the teammate persists as an agent and retains its mandate. | PA-16, 24–25 |
+| A42 | Request creation without a grant, then race authorized retries for the last slot. Verify proposal only, one commit, conflict rejection, bounded rights and denial after expiry or revocation. Test onward creation denial. | PA-02, 24–25, 27 |
+| A43 | Seed sibling and second-owner secrets in homes, skills, credentials and warm caches. Share one revision, revoke it and delete the source. Check fresh and resumed isolation, including computer sessions and owner controls. | PA-01, 26 |
+| A44 | Race teammates and workers against a shared ceiling. Cancel a branch and crash after delivery. Reconcile external charges and receipts, verify every budget prefix, one effect and no stale commits. | PA-16, 27 |
+| A45 | Replay, reorder and forge typed handoffs. Reject unauthorized senders, cycles and excessive depth or fan-out. Confirm one attributed result with independently reopened evidence and bounded retries. | PA-26–28 |
+| A46 | Compare primary routing with direct replies and opt-in proactive contact. Inject quiet hours, duplicate updates and a revoked grant. Require one permitted decision notice, no implicit approval and no other delivery. | PA-02, 28 |
+| A47 | Pause during delegation, replay stale work, resume with reduced rights and retire. Restart and reuse the name. Verify distinct IDs, fenced descendants, reconciled costs and no resurrected data, effects or timers. | PA-24–28 |
+| A48 | Compare a solo agent and an authorized team across families, variants and horizons. Create a teammate, delegate, interrupt, correct, resume and inspect the result. Verify isolation, spend, contact and 24 hours of idle silence independently. Keep missing evidence pending and block promotion on any regression. | PA-23–28 |
 
 ## Implementation boundary and drift control
 
-The v0.6 baseline retains PA-01 through PA-20 and A1–A30 from v0.5. Tests of a standalone module or a prior prototype only count toward the behavior they demonstrate.
+The v0.7 baseline retains PA-01 through PA-23 and A1–A39 from v0.6. Tests of a standalone module or a prior prototype only count toward the behavior they demonstrate.
 
 **Proposed verification slices** — These group evidence for delivery planning. They impose no order on model reasoning. Use synthetic identities, controlled clocks and isolated resources before any live pilot.
 
@@ -511,6 +557,7 @@ The v0.6 baseline retains PA-01 through PA-20 and A1–A30 from v0.5. Tests of a
 | Provider independence and transport parity | A29, A30 |
 | Continuous responsibility and adaptive effort | A31, A32, A38 |
 | Diverse outcomes and transfer | A33–A39 |
+| Persistent agents and team outcomes | A40–A48 |
 
 **Drift check** — if a new kind of task requires a change to the core loop, explain why a tool, skill, plugin or scoped gate cannot express it. Treat fixed topic lists, step counts and action enums as domain or resource decisions, never as the limits of what the assistant can think about.
 
