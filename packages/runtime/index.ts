@@ -301,8 +301,8 @@ export async function run(runtime: Runtime, turn: Turn) {
 	function note(message: string) {
 		state.recent = [...state.recent.slice(-7), message];
 	}
-	function denyEffort() {
-		if (state.level !== "default") note(`Denied effort: ${state.level}`);
+	function resetEffort(reason: "Blocked" | "Denied") {
+		if (state.level !== "default") note(`${reason} effort: ${state.level}`);
 		state.level = "default";
 	}
 	function save(reason: string, release = false) {
@@ -487,7 +487,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 				// Retry only under the same mandate and through the full permission gate.
 				if (revised) state.level = "default";
 				else if (proposal.kind === "model" && state.reason === "denied")
-					denyEffort();
+					resetEffort("Denied");
 				else if (proposal.kind === "call" && state.reason === "denied")
 					note(`Denied: ${proposal.name}`);
 				else if (proposal.kind !== "model") state.decision = proposal;
@@ -560,7 +560,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 					return await stop("approval");
 				}
 				if (proposal.kind === "model") {
-					denyEffort();
+					resetEffort("Denied");
 					return await stop("denied");
 				}
 				note(`Denied: ${capability}`);
@@ -590,6 +590,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 				if (!(await goals.start(e, lease, id, capability, maximum))) {
 					delete state.pending;
 					state.decision = decision;
+					if (proposal.kind === "model") resetEffort("Blocked");
 					return await stop("blocked");
 				}
 			} catch (error) {
@@ -604,7 +605,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 					throw error;
 				delete state.pending;
 				state.decision = decision;
-				if (proposal.kind === "model") denyEffort();
+				if (proposal.kind === "model") resetEffort("Denied");
 				return await stop("budget");
 			}
 			const denied = new Error("Dispatch denied");

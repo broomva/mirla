@@ -1524,6 +1524,29 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 			expect(f.sent).toEqual(["ready"]);
 		});
 	}
+	test("A32 blocked effort returns control at default after the block clears", async () => {
+		const f = await fixture((c) =>
+			c.recent.includes("Blocked effort: deep")
+				? answer("replanned")
+				: { kind: "effort", level: "deep" },
+		);
+		f.runtime.goals = {
+			available: goals.available.bind(goals),
+			checkpoint: goals.checkpoint.bind(goals),
+			recover: goals.recover.bind(goals),
+			async start(...args) {
+				if (args[4] === 10) return false;
+				return goals.start(...args);
+			},
+		};
+		expect(await run(f.runtime, await f.turn())).toBe("blocked");
+		expect(f.contexts).toHaveLength(1);
+		f.runtime.goals = goals;
+		await goals.wake(f.execution, f.task, 1, "reconciled");
+		expect(await run(f.runtime, await f.turn())).toBe("complete");
+		expect(f.contexts.map((c) => c.level)).toEqual(["default", "default"]);
+		expect(f.sent).toEqual(["replanned"]);
+	});
 	test("A32 denied effort falls back on a fresh wake without bypassing policy", async () => {
 		for (const denyAt of [1, 2]) {
 			let requests = 0,
