@@ -1,6 +1,6 @@
 import type { TransactionSQL } from "bun";
 import type { Execution } from "../../identity";
-import { pin } from "./authority";
+import { CredentialExpired, pin } from "./authority";
 
 // The goal lock serializes handoffs. Pin both original credentials even
 // after the sender yields its lease to wait for a result.
@@ -10,7 +10,10 @@ async function sender(tx: TransactionSQL, id: string) {
  x.source_id as "sourceId",x.grant_revision as "grantRevision",x.execution_id as "executionId",
  b.agent_id as "agentId",b.agent_revision as "agentRevision"
  from identity_execution x join agent_assignment b using(execution_id,person_id) where x.execution_id=${id}`;
-	if (!e || !(await pin(tx, e)).initiative) throw Error("Delegation revoked");
+	if (!e) throw new CredentialExpired("Delegation revoked");
+	const grant = await pin(tx, e);
+	if (!grant.initiative) throw Error("Delegation revoked");
+	return grant.sessionExpiresAt;
 }
 
 export async function pinTask(
@@ -30,7 +33,13 @@ export async function pinTask(
 	if (binding.sender) {
 		if (binding.receiver !== e.executionId || !authority.initiative)
 			throw Error("Task access denied");
-		await sender(tx, binding.sender);
+		// A receiver acts under both pinned credentials, including after a session is shortened.
+		const expiry = await sender(tx, binding.sender);
+		if (
+			expiry &&
+			(!authority.sessionExpiresAt || expiry < authority.sessionExpiresAt)
+		)
+			return { ...authority, sessionExpiresAt: expiry };
 	}
 	return authority;
 }
@@ -39,6 +48,8 @@ export async function bindRoot(tx: TransactionSQL, e: Execution, task: string) {
 	if (e.agentId)
 		await tx`insert into agent_task(task,agent_id,root_id) values(${task},${e.agentId},${e.agentId})`;
 }
+
+export class DelegationDenied extends Error {}
 
 export async function bindChild(
 	tx: TransactionSQL,
@@ -60,7 +71,7 @@ export async function bindChild(
 		!(await pin(tx, e)).initiative ||
 		!(await pin(tx, receiver)).initiative
 	)
-		throw Error("Delegation denied");
+		throw new DelegationDenied("Delegation denied");
 	await tx`insert into agent_task(task,agent_id,root_id,sender,receiver)
  values(${task},${receiver.agentId},${e.agentId},${e.executionId},${receiver.executionId})`;
 }

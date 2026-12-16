@@ -1,7 +1,12 @@
 import type { SQL, TransactionSQL } from "bun";
 import type { Lease } from "../commitments/goals";
 import { pinTask } from "../commitments/goals/agents";
-import type { Execution } from "../identity";
+import { pin } from "../commitments/goals/authority";
+import {
+	type Execution,
+	ExecutionDenied,
+	matchesFileSource,
+} from "../identity";
 import type { EveTool, Proof } from "../runtime";
 
 export interface Review {
@@ -40,7 +45,10 @@ function proof(
 ): Proof & { result: { evidence: string } } {
 	return {
 		actual: 0,
-		result: { evidence: JSON.stringify({ operation: id, outcome }) },
+		result: {
+			evidence: JSON.stringify({ operation: id, outcome }),
+			...(outcome === "stale" ? { deferred: true as const } : {}),
+		},
 	};
 }
 
@@ -133,10 +141,31 @@ export class Delivery {
 			maximum: 1,
 			run: async (text, d) => {
 				const id = d.id;
+				const supplied = structuredClone(d.deliverySource);
+				const validScope =
+					supplied === undefined || matchesFileSource(e, supplied);
+				const source = validScope ? supplied : undefined;
 				await d.guard();
 				const receipt = await this.db.begin(async (tx) => {
+					// Observe the original session without locking ahead of retirement.
+					// Standalone callers may have no enclosing worker turn.
+					const [initial] =
+						await tx`select min(s."expiresAt") as expiry from identity_execution x
+ join "session" s on s.id=x.session_id and s."userId"=x.person_id
+ where x.execution_id in (${e.executionId},${source?.executionId ?? null}) and x.person_id=${e.personId}`;
+					// Match retirement order and keep the primary stable through acceptance.
+					const [roster] =
+						await tx`select primary_id from agent_roster where person_id=${e.personId} for share`;
 					const g = await lock(tx, e);
 					const authority = await pinTask(tx, e, g.id, undefined, true);
+					// Lock the bound source through receipt insertion. The earlier
+					// guard cannot observe revocation or shortening during the wait.
+					const files = source
+						? await pin(tx, source).catch((error) => {
+								if (error instanceof ExecutionDenied) return null;
+								throw error;
+							})
+						: undefined;
 					const [r] =
 						await tx`select artifact from delivery_result where id=${result} and goal=${g.id} and grant_revision=${e.grantRevision}
  and fence=${l.fence} and goal_revision=${l.revision}`;
@@ -157,22 +186,45 @@ export class Delivery {
  for update of b`;
 					if (!op) throw Error("Operation unavailable");
 					const [p] =
-						await tx`select link,channel from delivery_policy where goal=${g.id} for share`;
+						await tx`select p.link,p.channel,to_jsonb(p)->>'reply_execution' as reply,
+ to_jsonb(p)->>'reply_fence' as reply_fence,to_jsonb(p)->>'proactive_agent' as proactive
+ from delivery_policy p
+ where p.goal=${g.id} for update`;
 					const [link] =
 						await tx`select link_id from identity_link where link_id=${p?.link ?? null}
  and channel=${p?.channel ?? null} and person_id=${e.personId} and revoked_at is null for share`;
+					const eligible =
+						validScope &&
+						!!e.agentId &&
+						!!roster &&
+						(p?.reply != null || p?.reply_fence != null
+							? p.reply === e.executionId && p.reply_fence === l.fence
+							: authority.initiative &&
+								(roster.primary_id === e.agentId ||
+									p?.proactive === e.agentId));
 					d.signal.throwIfAborted();
+					const window = d.commitWindow?.();
+					const now = new Date(Math.max(Date.now(), window?.now ?? -Infinity));
+					const cutoff = new Date(
+						Math.min(
+							authority.mandateExpiresAt.getTime(),
+							authority.sessionExpiresAt?.getTime() ?? Infinity,
+							files?.sessionExpiresAt?.getTime() ?? Infinity,
+							files?.mandateExpiresAt.getTime() ?? Infinity,
+							initial.expiry?.getTime() ?? Infinity,
+							window?.cutoff ?? Infinity,
+						),
+					);
 					const [row] =
 						await tx`with instant as materialized (select clock_timestamp() as at_time)
  insert into delivery_receipt(operation_id,result,goal,evidence,link,channel,outcome)
  select ${id},r.id,g.id,r.evidence,p.link,p.channel,
- case when g.status<>'active' or g.revision<>r.goal_revision or p.revision is distinct from r.policy
- or at_time>=least(g.deadline,t.lease_end,p.fresh_until,${authority.mandateExpiresAt})
- or exists(select from identity_execution x join "session" s on s.id=x.session_id
- where x.execution_id=${e.executionId} and s."expiresAt"<=at_time)
+ case when ${files === null} or g.status<>'active' or g.revision<>r.goal_revision or p.revision is distinct from r.policy
+ or greatest(at_time,${now}::timestamptz)>=least(g.deadline,t.lease_end,p.fresh_until,${cutoff}::timestamptz)
+ or exists(select from commitment_task child where child.parent=t.id and child.revision=g.revision and child.state in ('ready','waiting'))
  or exists(select from commitment_event where task=t.id and not processed and revision=g.revision and observed_by is distinct from t.fence)
  then 'stale'
- when not ${authority.notify && authority.initiative && !!link} or not p.allowed then 'denied'
+ when not ${authority.notify && eligible && !!link} or not p.allowed then 'denied'
  when p.acknowledged or p.evidence=p.previous or not (r.judgment->>'notify')::boolean then 'silent'
  when at_time<p.opens_at or at_time>=p.closes_at then 'window'
  when delivery_quiet(p.zone,p.quiet_start,p.quiet_end,at_time) then 'quiet'
@@ -182,6 +234,8 @@ export class Delivery {
  left join delivery_policy p on p.goal=g.id cross join instant
  where r.id=${result} and t.id=${l.task} returning outcome`;
 					d.signal.throwIfAborted();
+					if (p?.reply && row.outcome === "accepted")
+						await tx`update delivery_policy set allowed=false,reply_execution=null,reply_fence=null where goal=${g.id}`;
 					return proof(id, row.outcome);
 				});
 				if (simulate === "lose-response")

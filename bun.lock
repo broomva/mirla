@@ -29,10 +29,14 @@
     "apps/worker": {
       "name": "@mirla/worker",
       "dependencies": {
+        "@mirla/agents": "workspace:*",
         "@mirla/billing": "workspace:*",
         "@mirla/commitments": "workspace:*",
         "@mirla/identity": "workspace:*",
         "@mirla/runtime": "workspace:*",
+      },
+      "devDependencies": {
+        "@mirla/delivery": "workspace:*",
       },
     },
     "evals/personal": {

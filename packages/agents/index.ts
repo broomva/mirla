@@ -35,8 +35,10 @@ type Roster = {
 };
 type Actor = { agentId: string; executionId: string };
 
+export class RosterDenied extends Error {}
+
 function requireCurrent(value: unknown): asserts value {
-	if (!value) throw Error("Agent access denied or stale revision");
+	if (!value) throw new RosterDenied("Agent access denied or stale revision");
 }
 
 async function lock(tx: TransactionSQL, person: string): Promise<Roster> {
@@ -82,6 +84,11 @@ async function pinAssignment(
 	return { agentId: e.agentId, executionId: e.executionId };
 }
 
+// Roster and handoff keys share a byte bound for composite PostgreSQL indexes.
+export function validRequestId(value: unknown): value is string {
+	return label(value) && Buffer.byteLength(value, "utf8") <= 2048;
+}
+
 function label(value: unknown): value is string {
 	return (
 		typeof value === "string" &&
@@ -103,7 +110,7 @@ async function request(
 	requireCurrent(
 		label(name) &&
 			name.length <= 100 &&
-			label(requestId) &&
+			validRequestId(requestId) &&
 			label(responsibility) &&
 			label(revision),
 	);
@@ -184,15 +191,6 @@ export function agents(db: SQL, auth: ReturnType<typeof createAuth>) {
 			requireCurrent(current);
 			return run(tx, r);
 		});
-	}
-	async function discover(
-		tx: TransactionSQL,
-		r: Roster,
-		id: string | null,
-	): Promise<Agent[]> {
-		return tx`select agent_id as "agentId",name,responsibility,initiative,home_id as "homeId",state,revision,agent_id=${r.primary}::uuid as "primary"
- from agent_identity where person_id=${r.person} and (${id}::text is null or agent_id::text=${id})
- order by "primary" desc,agent_id`;
 	}
 	function change(
 		headers: Headers,
@@ -339,39 +337,53 @@ export function agents(db: SQL, auth: ReturnType<typeof createAuth>) {
 			});
 		},
 		forAgent(execution: Execution) {
-			const e = { ...execution };
-			async function submit(input: Request | Proposal, create: boolean) {
-				const draft = structuredClone(input);
-				return db.begin(async (tx) => {
-					const r = await lock(tx, e.personId);
-					const actor = await pinAssignment(tx, e, create);
-					return request(tx, r, draft, actor, create);
-				});
-			}
-			// Without an explicit sharing grant only the acting agent is visible.
-			async function self() {
-				return db.begin(async (tx) => {
-					const r = await lock(tx, e.personId);
-					const actor = await pinAssignment(tx, e, false);
-					return {
-						revision: r.revision,
-						agents: await discover(tx, r, actor.agentId),
-					};
-				});
-			}
+			return forAgent(db, execution);
+		},
+	};
+}
+
+async function discover(
+	tx: TransactionSQL,
+	r: Roster,
+	id: string | null,
+): Promise<Agent[]> {
+	return tx`select agent_id as "agentId",name,responsibility,initiative,home_id as "homeId",state,revision,agent_id=${r.primary}::uuid as "primary"
+ from agent_identity where person_id=${r.person} and (${id}::text is null or agent_id::text=${id})
+ order by "primary" desc,agent_id`;
+}
+
+export function forAgent(db: SQL, execution: Execution) {
+	const e = { ...execution };
+	async function submit(input: Request | Proposal, create: boolean) {
+		const draft = structuredClone(input);
+		return db.begin(async (tx) => {
+			const r = await lock(tx, e.personId);
+			const actor = await pinAssignment(tx, e, create);
+			return request(tx, r, draft, actor, create);
+		});
+	}
+	// Without an explicit sharing grant only the acting agent is visible.
+	async function self() {
+		return db.begin(async (tx) => {
+			const r = await lock(tx, e.personId);
+			const actor = await pinAssignment(tx, e, false);
 			return {
-				discover: self,
-				async inspect(id: string) {
-					const [agent] = (await self()).agents;
-					return agent.agentId === id ? agent : null;
-				},
-				propose: (input: Proposal) => submit(input, false),
-				async create(input: Request) {
-					const result = await submit(input, true);
-					requireCurrent(result);
-					return result;
-				},
+				revision: r.revision,
+				agents: await discover(tx, r, actor.agentId),
 			};
+		});
+	}
+	return {
+		discover: self,
+		async inspect(id: string) {
+			const [agent] = (await self()).agents;
+			return agent.agentId === id ? agent : null;
+		},
+		propose: (input: Proposal) => submit(input, false),
+		async create(input: Request) {
+			const result = await submit(input, true);
+			requireCurrent(result);
+			return result;
 		},
 	};
 }

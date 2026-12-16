@@ -20,6 +20,21 @@ export interface Execution extends Principal {
 	sourceId: string | null;
 }
 
+// Scope equality does not replace checking both live executions at commit.
+export function matchesFileSource(direct: Execution, source: Execution) {
+	return (
+		direct.sourceId === null &&
+		!!source?.sourceId &&
+		source.personId === direct.personId &&
+		source.workspaceId === direct.workspaceId &&
+		source.goalId === direct.goalId &&
+		source.agentId === direct.agentId &&
+		source.agentRevision === direct.agentRevision &&
+		source.grantRevision.startsWith(`${direct.grantRevision}/`) &&
+		source.grantRevision.length > direct.grantRevision.length + 1
+	);
+}
+
 export interface Consent {
 	work: boolean;
 	notify: boolean;
@@ -423,13 +438,16 @@ export function createIdentity(
 	};
 }
 
+export class ExecutionDenied extends Error {}
+
 // Pair with the goal grant fence inside Bun SQL transactions.
 export async function pinExecutionAgent(tx: TransactionSQL, e: Execution) {
-	if (!e.agentId || !e.agentRevision) throw Error("Missing agent assignment");
+	if (!e.agentId || !e.agentRevision)
+		throw new ExecutionDenied("Missing agent assignment");
 	const [actor] =
 		await tx`select i.initiative from agent_assignment b join agent_identity i using(person_id,agent_id)
  where b.execution_id=${e.executionId} and b.person_id=${e.personId} and b.agent_id::text=${e.agentId}
  and b.agent_revision::text=${e.agentRevision} and i.revision=b.agent_revision and i.state='active' for share`;
-	if (!actor) throw Error("Stale agent assignment");
+	if (!actor) throw new ExecutionDenied("Stale agent assignment");
 	return { agentId: e.agentId, initiative: actor.initiative as boolean };
 }

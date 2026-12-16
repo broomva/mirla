@@ -5,6 +5,7 @@ import {
 	agentRemaining,
 	bindChild,
 	bindRoot,
+	DelegationDenied,
 	pinTask,
 	takeAttempt,
 } from "./agents";
@@ -398,12 +399,13 @@ export class Goals {
 				a.capabilities.some((c) => !t.assignment.capabilities.includes(c)) ||
 				Object.entries(a.inputs).some(([k, v]) => t.assignment.inputs[k] !== v)
 			)
-				throw Error("Delegation exceeds scope");
+				throw new DelegationDenied("Delegation exceeds scope");
 			const [count] =
 				await tx`select count(*)::int as total from commitment_task where parent=${t.id}`;
-			if (count.total >= 8) throw Error("Delegation limit reached");
+			if (count.total >= 8)
+				throw new DelegationDenied("Delegation limit reached");
 			if (units(share) > (await remaining(tx, g, t)))
-				throw Error("Share unavailable");
+				throw new DelegationDenied("Share unavailable");
 			const [child] =
 				await tx`insert into commitment_task(goal,parent,revision,assignment,share,reason) values(${g.id},${t.id},${g.revision},${a},${share},'delegation') returning id`;
 			await bindChild(tx, actor, child.id, receiver);

@@ -1,18 +1,90 @@
-import type { SQL } from "bun";
+import type { SQL, TransactionSQL } from "bun";
+import { inbox } from "../../packages/agents/handoffs";
 import { Billing } from "../../packages/billing";
 import { type Change, Events } from "../../packages/commitments/events";
 import { Goals } from "../../packages/commitments/goals";
-import { pin } from "../../packages/commitments/goals/authority";
-import type { Execution } from "../../packages/identity";
+import {
+	CredentialExpired,
+	pin,
+} from "../../packages/commitments/goals/authority";
+import { type Execution, matchesFileSource } from "../../packages/identity";
 import { type Runtime, run, type Turn } from "../../packages/runtime";
 import { joined, withCommitments } from "./tools";
 
-interface Host {
+export interface Host {
+	targets?: readonly Execution[];
 	db: SQL;
 	clock(): Date;
 	key(scope: Execution): Uint8Array;
 	leaseMs: number;
 	start(turn: Turn): Omit<Runtime, "goals" | "billing">;
+}
+
+function turnGuard(
+	turn: Turn,
+	provider: Runtime["identity"],
+	clock: Host["clock"],
+	source: Execution | null,
+	liveDeadline: () => Promise<
+		{ now: Date; deadline: Date; cutoff: Date } | undefined
+	>,
+) {
+	const { claim } = turn;
+	let deadline = claim.deadline.getTime();
+	let expired = false;
+	let grantCutoff = claim.mandateExpiresAt.getTime();
+	// The runtime checks the direct grant on every operation. A
+	// source-bound turn also depends on the source remaining live.
+	const identity: Runtime["identity"] = {
+		async recheck(scope) {
+			const bound = source && scope.sourceId === null;
+			const grant = bound
+				? await provider.recheck(structuredClone(source))
+				: null;
+			const current = await provider.recheck(scope);
+			// Effort changes can start another inference without an intervening tool receipt.
+			const live = await liveDeadline();
+			if (!live) return null;
+			// Renewal cannot move a pinned cutoff past any of the three clocks.
+			const now = Math.max(live.now.getTime(), Date.now(), clock().getTime());
+			// Preserve the reason for stopping even if the goal is later extended.
+			deadline = Math.min(deadline, live.deadline.getTime());
+			if (expired || !(now < deadline)) {
+				expired = true;
+				return null;
+			}
+			if (
+				bound &&
+				(grant?.work !== true ||
+					grant.paused !== false ||
+					grant.state !== "active" ||
+					(grant.role !== "owner" && grant.role !== "editor") ||
+					!(
+						grant.expiresAt instanceof Date && grant.expiresAt.getTime() > now
+					) ||
+					(turn.trigger === "change" && grant.initiative !== true))
+			)
+				return null;
+			if (!(current?.expiresAt instanceof Date)) return null;
+			// A later read cannot extend authority already used by this turn.
+			grantCutoff = Math.min(
+				grantCutoff,
+				live.cutoff.getTime(),
+				current.expiresAt.getTime(),
+				grant?.expiresAt.getTime() ?? Infinity,
+			);
+			return grantCutoff > now ? current : null;
+		},
+	};
+	return {
+		identity,
+		cutoff(limit = Infinity) {
+			grantCutoff = Math.min(grantCutoff, limit);
+			return grantCutoff;
+		},
+		status: (status: Awaited<ReturnType<typeof run>>) =>
+			expired && status === "denied" ? ("reassess" as const) : status,
+	};
 }
 
 // One personal root and its optional file source. The host delivers startup,
@@ -25,17 +97,12 @@ export function createWorker(
 	const [direct, source] = structuredClone([execution, files] as const);
 	if (
 		direct.sourceId !== null ||
-		(source &&
-			(!source.sourceId ||
-				source.personId !== direct.personId ||
-				source.agentId !== direct.agentId ||
-				source.agentRevision !== direct.agentRevision ||
-				source.workspaceId !== direct.workspaceId ||
-				source.goalId !== direct.goalId ||
-				!source.grantRevision.startsWith(`${direct.grantRevision}/`)))
+		(source !== null && !matchesFileSource(direct, source))
 	)
 		throw Error("Invalid worker scope");
 	const { db, clock, key } = host;
+	const targets = structuredClone(host.targets);
+	if (targets && !direct.agentId) throw Error("Missing agent assignment");
 	const events = new Events(db, key, clock);
 	return {
 		async receive(change: Change, signature: Uint8Array) {
@@ -60,6 +127,7 @@ export function createWorker(
 		) {
 			signal.throwIfAborted();
 			const elapsed = Error("Goal deadline reached");
+
 			const admission = await db
 				.begin(async (tx) => {
 					// Serialize the sweep, source binding check and claim with event intake.
@@ -67,14 +135,25 @@ export function createWorker(
  where person_id=${direct.personId} and workspace_id=${direct.workspaceId}
  and goal_id=${direct.goalId} and status='active' for update`;
 					const authority = await pin(tx, direct, true);
-					if (!goal) return { status: "idle", gaps: [] };
+					const bound = source ? await pin(tx, source) : null;
+					const credentialLimit = Math.min(
+						authority.mandateExpiresAt.getTime(),
+						authority.sessionExpiresAt?.getTime() ?? Infinity,
+						bound?.sessionExpiresAt?.getTime() ?? Infinity,
+						bound?.mandateExpiresAt.getTime() ?? Infinity,
+					);
 					async function checkDeadline() {
-						const [row] =
-							await tx`select clock_timestamp() < ${goal.deadline}::timestamptz as current`;
-						const now = Math.max(Date.now(), clock().getTime());
-						if (!row.current || !(now < goal.deadline.getTime())) throw elapsed;
+						const [row] = await tx`select clock_timestamp() as now`;
+						const now = Math.max(
+							row.now.getTime(),
+							Date.now(),
+							clock().getTime(),
+						);
+						if (goal && !(now < goal.deadline.getTime())) throw elapsed;
+						if (!(now < credentialLimit)) throw new CredentialExpired();
 					}
 					await checkDeadline();
+					if (!goal) return { status: "idle", gaps: [] };
 					async function admit() {
 						const client = joined(tx);
 						const sweep = new Events(client, key, clock);
@@ -110,21 +189,23 @@ export function createWorker(
 							host.leaseMs,
 						);
 						if (!claim) return { status: "idle", gaps };
-						return { claim, gaps };
+						return {
+							claim: { ...claim, mandateExpiresAt: new Date(credentialLimit) },
+							gaps,
+						};
 					}
 					const result = await admit();
 					await checkDeadline();
 					return result;
 				})
 				.catch((error) => {
+					if (error instanceof CredentialExpired)
+						return { status: "denied", gaps: [], claim: undefined };
 					if (error !== elapsed) throw error;
 					return { status: "reassess", gaps: [], claim: undefined };
 				});
 			if (!("claim" in admission) || !admission.claim) return admission;
 			const { claim, gaps } = admission;
-			const deadline = claim.deadline.getTime();
-			let expired = false;
-			let grantCutoff = Number.POSITIVE_INFINITY;
 			const turn: Turn = {
 				claim,
 				signal,
@@ -136,57 +217,69 @@ export function createWorker(
 				execution: structuredClone(direct),
 				claim: structuredClone(claim),
 			});
+			// Provider grants can outlive the direct or file session. Refresh both
+			// independently of tool use and retain the earliest cutoff seen this turn.
+			async function rootDeadline() {
+				const [live] =
+					await db`select clock_timestamp() as now, g.deadline, least(g.deadline,min(a.expires_at),min(s."expiresAt")) as cutoff
+ from commitment_task t join commitment_goal g on g.id=t.goal
+ join identity_execution x on x.person_id=g.person_id and x.workspace_id=g.workspace_id and x.goal_id=g.goal_id
+ join identity_authority a on a.person_id=x.person_id and a.workspace_id=x.workspace_id and a.goal_id=x.goal_id
+ left join "session" s on s.id=x.session_id and s."userId"=x.person_id
+ left join identity_link link on link.link_id=x.link_id and link.person_id=x.person_id
+ where t.id=${claim.lease.task} and g.status='active' and g.revision=${claim.lease.revision}
+ and x.execution_id in (${direct.executionId},${source?.executionId ?? null})
+ and (s.id is not null or (link.link_id is not null and link.revoked_at is null))
+ group by g.deadline having count(*)=${source ? 2 : 1}`;
+				return live;
+			}
+			const guard = turnGuard(
+				turn,
+				adapters.identity,
+				clock,
+				source,
+				rootDeadline,
+			);
 			const runtime = withCommitments(
 				{
 					...adapters,
-					// The runtime checks the direct grant on every operation. A
-					// source-bound turn also depends on the source remaining live.
-					identity: {
-						async recheck(scope) {
-							const bound = source && scope.sourceId === null;
-							const grant = bound
-								? await adapters.identity.recheck(structuredClone(source))
-								: null;
-							const current = await adapters.identity.recheck(scope);
-							// Neither clock can extend a grant beyond the other's cutoff.
-							const now = Math.max(Date.now(), clock().getTime());
-							if (expired || !(now < deadline)) {
-								expired = true;
-								return null;
-							}
-							if (
-								bound &&
-								(grant?.work !== true ||
-									grant.paused !== false ||
-									grant.state !== "active" ||
-									(grant.role !== "owner" && grant.role !== "editor") ||
-									!(
-										grant.expiresAt instanceof Date &&
-										grant.expiresAt.getTime() > now
-									) ||
-									(turn.trigger === "change" && grant.initiative !== true))
-							)
-								return null;
-							if (!(current?.expiresAt instanceof Date)) return null;
-							// A later read cannot extend authority already used by this turn.
-							grantCutoff = Math.min(
-								grantCutoff,
-								current.expiresAt.getTime(),
-								grant?.expiresAt.getTime() ?? Infinity,
-							);
-							return grantCutoff > now ? current : null;
-						},
+					async deferAnswer() {
+						const [pending] =
+							await db`select from commitment_task where parent=${claim.lease.task}
+ and revision=${claim.lease.revision} and state in ('ready','waiting')
+ union all select from commitment_event where task=${claim.lease.task} and revision=${claim.lease.revision}
+ and not processed and observed_by is distinct from ${claim.lease.fence} limit 1`;
+						return !!pending || (await adapters.deferAnswer?.()) === true;
 					},
+					delivery: source
+						? {
+								maximum: adapters.delivery.maximum,
+								run(text, dispatch) {
+									return adapters.delivery.run(text, {
+										...dispatch,
+										deliverySource: structuredClone(source),
+									});
+								},
+							}
+						: adapters.delivery,
+					identity: guard.identity,
+					commitWindow: () => ({
+						now: clock().getTime(),
+						cutoff: guard.cutoff(),
+					}),
 					model: {
 						profile: adapters.model.profile,
 						levels: adapters.model.levels,
-						stream(context, dispatch) {
-							return adapters.model.stream(
+						async *stream(context, dispatch) {
+							const messages = targets
+								? await inbox(db, direct, claim.lease, clock)
+								: undefined;
+							return yield* adapters.model.stream(
 								{
 									...context,
 									recent: [
 										...context.recent,
-										JSON.stringify({ wake: claim.reason }),
+										JSON.stringify({ wake: claim.reason, messages }),
 									],
 								},
 								dispatch,
@@ -201,14 +294,190 @@ export function createWorker(
 				source,
 				claim.lease,
 				clock,
-				() => grantCutoff,
+				guard.cutoff,
+				targets,
 			);
 			const status = await run(runtime, turn);
 			return {
-				status: expired && status === "denied" ? "reassess" : status,
+				status: guard.status(status),
 				reason: claim.reason,
 				gaps,
 			};
 		},
 	};
+}
+
+// Explicit host dispatch only. A child can report to its parent or decline.
+// It cannot inherit the host's delivery, source tools or roster operations.
+export async function runBranch(
+	host: Host,
+	execution: Execution,
+	branch: string,
+	revision: number,
+	signal: AbortSignal,
+) {
+	signal.throwIfAborted();
+	const e = structuredClone(execution);
+	if (!e.agentId || e.sourceId !== null) throw Error("Invalid receiver");
+	const { db, clock } = host;
+	const goals = new Goals(db);
+	async function branchDeadline(tx: TransactionSQL) {
+		// Count both endpoints even when a temporary worker shares its sender's execution.
+		const [live] =
+			await tx`select clock_timestamp() as now, g.deadline, least(g.deadline,ev.expires_at,min(s."expiresAt")) as cutoff
+ from commitment_task t join commitment_goal g on g.id=t.goal join agent_task a on a.task=t.id
+ join agent_event ev on ev.branch=t.id and ev.cause is null
+ cross join lateral (values (a.sender),(a.receiver)) endpoint(id)
+ join identity_execution x on x.execution_id=endpoint.id and x.person_id=g.person_id
+ left join "session" s on s.id=x.session_id and s."userId"=x.person_id
+ left join identity_link link on link.link_id=x.link_id and link.person_id=x.person_id
+ where t.id=${branch} and g.revision=${revision} and g.status='active'
+ and (s.id is not null or (link.link_id is not null and link.revoked_at is null))
+ group by g.deadline,ev.expires_at having count(*)=2`;
+		return live;
+	}
+
+	const claim = await db
+		.begin(async (tx) => {
+			const [row] =
+				await tx`select from commitment_task t join agent_task a on a.task=t.id
+ join agent_event ev on ev.branch=t.id and ev.cause is null
+ where t.id=${branch} and t.parent is not null and a.receiver=${e.executionId}
+ and ev.revision=${revision} and ev.expires_at>greatest(clock_timestamp(),${new Date(Math.max(Date.now(), clock().getTime()))}::timestamptz)`;
+			if (!row) return null;
+			const acquired = await new Goals(joined(tx)).claim(
+				e,
+				branch,
+				revision,
+				host.leaseMs,
+			);
+
+			// Both credentials are now pinned. Roll back even the attempt if a lock wait crossed expiry.
+			const limit = Math.min(
+				(await branchDeadline(tx))?.cutoff.getTime() ?? 0,
+				acquired?.mandateExpiresAt.getTime() ?? Infinity,
+			);
+			const [time] = await tx`select clock_timestamp() as now`;
+			if (
+				!(Math.max(time.now.getTime(), Date.now(), clock().getTime()) < limit)
+			)
+				throw new CredentialExpired();
+			return acquired
+				? { ...acquired, mandateExpiresAt: new Date(limit) }
+				: null;
+		})
+		.catch((error) => {
+			if (error instanceof CredentialExpired) return null;
+			throw error;
+		});
+	if (!claim) return "idle";
+	const turn: Turn = { claim, execution: e, signal, trigger: "change" };
+	const adapters = host.start({
+		...turn,
+		claim: structuredClone(claim),
+		execution: structuredClone(e),
+	});
+	const l = claim.lease;
+	const guard = turnGuard(turn, adapters.identity, clock, null, () =>
+		db.begin(branchDeadline),
+	);
+	const runtime = withCommitments(
+		{
+			...adapters,
+			identity: guard.identity,
+			goals,
+			billing: new Billing(db),
+			tools: new Map(),
+			delivery: {
+				maximum: 1,
+				async run() {
+					throw Error("Receiver delivery denied");
+				},
+			},
+			model: {
+				profile: adapters.model.profile,
+				levels: adapters.model.levels,
+				async *stream(context, d) {
+					const messages = await inbox(db, e, l, clock);
+					// A receiver must still have its authenticated request after waiting on the inbox lock.
+					if (!messages.length) {
+						guard.cutoff(0);
+						await d.guard();
+						throw Error("Missing delegation");
+					}
+					return yield* adapters.model.stream(
+						{
+							...context,
+							recent: [...context.recent, JSON.stringify({ messages })],
+						},
+						d,
+					);
+				},
+			},
+			async finishCall(name, observation) {
+				if (name !== "agents.message") return null;
+				const { kind, event } = JSON.parse(observation.evidence);
+				if (kind !== "work.completed" && kind !== "work.declined") return null;
+				// Publish only in the same transaction as the receiver's verified close.
+				return db.begin(async (tx) => {
+					const scoped = new Goals(joined(tx));
+					signal.throwIfAborted();
+					if (kind === "work.declined") await scoped.cancelBranch(e, l, branch);
+					else
+						await scoped.checkpoint(
+							e,
+							l,
+							{
+								progress: "Reported to parent",
+								evidence: [event],
+								artifacts: [],
+								questions: [],
+							},
+							"complete",
+						);
+
+					const [intent] =
+						await tx`update agent_event set finalized=true where branch=${branch} and id=${event} and revision=${revision} and kind=${kind} and sender=${e.agentId ?? null} returning expires_at`;
+					if (!intent) throw Error("Unverified terminal event");
+					// Sample after all lock waits so expiry rolls back the close and parent wake.
+					const authority = await pin(tx, e, true);
+					// Goals pinned both assignments and their credentials during close.
+					const live = await branchDeadline(tx);
+					const cutoff = Math.min(
+						live?.cutoff.getTime() ?? 0,
+						authority.mandateExpiresAt.getTime(),
+						intent.expires_at.getTime(),
+						claim.deadline.getTime(),
+						guard.cutoff(),
+					);
+					const [time] = await tx`select clock_timestamp() as now`;
+					if (
+						!(
+							Math.max(time.now.getTime(), Date.now(), clock().getTime()) <
+							cutoff
+						)
+					)
+						throw Error("Stale lease");
+					signal.throwIfAborted();
+					return kind === "work.declined"
+						? ("declined" as const)
+						: ("complete" as const);
+				});
+			},
+		},
+		db,
+		e,
+		null,
+		l,
+		clock,
+		guard.cutoff,
+		[],
+		true,
+	);
+	try {
+		return guard.status(await run(runtime, turn));
+	} catch (error) {
+		if (error instanceof CredentialExpired) return "interrupted";
+		throw error;
+	}
 }

@@ -321,19 +321,22 @@ describe.skipIf(!socket)("Personal commitment worker", () => {
 		).toHaveLength(2);
 	});
 
-	test("A31 joined snapshots require repeatable read in the outer transaction", async () => {
-		const level = "ISOLATION LEVEL REPEATABLE READ";
-		const probe = (tx: import("bun").TransactionSQL) =>
-			joined(tx).begin(
-				level,
-				async (inner) =>
-					(await inner`show transaction_isolation`)[0].transaction_isolation,
-			);
-		await expect(
-			db.begin("ISOLATION LEVEL READ COMMITTED", probe),
-		).rejects.toThrow("isolation");
-		expect(await db.begin(level, probe)).toBe("repeatable read");
-	});
+	for (const required of ["read committed", "repeatable read"])
+		test(`A31 joined snapshots require ${required} in the outer transaction`, async () => {
+			const level = `ISOLATION LEVEL ${required.toUpperCase()}`;
+			const mismatch =
+				required === "read committed"
+					? "ISOLATION LEVEL REPEATABLE READ"
+					: "ISOLATION LEVEL READ COMMITTED";
+			const probe = (tx: import("bun").TransactionSQL) =>
+				joined(tx).begin(
+					level,
+					async (inner) =>
+						(await inner`show transaction_isolation`)[0].transaction_isolation,
+				);
+			await expect(db.begin(mismatch, probe)).rejects.toThrow("isolation");
+			expect(await db.begin(level, probe)).toBe(required);
+		});
 
 	for (const change of [true, false])
 		test(`A3 restart, deadline, change=${change}`, async () => {
@@ -490,6 +493,39 @@ describe.skipIf(!socket)("Personal commitment worker", () => {
 		);
 		expect(await f.restart().next()).toHaveLength(1);
 	});
+	for (const source of [false, true])
+		test(`A45 a shortened root session stops effort changes, source=${source}`, async () => {
+			const f = await fixture();
+			const id = crypto.randomUUID();
+			const scope = source ? f.source : f.direct;
+			await db`insert into "session"(id,"expiresAt",token,"updatedAt","userId") values(${id},'2099-01-01',${id},now(),${scope.personId})`;
+			await db`update identity_execution set session_id=${id} where execution_id=${scope.executionId}`;
+			const cutoff = "2032-03-05T12:01:00Z";
+			f.during(async () => {
+				await db`update "session" set "expiresAt"=${new Date(cutoff)} where id=${id}`;
+				f.at(cutoff);
+			});
+			const result = await f.request({ kind: "effort", level: "default" });
+			expect(f.contexts).toHaveLength(1);
+			expect(result.status).toBe("denied");
+			expect((await f.goals.inspect(f.direct)).remaining).toBe(59);
+			expect((await f.request()).status).toBe("denied");
+			expect(f.starts).toHaveLength(1);
+		});
+	for (const source of [false, true])
+		test(`A45 idle admission checks both sessions without an active goal, source=${source}`, async () => {
+			const f = await fixture();
+			const scope = source ? f.source : f.direct;
+			const id = crypto.randomUUID();
+			const expiry = "2032-03-05T12:01:00Z";
+			await db`insert into "session"(id,"expiresAt",token,"updatedAt","userId") values(${id},${new Date(expiry)},${id},now(),${scope.personId})`;
+			await db`update identity_execution set session_id=${id} where execution_id=${scope.executionId}`;
+			await db`update commitment_goal set status='paused' where goal_id=${scope.goalId}`;
+			expect((await f.wake()).status).toBe("idle");
+			f.at(expiry);
+			expect((await f.wake()).status).toBe("denied");
+			expect(f.starts).toHaveLength(0);
+		});
 	test("A3 revoked source cannot start a pending change", async () => {
 		const f = await fixture();
 		await f.request(watch);

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { SQL } from "bun";
+import { SQL, type TransactionSQL } from "bun";
 import { Billing } from "../billing";
 import { Goals } from "../commitments/goals";
 import type { Execution } from "../identity";
@@ -20,6 +20,48 @@ const notice: Judgment = {
 	nextDecision: "Accept the change?",
 };
 
+async function duringRosterWait<T>(
+	person: string,
+	attempt: () => Promise<T>,
+	change: (tx: TransactionSQL) => Promise<void>,
+) {
+	let pending: Promise<T> | undefined;
+	let settled = false;
+	try {
+		await db.begin(async (tx) => {
+			await tx`select 1 from agent_roster where person_id=${person} for update`;
+			pending = attempt();
+			void pending.then(
+				() => {
+					settled = true;
+				},
+				() => {
+					settled = true;
+				},
+			);
+			const end = Date.now() + 3000;
+			while (true) {
+				await tx`select pg_stat_clear_snapshot()`;
+				const [blocked] =
+					await tx`select 1 from pg_locks l join pg_stat_activity a on a.pid=l.pid
+ where not l.granted and pg_backend_pid()=any(pg_blocking_pids(l.pid))
+ and a.datname=current_database() and a.wait_event_type='Lock'
+ and a.query ilike '%agent_roster%' and a.query ilike '%for share%' limit 1`;
+				if (blocked) break;
+				if (settled || Date.now() > end)
+					throw Error("Delivery did not block on agent_roster FOR SHARE");
+				await Bun.sleep(5);
+			}
+			await change(tx);
+		});
+	} catch (error) {
+		await pending?.catch(() => {});
+		throw error;
+	}
+	if (!pending) throw Error("Missing delivery attempt");
+	return pending;
+}
+
 async function assigned(e: Execution, agentId?: string): Promise<Execution> {
 	const [binding] =
 		await db`insert into agent_assignment(execution_id,person_id,agent_id,agent_revision)
@@ -29,14 +71,25 @@ async function assigned(e: Execution, agentId?: string): Promise<Execution> {
 	if (!binding) throw Error("No assignment");
 	return { ...e, ...binding };
 }
-async function fixture() {
+async function fileSource(e: Execution, sourceSession: string) {
+	await db`insert into identity_source(person_id,workspace_id,goal_id,source_id) values(${e.personId},${e.workspaceId},${e.goalId},'files')`;
+	const [sourceRow] =
+		await db`insert into identity_execution(person_id,workspace_id,goal_id,source_id,grant_revision,session_id)
+ select a.person_id,a.workspace_id,a.goal_id,s.source_id,concat_ws('/',a.revision,s.revision),${sourceSession}
+ from identity_authority a join identity_source s using(person_id,workspace_id,goal_id)
+ where a.goal_id=${e.goalId} and s.source_id='files'
+ returning execution_id as "executionId",person_id as "personId",workspace_id as "workspaceId",goal_id as "goalId",grant_revision as "grantRevision",source_id as "sourceId"`;
+	return assigned(sourceRow, e.agentId);
+}
+
+async function fixture(agentId?: string) {
 	const goal = crypto.randomUUID();
 	await db`insert into identity_goal(person_id,workspace_id,goal_id,work,notify,initiative,expires_at) values('owner','space',${goal},true,true,true,now()+interval '1 day')`;
 	const [row] =
 		await db`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id)
  select person_id,workspace_id,goal_id,revision,'session' from identity_authority where goal_id=${goal}
  returning execution_id as "executionId",person_id as "personId",workspace_id as "workspaceId",goal_id as "goalId",grant_revision as "grantRevision",source_id as "sourceId"`;
-	const e = await assigned(row);
+	const e = await assigned(row, agentId);
 	const task = await goals.create(
 		e,
 		{
@@ -113,6 +166,7 @@ describe.skipIf(!socket)("PA-02/10/16 synthetic delivery", () => {
 			"agents/migrations/011_agents.sql",
 			"agents/migrations/014_agent_limits.sql",
 			"delivery/migrations/015_delivery.sql",
+			"agents/migrations/016_handoffs.sql",
 		])
 			await db.file(`${import.meta.dir}/../${file}`);
 		await db
@@ -388,5 +442,242 @@ select person_id,workspace_id,goal_id,grant_revision,session_id from identity_ex
 		expect(await goals.inspect(second)).toEqual(await goals.inspect(f.e));
 		expect(await f.accepted()).toBe(0);
 		expect(await (await fixture()).attempt()).toBe("accepted");
+	});
+
+	for (const leased of [false, true])
+		test(`A46 an open branch defers a reply without consuming permission, leased=${leased}`, async () => {
+			const f = await fixture();
+			await db`update delivery_policy set reply_execution=${f.e.executionId},reply_fence=${f.l.fence} where goal=${f.key}`;
+			const child = await goals.delegate(
+				f.e,
+				f.l,
+				{
+					outcome: "Check",
+					stop: "One",
+					inputs: {},
+					capabilities: ["initiative"],
+				},
+				1,
+			);
+			if (leased) {
+				expect(await goals.claim(f.e, child, 1, 60000)).not.toBeNull();
+				expect(
+					await db`select state from commitment_task where id=${child} and lease_end>clock_timestamp()`,
+				).toEqual([{ state: "ready" }]);
+			}
+			const result = await f.save();
+			for (const expected of ["stale", "accepted"]) {
+				const d = await f.reserve();
+				const receipt = await delivery
+					.tool(f.e, f.l, result, "accept")
+					.run(artifact, d);
+				expect(await f.recover(d.id)).toBe(receipt.evidence);
+				expect(JSON.parse(receipt.evidence).outcome).toBe(expected);
+				if (expected === "stale") await goals.cancelBranch(f.e, f.l, child);
+			}
+			expect(await f.accepted()).toBe(1);
+		});
+	test("A46 direct response needs the addressed turn even with initiative disabled", async () => {
+		const [peer] =
+			await db`insert into agent_identity(person_id,name,responsibility) values('owner','Quiet','Research') returning agent_id`;
+		const f = await fixture(peer.agent_id);
+		await db`update delivery_policy set proactive_agent=${peer.agent_id} where goal=${f.key}`;
+		expect(await f.attempt()).toBe("denied");
+		await db`update delivery_policy set reply_execution=${f.e.executionId},reply_fence=gen_random_uuid() where goal=${f.key}`;
+		expect(await f.attempt()).toBe("denied");
+		await db`update delivery_policy set reply_fence=${f.l.fence} where goal=${f.key}`;
+		expect(await f.attempt()).toBe("accepted");
+		expect(await f.attempt()).toBe("denied");
+		expect(await f.accepted()).toBe(1);
+	});
+	test("A46 secondary replies require explicit address and separate proactive consent", async () => {
+		const [peer] =
+			await db`insert into agent_identity(person_id,name,responsibility,initiative) values('owner','Scout','Research',true) returning agent_id`;
+		const f = await fixture(peer.agent_id);
+		expect(await f.attempt()).toBe("denied");
+		await db`update delivery_policy set reply_execution=gen_random_uuid() where goal=${f.key}`;
+		expect(await f.attempt()).toBe("denied");
+		await db`update delivery_policy set reply_execution=${f.e.executionId},reply_fence=${f.l.fence},quiet_start='00:00',quiet_end='00:00' where goal=${f.key}`;
+		expect(await f.attempt()).toBe("quiet");
+		await db`update delivery_policy set quiet_start=null,quiet_end=null where goal=${f.key}`;
+		expect(await f.attempt()).toBe("accepted");
+		await db`update delivery_policy set allowed=true,evidence='next' where goal=${f.key}`;
+		expect(await f.attempt()).toBe("denied");
+		await db`update delivery_policy set proactive_agent=${peer.agent_id} where goal=${f.key}`;
+		expect(await f.attempt()).toBe("accepted");
+		expect(await f.attempt()).toBe("duplicate");
+	});
+	for (const role of ["primary", "proactive"] as const)
+		test(`A46 incomplete reply binding cannot fall through to proactive delivery, role=${role}`, async () => {
+			let agentId: string | undefined;
+			if (role === "proactive") {
+				const [peer] =
+					await db`insert into agent_identity(person_id,name,responsibility,initiative) values('owner','Relay','Research',true) returning agent_id`;
+				agentId = peer.agent_id;
+			}
+			const f = await fixture(agentId);
+			if (agentId)
+				await db`update delivery_policy set proactive_agent=${agentId} where goal=${f.key}`;
+			expect(await f.attempt()).toBe("accepted");
+			const cases = [
+				{
+					name: "missing-fence-matching-execution",
+					replyExecution: f.e.executionId,
+					replyFence: null,
+				},
+				{
+					name: "missing-fence-other-execution",
+					replyExecution: crypto.randomUUID(),
+					replyFence: null,
+				},
+				{
+					name: "missing-execution-matching-fence",
+					replyExecution: null,
+					replyFence: f.l.fence,
+				},
+				{
+					name: "missing-execution-other-fence",
+					replyExecution: null,
+					replyFence: crypto.randomUUID(),
+				},
+			];
+			const outcomes = [];
+			for (const binding of cases) {
+				await db`update delivery_policy set evidence=${binding.name},reply_execution=${binding.replyExecution},reply_fence=${binding.replyFence} where goal=${f.key}`;
+				outcomes.push({ name: binding.name, outcome: await f.attempt() });
+			}
+			expect(outcomes).toEqual(
+				cases.map(({ name }) => ({ name, outcome: "denied" })),
+			);
+			expect(await f.accepted()).toBe(1);
+			await db`update delivery_policy set evidence='reply',reply_execution=${f.e.executionId},reply_fence=${f.l.fence} where goal=${f.key}`;
+			expect(await f.attempt()).toBe("accepted");
+			expect(
+				await db`select allowed,reply_execution,reply_fence from delivery_policy where goal=${f.key}`,
+			).toEqual([{ allowed: false, reply_execution: null, reply_fence: null }]);
+			expect(await f.attempt()).toBe("denied");
+			expect(await f.accepted()).toBe(2);
+		});
+
+	test("A6/A46 session renewal during roster wait cannot deliver a reply past original expiry", async () => {
+		const f = await fixture();
+		await db`update delivery_policy set reply_execution=${f.e.executionId},reply_fence=${f.l.fence} where goal=${f.key}`;
+		try {
+			const [session] =
+				await db`update "session" set "expiresAt"=clock_timestamp()+interval '1 second' where id='session' returning "expiresAt"`;
+			const [task] =
+				await db`select lease_end from commitment_task where id=${f.l.task}`;
+			expect(task.lease_end.getTime()).toBeGreaterThan(
+				session.expiresAt.getTime(),
+			);
+			const result = await f.save();
+			const d = await f.reserve();
+			const receipt = await duringRosterWait(
+				f.e.personId,
+				() => delivery.tool(f.e, f.l, result).run(artifact, d),
+				async (tx) => {
+					const [active] =
+						await tx`select clock_timestamp()<${session.expiresAt} as ok`;
+					expect(active.ok).toBe(true);
+					await tx`select pg_sleep_until(${new Date(session.expiresAt.getTime() + 25)})`;
+					await tx`update "session" set "expiresAt"=clock_timestamp()+interval '1 day' where id='session'`;
+				},
+			);
+			expect(await f.recover(d.id)).toBe(receipt.evidence);
+			expect(JSON.parse(receipt.evidence).outcome).toBe("stale");
+			expect(await f.accepted()).toBe(0);
+			expect(
+				await db`select allowed,reply_execution,reply_fence from delivery_policy where goal=${f.key}`,
+			).toEqual([
+				{
+					allowed: true,
+					reply_execution: f.e.executionId,
+					reply_fence: f.l.fence,
+				},
+			]);
+			expect(await f.attempt()).toBe("accepted");
+			expect(await f.accepted()).toBe(1);
+			expect(
+				await db`select allowed,reply_execution,reply_fence from delivery_policy where goal=${f.key}`,
+			).toEqual([{ allowed: false, reply_execution: null, reply_fence: null }]);
+		} finally {
+			await db`update "session" set "expiresAt"=now()+interval '1 day' where id='session'`;
+		}
+	});
+
+	for (const foreign of [false, true]) {
+		test(`A46 direct delivery rejects a substituted source, foreign goal=${foreign}`, async () => {
+			const f = await fixture();
+			await db`update delivery_policy set reply_execution=${f.e.executionId},reply_fence=${f.l.fence} where goal=${f.key}`;
+			const source = foreign
+				? await fileSource((await fixture()).e, "session")
+				: f.e;
+			const result = await f.save();
+			const d = await f.reserve();
+			const receipt = await delivery
+				.tool(f.e, f.l, result)
+				.run(artifact, { ...d, deliverySource: source });
+			expect(await f.recover(d.id)).toBe(receipt.evidence);
+			expect(JSON.parse(receipt.evidence).outcome).toBe("denied");
+			expect(await f.accepted()).toBe(0);
+			expect(await f.attempt()).toBe("accepted");
+			expect(await f.accepted()).toBe(1);
+		});
+	}
+
+	test("A6/A46 shortened source session during roster wait cannot deliver a reply", async () => {
+		const f = await fixture();
+		await db`update delivery_policy set reply_execution=${f.e.executionId},reply_fence=${f.l.fence} where goal=${f.key}`;
+		const sourceSession = `source-${crypto.randomUUID()}`;
+		try {
+			await db`insert into "session"(id,"expiresAt",token,"updatedAt","userId") values(${sourceSession},clock_timestamp()+interval '1 day',${sourceSession},now(),${f.e.personId})`;
+			const source = await fileSource(f.e, sourceSession);
+			expect(source.executionId).not.toBe(f.e.executionId);
+			expect(source.sourceId).toBe("files");
+			expect(source.agentId).toBe(f.e.agentId);
+			expect(source.agentRevision).toBe(f.e.agentRevision);
+			const result = await f.save();
+			const d = await f.reserve();
+			const dispatch = { ...d, deliverySource: source };
+			const receipt = await duringRosterWait(
+				f.e.personId,
+				() => delivery.tool(f.e, f.l, result).run(artifact, dispatch),
+				async (tx) => {
+					await tx`update "session" set "expiresAt"=clock_timestamp() where id=${sourceSession}`;
+				},
+			);
+			expect(receipt.deferred).toBe(true);
+			expect((await delivery.lookup(d.id))?.result).toEqual({
+				evidence: receipt.evidence,
+				deferred: true,
+			});
+			expect(await f.recover(d.id)).toBe(receipt.evidence);
+			expect(JSON.parse(receipt.evidence).outcome).toBe("stale");
+			expect(await f.accepted()).toBe(0);
+			expect(
+				await db`select allowed,reply_execution,reply_fence from delivery_policy where goal=${f.key}`,
+			).toEqual([
+				{
+					allowed: true,
+					reply_execution: f.e.executionId,
+					reply_fence: f.l.fence,
+				},
+			]);
+			await db`update "session" set "expiresAt"=clock_timestamp()+interval '1 day' where id=${sourceSession}`;
+			const retryResult = await f.save();
+			const retry = await f.reserve();
+			const retryDispatch = { ...retry, deliverySource: source };
+			const retryReceipt = await delivery
+				.tool(f.e, f.l, retryResult)
+				.run(artifact, retryDispatch);
+			expect(await f.recover(retry.id)).toBe(retryReceipt.evidence);
+			expect(JSON.parse(retryReceipt.evidence).outcome).toBe("accepted");
+			expect(await f.accepted()).toBe(1);
+			expect(
+				await db`select allowed,reply_execution,reply_fence from delivery_policy where goal=${f.key}`,
+			).toEqual([{ allowed: false, reply_execution: null, reply_fence: null }]);
+		} finally {
+			await db`delete from "session" where id=${sourceSession}`;
+		}
 	});
 });

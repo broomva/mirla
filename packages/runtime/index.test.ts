@@ -386,6 +386,73 @@ select person_id,workspace_id,goal_id,grant_revision,session_id from identity_ex
 				await admin`drop database ${admin(name)}`.simple();
 			}
 		});
+	for (const crash of [false, true]) {
+		test(`A46 a deferred answer waits for new evidence and is never replayed, crash=${crash}`, async () => {
+			const f = await fixture((c) =>
+				answer(c.events.includes("resolved") ? "updated" : "early"),
+			);
+			const delivery = f.runtime.delivery;
+			f.runtime.delivery = {
+				maximum: 1,
+				async run(_, d) {
+					await d.guard();
+					return { actual: 0, evidence: "deferred receipt", deferred: true };
+				},
+			};
+			if (crash) {
+				f.runtime.goals = {
+					start: goals.start.bind(goals),
+					available: goals.available.bind(goals),
+					recover: goals.recover.bind(goals),
+					async checkpoint(...args) {
+						if (args[3]) throw Error("Worker lost");
+						return goals.checkpoint(...args);
+					},
+				};
+				await expect(run(f.runtime, await f.turn())).rejects.toThrow(
+					"Worker lost",
+				);
+				await db`update commitment_task set lease_end=now() where id=${f.task}`;
+				f.runtime.goals = goals;
+			} else {
+				expect(await run(f.runtime, await f.turn())).toBe("waiting");
+				expect(await goals.claim(f.execution, f.task, 1, 60000)).toBeNull();
+			}
+			expect(f.sent).toEqual([]);
+			expect(await goals.wake(f.execution, f.task, 1, "resolved")).toBe(true);
+			f.runtime.delivery = delivery;
+			expect(await run(f.runtime, await f.turn())).toBe("complete");
+			expect(f.sent).toEqual(["updated"]);
+			expect(f.contexts).toHaveLength(2);
+			expect(f.contexts[1].evidence).toEqual(["deferred receipt"]);
+		});
+	}
+	test("A46 delivery samples the current host clock and cannot extend a claim", async () => {
+		const f = await fixture(() => answer("Ready"));
+		const turn = await f.turn();
+		const pinned = Math.min(
+			turn.claim.deadline.getTime(),
+			turn.claim.mandateExpiresAt.getTime(),
+		);
+		let now = Date.now();
+		let cutoff = pinned + 1000;
+		f.runtime.commitWindow = () => ({ now, cutoff });
+		const samples: Array<{ now: number; cutoff: number } | undefined> = [];
+		f.runtime.delivery.run = async (_, d) => {
+			await d.guard();
+			now = pinned - 2000;
+			samples.push(d.commitWindow?.());
+			cutoff = now + 1000;
+			now = cutoff;
+			samples.push(d.commitWindow?.());
+			return { actual: 0, evidence: "stale" };
+		};
+		expect(await run(f.runtime, turn)).toBe("complete");
+		expect(samples).toEqual([
+			{ now: pinned - 2000, cutoff: pinned },
+			{ now: cutoff, cutoff },
+		]);
+	});
 	test("A13/A32 direct answer finishes early and still requires funded delivery", async () => {
 		for (const limit of [1, 30]) {
 			const f = await fixture(() => answer("Four"), limit);

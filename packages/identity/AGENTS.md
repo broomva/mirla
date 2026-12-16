@@ -9,3 +9,7 @@ From the [repository root](../../AGENTS.md) run `bun run check packages/identity
 PA-26 uses [011](../agents/migrations/011_agents.sql) and [013](../workspace/migrations/013_agent_isolation.sql). Keep admission targets on the trusted server. For A43 and A47 try an omitted, substituted and pre-pause agent revision. Only a fresh assignment to an active agent should pass. If rollback fails during an owner operation, discard the connection and preserve the original error.
 
 For A43 recheck the verified owner session before commit. Expiry during the callback must roll back the write.
+
+Use ExecutionDenied to distinguish a missing or stale execution assignment from database failures.
+
+For A46 `matchesFileSource` checks that the file execution extends the direct grant within the same person, workspace, goal and agent assignment. Recheck both executions under lock. Run `bun run check packages/identity packages/delivery` and verify a valid source from another goal cannot authorize delivery.

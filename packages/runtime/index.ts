@@ -40,6 +40,10 @@ export interface Dispatch {
 	maximum: number;
 	// Adapters must fence again at commit and deduplicate by id.
 	guard(source?: Execution): Promise<void>;
+	// Only the trusted root worker supplies this to the delivery adapter.
+	readonly deliverySource?: Execution;
+	// Sample synchronously after lock waits. Both values are epoch milliseconds.
+	commitWindow?(): { now: number; cutoff: number };
 }
 export interface EveModel {
 	profile: string;
@@ -50,6 +54,8 @@ export interface EveModel {
 	): AsyncGenerator<string, { decision: Decision; actual: number }>;
 }
 export interface Observation {
+	// A settled delivery that requires a fresh decision on a later wake.
+	deferred?: true;
 	evidence: string;
 	artifact?: string;
 }
@@ -108,6 +114,8 @@ export interface Runtime {
 	profile: string;
 	tools: ReadonlyMap<string, () => EveTool>;
 	delivery: EveTool;
+	deferAnswer?(): Promise<boolean>;
+	commitWindow?: Dispatch["commitWindow"];
 	policy(
 		proposal: Proposal,
 		context: Context,
@@ -116,6 +124,11 @@ export interface Runtime {
 	lookup(id: string, signal: AbortSignal): Promise<Proof | null>;
 	// Private diagnostics only. Deltas are provisional and never sent to a channel.
 	delta?(chunk: string): void;
+	// A bounded receiver may close its lease after a settled local tool call.
+	finishCall?(
+		name: string,
+		observation: Observation,
+	): Promise<"complete" | "declined" | null>;
 	check?(
 		observation: Observation,
 		assignment: Assignment,
@@ -225,8 +238,15 @@ function decode(
 					? keys.length === 1 &&
 						"decision" in result &&
 						validDecision(result.decision)
-					: keys.every((k) => k === "evidence" || k === "artifact") &&
-						observation(result);
+					: keys.every(
+							(k) =>
+								k === "evidence" ||
+								k === "artifact" ||
+								(k === "deferred" &&
+									proposal.kind === "answer" &&
+									"deferred" in result &&
+									result.deferred === true),
+						) && observation(result);
 		return valid ? result : null;
 	} catch {
 		return null;
@@ -410,12 +430,17 @@ export async function run(runtime: Runtime, turn: Turn) {
 			),
 		});
 	}
-	async function accept(proposal: Proposal, result: Result, stale = false) {
+	async function accept(
+		proposal: Proposal,
+		result: Result,
+		stale = false,
+		recovering = false,
+	) {
 		if (proposal.kind === "model") state.level = "default";
 		if ("failure" in result) {
 			note(result.failure);
 			delete state.pending;
-			return false;
+			return null;
 		}
 		if (proposal.kind === "model") {
 			if (!("decision" in result)) throw Error("Invalid model receipt");
@@ -444,11 +469,23 @@ export async function run(runtime: Runtime, turn: Turn) {
 					throw error;
 				}
 			}
+			if (!stale && proposal.kind === "call" && runtime.finishCall) {
+				const finished = await runtime.finishCall(
+					proposal.name,
+					structuredClone(result),
+				);
+				if (finished) return finished;
+			}
 			evidence.push(result.evidence);
 			if (result.artifact) artifacts.push(result.artifact);
 		}
 		delete state.pending;
-		return !stale && proposal.kind === "answer";
+		if (stale || proposal.kind !== "answer") return null;
+		if ("deferred" in result && result.deferred) {
+			// A recovered receipt may already have the wake it was waiting for.
+			return recovering && c.events.length > 0 ? null : await stop("waiting");
+		}
+		return "answer";
 	}
 	// Billing validates usage against the durable reservation and freezes
 	// the account on invalid reports. Preserve the operation for a corrected lookup.
@@ -538,8 +575,9 @@ export async function run(runtime: Runtime, turn: Turn) {
 			} else {
 				const result = decode(proof, proposal);
 				if (!result) return await stop("uncertain");
-				if (await accept(proposal, result, revised))
-					return await stop("complete");
+				const finished = await accept(proposal, result, revised, true);
+				if (finished === "answer") return await stop("complete");
+				if (finished) return finished;
 			}
 		}
 		if (!model.levels.has(state.level)) {
@@ -564,6 +602,13 @@ export async function run(runtime: Runtime, turn: Turn) {
 				kind: "model",
 				level: state.level,
 			};
+			// A later wake must reconsider the answer against new evidence.
+			if (
+				proposal.kind === "answer" &&
+				runtime.deferAnswer &&
+				(await interruptible(runtime.deferAnswer(), signal))
+			)
+				return await stop("waiting");
 			const capability =
 				proposal.kind === "model"
 					? "compute"
@@ -692,6 +737,17 @@ export async function run(runtime: Runtime, turn: Turn) {
 			const rejected = new Error("Commit guard rejected");
 			let cause: unknown;
 			const dispatch: Dispatch = {
+				commitWindow() {
+					const live = runtime.commitWindow?.();
+					return {
+						now: Math.max(Date.now(), live?.now ?? -Infinity),
+						cutoff: Math.min(
+							c.deadline.getTime(),
+							c.mandateExpiresAt.getTime(),
+							live?.cutoff ?? Infinity,
+						),
+					};
+				},
 				id,
 				signal,
 				maximum,
@@ -781,7 +837,9 @@ export async function run(runtime: Runtime, turn: Turn) {
 			const committed = await reconcile(id, async () => encoded);
 			const result = committed && decode(committed, proposal);
 			if (!result) return await stop("uncertain");
-			if (await accept(proposal, result)) return await stop("complete");
+			const finished = await accept(proposal, result);
+			if (finished === "answer") return await stop("complete");
+			if (finished) return finished;
 			await save("observed");
 		}
 	} catch (error) {

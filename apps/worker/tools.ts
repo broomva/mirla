@@ -1,10 +1,16 @@
 import type { SQL, TransactionSQL } from "bun";
+import { RosterDenied } from "../../packages/agents";
+import { coordinate, operations } from "../../packages/agents/handoffs";
 import {
 	Events,
 	InvalidCommitment,
 	type Weekly,
 } from "../../packages/commitments/events";
 import type { Lease } from "../../packages/commitments/goals";
+import {
+	DelegationDenied,
+	pinTask,
+} from "../../packages/commitments/goals/agents";
 import { pin } from "../../packages/commitments/goals/authority";
 import type { Execution } from "../../packages/identity";
 import type { EveTool, Runtime } from "../../packages/runtime";
@@ -16,10 +22,16 @@ export function joined(tx: TransactionSQL) {
 	return {
 		async begin(first: Work | string, second?: Work) {
 			if (typeof first === "function") return tx.savepoint(first);
-			if (first !== "ISOLATION LEVEL REPEATABLE READ" || !second)
+			if (
+				!second ||
+				(first !== "ISOLATION LEVEL READ COMMITTED" &&
+					first !== "ISOLATION LEVEL REPEATABLE READ")
+			)
 				throw Error("Unsupported transaction");
 			const [level] = await tx`show transaction_isolation`;
-			if (level.transaction_isolation !== "repeatable read")
+			if (
+				first !== `ISOLATION LEVEL ${level.transaction_isolation.toUpperCase()}`
+			)
 				throw Error("Incorrect transaction isolation");
 			return tx.savepoint(second);
 		},
@@ -122,10 +134,18 @@ export function withCommitments(
 	source: Execution | null,
 	lease: Lease,
 	clock: () => Date,
-	grantCutoff: () => number,
+	grantCutoff: (limit: number) => number,
+	targets?: readonly Execution[],
+	branch = false,
 ): Runtime {
 	const tools = new Map(runtime.tools);
-	for (const [name, kind] of Object.entries(kinds)) {
+	const entries: [string, Kind | null][] = branch ? [] : Object.entries(kinds);
+	if (targets)
+		for (const name of operations) {
+			if (branch === (name === "agents.message")) entries.push([name, null]);
+			else tools.delete(name);
+		}
+	for (const [name, kind] of entries) {
 		const scope = kind === "watch" ? source : direct;
 		if (!scope) {
 			tools.delete(name);
@@ -138,55 +158,101 @@ export function withCommitments(
 				const rolledBack = Error(
 					"Commitment not saved because the lease, goal or grant is no longer current",
 				);
+				const roster = [
+					"agents.discover",
+					"agents.inspect",
+					"agents.create",
+					"agents.propose",
+				].includes(name);
 				return db
-					.begin("ISOLATION LEVEL REPEATABLE READ", async (tx) => {
-						const [effect] =
-							await tx`select f.operation_id from commitment_goal g join commitment_task t on t.goal=g.id
+					.begin(
+						kind === null
+							? "ISOLATION LEVEL READ COMMITTED"
+							: "ISOLATION LEVEL REPEATABLE READ",
+						async (tx) => {
+							// Retirement locks the roster before its affected goals.
+							if (roster)
+								await tx`select 1 from agent_roster where person_id=${direct.personId} for update`;
+							const [effect] =
+								await tx`select f.operation_id,g.id as goal from commitment_goal g join commitment_task t on t.goal=g.id
  join commitment_effect f on f.task=t.id and f.revision=g.revision
  where t.id=${lease.task} and g.revision=${lease.revision} and t.execution=${direct.executionId}
  and t.fence=${lease.fence} and g.status='active' and f.operation_id=${d.id}
  and f.capability=${name} and f.evidence is null for update of g`;
-						if (!effect) throw Error("Stale operation");
-						const owner = await pin(tx, direct, true);
-						const files = source ? await pin(tx, source) : null;
-						const cutoff = new Date(
-							Math.min(
-								grantCutoff(),
+							if (!effect) throw Error("Stale operation");
+							const owner = branch
+								? await pinTask(tx, direct, effect.goal, lease.task, true)
+								: await pin(tx, direct, true);
+							const files = source ? await pin(tx, source) : null;
+							const pinned = Math.min(
 								owner.mandateExpiresAt.getTime(),
+								owner.sessionExpiresAt?.getTime() ?? Infinity,
+								files?.sessionExpiresAt?.getTime() ?? Infinity,
 								files?.mandateExpiresAt.getTime() ?? Infinity,
-							),
-						);
-						const [prior] =
-							await tx`select evidence from worker_receipt where operation_id=${d.id}`;
-						if (prior) return { actual: 0, evidence: prior.evidence };
-						const events = new Events(
-							joined(tx),
-							() => {
-								throw Error("No intake");
-							},
-							clock,
-						);
-						let evidence: string;
-						try {
-							evidence = JSON.stringify(
-								await apply(events, scope, lease.revision, kind, input),
 							);
-						} catch (error) {
-							if (!(error instanceof InvalidCommitment)) throw error;
-							evidence = JSON.stringify({
-								error: "Invalid or inactive commitment",
-							});
-						}
-						d.signal.throwIfAborted();
-						const [saved] =
-							await tx`insert into worker_receipt(operation_id,evidence)
+							// Preserve a shorter credential lifetime for subsequent model calls.
+							let cutoff = new Date(Math.min(pinned, grantCutoff(pinned)));
+							const [prior] =
+								await tx`select evidence from worker_receipt where operation_id=${d.id}`;
+							if (prior) return { actual: 0, evidence: prior.evidence };
+							const events = new Events(
+								joined(tx),
+								() => {
+									throw Error("No intake");
+								},
+								clock,
+							);
+							let evidence: string;
+							try {
+								evidence = JSON.stringify(
+									kind
+										? await apply(events, scope, lease.revision, kind, input)
+										: await tx.savepoint(async (nested) =>
+												coordinate(
+													nested,
+													joined(nested),
+													direct,
+													lease,
+													targets ?? [],
+													name,
+													input,
+													clock,
+													(limit) => {
+														// Peer credentials constrain this receipt only, never the caller's next turn.
+														cutoff = new Date(
+															Math.min(cutoff.getTime(), limit),
+														);
+													},
+												),
+											),
+								);
+							} catch (error) {
+								if (
+									!(error instanceof InvalidCommitment) &&
+									!(
+										kind === null &&
+										(error instanceof RosterDenied ||
+											error instanceof DelegationDenied)
+									)
+								)
+									throw error;
+								evidence = JSON.stringify({
+									error: kind
+										? "Invalid or inactive commitment"
+										: "Invalid or unauthorized handoff",
+								});
+							}
+							d.signal.throwIfAborted();
+							const [saved] =
+								await tx`insert into worker_receipt(operation_id,evidence)
  select ${d.id},${evidence} from commitment_task t join commitment_goal g on g.id=t.goal
  where t.id=${lease.task} and t.fence=${lease.fence} and t.execution=${direct.executionId}
  and g.revision=${lease.revision} and g.status='active' and t.lease_end>clock_timestamp()
  and least(g.deadline,${cutoff}::timestamptz)>greatest(clock_timestamp(),${new Date(Math.max(Date.now(), clock().getTime()))}::timestamptz) returning operation_id`;
-						if (!saved) throw rolledBack;
-						return { actual: 0, evidence };
-					})
+							if (!saved) throw rolledBack;
+							return { actual: 0, evidence };
+						},
+					)
 					.catch((error) => {
 						if (error !== rolledBack) throw error;
 						return {
