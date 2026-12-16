@@ -60,6 +60,11 @@ test.skipIf(!host || !image || !socket)(
 					`${import.meta.dir}/../workspace/migrations/003_workspace.sql`,
 				).text(),
 			);
+			for (const file of [
+				"agents/migrations/011_agents.sql",
+				"workspace/migrations/013_agent_isolation.sql",
+			])
+				await db.query(await Bun.file(`${import.meta.dir}/../${file}`).text());
 			const scope = { workspaceId: "space", goalId: "report" };
 			const origin = { envelope: {} };
 			const e = await identity.admit(origin, scope);
@@ -115,6 +120,12 @@ test.skipIf(!host || !image || !socket)(
 			const read = await authorize("a"),
 				other = await authorize("b");
 			const policy = {
+				execution: e,
+				async authorize(execution: typeof e, revisions: readonly string[]) {
+					if (!(await identity.recheck(execution))?.work) return false;
+					for (const id of revisions) await workspace.preview(execution, id);
+					return true;
+				},
 				image,
 				socket,
 				seconds: 5,

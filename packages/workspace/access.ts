@@ -19,6 +19,9 @@ async function pin(client: PoolClient, e: Execution, write: boolean) {
  join identity_authority a using(person_id,workspace_id,goal_id)
  where x.execution_id=$1 and x.person_id=$2 and x.workspace_id=$3 and x.goal_id=$4
  and x.source_id is not distinct from $5 and x.grant_revision=$6
+ and exists(select from agent_assignment b join agent_identity i using(person_id,agent_id)
+ where b.execution_id=x.execution_id and b.person_id=x.person_id and b.agent_id::text=$8
+ and b.agent_revision::text=$9 and i.state='active' and i.revision=b.agent_revision for share)
  and (not $7 or a.work) and a.state='active' and not a.paused
  and a.expires_at>clock_timestamp()
  and x.grant_revision=concat_ws('/',a.revision,
@@ -33,6 +36,8 @@ async function pin(client: PoolClient, e: Execution, write: boolean) {
 			e.sourceId,
 			e.grantRevision,
 			write,
+			e.agentId,
+			e.agentRevision,
 		],
 	);
 	if (!row) denied();
@@ -62,6 +67,9 @@ export function access(db: Pool, identity: Identity) {
 		let discard = false;
 		try {
 			await client.query("begin");
+			await client.query("select set_config('mirla.agent',$1,true)", [
+				e.agentId,
+			]);
 			const result = await operation(client, e);
 			await pin(client, e, write);
 			await client.query("commit");

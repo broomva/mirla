@@ -123,6 +123,8 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 			"commitments/goals/migrations/005_goals.sql",
 			"commitments/goals/migrations/008_event_order.sql",
 			"context/migrations/009_context.sql",
+			"agents/migrations/011_agents.sql",
+			"workspace/migrations/013_agent_isolation.sql",
 		])
 			await db.file(`${import.meta.dir}/../${path}`);
 		await db`insert into identity_workspace(workspace_id,work) values('space',true)`;
@@ -577,6 +579,8 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 				return snapshot(c);
 			},
 		);
+		await ctx.settle();
+		await db`update context_checkpoint set agent_revision=gen_random_uuid() where task=${task}`;
 		await ctx.settle();
 		await db`update context_checkpoint set grant_revision='other' where task=${task}`;
 		await ctx.settle();
@@ -1213,5 +1217,68 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 		await db`update identity_member set active=false where person_id=${a.id}`;
 		await expect(author.beforeModel(wide)).rejects.toThrow();
 		await expect(author.beforeOperation([])).rejects.toThrow();
+	});
+	test("A43 warm and resumed worker evidence follows a named sibling share", async () => {
+		const reader = await person("sibling");
+		const lease = await claim(reader.e, reader.task);
+		const [agent] =
+			await db`insert into agent_identity(person_id,name,responsibility) values(${reader.id},'Writer','Prepare') returning agent_id as "agentId",revision as "agentRevision"`;
+		const writer = await identity.admit(reader.origin, scope, null, agent);
+		if (!writer || !reader.e.agentId) throw Error("Missing assignment");
+		const workspace = createWorkspace(pool, identity, async () => ["checked"]);
+		const memory = createMemory(pool, identity);
+		const project = await workspace.createProject(writer, "Research");
+		const { revision } = await workspace.importFile(
+			writer,
+			project,
+			"data.txt",
+			Buffer.from("approved"),
+		);
+		const shareId = await workspace.shareWithAgent(
+			reader.origin.headers,
+			scope,
+			revision.revisionId,
+			{ personId: reader.id, agentId: reader.e.agentId, expiresAt },
+		);
+		const shared = await memory.remember(
+			writer,
+			{ collection: "shared", original: revision.revisionId, shareId },
+			{ subject: "report", assertion: "shared detail", expiresAt },
+		);
+		const secret = await memory.remember(
+			writer,
+			{ collection: "private" },
+			{ subject: "report", assertion: "secret detail", expiresAt },
+		);
+		const live = snapshot(lease);
+		live.query = { text: "report" };
+		live.state.sources = [shared.revision, secret.revision];
+		const reopen = () =>
+			createContext(db, memory, reader.e, lease.lease, async (prior) => ({
+				...live,
+				state: prior ?? live.state,
+			}));
+		const ctx = reopen();
+		const view = await ctx.beforeModel(wide);
+		expect(view.request).toContain("shared detail");
+		expect(view.request).not.toContain("secret detail");
+		view.acknowledge();
+		expect((await ctx.beforeOperation([secret.revision])).status).toBe(
+			"unavailable",
+		);
+		expect((await ctx.beforeOperation([shared.revision])).status).toBe("found");
+		await ctx.settle();
+		await workspace.ownerRevoke(reader.origin.headers, scope, shareId);
+		for (const current of [ctx, reopen()]) {
+			expect((await current.beforeModel(wide)).request).not.toContain(
+				"shared detail",
+			);
+			expect((await current.beforeOperation([shared.revision])).status).toBe(
+				"unavailable",
+			);
+			expect((await current.open(shared.revision)).status).toBe("unavailable");
+		}
+		await db`update agent_identity set revision=default where agent_id=${reader.e.agentId}`;
+		await expect(ctx.beforeOperation([shared.revision])).rejects.toThrow();
 	});
 });

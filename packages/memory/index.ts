@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Execution } from "@mirla/identity";
+import type { Execution, Scope } from "@mirla/identity";
 import type { Manifest } from "@mirla/workspace";
 import {
 	access,
@@ -30,7 +30,7 @@ export interface Evidence extends Claim {
 	confidence: number | null;
 }
 type Stored = Evidence & {
-	owner: string;
+	owned: boolean;
 	shareId: string | null;
 };
 export interface Query {
@@ -64,26 +64,27 @@ async function visible(
 			`
  select m.revision,m.supersedes,m.parent,m.collection,m.original,m.subject,m.assertion,
  m.confidence,m.observed_at as "observedAt",m.expires_at as "expiresAt",
- m.person_id as owner,m.share_id as "shareId"
- from memory_record m join identity_execution x on x.execution_id=$5
+ (m.person_id=$1 and m.agent_id=xactor.agent_id) as owned,m.share_id as "shareId"
+ from memory_record m join identity_execution x on x.execution_id=$5 join agent_assignment xactor on xactor.execution_id=x.execution_id
  where m.workspace_id=$2 and m.goal_id=$3 and m.source_id is not distinct from $4
  and ($6::uuid[] is null or m.revision=any($6)) and m.expires_at>clock_timestamp()
  and (m.collection<>'session' or m.session_id=x.session_id or m.execution_id=x.execution_id)
  and (m.original is null or exists(
    select from workspace_head h join workspace_project p using(project_id)
    where h.revision_id=m.original and p.person_id=m.person_id
-   and p.workspace_id=m.workspace_id and p.goal_id=m.goal_id for share of h,p))
+   and p.deleted_at is null and p.agent_id=m.agent_id and p.workspace_id=m.workspace_id and p.goal_id=m.goal_id for share of h,p))
  and (m.collection<>'shared' or m.source_id is null)
- and (m.person_id=$1 or m.collection='shared')
+ and ((m.person_id=$1 and m.agent_id=xactor.agent_id) or m.collection='shared')
  and (m.share_id is null or exists(
    select from workspace_share s where s.share_id=m.share_id and s.revision_id=m.original
-   and s.revoked_at is null and ($1=m.person_id or s.recipient=$1) for share))
+   and s.revoked_at is null and s.expires_at>clock_timestamp()
+   and (($1=m.person_id and m.agent_id=xactor.agent_id) or (s.recipient=$1 and s.reader_id=xactor.agent_id)) for share))
  order by m.observed_at desc,m.revision for share of m`,
 			[...scope(e), typeof id === "string" ? [id] : id],
 		)
 	).rows;
 }
-function evidence({ owner, shareId, ...item }: Stored): Evidence {
+function evidence({ owned, shareId, ...item }: Stored): Evidence {
 	return item;
 }
 
@@ -106,7 +107,14 @@ export function createMemory(
 
 		const key = createHash("sha256")
 			.update(
-				JSON.stringify([...scope(e), e.grantRevision, row.revision, q.text]),
+				JSON.stringify([
+					...scope(e),
+					e.agentId,
+					e.agentRevision,
+					e.grantRevision,
+					row.revision,
+					q.text,
+				]),
 			)
 			.digest("hex");
 		const cached = scores.get(key);
@@ -141,7 +149,7 @@ export function createMemory(
 				const id = correcting ? action.correct : action.derive;
 				revisionHandle(id);
 				const [prior] = await visible(client, e, id);
-				if (!prior || prior.owner !== e.personId) denied();
+				if (!prior?.owned) denied();
 				source =
 					prior.collection === "shared"
 						? {
@@ -172,13 +180,13 @@ export function createMemory(
 				const original = revisionHandle(source.original);
 				const head = await client.query(
 					`select from workspace_head h join workspace_project p using(project_id)
- where p.person_id=$1 and p.workspace_id=$2 and p.goal_id=$3 and h.revision_id=$4 for share of h,p`,
+ where p.deleted_at is null and p.agent_id=current_setting('mirla.agent')::uuid and p.person_id=$1 and p.workspace_id=$2 and p.goal_id=$3 and h.revision_id=$4 for share of h,p`,
 					[e.personId, e.workspaceId, e.goalId, original],
 				);
 				if (!head.rowCount) denied();
 				if (source.collection === "shared") {
 					const share = await client.query(
-						"select from workspace_share where share_id=$1 and revision_id=$2 and revoked_at is null for share",
+						"select from workspace_share where share_id=$1 and revision_id=$2 and revoked_at is null and expires_at>clock_timestamp() for share",
 						[revisionHandle(source.shareId), original],
 					);
 					if (!share.rowCount) denied();
@@ -189,9 +197,9 @@ export function createMemory(
 			} = await client.query<{ revision: string }>(
 				`
  insert into memory_record(person_id,workspace_id,goal_id,source_id,execution_id,
- collection,session_id,original,share_id,subject,assertion,expires_at,confidence,parent,supersedes)
+ collection,session_id,original,share_id,subject,assertion,expires_at,confidence,parent,supersedes,agent_id)
  select $1,$2,$3,$4,$5,$6,case when $6='session' then x.session_id end,
- $7,$8,$9,$10,$11,$12,$13,$14 from identity_execution x where x.execution_id=$5
+ $7,$8,$9,$10,$11,$12,$13,$14,current_setting('mirla.agent')::uuid from identity_execution x where x.execution_id=$5
  returning revision`,
 				[
 					...scope(e),
@@ -227,6 +235,33 @@ export function createMemory(
 	}
 
 	return {
+		ownerRecords(headers: Headers, { workspaceId, goalId }: Scope) {
+			return identity.owner(
+				headers,
+				async (client, person) =>
+					(
+						await client.query(
+							`select agent_id as "agentId",revision,subject,assertion,collection from memory_record m
+				where person_id=$1 and workspace_id=$2 and goal_id=$3 and expires_at>clock_timestamp()
+				and (original is null or exists(select from workspace_head h join workspace_project p using(project_id) where h.revision_id=m.original and p.deleted_at is null))
+				and (share_id is null or exists(select from workspace_share s where s.share_id=m.share_id and s.revoked_at is null and s.expires_at>clock_timestamp()))`,
+							[person, workspaceId, goalId],
+						)
+					).rows,
+			);
+		},
+		ownerForget(headers: Headers, { workspaceId, goalId }: Scope, id: string) {
+			return identity.owner(
+				headers,
+				async (client, person) =>
+					(
+						await client.query(
+							"delete from memory_record where person_id=$1 and workspace_id=$2 and goal_id=$3 and revision=$4",
+							[person, workspaceId, goalId, revisionHandle(id)],
+						)
+					).rowCount === 1,
+			);
+		},
 		remember: (e: Execution, source: Source, claim: Claim) =>
 			write(e, claim, source),
 		derive: (e: Execution, parent: string, claim: Claim) =>
@@ -237,7 +272,7 @@ export function createMemory(
 			return run(execution, true, async (client, e) => {
 				const result = await client.query(
 					`delete from memory_record m using identity_execution x
- where x.execution_id=$5 and m.person_id=$1 and m.workspace_id=$2 and m.goal_id=$3
+ where x.execution_id=$5 and m.agent_id=current_setting('mirla.agent')::uuid and m.person_id=$1 and m.workspace_id=$2 and m.goal_id=$3
  and m.source_id is not distinct from $4 and m.revision=$6
  and (m.collection<>'session' or m.session_id=x.session_id or m.execution_id=x.execution_id)`,
 					[...scope(e), revisionHandle(revision)],

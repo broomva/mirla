@@ -5,6 +5,8 @@ memory and Goals (including event ordering). Construct `privateSkills` on the
 trusted server. Keep the service, evaluator and confirmation controls out of
 model and worker reach.
 
+Apply [013](../workspace/migrations/013_agent_isolation.sql) after skills and the roster. Versions, corrections, rejections and pinned uses follow the assigned agent. Reflection also requires that agent’s initiative. Use `ownerSkills(identity)` with original web headers to inspect or forget advice independently of a lease.
+
 - Use a direct admitted execution and an active owner-only goal with the
   `reflect` capability. Give `reflect` a trusted idle Turn, a stable operation
   ID and a draft from authorized work. It requires initiative in both the grant

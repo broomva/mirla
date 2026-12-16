@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { SQL } from "bun";
 import type { Lease } from "../commitments/goals";
 import { pin } from "../commitments/goals/authority";
-import type { Execution } from "../identity";
+import { type Execution, pinExecutionAgent } from "../identity";
 
 // Only direct steering and durable handles. No retrieved passages, generated
 // prose, provider continuation, grant decisions or cached resource balances.
@@ -65,13 +65,14 @@ export function journal(db: SQL, execution: Execution, lease: Lease) {
  and status='active' and revision=${l.revision} for update`;
 			if (!goal) throw Error("Stale context lease");
 			await pin(tx, e);
+			const { agentId } = await pinExecutionAgent(tx, e);
 			const [task] =
 				await tx`select 1 from commitment_task where goal=${goal.id}
  and id=${l.task} and execution=${e.executionId} and fence=${l.fence}
  and lease_end>clock_timestamp() and ${goal.deadline}>clock_timestamp() and state='ready'`;
 			if (!task) throw Error("Stale context lease");
 			const [row] =
-				await tx`select generation,revision,case when grant_revision=${e.grantRevision}
+				await tx`select generation,revision,case when agent_id=${agentId} and agent_revision=${e.agentRevision} and grant_revision=${e.grantRevision}
  and source_id is not distinct from ${e.sourceId} then body::text end as body
  from context_checkpoint where task=${l.task}`;
 			if (
@@ -119,11 +120,11 @@ export function journal(db: SQL, execution: Execution, lease: Lease) {
 			validate(write.state);
 			const next = { version: 1, state: write.state };
 			const [saved] =
-				await tx`insert into context_checkpoint(task,generation,revision,grant_revision,source_id,body)
- values(${l.task},${generation + 1},${l.revision},${e.grantRevision},${e.sourceId},${next})
+				await tx`insert into context_checkpoint(task,generation,revision,grant_revision,source_id,body,agent_id,agent_revision)
+ values(${l.task},${generation + 1},${l.revision},${e.grantRevision},${e.sourceId},${next},${agentId},${e.agentRevision})
  on conflict(task) do update set generation=excluded.generation, revision=excluded.revision,
- grant_revision=excluded.grant_revision,source_id=excluded.source_id,body=excluded.body returning body`;
-			if (!isDeepStrictEqual(saved.body, next))
+ agent_revision=excluded.agent_revision,grant_revision=excluded.grant_revision,source_id=excluded.source_id,body=excluded.body where context_checkpoint.agent_id=excluded.agent_id returning body`;
+			if (!isDeepStrictEqual(saved?.body, next))
 				throw Error("Incomplete checkpoint");
 			return {
 				generation: generation + 1,

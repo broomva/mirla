@@ -481,4 +481,47 @@ describe.skipIf(!host)("PA-01 / PA-02 local PostgreSQL", () => {
 			await service.admit(alice, { ...scope, goalId: "other" }),
 		).toBeNull();
 	});
+	test("A43 A47 assignments cannot be omitted, substituted or resurrected", async () => {
+		const legacy = await admit();
+		await db.query(
+			await Bun.file(
+				`${import.meta.dir}/../agents/migrations/011_agents.sql`,
+			).text(),
+		);
+		expect(await service.recheck(legacy)).toBeNull();
+		const a = await admit();
+		const {
+			rows: [agent],
+		} = await db.query(
+			`insert into agent_identity(person_id,name,responsibility) values($1,'Review','Check') returning agent_id as "agentId",revision as "agentRevision"`,
+			[alice.id],
+		);
+		expect(await service.admit(alice, scope, "a", agent)).toBeNull();
+		const named = await service.admit(alice, scope, null, agent);
+		if (!named) throw Error("Expected assigned execution");
+		expect(await service.recheck(named)).toBeTruthy();
+		expect(await service.recheck({ ...a, ...agent })).toBeNull();
+		expect(await service.recheck({ ...named, agentId: undefined })).toBeNull();
+		expect(
+			await service.admit(alice, scope, null, {
+				...agent,
+				agentRevision: a.agentRevision,
+			}),
+		).toBeNull();
+		await db.query(
+			"update agent_identity set state='paused' where agent_id=$1",
+			[agent.agentId],
+		);
+		expect(await service.recheck(named)).toBeNull();
+		const {
+			rows: [fresh],
+		} = await db.query(
+			`update agent_identity set state='active' where agent_id=$1 returning agent_id as "agentId",revision as "agentRevision"`,
+			[agent.agentId],
+		);
+		expect(await service.recheck(named)).toBeNull();
+		expect(await service.admit(alice, scope, null, agent)).toBeNull();
+		expect(await service.admit(alice, scope, null, fresh)).toBeTruthy();
+		expect(await service.recheck(a)).toBeTruthy();
+	});
 });

@@ -2,7 +2,12 @@ import { createHash } from "node:crypto";
 import type { SQL, TransactionSQL } from "bun";
 import { Goals } from "../commitments/goals";
 import { pin } from "../commitments/goals/authority";
-import type { Execution } from "../identity";
+import {
+	type createIdentity,
+	type Execution,
+	pinExecutionAgent,
+	type Scope,
+} from "../identity";
 import type { Turn } from "../runtime";
 
 type Draft = { subject: string; required: string[] } & (
@@ -107,7 +112,7 @@ async function head(
 	topic: string,
 ): Promise<Version | undefined> {
 	const [v] =
-		await tx`select * from skill_version where goal=${goal} and topic=${topic}
+		await tx`select * from skill_version where agent_id=current_setting('mirla.agent')::uuid and goal=${goal} and topic=${topic}
  and promoted is not null and not withdrawn and expires_at>clock_timestamp()
  order by promoted desc limit 1 for share`;
 	return v;
@@ -143,6 +148,8 @@ export function privateSkills(
  and workspace_id=${e.workspaceId} and goal_id=${e.goalId} and status='active'
  and deadline>clock_timestamp() for update`;
 			const authority = await pin(tx, e, true);
+			const actor = await pinExecutionAgent(tx, e);
+			await tx`select set_config('mirla.agent',${actor.agentId},true)`;
 			if (
 				!g?.mandate.capabilities.includes("reflect") ||
 				g.mandate.audience !== "owner"
@@ -153,7 +160,7 @@ export function privateSkills(
 			const corrections: { revision: string; subject: string }[] =
 				await tx`select revision,subject from memory_record
  where person_id=${e.personId} and workspace_id=${e.workspaceId} and goal_id=${e.goalId}
- and source_id is null and collection='private' and confidence is null and parent is null
+ and agent_id=current_setting('mirla.agent')::uuid and source_id is null and collection='private' and confidence is null and parent is null
  and supersedes is not null and expires_at>clock_timestamp() for share`;
 			const unclassified = new Set<string>();
 			const applicable: { revision: string; topic: string }[] = [];
@@ -166,13 +173,13 @@ export function privateSkills(
 			}
 			if (applicable.length)
 				await tx`delete from skill_version v using jsonb_to_recordset(${tx.json(applicable)}) as c(revision uuid,topic text)
- where v.goal=${g.id} and v.topic=c.topic and not exists
+ where v.agent_id=current_setting('mirla.agent')::uuid and v.goal=${g.id} and v.topic=c.topic and not exists
  (select from skill_support s where s.version=v.id and s.revision=c.revision)`;
 			return fn(
 				tx,
 				g.id,
 				g.mandate.capabilities,
-				authority.initiative,
+				authority.initiative && actor.initiative,
 				unclassified,
 			);
 		});
@@ -225,7 +232,7 @@ export function privateSkills(
 					const prior = await head(tx, goal, topic);
 					if (prior && prior.kind !== d.kind) return false;
 					const [blocked] =
-						await tx`select from skill_rejection where goal=${goal} and topic=${topic}`;
+						await tx`select from skill_rejection where agent_id=current_setting('mirla.agent')::uuid and goal=${goal} and topic=${topic}`;
 					return !blocked && (await eligible(tx, goal, lease, e.executionId));
 				},
 			);
@@ -248,7 +255,7 @@ export function privateSkills(
 						)
 							return null;
 						const [blocked] =
-							await tx`select from skill_rejection where goal=${goal} and topic=${topic}`;
+							await tx`select from skill_rejection where agent_id=current_setting('mirla.agent')::uuid and goal=${goal} and topic=${topic}`;
 						if (blocked || signal.aborted) return null;
 						const handles: {
 							revision: string;
@@ -257,7 +264,7 @@ export function privateSkills(
 						}[] =
 							await tx`select revision,subject,supersedes is not null as correction
  from memory_record where person_id=${e.personId} and workspace_id=${e.workspaceId} and goal_id=${e.goalId}
- and source_id is null and collection='private' and confidence is null and parent is null
+ and agent_id=current_setting('mirla.agent')::uuid and source_id is null and collection='private' and confidence is null and parent is null
  and expires_at>clock_timestamp()`;
 						// A correction may have committed since the admission scan.
 						const allowed: string[] = [];
@@ -293,8 +300,8 @@ export function privateSkills(
 							),
 						);
 						const [v] =
-							await tx`insert into skill_version(goal,topic,kind,subject,pattern,body,required,confidence,expires_at,operation_id,baseline)
- values(${goal},${topic},${d.kind},${d.subject},${pattern.pattern},${body},${tx.json(d.required)},${pattern.confidence},${expiry},${operationId},${prior?.id ?? null}) returning id`;
+							await tx`insert into skill_version(goal,topic,kind,subject,pattern,body,required,confidence,expires_at,operation_id,baseline,agent_id)
+ values(${goal},${topic},${d.kind},${d.subject},${pattern.pattern},${body},${tx.json(d.required)},${pattern.confidence},${expiry},${operationId},${prior?.id ?? null},current_setting('mirla.agent')::uuid) returning id`;
 						for (const r of rows)
 							await tx`insert into skill_support values(${v.id},${r.revision},${r.assertion === pattern.pattern})`;
 						if (
@@ -319,7 +326,7 @@ export function privateSkills(
 		inspect(e: Execution, id: string) {
 			return scoped(e, async (tx, goal, _caps, _initiative, unclassified) => {
 				const [v] =
-					await tx`select * from skill_version where goal=${goal} and id=${id} and expires_at>clock_timestamp() for share`;
+					await tx`select * from skill_version where agent_id=current_setting('mirla.agent')::uuid and goal=${goal} and id=${id} and expires_at>clock_timestamp() for share`;
 				if (!v || unclassified.has(v.topic)) return null;
 				const sources =
 					await tx`select revision,supports from skill_support where version=${id}`;
@@ -329,17 +336,17 @@ export function privateSkills(
 		reject(e: Execution, id: string) {
 			return scoped(e, async (tx, goal) => {
 				const [v] =
-					await tx`select topic from skill_version where goal=${goal} and id=${id} and promoted is null and expires_at>clock_timestamp() for update`;
+					await tx`select topic from skill_version where agent_id=current_setting('mirla.agent')::uuid and goal=${goal} and id=${id} and promoted is null and expires_at>clock_timestamp() for update`;
 				if (!v) return false;
-				await tx`insert into skill_rejection values(${goal},${v.topic}) on conflict do nothing`;
-				await tx`delete from skill_version where goal=${goal} and topic=${v.topic} and promoted is null`;
+				await tx`insert into skill_rejection(goal,topic,agent_id) values(${goal},${v.topic},current_setting('mirla.agent')::uuid) on conflict do nothing`;
+				await tx`delete from skill_version where agent_id=current_setting('mirla.agent')::uuid and goal=${goal} and topic=${v.topic} and promoted is null`;
 				return true;
 			});
 		},
 		promote(e: Execution, id: string, confirmed = false) {
 			return scoped(e, async (tx, goal, caps, _initiative, unclassified) => {
 				const [v]: Version[] =
-					await tx`select * from skill_version where goal=${goal} and id=${id}
+					await tx`select * from skill_version where agent_id=current_setting('mirla.agent')::uuid and goal=${goal} and id=${id}
  and promoted is null and expires_at>clock_timestamp() for update`;
 				if (
 					!v ||
@@ -365,10 +372,10 @@ export function privateSkills(
 		withdraw(e: Execution, id: string) {
 			return scoped(e, async (tx, goal) => {
 				const [v] =
-					await tx`update skill_version set withdrawn=true where goal=${goal} and id=${id} and promoted is not null returning id`;
+					await tx`update skill_version set withdrawn=true where agent_id=current_setting('mirla.agent')::uuid and goal=${goal} and id=${id} and promoted is not null returning id`;
 				if (!v) return null;
 				return (
-					await tx`select run from skill_use where goal=${goal} and version=${id}`
+					await tx`select run from skill_use where agent_id=current_setting('mirla.agent')::uuid and goal=${goal} and version=${id}`
 				).map((r: { run: string }) => r.run) as string[];
 			});
 		},
@@ -379,7 +386,7 @@ export function privateSkills(
 					"id" | "subject" | "kind" | "required"
 				>[] =
 					await tx`select distinct on (topic) id,subject,kind,required from skill_version
- where goal=${goal} and promoted is not null and not withdrawn and expires_at>clock_timestamp()
+ where agent_id=current_setting('mirla.agent')::uuid and goal=${goal} and promoted is not null and not withdrawn and expires_at>clock_timestamp()
  order by topic,promoted desc`;
 				return versions.filter(
 					(v) =>
@@ -395,11 +402,45 @@ export function privateSkills(
 				const v = await head(tx, goal, topic);
 				if (!v?.required.every((c) => caps.includes(c))) return null;
 				const [use] =
-					await tx`insert into skill_use values(${goal},${run},${topic},${v.id})
- on conflict(goal,run,topic) do update set run=excluded.run returning version`;
+					await tx`insert into skill_use(goal,run,topic,version,agent_id) values(${goal},${run},${topic},${v.id},current_setting('mirla.agent')::uuid)
+ on conflict(goal,agent_id,run,topic) do update set run=excluded.run returning version`;
 				if (use.version !== v.id) return null;
 				return { version: v.id, kind: v.kind, advice: v.body };
 			});
+		},
+	};
+}
+
+// Owner controls use the web session independently of any agent lease.
+export function ownerSkills(identity: ReturnType<typeof createIdentity>) {
+	return {
+		inspect(headers: Headers, { workspaceId, goalId }: Scope) {
+			return identity.owner(
+				headers,
+				async (client, person) =>
+					(
+						await client.query(
+							`select v.agent_id as "agentId",v.id,v.subject,v.kind,v.body,v.promoted,v.withdrawn
+ from skill_version v join commitment_goal g on g.id=v.goal
+ where g.person_id=$1 and g.workspace_id=$2 and g.goal_id=$3 and v.expires_at>clock_timestamp()
+ order by v.agent_id,v.id`,
+							[person, workspaceId, goalId],
+						)
+					).rows,
+			);
+		},
+		forget(headers: Headers, { workspaceId, goalId }: Scope, id: string) {
+			return identity.owner(
+				headers,
+				async (client, person) =>
+					(
+						await client.query(
+							`delete from skill_version v using commitment_goal g where g.id=v.goal
+ and g.person_id=$1 and g.workspace_id=$2 and g.goal_id=$3 and v.id=$4`,
+							[person, workspaceId, goalId, id],
+						)
+					).rowCount === 1,
+			);
 		},
 	};
 }

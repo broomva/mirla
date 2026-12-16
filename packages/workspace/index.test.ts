@@ -98,6 +98,8 @@ describe.skipIf(!host)("PA-03 / PA-05 / PA-18 local PostgreSQL", () => {
 		for (const file of [
 			"../identity/migrations/001_identity.sql",
 			"migrations/003_workspace.sql",
+			"../agents/migrations/011_agents.sql",
+			"../workspace/migrations/013_agent_isolation.sql",
 		])
 			await db.query(await Bun.file(`${import.meta.dir}/${file}`).text());
 		alice = await signup("alice");
@@ -349,3 +351,49 @@ describe.skipIf(!host)("PA-03 / PA-05 / PA-18 local PostgreSQL", () => {
 		expect(await workspace.download(a, baseId)).toEqual(data);
 	});
 });
+
+test.skipIf(!host)(
+	"A43 replay adopts pre-roster records once after primary transfer",
+	async () => {
+		schema = `legacy_${crypto.randomUUID().replaceAll("-", "")}`;
+		connect();
+		try {
+			await db.query(`create schema ${schema}`);
+			async function migrate(path: string) {
+				await db.query(await Bun.file(`${import.meta.dir}/../${path}`).text());
+			}
+			await migrate("identity/migrations/001_identity.sql");
+			await migrate("workspace/migrations/003_workspace.sql");
+			await migrate("memory/migrations/004_memory.sql");
+			await db.query(`
+ insert into "user"(id,name,email,"emailVerified") values ('legacy','Legacy','legacy@example.test',true);
+ insert into identity_person(person_id,work) values ('legacy',true);
+ insert into identity_workspace(workspace_id,work) values ('one',true);
+ insert into identity_member(person_id,workspace_id,role) values ('legacy','one','owner');
+ insert into identity_goal(person_id,workspace_id,goal_id,work,expires_at) values ('legacy','one','report',true,now()+interval '1 day');
+ insert into identity_source(person_id,workspace_id,goal_id,source_id) values ('legacy','one','report','archive');
+ insert into workspace_project(person_id,workspace_id,goal_id,name) values ('legacy','one','report','Records');
+ insert into memory_record(person_id,workspace_id,goal_id,execution_id,collection,subject,assertion,expires_at)
+ values ('legacy','one','report',gen_random_uuid(),'private','legacy','private',now()+interval '1 day');`);
+			await migrate("agents/migrations/011_agents.sql");
+			await db.query(`with replacement as (insert into agent_identity(person_id,name,responsibility) values ('legacy','Other','Research') returning agent_id)
+ update agent_roster set primary_id=replacement.agent_id from replacement`);
+			const isolation = "workspace/migrations/013_agent_isolation.sql";
+			await migrate(isolation);
+			await db.query(
+				`insert into workspace_project(person_id,workspace_id,goal_id,name,agent_id) select person_id,'one','report','Records',primary_id from agent_roster`,
+			);
+			await migrate(isolation);
+			const {
+				rows: [row],
+			} =
+				await db.query(`select r.original_id<>r.primary_id and m.agent_id=r.original_id and s.agent_id=r.original_id
+ and exists(select from workspace_project where agent_id=r.original_id) and exists(select from workspace_project where agent_id=r.primary_id) as adopted
+ from agent_roster r join memory_record m using(person_id) join identity_source s using(person_id)`);
+			expect(row.adopted).toBeTrue();
+		} finally {
+			await db.query(`drop schema if exists ${schema} cascade`);
+			await db.end();
+		}
+	},
+);
