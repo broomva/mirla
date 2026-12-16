@@ -100,6 +100,38 @@ function bounded<T>(p: Promise<T>, label: string, ms = 5_000) {
 	return Promise.race([p, cap]).finally(() => clearTimeout(t));
 }
 
+function isChildMessage(value: unknown): value is ChildMsg {
+	if (!value || typeof value !== "object") return false;
+	const m = value as Record<string, unknown>;
+	if (m.op === "ready")
+		return (
+			Number.isSafeInteger(m.pid) &&
+			Array.isArray(m.env) &&
+			m.env.every((k) => typeof k === "string")
+		);
+	if (m.op === "held" || m.op === "cancelled" || m.op === "released")
+		return Number.isSafeInteger(m.val);
+	return (
+		m.op === "res" &&
+		Number.isSafeInteger(m.id) &&
+		Number.isSafeInteger(m.reqs) &&
+		(m.method === "GET" || m.method === "POST") &&
+		typeof m.body === "string" &&
+		typeof m.status === "number" &&
+		Number.isInteger(m.status) &&
+		m.status >= 200 &&
+		m.status <= 599
+	);
+}
+
+test("A30 IPC responses require an explicit HTTP status", () => {
+	const reply = { op: "res", id: 1, reqs: 1, method: "GET", body: "{}" };
+	expect(isChildMessage(reply)).toBeFalse();
+	for (const status of [null, "200", 199, 200.5, 600])
+		expect(isChildMessage({ ...reply, status })).toBeFalse();
+	expect(isChildMessage({ ...reply, status: 200 })).toBeTrue();
+});
+
 async function spawnProvider(profile: Profile, withSouth = false) {
 	const north = crypto.randomUUID();
 	const south = withSouth ? crypto.randomUUID() : undefined;
@@ -134,7 +166,12 @@ async function spawnProvider(profile: Profile, withSouth = false) {
 				stdout: "ignore",
 				stderr: "ignore",
 				ipc(raw: unknown) {
-					const m = raw as ChildMsg;
+					if (child !== p) return;
+					if (!isChildMessage(raw)) {
+						p.kill();
+						return;
+					}
+					const m = raw;
 					if (m.op === "res") {
 						self.reqs = m.reqs;
 						self.trace.push([m.method, m.status, m.body.includes(north)]);
@@ -145,6 +182,7 @@ async function spawnProvider(profile: Profile, withSouth = false) {
 						} else self.lateDiscarded++;
 						return;
 					}
+
 					const val = m.op === "ready" ? m.pid : m.val;
 					if (m.op === "ready") self.env = m.env;
 					const s = ev.get(m.op);
