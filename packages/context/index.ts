@@ -7,6 +7,8 @@ import type { createMemory, Query } from "../memory";
 import type { Context } from "../runtime";
 import { type Continuity, journal, validate } from "./checkpoint";
 
+import { validateBudget } from "./recover";
+
 export { recoverContext } from "./recover";
 export type { Continuity };
 
@@ -148,6 +150,7 @@ export function createContext(
 			await resolve(structuredClone(state), superseded),
 		);
 		validate(snapshot.state);
+		validateBudget(snapshot.live);
 		if (snapshot.state.cursor < (state?.cursor ?? 0))
 			throw Error("Stale context cursor");
 		if (

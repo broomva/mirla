@@ -236,6 +236,28 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 				async () => false,
 			),
 		).rejects.toThrow("verification");
+		await expect(
+			recoverContext(
+				goals,
+				billing,
+				e,
+				replacement,
+				fresh.live,
+				async () => "false" as unknown as boolean,
+			),
+		).rejects.toThrow("verification");
+		const broken = await billing.inspect(e);
+		broken.balances[0].available = NaN;
+		await expect(
+			recoverContext(
+				goals,
+				{ inspect: async () => broken },
+				e,
+				replacement,
+				fresh.live,
+				async () => true,
+			),
+		).rejects.toThrow("Invalid resource balance");
 		fresh.live = await recoverContext(
 			goals,
 			billing,
@@ -448,6 +470,15 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 			c.lease,
 			async () => current,
 		);
+		for (const field of ["remaining", "spent", "held", "unknown"]) {
+			for (const value of [NaN, Infinity, -1, undefined, "1", 0.1]) {
+				current.live = { ...snapshot(c).live, [field]: value };
+				await expect(ctx.beforeModel(wide)).rejects.toThrow(
+					"Invalid resource balance",
+				);
+				await expect(ctx.settle()).rejects.toThrow("Invalid resource balance");
+			}
+		}
 		for (const clock of [
 			"leaseMs",
 			"mandateMs",
