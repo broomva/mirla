@@ -274,6 +274,22 @@ describe.skipIf(!socket)("Personal commitment worker", () => {
 				{ resource: "folder" },
 			]);
 		});
+	test("A43 file sources must match the assigned agent and revision", async () => {
+		const f = await fixture();
+		const binding = { agentId: crypto.randomUUID(), agentRevision: "1" };
+		Object.assign(f.direct, binding);
+		const files = { ...f.source, ...binding };
+		expect(() => f.restart(db, files)).not.toThrow();
+		for (const other of [
+			f.source,
+			{ ...files, agentId: crypto.randomUUID() },
+			{ ...files, agentRevision: "2" },
+		]) {
+			expect(() => f.restart(db, other)).toThrow("Invalid worker scope");
+		}
+		expect(f.starts).toHaveLength(0);
+	});
+
 	test("A4 invalid calendar dates never roll into a later commitment", async () => {
 		const f = await fixture();
 		const once = {
