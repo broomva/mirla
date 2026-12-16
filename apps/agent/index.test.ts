@@ -180,67 +180,78 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	30000,
 );
 
-test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
-	"A32 policy withdrawal during refresh prevents model contact and releases the reservation",
-	async () => {
-		await withFixture(async (f) => {
-			let reads = 0;
-			let calls = 0;
-			const agent = createAgent(
-				{
-					db: f.db,
-					clock: () => new Date(),
-					key: () => new Uint8Array(32),
-					leaseMs: 60000,
-					start: () => ({
-						identity: f.identity,
-						profile: "synthetic",
-						lookup: async () => null,
-						policy: async (proposal) =>
-							proposal.kind === "model" && reads >= 2 ? "deny" : "allow",
-						model: {
+for (const reason of ["policy withdrawal", "deadline"]) {
+	test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+		`A32 ${reason} during refresh prevents model contact and releases the reservation`,
+		async () => {
+			await withFixture(async (f) => {
+				let reads = 0;
+				let calls = 0;
+				const agent = createAgent(
+					{
+						db: f.db,
+						clock: () =>
+							new Date(
+								Date.now() + (reason === "deadline" && reads >= 2 ? 600000 : 0),
+							),
+						key: () => new Uint8Array(32),
+						leaseMs: 60000,
+						start: () => ({
+							identity: f.identity,
 							profile: "synthetic",
-							levels: new Map([["default", 1]]),
-							async *stream(_context, d) {
-								calls++;
-								await d.guard();
-								yield "";
-								return {
-									actual: 1,
-									decision: {
-										kind: "call",
-										name: "workspace.read",
-										input: JSON.stringify({ revisionId: f.revisionId }),
-									},
-								};
+							lookup: async () => null,
+							policy: async (proposal) =>
+								reason === "policy withdrawal" &&
+								proposal.kind === "model" &&
+								reads >= 2
+									? "deny"
+									: "allow",
+							model: {
+								profile: "synthetic",
+								levels: new Map([["default", 1]]),
+								async *stream(_context, d) {
+									calls++;
+									await d.guard();
+									yield "";
+									return {
+										actual: 1,
+										decision: {
+											kind: "call",
+											name: "workspace.read",
+											input: JSON.stringify({ revisionId: f.revisionId }),
+										},
+									};
+								},
+							},
+						}),
+					},
+					f.execution,
+					{
+						...f,
+						workspace: {
+							...f.workspace,
+							async export(e, id) {
+								const file = await f.workspace.export(e, id);
+								reads++;
+								return file;
 							},
 						},
-					}),
-				},
-				f.execution,
-				{
-					...f,
-					workspace: {
-						...f.workspace,
-						async export(e, id) {
-							const file = await f.workspace.export(e, id);
-							reads++;
-							return file;
-						},
 					},
-				},
-			);
-			const result = await agent.dispatch(
-				new AbortController().signal,
-				"request",
-			);
-			expect(reads).toBe(2);
-			expect(result.status).toBe("denied");
-			expect(calls).toBe(1);
-			const { receipts } = await new Billing(f.db).inspect(f.execution);
-			expect(receipts.reduce((sum, r) => sum + r.held, 0)).toBe(0);
-			expect(receipts.reduce((sum, r) => sum + (r.spent ?? 0), 0)).toBe(2);
-		});
-	},
-	30000,
-);
+				);
+				const result = await agent.dispatch(
+					new AbortController().signal,
+					"request",
+				);
+				expect(reads).toBe(2);
+				expect(result.status).toBe(
+					reason === "deadline" ? "reassess" : "denied",
+				);
+				expect(calls).toBe(1);
+				const { receipts } = await new Billing(f.db).inspect(f.execution);
+				expect(receipts.reduce((sum, r) => sum + r.held, 0)).toBe(0);
+				expect(receipts.reduce((sum, r) => sum + (r.spent ?? 0), 0)).toBe(2);
+			});
+		},
+		30000,
+	);
+}

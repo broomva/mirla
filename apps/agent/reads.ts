@@ -213,9 +213,12 @@ export function readers(
 			"workspace.read",
 			async (input, operationId) => {
 				const parsed = parseObject(operationId, input, ["revisionId"]);
-				const revisionId = requireUuid(parsed.revisionId, "Invalid revisionId");
+				const revisionId = requireUuid(
+					parsed.revisionId,
+					"Invalid revisionId",
+				).toLowerCase();
 				const file = await services.workspace.export(scope(), revisionId);
-				verifyRevision(file, revisionId.toLowerCase());
+				verifyRevision(file, revisionId);
 				return preview(file, operationId);
 			},
 		],

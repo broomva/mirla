@@ -128,7 +128,7 @@ function local(
 			return async () => {
 				for (const pin of inputs) {
 					const file = await services.workspace.export(
-						execution,
+						structuredClone(execution),
 						pin.revisionId,
 					);
 					verifyRevision(file, pin.revisionId, pin.sha256);
@@ -161,6 +161,8 @@ function local(
 				// A successful guard marks the inference as potentially billed.
 				// Refresh first so a denial during the read is still pre-contact.
 				const feedback = await result(context, d);
+				// Even unavailable feedback must pass the worker's live deadline and
+				// cancellation guard. A pre-guard throw would leave the hold unresolved.
 				await d.guard(execution);
 				live(d);
 				return yield* model.stream(

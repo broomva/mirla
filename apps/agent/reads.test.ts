@@ -241,6 +241,19 @@ describe("apps/agent/reads", () => {
 		expect(JSON.parse(JSON.stringify(out2))).toEqual(out2);
 	});
 
+	test("workspace.read canonicalizes the requested UUID before export", async () => {
+		const { services, calls } = makeServices();
+		const revisionId = "abcdefab-1234-4567-8901-abcdefabcdef";
+		const read = getReader(
+			readers(services, makeExecution()),
+			"workspace.read",
+		);
+		expect(
+			await read(JSON.stringify({ revisionId: revisionId.toUpperCase() }), OP),
+		).toMatchObject({ revisionId });
+		expect(calls[0].args[1]).toBe(revisionId);
+	});
+
 	test("workspace.read returns UTF-8 text, digest, revision and truncates cleanly on multi-byte boundaries", async () => {
 		const small = makeServices();
 		const smallOut = await getReader(
