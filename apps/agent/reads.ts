@@ -142,8 +142,9 @@ function preview(file: ExportedFile, operationId: string) {
 	};
 	if (bytes(result) <= MAX_RESULT_BYTES) return result;
 	// Account for metadata and JSON escapes without splitting a Unicode character.
-	let remaining =
-		MAX_RESULT_BYTES - bytes({ ...result, text: "", truncated: true });
+	// Budget with the original flag. Switching false to true saves one byte
+	// and must not let the entire over-limit text through as truncated.
+	let remaining = MAX_RESULT_BYTES - bytes({ ...result, text: "" });
 	let end = 0;
 	for (const character of result.text) {
 		remaining -= Buffer.byteLength(JSON.stringify(character)) - 2;

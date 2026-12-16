@@ -65,7 +65,6 @@ function local(
 			async run(input, d) {
 				// The first guard must propagate rejection so the runtime can release its hold.
 				await d.guard(execution);
-				live(d);
 				const check = async () => {
 					live(d);
 					await d.guard(execution);
@@ -74,6 +73,7 @@ function local(
 				const id = d.id;
 				const unavailable = JSON.stringify({ name, id, status: "unavailable" });
 				try {
+					live(d);
 					const refresh = await prepare(input, id, check);
 					await check();
 					pending = async (context, next) => {

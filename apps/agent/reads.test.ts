@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test";
 import type { Execution } from "../../packages/identity";
 import { digest } from "../../packages/sandbox";
 import { WorkspaceAccessDenied } from "../../packages/workspace/access";
-import { type ReadServices, readers } from "./reads";
+import {
+	MAX_RESULT_BYTES,
+	type ReadServices,
+	readers,
+	serializeFeedback,
+} from "./reads";
 
 const OP = "11111111-1111-4111-8111-111111111111";
 const PROJECT = "22222222-2222-4222-8222-222222222222";
@@ -301,6 +306,45 @@ describe("apps/agent/reads", () => {
 			truncated: true,
 		});
 		expect((largeOut.text as string).includes("\uFFFD")).toBe(false);
+	});
+
+	test("workspace.read drops a character only when complete feedback exceeds the limit", async () => {
+		const size = 32768;
+		const path = "boundary.txt";
+		const bytes = (value: unknown) =>
+			Buffer.byteLength(serializeFeedback("workspace.read", OP, value));
+		const metadata = {
+			revisionId: REVISION,
+			path,
+			size,
+			digest: "0".repeat(64),
+			truncated: false,
+		};
+		const extra =
+			MAX_RESULT_BYTES - bytes({ ...metadata, text: "a".repeat(size) });
+		for (const overflow of [0, 1]) {
+			const text = "\n".repeat(extra + overflow).padEnd(size, "a");
+			const content = Buffer.from(text);
+			const file = { ...metadata, digest: digest(content) };
+			expect(bytes({ ...file, text })).toBe(MAX_RESULT_BYTES + overflow);
+			const { services } = makeServices({
+				workspace: {
+					async export() {
+						return { ...file, content };
+					},
+				},
+			});
+			const result = (await getReader(
+				readers(services, makeExecution()),
+				"workspace.read",
+			)(JSON.stringify({ revisionId: REVISION }), OP)) as {
+				text: string;
+				truncated: boolean;
+			};
+			expect(result.truncated).toBe(overflow === 1);
+			expect(result.text.length).toBe(size - overflow);
+			expect(bytes(result)).toBeLessThanOrEqual(MAX_RESULT_BYTES);
+		}
 	});
 
 	test("workspace.read preserves a leading UTF-8 byte-order mark in the verified text", async () => {

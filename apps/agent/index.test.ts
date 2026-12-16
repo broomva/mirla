@@ -195,19 +195,29 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	30000,
 );
 
-for (const reason of ["policy withdrawal", "deadline"]) {
+for (const reason of ["policy withdrawal", "deadline", "post-guard expiry"]) {
 	test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
-		`A32 ${reason} during refresh prevents model contact and releases the reservation`,
+		`A32 ${reason} prevents further model contact and releases the reservation`,
 		async () => {
 			await withFixture(async (f) => {
 				let reads = 0;
+				let toolChecks = 0;
+				let afterApproval = 0;
 				let calls = 0;
 				const agent = createAgent(
 					{
 						db: f.db,
 						clock: () =>
 							new Date(
-								Date.now() + (reason === "deadline" && reads >= 2 ? 600000 : 0),
+								Date.now() +
+									((reason === "deadline" && reads >= 2) ||
+									// After the tool's guard policy check, allow its scope recheck,
+									// then advance the host clock at the synchronous commit window.
+									(reason === "post-guard expiry" &&
+										toolChecks === 3 &&
+										++afterApproval >= 2)
+										? 600000
+										: 0),
 							),
 						key: () => new Uint8Array(32),
 						leaseMs: 60000,
@@ -215,12 +225,14 @@ for (const reason of ["policy withdrawal", "deadline"]) {
 							identity: f.identity,
 							profile: "synthetic",
 							lookup: async () => null,
-							policy: async (proposal) =>
-								reason === "policy withdrawal" &&
-								proposal.kind === "model" &&
-								reads >= 2
+							policy: async (proposal) => {
+								if (proposal.kind === "call") toolChecks++;
+								return reason === "policy withdrawal" &&
+									proposal.kind === "model" &&
+									reads >= 2
 									? "deny"
-									: "allow",
+									: "allow";
+							},
 							model: {
 								profile: "synthetic",
 								levels: new Map([["default", 1]]),
@@ -257,9 +269,9 @@ for (const reason of ["policy withdrawal", "deadline"]) {
 					new AbortController().signal,
 					"request",
 				);
-				expect(reads).toBe(2);
+				expect(reads).toBe(reason === "post-guard expiry" ? 0 : 2);
 				expect(result.status).toBe(
-					reason === "deadline" ? "reassess" : "denied",
+					reason === "policy withdrawal" ? "denied" : "reassess",
 				);
 				expect(calls).toBe(1);
 				const { receipts } = await new Billing(f.db).inspect(f.execution);
