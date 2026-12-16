@@ -785,6 +785,49 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 			}
 		}
 	});
+	test("A15 retrieval refreshes budgets and invalidates stale recall before rendering", async () => {
+		const { e, task } = await person("retrieval");
+		const c = await claim(e, task);
+		const memory = createMemory(pool, identity);
+		const live = snapshot(c);
+		live.query = { text: "notes" };
+		let change = () => {};
+		const ctx = createContext(
+			db,
+			{
+				...memory,
+				async payload(execution, query) {
+					const result = await memory.payload(execution, query);
+					change();
+					return result;
+				},
+			},
+			e,
+			c.lease,
+			async () => live,
+		);
+		for (const render of [ctx.beforeModel, ctx.compact]) {
+			live.query = { text: "notes" };
+			Object.assign(live.live, { leaseMs: 10000, remaining: 85, spent: 0 });
+			change = () =>
+				Object.assign(live.live, { leaseMs: 4000, remaining: 65, spent: 20 });
+			expect(JSON.parse((await render(wide)).request).budget).toMatchObject({
+				leaseMs: 4000,
+				remaining: 65,
+				spent: 20,
+			});
+			change = () => {
+				live.live.leaseMs = 0;
+			};
+			await expect(render(wide)).rejects.toThrow("Expired context");
+			live.live.leaseMs = 10000;
+			live.query = { text: "notes" };
+			change = () => {
+				live.query = { text: "different" };
+			};
+			await expect(render(wide)).rejects.toThrow("Context changed");
+		}
+	});
 	test("A15 concurrent compaction cannot replace newer steering or persist a summary", async () => {
 		const { e, task } = await person("reviewer");
 		const c = await claim(e, task);

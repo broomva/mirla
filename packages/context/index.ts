@@ -173,12 +173,31 @@ export function createContext(
 		}
 	}
 	async function buildRequest(window: Window, force: boolean) {
-		const { generation, snapshot, state } = await refresh();
+		const { generation, snapshot: initial, state } = await refresh();
 		const start = performance.now();
-		const recall = snapshot.query
-			? await memory.payload(e, snapshot.query)
+		const recall = initial.query
+			? await memory.payload(e, initial.query)
 			: null;
 		const retrievalMs = performance.now() - start;
+		// Retrieval can consume time and budget without a journal write.
+		let snapshot = initial;
+		if (initial.query) {
+			const current = await refresh();
+			if (
+				current.generation !== generation ||
+				!isDeepStrictEqual(initial.query, current.snapshot.query) ||
+				!isDeepStrictEqual(
+					initial.state.sources,
+					current.snapshot.state.sources,
+				) ||
+				!isDeepStrictEqual(
+					initial.live.assignment,
+					current.snapshot.live.assignment,
+				)
+			)
+				throw Error("Context changed");
+			snapshot = current.snapshot;
+		}
 		const view = assemble(snapshot, recall, window);
 		// Recheck lease after retrieval. A failed write must not advance the
 		// delta base or consume events in the runtime journal.
