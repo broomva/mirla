@@ -246,7 +246,12 @@ describe.skipIf(!socket)("PA-08/09/17/21–23 personal events", () => {
 		await events.edit(e, id, "pause");
 		expect((await send(e, 2)).wakes).toEqual([]);
 		expect(await goals.claim(e, task, 1, 60000)).toBeNull();
-		await events.edit(e, id, "resume");
+		await send(e, 4);
+		expect(await events.edit(e, id, "resume")).toEqual({
+			wakes: [batch],
+			gaps: [{ subscription: id, missing: 3 }],
+		});
+		expect((await events.evidence(e, batch)).changes).toHaveLength(2);
 		expect((await restart().due(e)).wakes).toEqual([]);
 		expect((await events.evidence(e, batch)).changes).toHaveLength(2);
 		await events.edit(e, id, "cancel");
@@ -328,6 +333,53 @@ describe.skipIf(!socket)("PA-08/09/17/21–23 personal events", () => {
 		await expect(
 			events.book(e, { ...watch(), resource: "other" }),
 		).rejects.toThrow();
+	});
+	test("A10 discovery drains signed changes immediately on resume without a timer", async () => {
+		const { e } = await identity("paused-discovery");
+		const id = await events.book(e, {
+			kind: "discovery",
+			key: "scan",
+			reason: "Review",
+			resource: "folder",
+			cursor: 0,
+			revision: null,
+			expiresAt: after(2),
+		});
+		await events.edit(e, id, "pause");
+		await send(e, 1);
+		expect(await events.discover(e)).toBeNull();
+		await restart().edit(e, id, "resume");
+		expect((await events.discover(e))?.cursor).toBe(1);
+		expect(await events.discover(e)).toBeNull();
+	});
+	test("A23 evidence returns complete signed change fields", async () => {
+		const { e } = await assigned("shape");
+		await events.book(e, watch());
+		const [batch] = (await send(e, 1)).wakes;
+		expect((await events.evidence(e, batch)).changes[0]).toEqual({
+			id: "folder1",
+			resource: "folder",
+			version: 1,
+			occurredAt: now,
+			parent: null,
+		});
+	});
+	test("A3 schedule edits keep held work paused until explicit resume", async () => {
+		const { e, task } = await assigned("edited-pause");
+		const id = await events.book(e, watch());
+		await send(e, 1);
+		await events.edit(e, id, "pause");
+		await events.edit(e, id, after(2));
+		expect((await events.list(e))[0].state).toBe("paused");
+		expect(await goals.claim(e, task, 1, 60000)).toBeNull();
+		await events.edit(e, id, "resume");
+		expect((await goals.claim(e, task, 1, 60000))?.events).toHaveLength(1);
+	});
+	test("A3 cancelled booking keys cannot silently reactivate", async () => {
+		const { e } = await assigned("cancelled-booking");
+		const id = await events.book(e, watch());
+		await events.edit(e, id, "cancel");
+		await expect(events.book(e, watch())).rejects.toThrow();
 	});
 	test("A23 independent resources and bounded causal fan-out", async () => {
 		const { e } = await assigned("fanout");

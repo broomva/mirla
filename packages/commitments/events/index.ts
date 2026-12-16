@@ -182,7 +182,8 @@ export class Events {
 			const [row] =
 				await tx`insert into personal_commitment(person_id,workspace_id,goal_id,source,grant_revision,booking,original_booking,task,revision,reason,kind,resource,cursor,next_at,weekly,expires_at)
  values(${e.personId},${e.workspaceId},${e.goalId},${e.sourceId ?? ""},${e.grantRevision},${b.key},${original}::jsonb,${b.kind === "discovery" ? null : goal.task},${b.revision},${b.reason},${b.kind},${resource},${"cursor" in b ? b.cursor : 0},${at},${weekly},${b.expiresAt})
- on conflict(person_id,workspace_id,goal_id,source,booking) do update set booking=excluded.booking where personal_commitment.grant_revision=excluded.grant_revision and personal_commitment.original_booking=excluded.original_booking returning id`;
+ on conflict(person_id,workspace_id,goal_id,source,booking) do update set booking=excluded.booking where personal_commitment.grant_revision=excluded.grant_revision and personal_commitment.original_booking=excluded.original_booking
+ and personal_commitment.state in ('active','paused') returning id`;
 			if (!row) throw Error("Stale booking or conflicting parameters");
 			return row.id as string;
 		});
@@ -211,7 +212,7 @@ export class Events {
 		action: "pause" | "cancel" | "resume" | Weekly | Date,
 	) {
 		const [e, a] = structuredClone([execution, action] as const);
-		await this.db.begin(async (tx) => {
+		return this.db.begin(async (tx) => {
 			const ctx = await scope(tx, e);
 			const s = (await records(tx, e)).find((r) => r.id === id);
 			const now = this.clock();
@@ -243,13 +244,24 @@ export class Events {
 			if (w) at = await nextWeek(tx, w, now);
 			if (at && (at >= s.expires_at || at >= ctx.goal.deadline))
 				throw Error("Invalid wake");
-			if (s.state === "paused" && s.kind === "watch") {
+			const resuming = a === "resume" && s.state === "paused";
+			const wakes: string[] = [];
+			if (resuming && s.kind === "watch") {
 				const held =
 					await tx`select b.id from personal_batch b where b.subscription=${s.id}
                 and not exists(select from commitment_event ev where ev.task=${s.task} and ev.event_id=b.id::text)`;
-				for (const batch of held) await deliver(tx, s, batch.id);
+				for (const batch of held) {
+					await deliver(tx, s, batch.id);
+					wakes.push(batch.id);
+				}
 			}
-			await tx`update personal_commitment set weekly=${w},next_at=${at},state='active' where id=${id}`;
+			await tx`update personal_commitment set weekly=${w},next_at=${at},state=${resuming ? "active" : s.state} where id=${id}`;
+			if (resuming && s.resource) {
+				const gaps: { subscription: string; missing: number }[] = [];
+				s.next_at = at;
+				await drain(tx, e, s, wakes, gaps);
+				return { wakes, gaps };
+			}
 		});
 	}
 	async ingest(execution: Execution, change: Change, signature: Uint8Array) {
@@ -318,30 +330,7 @@ export class Events {
 				if (!accepted) return { wakes, gaps };
 			}
 			for (const s of active) {
-				if (s.resource) {
-					const previous = s.cursor;
-					// Missing versions are filled through the same authenticated intake.
-					const changes =
-						await tx`select version,parent from personal_change where person_id=${e.personId} and workspace_id=${e.workspaceId} and goal_id=${e.goalId}
- and source=${e.sourceId} and grant_revision=${e.grantRevision} and resource=${s.resource} and version>${s.cursor} order by version`;
-					for (const change of changes) {
-						if (change.version !== s.cursor + 1) {
-							gaps.push({ subscription: s.id, missing: s.cursor + 1 });
-							break;
-						}
-						s.cursor++;
-						let root = null;
-						if (change.parent) {
-							const [cause] =
-								await tx`select subscription,coalesce(root,id) as root from personal_batch where id=${change.parent}`;
-							if (cause.subscription === s.id) continue;
-							root = cause.root;
-						}
-						if (await enqueue(tx, s, root, s.cursor, wakes)) s.next_at = null;
-					}
-					if (previous !== s.cursor)
-						await tx`update personal_commitment set cursor=${s.cursor},next_at=${s.next_at} where id=${s.id}`;
-				}
+				if (s.resource) await drain(tx, e, s, wakes, gaps);
 				if (s.next_at && s.next_at <= now) {
 					await enqueue(tx, s, null, null, wakes);
 					const next = s.weekly ? await nextWeek(tx, s.weekly, now) : null;
@@ -398,12 +387,45 @@ export class Events {
 				)
 			)
 				throw Error("Evidence denied");
-			const changes =
-				await tx`select c.event_id,c.version,c.occurred_at,c.parent from personal_evidence ev join personal_change c on c.version=ev.version
+			const changes = await tx<
+				Change[]
+			>`select c.event_id as id,c.resource,c.version,c.occurred_at as "occurredAt",c.parent from personal_evidence ev join personal_change c on c.version=ev.version
  where ev.batch=${batch} and c.person_id=${e.personId} and c.workspace_id=${e.workspaceId} and c.goal_id=${e.goalId} and c.source=${e.sourceId} and c.grant_revision=${e.grantRevision} and c.resource=${s.resource} order by c.version`;
 			return { reason: s.reason, resource: s.resource, at: b.due_at, changes };
 		});
 	}
+}
+
+// Resume and intake share the subscription lock, cursor and evidence transaction.
+async function drain(
+	tx: TransactionSQL,
+	e: Execution,
+	s: Subscription,
+	wakes: string[],
+	gaps: { subscription: string; missing: number }[],
+) {
+	const previous = s.cursor;
+	// Missing versions are filled through the same authenticated intake.
+	const changes =
+		await tx`select version,parent from personal_change where person_id=${e.personId} and workspace_id=${e.workspaceId} and goal_id=${e.goalId}
+ and source=${e.sourceId} and grant_revision=${e.grantRevision} and resource=${s.resource} and version>${s.cursor} order by version`;
+	for (const change of changes) {
+		if (change.version !== s.cursor + 1) {
+			gaps.push({ subscription: s.id, missing: s.cursor + 1 });
+			break;
+		}
+		s.cursor++;
+		let root = null;
+		if (change.parent) {
+			const [cause] =
+				await tx`select subscription,coalesce(root,id) as root from personal_batch where id=${change.parent}`;
+			if (cause.subscription === s.id) continue;
+			root = cause.root;
+		}
+		if (await enqueue(tx, s, root, s.cursor, wakes)) s.next_at = null;
+	}
+	if (previous !== s.cursor)
+		await tx`update personal_commitment set cursor=${s.cursor},next_at=${s.next_at} where id=${s.id}`;
 }
 
 // Serialize with Goals.claim and checkpoint. A claim freezes its evidence.
