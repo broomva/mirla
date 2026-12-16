@@ -438,7 +438,10 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 			if (!abortDisconnect.signal.aborted) throw error;
 		}
 
-		assert.ok(prefixEvents.length > 0, "Expected events before disconnect");
+		assert.ok(
+			sawDelta && abortDisconnect.signal.aborted,
+			"Expected a disconnect during content",
+		);
 		assert.ok(savedCursor > 0, "Expected positive streamIndex cursor");
 
 		// Reconnect from exact saved streamIndex using a fresh Client + ClientSession handle
@@ -458,7 +461,8 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 			}
 		}
 
-		assert.ok(suffixEvents.length > 0, "Expected events after reconnect");
+		assert.ok(sawTurnSettled, "Expected turn settlement after reconnect");
+		assert.notEqual(suffixEvents.at(-1).meta.endOfLine, false);
 		assert.equal(
 			suffixEvents[0].meta.position.line,
 			savedCursor,
@@ -788,14 +792,6 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 	});
 	test("in-flight restart after a settled citation checks the original delivery and ledger", async (t) => {
 		const worker = await startBunWorkerControl({ secret: controlSecret });
-		const port = await getFreeLoopbackPort();
-		const options = {
-			port,
-			workflowDataDir: join(tempRoot, "inflight-data"),
-			authSecret,
-			controlUrl: worker.url,
-			controlSecret,
-		};
 		let server;
 		t.after(async () => {
 			try {
@@ -804,6 +800,14 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 				await worker.stop();
 			}
 		});
+		const port = await getFreeLoopbackPort();
+		const options = {
+			port,
+			workflowDataDir: join(tempRoot, "inflight-data"),
+			authSecret,
+			controlUrl: worker.url,
+			controlSecret,
+		};
 		const command = (action, payload = {}) =>
 			callControlEndpoint({
 				baseUrl: worker.url,
