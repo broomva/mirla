@@ -69,7 +69,8 @@ export function createWorker(
 					async function checkDeadline() {
 						const [row] =
 							await tx`select clock_timestamp() < ${goal.deadline}::timestamptz as current`;
-						if (!row.current || !(clock() < goal.deadline)) throw elapsed;
+						const now = Math.max(Date.now(), clock().getTime());
+						if (!row.current || !(now < goal.deadline.getTime())) throw elapsed;
 					}
 					await checkDeadline();
 					async function admit() {

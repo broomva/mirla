@@ -1,4 +1,11 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import {
+	afterAll,
+	beforeAll,
+	describe,
+	expect,
+	setSystemTime,
+	test,
+} from "bun:test";
 import { createHmac, randomBytes } from "node:crypto";
 import { SQL } from "bun";
 import { Billing } from "../../packages/billing";
@@ -418,6 +425,22 @@ describe.skipIf(!socket)("Personal commitment worker", () => {
 		f.at("2032-06-01");
 		expect((await f.wake()).status).toBe("reassess");
 		expect(await snapshot()).toEqual(before);
+	});
+	test("A3 the process clock can stop admission before a due sweep", async () => {
+		const f = await fixture();
+		await f.request(watch);
+		f.at(due);
+		try {
+			setSystemTime(new Date("2032-06-01"));
+			expect((await f.wake()).status).toBe("reassess");
+		} finally {
+			setSystemTime();
+		}
+		expect(f.starts).toHaveLength(1);
+		expect((await f.restart().next())[0].at).toEqual(new Date(due));
+		expect(
+			await db`select from commitment_event where task=${f.task}`,
+		).toHaveLength(0);
 	});
 	test("A3 deadline crossed during admission rolls back the sweep and claim", async () => {
 		const f = await fixture();
