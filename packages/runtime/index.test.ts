@@ -240,7 +240,11 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		for (const file of [
 			"identity/migrations/001_identity.sql",
 			"billing/migrations/002_billing.sql",
-			"commitments/goals/migrations/005_goals.sql",
+			...Array.from(
+				new Bun.Glob("commitments/goals/migrations/*.sql").scanSync({
+					cwd: `${import.meta.dir}/..`,
+				}),
+			).sort(),
 		])
 			await db.file(`${import.meta.dir}/../${file}`);
 		await db
