@@ -691,7 +691,7 @@ describe.skipIf(!socket)("PA-08/09/17/21–23 personal events", () => {
 		await events.edit(e, id, "resume");
 		expect((await events.due(e)).wakes).toHaveLength(1);
 	});
-	test("A4 weekly schedules require an explicit zone", async () => {
+	test("A4 weekly schedules require a named zone", async () => {
 		const { direct: e } = await assigned("bad-zone");
 		const booking = {
 			kind: "weekly" as const,
@@ -700,7 +700,7 @@ describe.skipIf(!socket)("PA-08/09/17/21–23 personal events", () => {
 			expiresAt: after(30),
 			revision: 1,
 		};
-		for (const zone of [undefined, "", null]) {
+		for (const zone of [undefined, "", null, "+05:30", "-04:00"]) {
 			await expect(
 				events.book(e, {
 					...booking,

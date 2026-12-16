@@ -81,7 +81,11 @@ async function nextWeek(
 		!/^([01]\d|2[0-3]):[0-5]\d$/.test(w.time)
 	)
 		throw Error("Invalid routine");
-	new Intl.DateTimeFormat("en", { timeZone: w.zone });
+	// Numeric offsets can have opposite signs in Intl and PostgreSQL.
+	const zone = new Intl.DateTimeFormat("en", {
+		timeZone: w.zone,
+	}).resolvedOptions().timeZone;
+	if (/^[+-]/.test(zone)) throw Error("Invalid routine");
 	const [row] =
 		await tx`with local_day as (select (${now}::timestamptz at time zone ${w.zone})::date as d),
  candidates as (select ((d+i)+${w.time}::time) at time zone ${w.zone} as instant from local_day,generate_series(0,7) i where extract(isodow from d+i)=${w.isoDay})
