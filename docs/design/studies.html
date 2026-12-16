@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Mirla · Material studies</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #e9eaee;
+        color: #21242c;
+        font:
+          100%/1.5 system-ui,
+          sans-serif;
+      }
+      main {
+        max-width: 27rem;
+        margin: auto;
+        padding: 0.75rem;
+      }
+      [hidden] {
+        display: none;
+      }
+      button {
+        font: inherit;
+        color: inherit;
+        background: transparent;
+        border: 0;
+        border-radius: 3rem;
+        font-weight: 600;
+        min-height: 3rem;
+        cursor: pointer;
+        touch-action: manipulation;
+      }
+      nav {
+        display: flex;
+        gap: 0.25rem;
+        padding: 0.25rem;
+        background: #d7dae1;
+        border-radius: 3rem;
+      }
+      nav button {
+        font-size: 0.875rem;
+        flex: 1;
+        padding: 0 0.25rem;
+      }
+      [aria-pressed="true"] {
+        background: white;
+        box-shadow: 0 2px 6px #1519311a;
+      }
+      article {
+        margin: 0.75rem 0;
+        border-radius: 2rem;
+        overflow: hidden;
+        background: var(--surface);
+        color: var(--ink);
+        box-shadow: 0 12px 32px #12193212;
+        position: relative;
+        isolation: isolate;
+      }
+      article[data-style="Canopy"] {
+        --ink: #112f28;
+        --muted: #49635a;
+        --surface: #f7f8f2;
+        --action: #09614a;
+        --tint: #ddede1;
+        --display: Georgia, serif;
+        --sky: #073d32;
+      }
+      article[data-style="Glacier"] {
+        --ink: #152748;
+        --muted: #4d607a;
+        --surface: #f7f9fe;
+        --action: #294ec1;
+        --tint: #dee9ff;
+        --display: system-ui, sans-serif;
+        --sky: #345491;
+      }
+      article[data-style="Afterglow"] {
+        --ink: #fff5ea;
+        --muted: #c8c3d9;
+        --surface: #191829;
+        --action: #ffc999;
+        --tint: #3d3246;
+        --display: ui-rounded, system-ui, sans-serif;
+        --sky: #28213d;
+      }
+      header {
+        background: var(--sky);
+        position: relative;
+        color: white;
+      }
+      img {
+        width: 100%;
+        height: auto;
+        display: block;
+      }
+      h1,
+      h2,
+      p,
+      dl {
+        margin: 0;
+      }
+      h1,
+      h2 {
+        font-family: var(--display);
+        font-optical-sizing: auto;
+        letter-spacing: -0.03em;
+        line-height: 1.13;
+        font-weight: 550;
+      }
+      h1 {
+        position: absolute;
+        top: 7%;
+        left: 6%;
+        font-size: 1.75rem;
+        text-shadow: 0 1px 10px #07193133;
+      }
+      h2 {
+        font-size: 2rem;
+      }
+      .glass {
+        position: absolute;
+        left: 6%;
+        bottom: 12%;
+        width: 88%;
+        color: white;
+        background: #10202ba6;
+        backdrop-filter: blur(18px) saturate(155%);
+        -webkit-backdrop-filter: blur(18px) saturate(155%);
+        border: 1px solid #ffffff77;
+        border-top-color: #ffffffd9;
+        box-shadow:
+          inset 0 2px 5px #ffffff38,
+          inset 0 -1px 3px #ffffff36,
+          0 6px 18px #07152e33;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        text-align: left;
+        padding: 0.75rem 1.125rem;
+        min-height: 3.5rem;
+      }
+      .glass span {
+        display: flex;
+        align-items: center;
+        gap: 0.625rem;
+      }
+      svg {
+        width: 1.375rem;
+        height: 1.375rem;
+        flex: none;
+        stroke: currentColor;
+        stroke-width: 1.7;
+        fill: none;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      section {
+        position: relative;
+        background: var(--surface);
+        margin-top: -1rem;
+        padding: 1.5rem;
+        border-radius: 1.75rem 1.75rem 0 0;
+      }
+      p,
+      dt {
+        color: var(--muted);
+      }
+      p {
+        margin: 0.625rem 0 1rem;
+      }
+      dl div,
+      .line {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 0.5rem;
+        border-top: 1px solid var(--tint);
+        padding: 0.625rem 0;
+      }
+      dd {
+        margin: 0;
+        font-weight: 600;
+        text-align: right;
+      }
+      .action,
+      .secondary {
+        width: 100%;
+        padding: 0.75rem;
+        color: var(--action);
+      }
+      .action {
+        background: var(--action);
+        color: var(--surface);
+        margin-top: 0.5rem;
+      }
+      .secondary {
+        margin-top: 0.25rem;
+      }
+      footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        font-size: 0.875rem;
+        color: #333d50;
+      }
+      footer label {
+        display: flex;
+        align-items: center;
+        gap: 0.375rem;
+        min-height: 3rem;
+      }
+      input {
+        width: 1.125rem;
+        height: 1.125rem;
+      }
+      button:active {
+        transform: scale(0.97);
+        filter: brightness(0.87);
+      }
+      button:focus-visible,
+      input:focus-visible {
+        outline: 3px solid #105ee4;
+        outline-offset: 2px;
+        box-shadow: 0 0 0 6px white;
+      }
+      #system {
+        margin-top: 0;
+      }
+      #system .line {
+        font-size: 0.875rem;
+        gap: 0.75rem;
+      }
+      .line i {
+        width: 1.375rem;
+        height: 1.375rem;
+        border-radius: 50%;
+        border: 1px solid #858991;
+      }
+      .line b {
+        flex: 1;
+      }
+      #review {
+        margin-top: -2rem;
+      }
+      article[data-view="review"] header {
+        height: 9rem;
+        overflow: hidden;
+      }
+      article[data-view="review"] img {
+        transform: translateY(-10%);
+        filter: brightness(0.55);
+      }
+      article[data-view="review"] .glass,
+      article[data-view="review"] h1 {
+        display: none;
+      }
+      article[data-view="system"] header {
+        display: none;
+      }
+      main:has(input:checked) .glass {
+        background: #132735;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        box-shadow: none;
+      }
+      @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+        .glass {
+          background: #132735;
+          border: 2px solid white;
+          backdrop-filter: none;
+          -webkit-backdrop-filter: none;
+          box-shadow: none;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        button:active {
+          transform: none;
+        }
+      }
+      @media (max-width: 355px) {
+        section {
+          padding: 1.125rem;
+        }
+        main {
+          padding: 0.5rem;
+        }
+        nav button {
+          font-size: 0.8rem;
+        }
+        .glass {
+          min-height: 3rem;
+          padding: 0.5rem 0.75rem;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <nav aria-label="Visual direction">
+        <button type="button" aria-pressed="true">Canopy</button
+        ><button type="button" aria-pressed="false">Glacier</button
+        ><button type="button" aria-pressed="false">Afterglow</button>
+      </nav>
+      <article data-style="Canopy" data-view="today">
+        <header>
+          <img
+            width="780"
+            height="664"
+            src="canopy.webp"
+            alt="White thrush with a golden beak and eye ring"
+          />
+          <h1>Mirla</h1>
+          <button type="button" class="glass" data-go="review">
+            <span
+              ><svg aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M5 2h9l5 5v15H5zM14 2v6h5M9 12h6M9 16h4" /></svg
+              >Review itinerary</span
+            ><svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="m9 6 6 6-6 6" />
+            </svg>
+          </button>
+        </header>
+        <section id="today">
+          <h2 tabindex="-1">All quiet</h2>
+          <p>Nothing is running. No budget in use.</p>
+          <dl>
+            <div>
+              <dt>Goal</dt>
+              <dd>Return train</dd>
+            </div>
+            <div>
+              <dt>Next check</dt>
+              <dd>If the venue changes</dd>
+            </div>
+            <div>
+              <dt>Itinerary v3</dt>
+              <dd id="state">Private</dd>
+            </div>
+          </dl>
+        </section>
+        <section id="review" hidden>
+          <h2 tabindex="-1">Share itinerary?</h2>
+          <p>
+            The venue moved. Version 3 includes the new route to the station.
+          </p>
+          <dl>
+            <div>
+              <dt>File</dt>
+              <dd>Itinerary · v3</dd>
+            </div>
+            <div>
+              <dt>To</dt>
+              <dd>Rio Chen</dd>
+            </div>
+            <div>
+              <dt>Access</dt>
+              <dd>View this version only</dd>
+            </div>
+            <div>
+              <dt>Cost</dt>
+              <dd>$0.00</dd>
+            </div>
+          </dl>
+          <p>Later edits stay private.</p>
+          <button type="button" class="action" data-go="complete">
+            Share v3 once
+          </button>
+          <button type="button" class="secondary" data-go="today">
+            Keep private
+          </button>
+        </section>
+        <section id="complete" hidden>
+          <h2 tabindex="-1">Preview complete</h2>
+          <p>Rio would see version 3 only. This demo kept your file private.</p>
+          <button type="button" class="action" data-go="today">
+            Back to Today
+          </button>
+        </section>
+        <section id="system" hidden>
+          <h2 tabindex="-1">Design system</h2>
+          <p id="note"></p>
+          <div id="colors"></div>
+          <p>
+            Use 4 px steps, 24 px margins and 48 px targets. Set headings at
+            35/43 and reading text at 16/24.
+          </p>
+          <p>
+            One glass layer for controls. Keep decisions opaque. Press for
+            feedback, release to act.
+          </p>
+          <button type="button" data-go="today" class="action">
+            Back to Today
+          </button>
+        </section>
+      </article>
+      <footer>
+        <button type="button" data-go="system">Design system</button
+        ><label><input type="checkbox" />Solid controls</label>
+      </footer>
+      <div style="font-size: 0.8125rem; color: #475067; text-align: center">
+        Local preview · Nothing is sent
+      </div>
+    </main>
+    <script>
+      const article = document.querySelector("article");
+      const directions = [...document.querySelectorAll("nav button")];
+      const images = ["canopy.webp", "glacier.webp", "afterglow.webp"];
+      const notes = [
+        "Forest light and a serif title. Cream shadows carry the warmth of the bird into the page.",
+        "A folded blue sky and precise sans serif. Pale surfaces keep the page light.",
+        "A dusk horizon and rounded type. Peach marks the primary action against dark ink.",
+      ];
+      function choose(i) {
+        article.dataset.style = directions[i].textContent;
+        for (const [j, b] of directions.entries())
+          b.setAttribute("aria-pressed", String(j === i));
+        document.querySelector("img").src = images[i];
+        document.querySelector("#note").textContent = notes[i];
+        const list = document.querySelector("#colors");
+        list.replaceChildren();
+        for (const role of [
+          "sky",
+          "surface",
+          "ink",
+          "muted",
+          "action",
+          "tint",
+          "gold",
+        ]) {
+          const color =
+            role === "gold"
+              ? "#ffbf10"
+              : getComputedStyle(article).getPropertyValue(`--${role}`).trim();
+          const row = document.createElement("div");
+          row.className = "line";
+          const sample = document.createElement("i");
+          sample.style.background = color;
+          const title = document.createElement("b");
+          title.textContent =
+            role === "gold"
+              ? "Bird only"
+              : role[0].toUpperCase() + role.slice(1);
+          row.append(sample, title, color.toUpperCase());
+          list.append(row);
+        }
+      }
+      for (const [i, button] of directions.entries())
+        button.onclick = () => choose(i);
+      choose(0);
+      const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+      function show(view) {
+        const old = article.dataset.view;
+        article.dataset.view = view;
+        for (const el of article.querySelectorAll("section"))
+          el.hidden = el.id !== view;
+        const panel = document.getElementById(view);
+        for (const a of panel.getAnimations()) a.cancel();
+        if (!reduced.matches)
+          panel.animate([{ opacity: 0.68 }, { opacity: 1 }], {
+            duration: 140,
+            easing: "ease-out",
+          });
+        const target =
+          view === "today"
+            ? old === "system"
+              ? document.querySelector("[data-go=system]")
+              : document.querySelector(".glass")
+            : panel.querySelector("h2");
+        target.focus({ preventScroll: true });
+      }
+      for (const b of document.querySelectorAll("[data-go]"))
+        b.onclick = () => show(b.dataset.go);
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && article.dataset.view !== "today")
+          show("today");
+      });
+    </script>
+  </body>
+</html>

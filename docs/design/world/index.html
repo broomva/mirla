@@ -1,0 +1,958 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Mirla by the lake · Interaction study</title>
+    <link rel="stylesheet" href="palette.css" />
+    <style>
+      @font-face {
+        font-family: Geist;
+        font-weight: 100 900;
+        font-display: swap;
+        src: url(geist.woff2) format("woff2");
+      }
+      @font-face {
+        font-family: Newsreader;
+        font-weight: 200 800;
+        font-display: swap;
+        src: url(newsreader.woff2) format("woff2");
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font:
+          425 1rem/1.45 Geist,
+          system-ui,
+          sans-serif;
+        color: var(--foreground, #162322);
+        -webkit-font-smoothing: antialiased;
+      }
+      main {
+        max-width: 68rem;
+        margin: auto;
+      }
+      button,
+      input {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        border: 0;
+        background: none;
+        padding: 0;
+        cursor: pointer;
+        min-height: 44px;
+        touch-action: manipulation;
+        border-radius: 20px;
+      }
+      button:where(:active) {
+        transform: scale(0.975);
+        filter: brightness(0.91);
+      }
+      :focus-visible {
+        outline: 3px solid var(--focus-ring);
+        outline-offset: 2px;
+        box-shadow: 0 0 0 5px white;
+      }
+      [hidden] {
+        display: none;
+      }
+      h1,
+      h2,
+      h3,
+      p,
+      dl,
+      dd {
+        margin: 0;
+      }
+      svg {
+        height: 21px;
+        width: 21px;
+        flex: none;
+        stroke: currentColor;
+        stroke-width: 1.7;
+        fill: none;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      header,
+      nav,
+      .row,
+      .rail,
+      .detail,
+      .composer,
+      dl div,
+      .steps li {
+        display: flex;
+        align-items: center;
+      }
+      nav {
+        gap: 4px;
+        padding: 4px;
+        background: var(--secondary, #ebeeed);
+        border-radius: 30px;
+        margin: 0 auto 12px;
+        max-width: 25rem;
+      }
+      nav button {
+        font-size: 0.875rem;
+        font-weight: 550;
+        flex: 1;
+        padding: 0 0.35rem;
+        border-radius: 24px;
+      }
+      nav [aria-pressed="true"] {
+        color: #fff;
+        background: #163732;
+        box-shadow: 0 1px 5px #0b312426;
+      }
+      #world {
+        --muted: var(--secondary-ink);
+        --accent: var(--primary-ink);
+        --on: #fff;
+        --soft: var(--mist);
+        --serif: Newsreader, Georgia, serif;
+        --glass: #142f36a3;
+        isolation: isolate;
+        position: relative;
+        overflow: hidden;
+        border-radius: 30px;
+        background: #14312b;
+        color: white;
+        display: flex;
+        flex-direction: column;
+        min-height: 42rem;
+      }
+      #world.dusk {
+        --on: var(--paper);
+        --glass: #0e1c35a6;
+      }
+      .scene {
+        position: absolute;
+        inset: 0;
+        z-index: -3;
+        overflow: hidden;
+      }
+      .scene img {
+        display: block;
+        position: absolute;
+        width: 100%;
+        height: 100%;
+        inset: 0;
+        object-fit: cover;
+        object-position: 77% 46%;
+        transition: opacity 0.48s ease;
+      }
+      #night {
+        opacity: 0;
+      }
+      .dusk #night {
+        opacity: 1;
+      }
+      .scene:after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(
+          #00181853,
+          transparent 21%,
+          transparent 46%,
+          #021816a6 61%,
+          #001916de 72%,
+          #00181878
+        );
+      }
+      .dusk .scene:after {
+        background: linear-gradient(
+          #07102952,
+          transparent 22%,
+          transparent 45%,
+          #060e27bd 62%,
+          #0a1328d9 74%,
+          #0a142b6b
+        );
+      }
+      header {
+        justify-content: space-between;
+        padding: 18px 20px;
+        position: relative;
+        z-index: 1;
+      }
+      h1 {
+        font: 540 1.9rem/0.95 var(--serif);
+        letter-spacing: -0.045em;
+        text-shadow: 0 1px 8px #071615a8;
+        padding-top: 6px;
+      }
+      .glass {
+        background:
+          linear-gradient(155deg, #ffffff19, transparent 42%, #ffffff0b),
+          var(--glass);
+        border: 1px solid #ffffff50;
+        border-top-color: #ffffffaa;
+        box-shadow:
+          inset 0 1px 2px #fff3,
+          inset 0 -2px 5px #ffffff12,
+          0 5px 20px #081a2826;
+        backdrop-filter: blur(18px) saturate(1.45);
+        -webkit-backdrop-filter: blur(18px) saturate(1.45);
+      }
+      .round {
+        width: 46px;
+        height: 46px;
+        display: grid;
+        place-items: center;
+        border-radius: 50%;
+        flex: none;
+      }
+      #landing {
+        margin-top: auto;
+        padding: 17rem 18px 20px;
+      }
+      h2 {
+        font: 485 clamp(2.15rem, 10.8vw, 3.25rem)/1.07 var(--serif);
+        letter-spacing: -0.039em;
+        text-wrap: balance;
+      }
+      #welcome {
+        padding: 0 5px 19px;
+        text-shadow: 0 1px 10px #00171099;
+      }
+      #welcome p {
+        font-size: 0.975rem;
+        margin-top: 6px;
+        font-weight: 475;
+      }
+      #goal {
+        border-radius: 23px;
+        text-align: left;
+        width: 100%;
+        padding: 14px 15px;
+        gap: 12px;
+      }
+      .badge {
+        display: grid;
+        place-items: center;
+        border-radius: 14px;
+        flex: none;
+        width: 42px;
+        height: 42px;
+        background: #ffffff1f;
+        color: #ffe7a7;
+      }
+      #goal span:nth-child(2) {
+        flex: 1;
+      }
+      b,
+      strong {
+        font-weight: 620;
+      }
+      #goal b {
+        display: block;
+        font-size: 1.025rem;
+        letter-spacing: -0.018em;
+      }
+      small {
+        font-size: 0.84rem;
+        display: block;
+        line-height: 1.4;
+      }
+      :where(#goal) small {
+        margin-top: 2px;
+      }
+      :where(#goal) > svg {
+        width: 16px;
+      }
+      .composer {
+        gap: 9px;
+        margin-top: 13px;
+      }
+      .composer button {
+        border-radius: 40px;
+        padding: 6px 7px 6px 19px;
+        color: #263331;
+        justify-content: space-between;
+        flex: 1;
+        min-height: 56px;
+        font-weight: 465;
+        background: #fffcf0eb;
+      }
+      .composer .send {
+        background: #162d28;
+        border-radius: 50%;
+        width: 41px;
+        height: 41px;
+        display: grid;
+        place-items: center;
+        color: #fff;
+      }
+      #panel {
+        color: var(--ink);
+        background: var(--paper);
+        border-radius: 30px 30px 0 0;
+        padding: 20px 22px 22px;
+        box-shadow: 0 -6px 40px #08180b22;
+        position: relative;
+        margin-top: auto;
+      }
+      #world.open {
+        min-height: 42rem;
+      }
+      .open .scene {
+        bottom: auto;
+        height: 25rem;
+      }
+      .open .scene img {
+        object-position: 76% 42%;
+      }
+      .open .scene:after {
+        background: linear-gradient(#00111252, transparent 38%, #00151850);
+      }
+      .open #landing {
+        display: none;
+      }
+      .open header {
+        margin-bottom: 8.5rem;
+      }
+      #panel h2 {
+        font-size: 2.1rem;
+        letter-spacing: -0.035em;
+      }
+      .rail {
+        justify-content: space-between;
+        gap: 6px;
+        margin-bottom: 13px;
+      }
+      .rail .round {
+        width: 44px;
+        height: 44px;
+        background: var(--soft);
+      }
+      #panel .rail h2 {
+        padding-top: 6px;
+      }
+      #panel p {
+        font-size: 1rem;
+        letter-spacing: -0.012em;
+        line-height: 1.46;
+      }
+      #panel .sub {
+        color: var(--muted);
+        font-size: 0.86rem;
+      }
+      .detail {
+        gap: 12px;
+        text-align: left;
+        padding: 12px 0;
+        min-height: 64px;
+        width: 100%;
+        border-top: 1px solid var(--line);
+        border-radius: 0;
+        letter-spacing: -0.012em;
+        font-weight: 550;
+      }
+      .detail:first-of-type {
+        margin-top: 16px;
+      }
+      .detail small {
+        color: var(--muted);
+        font-weight: 425;
+        margin-top: 2px;
+      }
+      .detail > svg:first-child {
+        color: var(--accent);
+      }
+      .detail > svg:last-child {
+        width: 17px;
+        margin-left: auto;
+        color: var(--muted);
+      }
+      .steps {
+        list-style: none;
+        margin: 18px 0;
+        padding: 0;
+      }
+      .steps li {
+        gap: 12px;
+        padding: 8px 0;
+        font-size: 0.96rem;
+      }
+      .steps li > svg:first-child {
+        color: var(--accent);
+        width: 18px;
+      }
+      .steps li:last-child {
+        color: var(--muted);
+      }
+      dl {
+        margin: 16px 0;
+        border-bottom: 1px solid var(--line);
+      }
+      dl div {
+        gap: 8px;
+        justify-content: space-between;
+        font-size: 0.91rem;
+        border-top: 1px solid var(--line);
+        padding: 10px 0;
+      }
+      dt {
+        color: var(--muted);
+      }
+      dd {
+        font-weight: 565;
+        text-align: right;
+      }
+      .primary,
+      .secondary {
+        display: block;
+        width: 100%;
+        border-radius: 30px;
+        min-height: 50px;
+        font-weight: 575;
+        font-size: 0.96rem;
+      }
+      .primary {
+        background: var(--accent);
+        color: var(--on);
+        margin-top: 18px;
+      }
+      .secondary {
+        margin-top: 4px;
+        color: var(--accent);
+      }
+      .reply {
+        font-size: 0.94rem;
+        margin: 2px 0 14px auto;
+        max-width: 88%;
+        width: fit-content;
+        background: var(--ink);
+        color: var(--paper);
+        border-radius: 18px 18px 5px 18px;
+        padding: 10px 15px;
+      }
+      #panel .note {
+        background: var(--soft);
+        padding: 14px 16px;
+        border-radius: 18px;
+        margin-top: 14px;
+        font-size: 0.93rem;
+      }
+      footer {
+        text-align: center;
+        font-size: 0.8rem;
+        padding: 12px 4px 3px;
+        line-height: 1.4;
+      }
+      @media (max-width: 355px) {
+        #landing {
+          padding-inline: 13px;
+        }
+        #panel {
+          padding-inline: 17px;
+        }
+        #goal {
+          gap: 8px;
+          padding: 12px;
+        }
+        :where(#goal) small {
+          font-size: 0.79rem;
+        }
+        header {
+          padding: 14px;
+        }
+        #world {
+          border-radius: 24px;
+        }
+      }
+      @media (min-width: 620px) {
+        #world {
+          min-height: 38rem;
+        }
+        #landing {
+          width: 57%;
+          max-width: 31rem;
+          padding: 13rem 26px 28px;
+        }
+        header {
+          padding: 23px 26px;
+        }
+        h2 {
+          font-size: clamp(2.5rem, 5.9vw, 3.5rem);
+        }
+        .scene img {
+          object-position: 69% center;
+        }
+        .scene:after,
+        .dusk .scene:after {
+          background:
+            linear-gradient(#071e2944, transparent 22%),
+            radial-gradient(
+              ellipse 82% 64% at 17% 90%,
+              #021915ed 10%,
+              #061f1edb 40%,
+              transparent 95%
+            );
+        }
+        #world.open {
+          min-height: 38rem;
+          align-items: flex-start;
+        }
+        .open header {
+          margin: 0;
+          width: 100%;
+        }
+        .open .scene {
+          height: auto;
+          bottom: 0;
+        }
+        .open .scene img {
+          object-position: 67% center;
+        }
+        #panel {
+          width: 56%;
+          max-width: 29rem;
+          border-radius: 26px;
+          margin: 0 0 24px 22px;
+        }
+        .open .scene:after {
+          background: linear-gradient(#0019125c, transparent 28%);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        button:where(:active) {
+          transform: none;
+        }
+        .scene img {
+          transition: none;
+        }
+      }
+      @media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
+        #world .glass {
+          background: #132c29;
+          color: white;
+          backdrop-filter: none;
+          -webkit-backdrop-filter: none;
+          border: 1px solid white;
+        }
+        #welcome,
+        h1 {
+          background: #132c29;
+          border-radius: 16px;
+          padding: 12px;
+        }
+        .composer .send {
+          background: white;
+          color: #132c29;
+        }
+        #welcome {
+          margin-bottom: 12px;
+        }
+      }
+      @media (max-width: 619px) {
+        #world:not(.open) .scene img {
+          height: 76%;
+          object-position: 74% 50%;
+          mask-image: linear-gradient(black 0% 73%, transparent 100%);
+        }
+        #world:not(.open) .scene {
+          background: linear-gradient(#29563e 30%, #0f352e 69%, #19433b);
+        }
+        #world:where(.dusk):not(.open) .scene {
+          background: linear-gradient(#152b4a 28%, #101d34 73%, #1a2b43);
+        }
+        #world:not(.open) .scene:after {
+          background: linear-gradient(
+            #00121d63,
+            transparent 19%,
+            transparent 42%,
+            #011b2385 61%,
+            transparent 80%
+          );
+        }
+        #world.open .scene {
+          height: 21rem;
+        }
+        #world.open header {
+          margin-bottom: 10rem;
+        }
+        #world.open .scene img {
+          object-position: 73% 46%;
+        }
+      }
+
+      @media (max-width: 340px) {
+        #world:not(.open) .scene img {
+          object-position: 78% 48%;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <nav aria-label="Preview a moment">
+        <button type="button" aria-pressed="true" data-scene="home">
+          Waiting
+        </button>
+        <button type="button" aria-pressed="false" data-scene="work">
+          Working
+        </button>
+        <button type="button" aria-pressed="false" data-scene="review">
+          Review
+        </button>
+      </nav>
+      <div id="world">
+        <div class="scene" aria-hidden="true">
+          <img src="morning.webp" alt="" /><img
+            id="night"
+            src="evening.webp"
+            alt=""
+          />
+        </div>
+        <header>
+          <button
+            type="button"
+            class="round glass"
+            id="menu"
+            aria-label="Workspace"
+            data-go="files"
+            data-icon="menu"
+          ></button>
+          <h1>Mirla</h1>
+          <button
+            type="button"
+            class="round glass"
+            id="light"
+            aria-label="Show evening"
+            data-icon="moon"
+          ></button>
+        </header>
+        <div id="landing">
+          <div id="welcome">
+            <h2 id="greeting">Good morning.</h2>
+            <p>All quiet. Nothing spent today.</p>
+          </div>
+          <button type="button" id="goal" class="row glass" data-go="goal">
+            <span class="badge" data-icon="train"></span>
+            <span
+              ><b>Return train</b
+              ><small>Waiting for a venue change</small></span
+            >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m9 6 6 6-6 6" />
+            </svg>
+          </button>
+          <div class="composer">
+            <button type="button" class="glass row" data-go="ask">
+              <span>Ask Mirla</span><span class="send" data-icon="arrow"></span>
+            </button>
+          </div>
+        </div>
+        <section id="panel" hidden aria-labelledby="title">
+          <div class="rail">
+            <h2 tabindex="-1" id="title" aria-live="polite">Return train</h2>
+            <button
+              type="button"
+              id="close"
+              class="round"
+              aria-label="Close"
+              data-icon="close"
+            ></button>
+          </div>
+          <div id="content"></div>
+        </section>
+      </div>
+      <footer>
+        Interactive study · Sample events and costs · No live actions
+      </footer>
+    </main>
+    <script>
+      const el = (id) => document.getElementById(id);
+      const world = el("world"),
+        panel = el("panel"),
+        content = el("content");
+      const paths = {
+        menu: "M3 8h18M3 16h12",
+        moon: "M21 13a9 9 0 1 1-10-10 7.1 7.1 0 0 0 10 10Z",
+        sun: "M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5",
+        close: "M6 6l12 12M18 6 6 18",
+        arrow: "M12 19V5M5 12l7-7 7 7",
+        train:
+          "M5 15V6q0-4 7-4t7 4v9q0 3-3 3H8q-3 0-3-3ZM5 11h14M5 6h14M8 18l-3 4m11-4 3 4M9 15h.1M15 15h.1",
+        next: "m9 6 6 6-6 6",
+        check: "M4 13l5 5L20 6",
+        clock: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2",
+        file: "M5 3h9l5 5v13H5ZM14 3v5h5M9 12h6M9 16h4",
+        shield: "M4 5l8-3 8 3v6q0 6-8 11-8-5-8-11ZM9 12l2 2 4-5",
+        chat: "M5 17Q2 15 2 11a10 8 0 1 1 10 8q-2 0-4-.5L4 21Z",
+        pause: "M8 6v12M16 6v12",
+      };
+      const icon = (n) =>
+        `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[n]}"/></svg>`;
+      for (const node of document.querySelectorAll("[data-icon]"))
+        node.innerHTML = icon(node.dataset.icon);
+      const action = (s, v, kind = "primary") =>
+        `<button type="button" class="${kind}" data-go="${v}">${s}</button>`;
+      const row = (i, t, s, v) =>
+        `<button type="button" class="detail" data-go="${v}">${icon(i)}<span>${t}${s ? `<small>${s}</small>` : ""}</span>${icon("next")}</button>`;
+      const data = (items) =>
+        `<dl>${items.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>`;
+      const reply = (s) => `<div class="reply">${s}</div>`;
+      const pages = {
+        files: [
+          "Workspace",
+          row("train", "Return train", "One goal", "goal") +
+            row("file", "Itinerary", "Private files", "itinerary") +
+            row("shield", "Access and budget", "What Mirla can do", "limits"),
+        ],
+        goal: [
+          "Return train",
+          "<p>I’ll check the route to the station if the venue changes. Until then, no work is running.</p>" +
+            data([
+              ["Departure", "6:15 pm"],
+              ["Next trigger", "Venue changes"],
+              ["Limit", "$1.00"],
+            ]) +
+            row("file", "Itinerary · v2", "Private", "itinerary") +
+            action("Preview a venue change", "work"),
+        ],
+        itinerary: [
+          "Itinerary · v2",
+          '<p class="sub">Private · Original plan</p>' +
+            data([
+              ["Leave the old hall", "5:15 pm"],
+              ["Arrive at the station", "5:50 pm"],
+              ["Train departs", "6:15 pm"],
+            ]) +
+            action("Back", "back"),
+        ],
+        limits: [
+          "Access and budget",
+          "<p>For this trip I can check the calendar and route, then prepare a private draft.</p>" +
+            data([
+              ["Trip limit", "$1.00"],
+              ["Check until", "6:15 pm today"],
+              ["Sending or booking", "Off"],
+            ]) +
+            action("Back", "back"),
+        ],
+        ask: [
+          "Ask Mirla",
+          '<p class="sub">Choose a question to try.</p>' +
+            row("chat", "What are you waiting for?", "", "answer") +
+            row("chat", "Can you book my train?", "", "book") +
+            row("chat", "When should I leave?", "", "leave"),
+        ],
+        answer: [
+          "Mirla",
+          reply("What are you waiting for?") +
+            "<p>A change to the venue on your calendar. If it moves, I’ll check whether you can still catch the <b>6:15 train</b>.</p>" +
+            row("train", "Return train", "View the goal", "goal") +
+            action("Ask another question", "ask", "secondary"),
+        ],
+        book: [
+          "Mirla",
+          reply("Can you book my train?") +
+            "<p>Booking is off for this trip. I can check the route and keep your itinerary up to date.</p>" +
+            row("shield", "Access and budget", "", "limits") +
+            action("Ask another question", "ask", "secondary"),
+        ],
+        leave: [
+          "Mirla",
+          reply("When should I leave?") +
+            "<p>Leave the old hall at <b>5:15 pm</b>. That gives you 25 minutes at the station before the train leaves.</p>" +
+            row("file", "Itinerary · v2", "View the plan", "itinerary") +
+            action("Ask another question", "ask", "secondary"),
+        ],
+        work: [
+          "Checking the route",
+          '<p>The event moved to <b>Lake Hall</b>. I’m checking how that affects your 6:15 train.</p><ul class="steps"><li>' +
+            icon("check") +
+            "Venue change confirmed</li><li>" +
+            icon("clock") +
+            'Comparing travel times</li></ul><p class="sub">$0.02 spent · $0.03 reserved · $1 limit</p>' +
+            action("Preview the result", "review") +
+            action("Pause this check", "paused", "secondary"),
+        ],
+        paused: [
+          "Check paused",
+          "<p>I saved the new venue. Your original itinerary is still intact.</p>" +
+            data([
+              ["Spent", "$0.02"],
+              ["Reserved", "$0.00"],
+              ["Available", "$0.98"],
+            ]) +
+            row("file", "Itinerary · v2", "Original plan", "itinerary") +
+            action("Resume check", "work"),
+        ],
+        review: [
+          "A little more time",
+          "<p><b>The venue moved</b> closer to the station. You can leave at 5:40 and still catch the 6:15 train.</p>" +
+            data([
+              ["Leave Lake Hall", "5:40 pm"],
+              ["Arrive at station", "5:55 pm"],
+            ]) +
+            row(
+              "file",
+              "Itinerary · v3",
+              "Private draft · View sources",
+              "sources",
+            ) +
+            '<p class="sub">$0.04 spent · Nothing sent or booked</p>' +
+            action("Use the new plan", "saved") +
+            action("Keep the original", "kept", "secondary"),
+        ],
+        sources: [
+          "What changed",
+          '<p class="sub">Sources for version 3</p>' +
+            data([
+              ["Calendar · 3:15 pm", "Lake Hall"],
+              ["Walking route · 3:20 pm", "15 min"],
+              ["Train ticket", "6:15 pm"],
+            ]) +
+            "<p>The new route leaves 20 minutes at the station. The walking time is an estimate.</p>" +
+            action("Back", "back"),
+        ],
+        saved: [
+          "Plan updated",
+          "<p>Version 3 is now your private itinerary. Your original plan is still available.</p>" +
+            row("file", "Itinerary · v3", "View sources", "sources") +
+            action("Undo update", "kept"),
+        ],
+        kept: [
+          "Original kept",
+          "<p>Version 2 is still your plan. The new venue is closer, so the original departure time still works.</p>" +
+            row("file", "Itinerary · v2", "Original plan", "itinerary") +
+            action("Review the draft again", "review"),
+        ],
+      };
+      const moments = {
+        home: ["All quiet. Nothing spent today.", "Waiting for a venue change"],
+        work: ["Checking your route · $0.02 spent", "Comparing travel times"],
+        paused: ["Work paused · $0.02 spent", "Resume route check"],
+        review: ["One decision · $0.04 spent", "Review the new itinerary"],
+        saved: ["All quiet · $0.04 spent", "New plan saved privately"],
+        kept: ["All quiet · $0.04 spent", "Original plan kept"],
+      };
+      let moment = "home";
+      function pageFor(view) {
+        if (moment === "home") return pages[view];
+        const latest = moment === "saved";
+        const pending = moment === "work" || moment === "paused";
+        if (view === "files")
+          return [
+            "Workspace",
+            row("train", "Return train", moments[moment][1], moment) +
+              row(
+                "file",
+                latest ? "Itinerary · v3" : "Itinerary · v2",
+                "Private",
+                latest ? "sources" : "itinerary",
+              ) +
+              row("shield", "Access and budget", "What Mirla can do", "limits"),
+          ];
+        if (view === "ask")
+          return [
+            "Ask Mirla",
+            '<p class="sub">Choose a question to try.</p>' +
+              row("chat", "What changed?", "", "update") +
+              row("chat", "Can you book my train?", "", "book") +
+              row("chat", "What did this cost?", "", "cost"),
+          ];
+        if (view === "update")
+          return [
+            "Mirla",
+            reply("What changed?") +
+              "<p>The event moved to <b>Lake Hall</b>. " +
+              (pending
+                ? "I still need to finish checking your route."
+                : "The walk to the station now takes about 15 minutes.") +
+              "</p>" +
+              row("train", "Return train", moments[moment][1], moment) +
+              action("Ask another question", "ask", "secondary"),
+          ];
+        if (view === "cost")
+          return [
+            "Mirla",
+            reply("What did this cost?") +
+              data([
+                ["Spent", pending ? "$0.02" : "$0.04"],
+                ["Reserved", moment === "work" ? "$0.03" : "$0.00"],
+                ["Trip limit", "$1.00"],
+              ]) +
+              action("Ask another question", "ask", "secondary"),
+          ];
+        return pages[view];
+      }
+      let current = "home",
+        historyStack = [],
+        opener = null;
+      const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+      function show(view, reset = false) {
+        if (view === "back") {
+          view = historyStack.pop() || "home";
+        } else if (!reset && current !== view) historyStack.push(current);
+        if (reset || view === "home") historyStack = [];
+        if (current === "home" && view !== "home")
+          opener = document.activeElement;
+        current = view;
+        const open = view !== "home";
+        panel.hidden = !open;
+        world.classList.toggle("open", open);
+        if (reset || (view !== "home" && Object.hasOwn(moments, view)))
+          moment = view;
+        const scene = ["work", "paused"].includes(moment)
+          ? "work"
+          : moment === "home"
+            ? "home"
+            : "review";
+        const [status, goal] = moments[moment];
+        document.querySelector("#welcome p").textContent = status;
+        el("goal").querySelector("small").textContent = goal;
+        el("goal").dataset.go = moment === "home" ? "goal" : moment;
+        for (const b of document.querySelectorAll("[data-scene]"))
+          b.setAttribute("aria-pressed", String(b.dataset.scene === scene));
+        if (!open) {
+          if (!reset && opener?.isConnected)
+            opener.focus({ preventScroll: true });
+          return;
+        }
+        const [title, body] = pageFor(view);
+        el("title").textContent = title;
+        content.innerHTML = body;
+        for (const a of panel.getAnimations()) a.cancel();
+        if (!reduced.matches)
+          panel.animate(
+            [
+              { opacity: 1, transform: "translateY(12px)" },
+              { opacity: 1, transform: "translateY(0)" },
+            ],
+            { duration: 210, easing: "cubic-bezier(.2,.75,.25,1)" },
+          );
+        if (!reset) el("title").focus({ preventScroll: true });
+      }
+      const closePanel = () => show("home");
+      el("close").onclick = closePanel;
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && current !== "home") closePanel();
+      });
+      document.addEventListener("click", (e) => {
+        const button = e.target.closest("button");
+        if (!button) return;
+        if (button.dataset.scene) show(button.dataset.scene, true);
+        if (button.dataset.go) show(button.dataset.go);
+      });
+      el("light").onclick = () => {
+        const dusk = world.classList.toggle("dusk");
+        el("light").innerHTML = icon(dusk ? "sun" : "moon");
+        el("light").setAttribute(
+          "aria-label",
+          dusk ? "Show morning" : "Show evening",
+        );
+        el("greeting").textContent = dusk ? "Good evening." : "Good morning.";
+      };
+    </script>
+  </body>
+</html>

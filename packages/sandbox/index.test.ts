@@ -9,6 +9,17 @@ import { digest, type Policy, rebuild, run, type Task } from "./index";
 const image = process.env.MIRLA_TEST_IMAGE;
 const socket = process.env.MIRLA_DOCKER_SOCKET;
 const policy: Policy = {
+	execution: {
+		personId: "owner",
+		agentId: "first",
+		agentRevision: "one",
+		workspaceId: "home",
+		goalId: "goal",
+		grantRevision: "grant",
+		sourceId: null,
+		executionId: "local",
+	},
+	authorize: async () => true,
 	image: image ?? `sha256:${"0".repeat(64)}`,
 	socket: socket ?? "/missing",
 	seconds: 6,
@@ -346,4 +357,35 @@ JS`;
 			"claim\tcents\nQ9\t9\nQ7\t1235\nQ2\t4010\nQ5\t550",
 		);
 	}, 30000);
+});
+
+test("A43 a sibling cannot rebuild a private manifest or launch with revoked authority", async () => {
+	const request = task("true");
+	const e = policy.execution;
+	const scope = digest(
+		JSON.stringify([
+			e.personId,
+			e.agentId,
+			e.agentRevision,
+			e.workspaceId,
+			e.goalId,
+			e.sourceId,
+			e.grantRevision,
+		]),
+	);
+	const manifest = {
+		...request,
+		scope,
+		image: policy.image,
+		seconds: policy.seconds,
+		bytes: policy.bytes,
+		outputs: [],
+		codeDigest: digest(request.code),
+	};
+	expect(() =>
+		rebuild({ ...policy, execution: { ...e, agentId: "sibling" } }, manifest),
+	).toThrow("Incompatible manifest");
+	await expect(
+		rebuild({ ...policy, authorize: async () => false }, manifest),
+	).rejects.toThrow("Sandbox access denied");
 });

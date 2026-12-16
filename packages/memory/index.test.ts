@@ -105,6 +105,8 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 			"../identity/migrations/001_identity.sql",
 			"../workspace/migrations/003_workspace.sql",
 			"migrations/004_memory.sql",
+			"../agents/migrations/011_agents.sql",
+			"../workspace/migrations/013_agent_isolation.sql",
 		])
 			await db.query(await Bun.file(`${import.meta.dir}/${file}`).text());
 		alice = await signup("alice");
@@ -247,6 +249,100 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 		);
 		expect((await memory.open(viewer, record.revision)).status).toBe("found");
 	});
+	for (const [kind, expires] of [
+		["download", "share"],
+		["open", "share"],
+		["open", "annotation"],
+		["readEvidence", "annotation"],
+		["payload", "annotation"],
+		["unrelated", "annotation"],
+		["conflict", "annotation"],
+	] as const) {
+		test(`A43 ${kind} checks relevance when the ${expires} expires during the final assignment check`, async () => {
+			const { a, b, baseId } = await setup();
+			const memory = createMemory(db, service);
+			const shareId = await workspace.share(alice, scope, baseId, bob.id);
+			const note = await memory.remember(
+				a,
+				{ collection: "shared", original: baseId, shareId },
+				claim("summary", "shared excerpt"),
+			);
+			expect(await workspace.download(b, baseId)).toEqual(data);
+			expect((await memory.open(b, note.revision)).status).toBe("found");
+			if (kind === "unrelated" || kind === "conflict")
+				await memory.remember(
+					b,
+					{ collection: "private" },
+					claim(kind === "conflict" ? "summary" : "route", "private match"),
+				);
+			const lock = await db.connect();
+			const read = async () => {
+				switch (kind) {
+					case "open":
+						return (await memory.open(b, note.revision)).status;
+					case "readEvidence":
+						return (await memory.readEvidence(b, [note.revision])).status;
+					case "conflict":
+					case "unrelated":
+						return (await memory.payload(b, { text: "private match" })).status;
+					case "payload":
+						return (await memory.payload(b, { text: "summary" })).status;
+					case "download":
+						try {
+							await workspace.download(b, baseId);
+							return "found";
+						} catch (error) {
+							if (
+								!(error instanceof Error) ||
+								error.message !== "Workspace access denied"
+							)
+								throw error;
+							return "unavailable";
+						}
+				}
+			};
+			const target = expires === "share" ? "workspace_share" : "memory_record";
+			const key = expires === "share" ? "share_id" : "revision";
+			const id = expires === "share" ? shareId : note.revision;
+			let pending: Promise<string>;
+			try {
+				await lock.query("begin");
+				await lock.query(
+					"select from agent_identity where agent_id=$1 for update",
+					[b.agentId],
+				);
+				await db.query(
+					`update ${target} set expires_at=clock_timestamp()+interval '1 second' where ${key}=$1`,
+					[id],
+				);
+				pending = read();
+				const until = Date.now() + 2000;
+				while (
+					!(
+						await lock.query(
+							"select from pg_locks where not granted and pg_backend_pid()=any(pg_blocking_pids(pid)) limit 1",
+						)
+					).rowCount
+				) {
+					if (Date.now() > until) throw Error("Missing assignment wait");
+					await Bun.sleep(5);
+				}
+				await lock.query(
+					`select pg_sleep_until(expires_at) from ${target} where ${key}=$1`,
+					[id],
+				);
+			} finally {
+				await lock.query("rollback");
+				lock.release();
+			}
+			expect(await pending).toBe(
+				kind === "unrelated" ? "found" : "unavailable",
+			);
+			if (expires === "annotation")
+				expect(await workspace.download(b, baseId)).toEqual(data);
+			expect(await workspace.download(a, baseId)).toEqual(data);
+		});
+	}
 	test("A16 warm model and worker reads reauthorize every revision", async () => {
 		const { a, b, baseId, change } = await setup();
 		let calls = 0;
@@ -478,5 +574,158 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 			"update memory_record set expires_at=now()-interval '1 minute'",
 		);
 		expect((await memory.open(a, session.revision)).status).toBe("unavailable");
+	});
+	test("A43 sibling evidence is private across primary transfer, warm recall, revocation and deletion", async () => {
+		const { a, b, projectId, baseId, change } = await setup();
+		const {
+			rows: [agent],
+		} = await db.query(
+			`insert into agent_identity(person_id,name,responsibility) values($1,'Research','Review') returning agent_id as "agentId",revision as "agentRevision"`,
+			[alice.id],
+		);
+		const memory = createMemory(db, service, () => 0.9);
+		const privateNote = await memory.remember(
+			a,
+			{ collection: "private" },
+			claim("canary", "private"),
+		);
+		await db.query("update agent_roster set primary_id=$2 where person_id=$1", [
+			alice.id,
+			agent.agentId,
+		]);
+		const sibling = await admit();
+		expect(sibling.agentId).toBe(agent.agentId);
+		expect(await workspace.projects(sibling)).toEqual([]);
+		expect(await workspace.createProject(sibling, "Documents")).not.toBe(
+			projectId,
+		);
+		expect(await workspace.history(sibling, projectId)).toEqual([]);
+		await expect(workspace.download(sibling, baseId)).rejects.toThrow("denied");
+		await expect(workspace.stage(sibling, change)).rejects.toThrow("denied");
+		expect(await memory.forget(sibling, privateNote.revision)).toBeFalse();
+		expect((await memory.open(sibling, privateNote.revision)).status).toBe(
+			"unavailable",
+		);
+		expect((await memory.open(a, privateNote.revision)).status).toBe("found");
+		if (!a.agentId) throw Error("Missing owner assignment");
+		for (const [personId, agentId] of [
+			[alice.id, a.agentId],
+			[bob.id, agent.agentId],
+		]) {
+			await expect(
+				workspace.shareWithAgent(alice.headers, scope, baseId, {
+					personId,
+					agentId,
+					expiresAt,
+				}),
+			).rejects.toThrow("denied");
+		}
+		for (const invalid of [
+			"infinity",
+			expiresAt.toISOString(),
+			new Date(Number.NaN),
+			null,
+		]) {
+			await expect(
+				workspace.shareWithAgent(alice.headers, scope, baseId, {
+					personId: alice.id,
+					agentId: agent.agentId,
+					expiresAt: invalid as Date,
+				}),
+			).rejects.toThrow("denied");
+		}
+		await expect(workspace.download(sibling, baseId)).rejects.toThrow("denied");
+		const grant = () =>
+			workspace.shareWithAgent(alice.headers, scope, baseId, {
+				personId: alice.id,
+				agentId: agent.agentId,
+				expiresAt,
+			});
+		const shareId = await grant();
+		const note = await memory.remember(
+			a,
+			{ collection: "shared", original: baseId, shareId },
+			claim("canary", "readable"),
+		);
+		const derived = await memory.derive(
+			a,
+			note.revision,
+			claim("canary", "readable"),
+		);
+		const query = { mode: "semantic" as const, text: "match" };
+		const recall = () => memory.payload(sibling, query);
+		expect((await recall()).status).toBe("found");
+		expect(JSON.stringify(await recall())).not.toContain("private");
+		expect(await workspace.download(sibling, baseId)).toEqual(data);
+		await expect(workspace.inspect(sibling, baseId)).rejects.toThrow("denied");
+		await expect(workspace.download(b, baseId)).rejects.toThrow("denied");
+		await expect(
+			memory.correct(sibling, note.revision, claim("canary", "forged")),
+		).rejects.toThrow("denied");
+		expect(
+			await workspace.ownerRevoke(bob.headers, scope, shareId),
+		).toBeFalse();
+		expect(
+			await workspace.ownerRevoke(alice.headers, scope, shareId),
+		).toBeTrue();
+		expect((await recall()).status).toBe("missing");
+		await expect(workspace.download(sibling, baseId)).rejects.toThrow("denied");
+		const resumed = await admit();
+		expect(
+			(await createMemory(db, service).open(resumed, note.revision)).status,
+		).toBe("unavailable");
+		const expired = await grant();
+		await db.query(
+			"update workspace_share set expires_at=clock_timestamp() where share_id=$1",
+			[expired],
+		);
+		await expect(workspace.download(resumed, baseId)).rejects.toThrow("denied");
+		const renewed = await grant();
+		expect(
+			(await memory.readEvidence(resumed, [derived.revision])).status,
+		).toBe("unavailable");
+		const visible = await memory.remember(
+			a,
+			{ collection: "shared", original: baseId, shareId: renewed },
+			claim("canary", "current"),
+		);
+		expect((await memory.open(resumed, visible.revision)).status).toBe("found");
+		await db.query(
+			"update agent_identity set state='retired' where agent_id=$1",
+			[a.agentId],
+		);
+		expect(await workspace.ownerProjects(alice.headers, scope)).toHaveLength(2);
+		expect(
+			await workspace.ownerHistory(alice.headers, scope, projectId),
+		).toMatchObject([
+			{
+				revisionId: baseId,
+				shares: [{ shareId: renewed, agentId: agent.agentId }],
+			},
+		]);
+		expect(await workspace.ownerHistory(bob.headers, scope, projectId)).toEqual(
+			[],
+		);
+		expect(
+			(await workspace.ownerInspect(alice.headers, scope, baseId)).content,
+		).toEqual(data);
+		expect(await memory.ownerRecords(bob.headers, scope)).toEqual([]);
+		expect(
+			await memory.ownerForget(bob.headers, scope, privateNote.revision),
+		).toBeFalse();
+		expect(
+			await memory.ownerForget(alice.headers, scope, privateNote.revision),
+		).toBeTrue();
+		expect(
+			await workspace.deleteProject(bob.headers, scope, projectId),
+		).toBeFalse();
+		expect(
+			await workspace.deleteProject(alice.headers, scope, projectId),
+		).toBeTrue();
+		expect((await recall()).status).toBe("missing");
+		expect(
+			(await memory.readEvidence(resumed, [visible.revision])).status,
+		).toBe("unavailable");
+		await expect(workspace.preview(resumed, baseId)).rejects.toThrow("denied");
 	});
 });

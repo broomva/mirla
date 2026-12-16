@@ -77,7 +77,10 @@ function pathName(path: string) {
 		throw Error("Invalid workspace path");
 	return path;
 }
-const owner = "p.person_id=$1 and p.workspace_id=$2 and p.goal_id=$3";
+const personal =
+	"p.person_id=$1 and p.workspace_id=$2 and p.goal_id=$3 and p.deleted_at is null";
+const actor = "current_setting('mirla.agent')::uuid";
+const owner = `${personal} and p.agent_id=${actor}`;
 function scope(e: Execution) {
 	return [e.personId, e.workspaceId, e.goalId];
 }
@@ -111,7 +114,7 @@ async function stage(client: PoolClient, e: Execution, change: Change) {
  and ($6::uuid is null or exists(select from workspace_publication where revision_id=b.revision_id))
  and not exists(select from unnest($11::uuid[]) i where not exists(
  select from workspace_revision v join workspace_publication using(revision_id)
- where v.project_id=p.project_id and v.revision_id=i))
+ where v.project_id=p.project_id and v.revision_id=i)) for share of p
  returning ${manifest}`,
 		[
 			...scope(e),
@@ -136,7 +139,7 @@ export function createWorkspace(db: Pool, identity: Identity, verify: Verify) {
 			const {
 				rows: [row],
 			} = await client.query<Candidate & { published: boolean }>(
-				`select ${manifest},r.content,exists(select from workspace_publication v where v.revision_id=r.revision_id) as published from ${revisions} where ${owner} and r.revision_id=$4 and ($5::uuid is null or r.execution_id=$5)`,
+				`select ${manifest},r.content,exists(select from workspace_publication v where v.revision_id=r.revision_id) as published from ${revisions} where ${owner} and r.revision_id=$4 and ($5::uuid is null or r.execution_id=$5) for share of p`,
 				[...scope(e), id, publishing ? e.executionId : null],
 			);
 			return row ?? denied();
@@ -203,25 +206,30 @@ export function createWorkspace(db: Pool, identity: Identity, verify: Verify) {
 	}
 
 	async function read(execution: Execution, id: string, preview: boolean) {
-		return run(execution, false, async (client, e) => {
+		return run(execution, false, async (client, e, { shares }) => {
 			const {
 				rows: [row],
 			} = await client.query<{
+				shareId: string | null;
 				revisionId: string;
 				path: string;
 				digest: string;
 				size: number;
 				content: Buffer;
 			}>(
-				`select r.revision_id as "revisionId",r.path,r.digest,octet_length(r.content) as size,
+				`select reader.share_id as "shareId",r.revision_id as "revisionId",r.path,r.digest,octet_length(r.content) as size,
  substring(r.content from 1 for coalesce($5,octet_length(r.content))) as content
  from ${revisions} join workspace_publication using(revision_id)
- where p.workspace_id=$2 and p.goal_id=$3 and r.revision_id=$4
- and (p.person_id=$1 or exists(select from workspace_share s
- where s.revision_id=r.revision_id and s.recipient=$1 and s.revoked_at is null for share))`,
+ left join lateral (select s.share_id from workspace_share s
+ where s.revision_id=r.revision_id and s.recipient=$1 and s.reader_id=${actor}
+ and s.expires_at>clock_timestamp() and s.revoked_at is null for share) reader on true
+ where p.deleted_at is null and p.workspace_id=$2 and p.goal_id=$3 and r.revision_id=$4
+ and ((p.person_id=$1 and p.agent_id=${actor}) or reader.share_id is not null) for share of p`,
 				[...scope(e), uuid(id), preview ? 4096 : null],
 			);
-			return row ?? denied();
+			const { shareId, ...file } = row ?? denied();
+			if (shareId) shares.add(shareId);
+			return file;
 		});
 	}
 
@@ -229,12 +237,130 @@ export function createWorkspace(db: Pool, identity: Identity, verify: Verify) {
 		return (await identity.admit(origin, target)) ?? denied();
 	}
 	return {
+		ownerProjects(headers: Headers, { workspaceId, goalId }: Scope) {
+			return identity.owner(
+				headers,
+				async (client, person) =>
+					(
+						await client.query(
+							`select project_id as "projectId",agent_id as "agentId",name from workspace_project p where ${personal} order by agent_id,name`,
+							[person, workspaceId, goalId],
+						)
+					).rows,
+			);
+		},
+		ownerHistory(
+			headers: Headers,
+			{ workspaceId, goalId }: Scope,
+			projectId: string,
+		) {
+			return identity.owner(
+				headers,
+				async (client, person) =>
+					(
+						await client.query(
+							`select ${manifest},v.published_at as "publishedAt",coalesce((
+				   select jsonb_agg(jsonb_build_object('shareId',s.share_id,'personId',s.recipient,'agentId',s.reader_id,'expiresAt',s.expires_at))
+				   from workspace_share s where s.revision_id=r.revision_id and s.revoked_at is null and s.expires_at>clock_timestamp()
+				 ),'[]'::jsonb) as shares from ${revisions} left join workspace_publication v using(revision_id)
+				 where ${personal} and p.project_id=$4 order by r.staged_at desc,r.revision_id for share of p`,
+							[person, workspaceId, goalId, uuid(projectId)],
+						)
+					).rows,
+			);
+		},
+		ownerInspect(headers: Headers, { workspaceId, goalId }: Scope, id: string) {
+			return identity.owner(
+				headers,
+				async (client, person) =>
+					(
+						await client.query<Candidate>(
+							`select ${manifest},r.content from ${revisions} where ${personal} and r.revision_id=$4 for share of p`,
+							[person, workspaceId, goalId, uuid(id)],
+						)
+					).rows[0] ?? denied(),
+			);
+		},
+		deleteProject(
+			headers: Headers,
+			{ workspaceId, goalId }: Scope,
+			projectId: string,
+		) {
+			return identity.owner(headers, async (client, person) => {
+				const result = await client.query(
+					`update workspace_project p set deleted_at=clock_timestamp() where ${personal} and project_id=$4`,
+					[person, workspaceId, goalId, uuid(projectId)],
+				);
+				if (!result.rowCount) return false;
+				await client.query(
+					"update workspace_share s set revoked_at=clock_timestamp() from workspace_revision r where s.revision_id=r.revision_id and r.project_id=$1 and s.revoked_at is null",
+					[projectId],
+				);
+				return true;
+			});
+		},
+		shareWithAgent(
+			headers: Headers,
+			{ workspaceId, goalId }: Scope,
+			id: string,
+			reader: { personId: string; agentId: string; expiresAt: Date },
+		) {
+			const { personId, agentId, expiresAt } = structuredClone(reader);
+			return identity.owner(headers, async (client, person) => {
+				if (
+					!(expiresAt instanceof Date) ||
+					!Number.isFinite(expiresAt.getTime())
+				)
+					denied();
+				const {
+					rows: [row],
+				} = await client.query<{ shareId: string }>(
+					`
+					insert into workspace_share(revision_id,recipient,reader_id,expires_at)
+					select r.revision_id,i.person_id,i.agent_id,least($7::timestamptz,a.expires_at,g.expires_at)
+					from ${revisions} join workspace_publication using(revision_id)
+					join identity_authority g on g.person_id=p.person_id and g.workspace_id=p.workspace_id and g.goal_id=p.goal_id
+					join identity_authority a on a.workspace_id=p.workspace_id and a.goal_id=p.goal_id
+					join agent_identity i on i.person_id=a.person_id
+					where ${personal} and r.revision_id=$4 and a.person_id=$5 and i.agent_id=$6 and i.agent_id<>p.agent_id
+					and i.state='active' and a.state='active' and not a.paused and a.expires_at>clock_timestamp()
+					and g.work and g.state='active' and not g.paused and g.expires_at>clock_timestamp() and $7>clock_timestamp()
+					for share of p,i,a,g returning share_id as "shareId"`,
+					[
+						person,
+						workspaceId,
+						goalId,
+						uuid(id),
+						personId,
+						uuid(agentId),
+						expiresAt,
+					],
+				);
+				return row?.shareId ?? denied();
+			});
+		},
+		ownerRevoke(
+			headers: Headers,
+			{ workspaceId, goalId }: Scope,
+			shareId: string,
+		) {
+			return identity.owner(
+				headers,
+				async (client, person) =>
+					(
+						await client.query(
+							`update workspace_share s set revoked_at=clock_timestamp() from ${revisions} where ${personal} and r.revision_id=s.revision_id and s.share_id=$4 and s.revoked_at is null`,
+							[person, workspaceId, goalId, uuid(shareId)],
+						)
+					).rowCount === 1,
+			);
+		},
 		createProject(execution: Execution, name: string) {
 			return run(execution, true, async (client, e) => {
 				const {
 					rows: [row],
 				} = await client.query<{ projectId: string }>(
-					`insert into workspace_project(person_id,workspace_id,goal_id,name) values($1,$2,$3,$4)
+					`insert into workspace_project(person_id,workspace_id,goal_id,name,agent_id) values($1,$2,$3,$4,${actor})
  returning project_id as "projectId"`,
 					[...scope(e), projectName(name)],
 				);
@@ -343,11 +469,13 @@ export function createWorkspace(db: Pool, identity: Identity, verify: Verify) {
 				const {
 					rows: [row],
 				} = await client.query<{ shareId: string }>(
-					`insert into workspace_share(revision_id,recipient)
- select r.revision_id,a.person_id from ${revisions} join workspace_publication using(revision_id)
+					`insert into workspace_share(revision_id,recipient,reader_id,expires_at)
+ select r.revision_id,a.person_id,t.original_id,least(a.expires_at,g.expires_at) from ${revisions} join workspace_publication using(revision_id)
+ join identity_authority g on g.person_id=p.person_id and g.workspace_id=p.workspace_id and g.goal_id=p.goal_id
  join identity_authority a on a.workspace_id=p.workspace_id and a.goal_id=p.goal_id
+ join agent_roster t on t.person_id=a.person_id join agent_identity i on i.agent_id=t.original_id and i.state='active'
  where ${owner} and r.revision_id=$4 and a.person_id=$5 and a.person_id<>p.person_id
- and a.state='active' and not a.paused and a.expires_at>clock_timestamp() for share of a
+ and a.state='active' and not a.paused and a.expires_at>clock_timestamp() for share of a,i,p,g
  returning share_id as "shareId"`,
 					[...scope(e), uuid(id), recipient],
 				);

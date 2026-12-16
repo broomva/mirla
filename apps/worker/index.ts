@@ -28,6 +28,8 @@ export function createWorker(
 		(source &&
 			(!source.sourceId ||
 				source.personId !== direct.personId ||
+				source.agentId !== direct.agentId ||
+				source.agentRevision !== direct.agentRevision ||
 				source.workspaceId !== direct.workspaceId ||
 				source.goalId !== direct.goalId ||
 				!source.grantRevision.startsWith(`${direct.grantRevision}/`)))

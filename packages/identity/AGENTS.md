@@ -5,3 +5,7 @@ Check the [authentication contract](README.md) and [identity tables](migrations/
 In the [identity tests](index.test.ts), compare a valid grant with an expired or revoked one. Replay the old execution after the revision changes. Include [broker integration](../capabilities/broker/identity.test.ts) for execution changes.
 
 From the [repository root](../../AGENTS.md) run `bun run check packages/identity`.
+
+PA-26 uses [011](../agents/migrations/011_agents.sql) and [013](../workspace/migrations/013_agent_isolation.sql). Keep admission targets on the trusted server. For A43 and A47 try an omitted, substituted and pre-pause agent revision. Only a fresh assignment to an active agent should pass. If rollback fails during an owner operation, discard the connection and preserve the original error.
+
+For A43 recheck the verified owner session before commit. Expiry during the callback must roll back the write.

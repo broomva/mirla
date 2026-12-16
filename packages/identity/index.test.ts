@@ -481,4 +481,96 @@ describe.skipIf(!host)("PA-01 / PA-02 local PostgreSQL", () => {
 			await service.admit(alice, { ...scope, goalId: "other" }),
 		).toBeNull();
 	});
+	test("A43 owner session expiry rolls back pending writes", async () => {
+		let ran = false;
+		await expect(
+			service.owner(alice.headers, async (client, person) => {
+				await client.query(
+					"insert into identity_workspace(workspace_id) values ('pending')",
+				);
+				ran = true;
+				await client.query(
+					`update "session" set "expiresAt"=clock_timestamp() where "userId"=$1`,
+					[person],
+				);
+			}),
+		).rejects.toThrow("Owner access denied");
+		expect(ran).toBeTrue();
+		expect(
+			(
+				await db.query(
+					"select from identity_workspace where workspace_id='pending'",
+				)
+			).rowCount,
+		).toBe(0);
+	});
+	test("A43 failed owner rollback preserves the operation error and discards the client", async () => {
+		let discarded = false;
+		const pool = {
+			async connect() {
+				return {
+					async query(sql: string) {
+						if (sql === "rollback") throw Error("Rollback failed");
+						return { rowCount: 1 };
+					},
+					release(discard: boolean) {
+						discarded = discard;
+					},
+				};
+			},
+		} as unknown as Pool;
+		const failure = Error("Operation failed");
+		await expect(
+			createIdentity(pool, auth, verifier).owner(alice.headers, async () => {
+				throw failure;
+			}),
+		).rejects.toBe(failure);
+		expect(discarded).toBeTrue();
+		expect(
+			await service.owner(alice.headers, async (_, person) => person),
+		).toBe(alice.id);
+	});
+	test("A43 A47 assignments cannot be omitted, substituted or resurrected", async () => {
+		const legacy = await admit();
+		await db.query(
+			await Bun.file(
+				`${import.meta.dir}/../agents/migrations/011_agents.sql`,
+			).text(),
+		);
+		expect(await service.recheck(legacy)).toBeNull();
+		const a = await admit();
+		const {
+			rows: [agent],
+		} = await db.query(
+			`insert into agent_identity(person_id,name,responsibility) values($1,'Review','Check') returning agent_id as "agentId",revision as "agentRevision"`,
+			[alice.id],
+		);
+		expect(await service.admit(alice, scope, "a", agent)).toBeNull();
+		const named = await service.admit(alice, scope, null, agent);
+		if (!named) throw Error("Expected assigned execution");
+		expect(await service.recheck(named)).toBeTruthy();
+		expect(await service.recheck({ ...a, ...agent })).toBeNull();
+		expect(await service.recheck({ ...named, agentId: undefined })).toBeNull();
+		expect(
+			await service.admit(alice, scope, null, {
+				...agent,
+				agentRevision: a.agentRevision,
+			}),
+		).toBeNull();
+		await db.query(
+			"update agent_identity set state='paused' where agent_id=$1",
+			[agent.agentId],
+		);
+		expect(await service.recheck(named)).toBeNull();
+		const {
+			rows: [fresh],
+		} = await db.query(
+			`update agent_identity set state='active' where agent_id=$1 returning agent_id as "agentId",revision as "agentRevision"`,
+			[agent.agentId],
+		);
+		expect(await service.recheck(named)).toBeNull();
+		expect(await service.admit(alice, scope, null, agent)).toBeNull();
+		expect(await service.admit(alice, scope, null, fresh)).toBeTruthy();
+		expect(await service.recheck(a)).toBeTruthy();
+	});
 });

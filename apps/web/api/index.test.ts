@@ -133,6 +133,10 @@ describe.skipIf(!host)("PA-01/02/05/10/18/21–23 authenticated controls", () =>
 			"commitments/goals/migrations/008_event_order",
 		])
 			await db.file(`${root}/${path}.sql`);
+		await db.begin(async (tx) => {
+			await tx.file(`${root}/agents/migrations/011_agents.sql`);
+			await tx.file(`${root}/workspace/migrations/013_agent_isolation.sql`);
+		});
 		auth = createAuth(pool, origin, crypto.randomUUID() + crypto.randomUUID());
 		identity = createIdentity(pool, auth, channels);
 		api = personalApi({ auth, origin, db, pool, channels, verify });
