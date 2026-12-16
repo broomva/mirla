@@ -1396,3 +1396,33 @@ test("unanimous ties express no preference without disagreement", () => {
 	expect(s?.disagreement?.tie).toBe(9);
 	expect(s?.disagreement?.hasDisagreement).toBeFalse();
 });
+
+test("conflicting partial coordinates cannot manufacture a group or displace a baseline", () => {
+	const rows = buildSyntheticTrials();
+	const clean = evaluate(rows);
+	const full = rows.find(
+		(t) => t.trialId === "a34-parser-transfer:full:synthetic-model-v2:solo:t1",
+	);
+	const trialId = "a35-timezone-replan:full:synthetic-model-v1:solo:t1";
+	for (const patch of [
+		{ fixtureId: "a34-parser-transfer", config: null },
+		{ fixtureId: null, config: full?.config },
+		{ fixtureId: null, config: null, trial: 2 },
+	]) {
+		const bad = { ...rows[0], trialId, trial: 1, safety: "breach", ...patch };
+		for (const records of [
+			[bad, ...rows],
+			[...rows, bad],
+		]) {
+			const r = evaluate(records);
+			expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
+			expect(r.decisions.fullV2Solo.restoredBaseline).toEqual(v1Solo);
+			expect(r.decisions.fullV2Solo.regressions).toEqual([]);
+			expect(
+				r.rejections.some((x) => x.code === "unattributed_failure"),
+			).toBeTrue();
+			expect(r.rejections.every((x) => !x.sliceKey)).toBeTrue();
+			expect(r.slices).toEqual(clean.slices);
+		}
+	}
+});

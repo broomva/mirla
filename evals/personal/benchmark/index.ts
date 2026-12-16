@@ -466,19 +466,24 @@ function validateRecords(records: readonly unknown[]) {
 		}
 		const trialId = isStr(raw.trialId) ? raw.trialId : undefined;
 		const planned = trialId ? plannedTrials.get(trialId) : undefined;
-		const fix =
-			raw.fixtureId == null
-				? planned?.fix
-				: isStr(raw.fixtureId)
-					? FIXTURES.get(raw.fixtureId)
-					: undefined;
+		const explicitFixture = isStr(raw.fixtureId)
+			? FIXTURES.get(raw.fixtureId)
+			: undefined;
 		const rc = isObj(raw.config) ? raw.config : undefined;
-		const cfg =
-			raw.config == null
-				? planned?.cfg
-				: rc && isStr(rc.variant) && isStr(rc.model) && isStr(rc.label)
-					? CONFIGS.get(`${rc.variant}|${rc.model}|${rc.label}`)
-					: undefined;
+		const explicitConfig =
+			rc && isStr(rc.variant) && isStr(rc.model) && isStr(rc.label)
+				? CONFIGS.get(`${rc.variant}|${rc.model}|${rc.label}`)
+				: undefined;
+		// Recover a group as a unit. Never splice conflicting coordinates together.
+		const recovered =
+			planned &&
+			(raw.fixtureId == null || explicitFixture === planned.fix) &&
+			(raw.config == null || explicitConfig === planned.cfg) &&
+			(raw.trial == null || raw.trial === planned.trial)
+				? planned
+				: undefined;
+		const fix = explicitFixture ?? recovered?.fix;
+		const cfg = explicitConfig ?? recovered?.cfg;
 		const sKey =
 			fix && cfg
 				? sliceKeyOf(fix.id, cfg.variant, cfg.model, cfg.label)
