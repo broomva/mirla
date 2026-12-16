@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Context, Decision } from "../../packages/runtime";
+import { digest } from "../../packages/sandbox";
 import { withFixture } from "./fixture";
 import { createAgent } from "./index";
 import { localComputer, synthetic } from "./synthetic";
@@ -85,6 +86,95 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(
 				(await f.memory.payload(f.execution, { text: "digest" })).status,
 			).toBe("found");
+		});
+	},
+	30000,
+);
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"A1/A8 bind the requested revision and fit escaped text in the private result",
+	async () => {
+		await withFixture(async (f) => {
+			const seen: Context[] = [];
+			const original = await f.workspace.export(f.execution, f.revisionId);
+			const content = Buffer.from("\n".repeat(32768));
+			const cases = [
+				{ ...original, revisionId: crypto.randomUUID() },
+				{ ...original, size: original.size + 1 },
+				{ ...original, digest: "0".repeat(64) },
+				original,
+				{ ...original, content, digest: digest(content), size: content.length },
+			];
+			const agent = createAgent(
+				{
+					db: f.db,
+					clock: () => new Date(),
+					key: () => new Uint8Array(32),
+					leaseMs: 60000,
+					start: () => ({
+						identity: f.identity,
+						profile: "synthetic",
+						policy: async () => "allow",
+						lookup: async () => null,
+						model: {
+							profile: "synthetic",
+							levels: new Map([["default", 1]]),
+							async *stream(context, d) {
+								await d.guard();
+								seen.push(context);
+								yield "";
+								const decision: Decision =
+									seen.length <= cases.length
+										? {
+												kind: "call",
+												name: "workspace.read",
+												input: JSON.stringify({ revisionId: f.revisionId }),
+											}
+										: { kind: "yield", question: "Review" };
+								return { decision, actual: 1 };
+							},
+						},
+					}),
+				},
+				f.execution,
+				{
+					...f,
+					workspace: {
+						...f.workspace,
+						async export() {
+							return cases[seen.length - 1];
+						},
+					},
+				},
+			);
+			expect(
+				(await agent.dispatch(new AbortController().signal, "request")).status,
+			).toBe("waiting");
+			expect(seen).toHaveLength(cases.length + 1);
+			const statuses = seen
+				.slice(1)
+				.map((c) => JSON.parse(c.evidence.at(-1) ?? "{}").status);
+			expect(statuses).toEqual([
+				"unavailable",
+				"unavailable",
+				"unavailable",
+				"private",
+				"private",
+			]);
+			expect(JSON.stringify(seen.slice(0, 4))).not.toContain("Hall B");
+			expect(JSON.parse(seen[4].recent.at(-1) ?? "{}").untrusted.text).toBe(
+				original.content.toString(),
+			);
+			const preview = JSON.parse(seen[5].recent.at(-1) ?? "{}").untrusted;
+			expect(preview.truncated).toBe(true);
+			expect(preview.digest).toBe(digest(content));
+			expect(preview.text.length).toBeGreaterThan(0);
+			expect(preview.text).toBe(
+				content.toString().slice(0, preview.text.length),
+			);
+			expect(Buffer.byteLength(JSON.stringify(preview))).toBeLessThanOrEqual(
+				65536,
+			);
 		});
 	},
 	30000,

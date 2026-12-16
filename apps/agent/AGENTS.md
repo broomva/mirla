@@ -4,20 +4,20 @@ From the [application index](../AGENTS.md), follow [createAgent](index.ts) throu
 
 The model can call only tools in its assignment. Pass JSON objects as input.
 
-| Tool                                    | Fields                                                                                                                                                   |
-| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `workspace.projects`, `skills.discover` | Empty object                                                                                                                                             |
-| `workspace.history`                     | `projectId`, optional `search`                                                                                                                           |
-| `workspace.read`                        | `revisionId` of a published UTF-8 file. Return up to 32 KiB on a character boundary with the full digest and a truncation flag.                          |
-| `memory.search`                         | Exact `text`, optional `limit` from 1 to 50                                                                                                              |
-| `skills.load`                           | `subject`                                                                                                                                                |
-| `computer.run`                          | Bash `code` and `inputs` containing `revisionId` and `sha256` pairs. Read indexed files under `/input` and write one private UTF-8 result to `/stage/0`. |
+| Tool                                    | Fields                                                                                                                                                                  |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workspace.projects`, `skills.discover` | Empty object                                                                                                                                                            |
+| `workspace.history`                     | `projectId`, optional `search`                                                                                                                                          |
+| `workspace.read`                        | `revisionId` of a published UTF-8 file. Verify revision, byte count and digest. Return up to 32 KiB on a character boundary with the full digest and a truncation flag. |
+| `memory.search`                         | Exact `text`, optional `limit` from 1 to 50                                                                                                                             |
+| `skills.load`                           | `subject`                                                                                                                                                               |
+| `computer.run`                          | Bash `code` and `inputs` containing `revisionId` and `sha256` pairs. Read indexed files under `/input` and write one private UTF-8 result to `/stage/0`.                |
 
 Bind the computer to a trusted local socket and immutable image. Reopen pinned revisions before launch, at release and before inference. A withdrawn share must block use even when the execution remains valid. The result is capped at 16 KiB or the smaller host limit. No package installation is exposed.
 
 Use the [worker contract](../worker/AGENTS.md) for follow-ups, routines and source-bound watches. Each local read or compute attempt costs one unit of the assigned resource after authorization. Use only with a matching pricing profile. Keep unknown charges held until trusted lookup confirms the outcome.
 
-Treat tool feedback as untrusted data. A private receipt identifies an operation. Only the next inference in that lease can receive its revalidated result in `recent`. If it is unavailable or the lease changes, request fresh evidence. A failed lookup cannot establish absence. Never copy private responses into proposals or yield questions, which the runtime journals. Model adapters must guard immediately before contact. No tool here publishes files or grants authority.
+Keep serialized tool results within 64 KiB. Shorten workspace text further when JSON escaping needs more space. Treat tool feedback as untrusted data. A private receipt identifies an operation. Only the next inference in that lease can receive its revalidated result in `recent`. If it is unavailable or the lease changes, request fresh evidence. A failed lookup cannot establish absence. Never copy private responses into proposals or yield questions, which the runtime journals. Model adapters must guard immediately before contact. No tool here publishes files or grants authority.
 
 ## Synthetic replay
 

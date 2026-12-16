@@ -8,7 +8,12 @@ import type {
 import { digest } from "../../packages/sandbox";
 import { createWorker, type Host } from "../worker";
 import { type Computer, compute } from "./computer";
-import { type ReadServices, readers } from "./reads";
+import {
+	MAX_RESULT_BYTES,
+	type ReadServices,
+	readers,
+	verifyRevision,
+} from "./reads";
 
 type Adapters = Pick<
 	Runtime,
@@ -22,7 +27,7 @@ type Services = ReadServices & { computer?: Computer };
 
 function bounded(value: unknown) {
 	const json = JSON.stringify(value);
-	if (!json || Buffer.byteLength(json) > 64 * 1024)
+	if (!json || Buffer.byteLength(json) > MAX_RESULT_BYTES)
 		throw Error("Result unavailable");
 	return json;
 }
@@ -120,7 +125,7 @@ function local(
 						execution,
 						pin.revisionId,
 					);
-					if (digest(file.content) !== pin.sha256) throw Error("Input changed");
+					verifyRevision(file, pin.revisionId, pin.sha256);
 				}
 				return value;
 			};

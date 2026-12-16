@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Execution } from "../../packages/identity";
+import { digest } from "../../packages/sandbox";
 import { WorkspaceAccessDenied } from "../../packages/workspace/access";
 import { type ReadServices, readers } from "./reads";
 
@@ -45,7 +46,7 @@ function makeServices(overrides?: {
 						revisionId: REVISION,
 						baseId: null,
 						path: "notes/plan.md",
-						digest: "abc123",
+						digest: digest("hello world\n"),
 						size: 12,
 						stagedAt: new Date("2026-12-16T10:00:00.000Z"),
 						publishedAt: new Date("2026-12-16T10:01:00.000Z"),
@@ -66,7 +67,7 @@ function makeServices(overrides?: {
 				return {
 					revisionId,
 					path: "notes/plan.md",
-					digest: "abc123",
+					digest: digest("hello world\n"),
 					size: content.byteLength,
 					content,
 				};
@@ -249,7 +250,7 @@ describe("apps/agent/reads", () => {
 		expect(smallOut).toEqual({
 			revisionId: REVISION,
 			path: "notes/plan.md",
-			digest: "abc123",
+			digest: digest("hello world\n"),
 			size: 12,
 			text: "hello world\n",
 			truncated: false,
@@ -266,7 +267,7 @@ describe("apps/agent/reads", () => {
 					return {
 						revisionId,
 						path: "notes/large.md",
-						digest: "sha256-large",
+						digest: digest(largeContent),
 						size: largeContent.byteLength,
 						content: largeContent,
 					};
@@ -281,7 +282,7 @@ describe("apps/agent/reads", () => {
 		expect(largeOut).toEqual({
 			revisionId: REVISION,
 			path: "notes/large.md",
-			digest: "sha256-large",
+			digest: digest(largeContent),
 			size: largeContent.byteLength,
 			text: "a".repeat(32_766),
 			truncated: true,
@@ -311,7 +312,7 @@ describe("apps/agent/reads", () => {
 						return {
 							revisionId,
 							path: "blob.bin",
-							digest: "bin",
+							digest: digest(content),
 							size: content.byteLength,
 							content,
 						};

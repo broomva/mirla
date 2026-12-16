@@ -1,6 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import type { Execution } from "../../packages/identity";
 import type { createMemory } from "../../packages/memory";
+import { digest } from "../../packages/sandbox";
 import type { privateSkills } from "../../packages/skills";
 import type { createWorkspace } from "../../packages/workspace";
 
@@ -20,6 +21,7 @@ const MAX_TEXT_BYTES = 1024;
 const MAX_OPERATION_ID_BYTES = 128;
 const MAX_MEMORY_LIMIT = 50;
 const MAX_READ_BYTES = 32_768;
+export const MAX_RESULT_BYTES = 64 * 1024;
 
 const UUID_RE = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
@@ -96,13 +98,50 @@ function iso(value: Date) {
 	return value.toISOString();
 }
 
-function decodeBoundedUtf8(bytes: Uint8Array, limit: number) {
-	if (!isUtf8(bytes) || bytes.includes(0))
+type ExportedFile = Awaited<ReturnType<ReadServices["workspace"]["export"]>>;
+
+export function verifyRevision(
+	file: ExportedFile,
+	revisionId: string,
+	expected?: string,
+) {
+	if (
+		file.revisionId !== revisionId ||
+		!(file.content instanceof Uint8Array) ||
+		file.size !== file.content.byteLength ||
+		(expected !== undefined && file.digest !== expected) ||
+		file.digest !== digest(file.content)
+	)
+		throw new InvalidRead("Invalid workspace revision");
+}
+
+function preview(file: ExportedFile) {
+	const { content, revisionId, path, digest, size } = file;
+	if (!isUtf8(content) || content.includes(0))
 		throw new InvalidRead("Workspace revision is not valid UTF-8 text");
-	let cut = Math.min(bytes.length, limit);
-	// On a valid revision at most three continuation bytes can precede the cut.
-	while (cut < bytes.length && (bytes[cut] & 0xc0) === 0x80) cut--;
-	return { text: UTF8.decode(bytes.subarray(0, cut)), cut };
+	let cut = Math.min(content.length, MAX_READ_BYTES);
+	while (cut < content.length && (content[cut] & 0xc0) === 0x80) cut--;
+	const result = {
+		revisionId,
+		path,
+		digest,
+		size,
+		text: UTF8.decode(content.subarray(0, cut)),
+		truncated: cut < size,
+	};
+	if (Buffer.byteLength(JSON.stringify(result)) <= MAX_RESULT_BYTES)
+		return result;
+	// Account for metadata and JSON escapes without splitting a Unicode character.
+	let remaining =
+		MAX_RESULT_BYTES -
+		Buffer.byteLength(JSON.stringify({ ...result, text: "", truncated: true }));
+	let end = 0;
+	for (const character of result.text) {
+		remaining -= Buffer.byteLength(JSON.stringify(character)) - 2;
+		if (remaining < 0) break;
+		end += character.length;
+	}
+	return { ...result, text: result.text.slice(0, end), truncated: true };
 }
 
 export function readers(
@@ -167,21 +206,8 @@ export function readers(
 				const parsed = parseObject(operationId, input, ["revisionId"]);
 				const revisionId = requireUuid(parsed.revisionId, "Invalid revisionId");
 				const file = await services.workspace.export(scope(), revisionId);
-				if (
-					!(file.content instanceof Uint8Array) ||
-					!Number.isSafeInteger(file.size) ||
-					file.size < 0
-				)
-					throw new InvalidRead("Invalid workspace revision");
-				const { text, cut } = decodeBoundedUtf8(file.content, MAX_READ_BYTES);
-				return {
-					revisionId: file.revisionId,
-					path: file.path,
-					digest: file.digest,
-					size: file.size,
-					text,
-					truncated: file.content.byteLength > cut || file.size > cut,
-				};
+				verifyRevision(file, revisionId.toLowerCase());
+				return preview(file);
 			},
 		],
 		[
