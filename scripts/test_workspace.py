@@ -15,8 +15,10 @@ class GovernanceTest(unittest.TestCase):
             root = Path(tmp).resolve()
             leaf = root / "apps" / "new"
             leaf.mkdir(parents=True)
+            for directory, link in ((root, "apps/AGENTS.md"), (root / "apps", "new/AGENTS.md")):
+                (directory / "CLAUDE.md").write_text("@AGENTS.md")
+                (directory / "AGENTS.md").write_text(f"[guide]({link})")
             patterns = ["apps/*", "packages/*"]
-            check_workspace_guides(root, patterns)  # No manifest yet.
             (leaf / "package.json").write_text("{}")
             for name, content, error in (
                 ("CLAUDE.md", "@AGENTS.md", "AGENTS.md"),
@@ -33,6 +35,44 @@ class GovernanceTest(unittest.TestCase):
                 check_workspace_guides(root, patterns)
             (leaf / "CLAUDE.md").write_text("@AGENTS.md\n")
             check_workspace_guides(root, patterns)
+
+    def test_index_routes_survive_workspace_moves(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            parent = root / "apps"
+            leaf = parent / "web"
+            leaf.mkdir(parents=True)
+            for directory in (root, parent, leaf):
+                (directory / "AGENTS.md").write_text("Guide")
+                (directory / "CLAUDE.md").write_text("@AGENTS.md")
+            (leaf / "package.json").write_text("{}")
+            patterns = ["apps/*"]
+            with self.assertRaisesRegex(SystemExit, "apps/AGENTS.md"):
+                check_workspace_guides(root, patterns)
+            (root / "AGENTS.md").write_text("[apps](apps/AGENTS.md)")
+            with self.assertRaisesRegex(SystemExit, "web/AGENTS.md"):
+                check_workspace_guides(root, patterns)
+            (parent / "AGENTS.md").write_text("[web](web/AGENTS.md)")
+            check_workspace_guides(root, patterns)
+            leaf.rename(parent / "client")
+            with self.assertRaisesRegex(SystemExit, "broken route"):
+                check_workspace_guides(root, patterns)
+            (parent / "AGENTS.md").write_text("[client](client/AGENTS.md)")
+            check_workspace_guides(root, patterns)
+
+    def test_direct_link_without_parent_index(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            leaf = root / "evals" / "example"
+            leaf.mkdir(parents=True)
+            (leaf / "package.json").write_text("{}")
+            (leaf / "AGENTS.md").write_text("Example")
+            (root / "AGENTS.md").write_text("[example](evals/example/AGENTS.md)")
+            for directory in (root, leaf):
+                (directory / "CLAUDE.md").write_text("@AGENTS.md")
+            check_workspace_guides(root, ["evals/*"])
+            with self.assertRaisesRegex(SystemExit, "evals/AGENTS.md"):
+                check_workspace_guides(root, ["evals/*"], (root / "evals",))
 
     def test_required_gates(self):
         gate = {"required_checks": ["check", "security", "stability-check"], "required_strata": ["A", "B", "C"]}

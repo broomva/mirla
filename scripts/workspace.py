@@ -21,12 +21,15 @@ def check_guide(directory, root):
     bridge = directory / "CLAUDE.md"
     if not bridge.is_file() or bridge.read_text().strip() != "@AGENTS.md":
         raise SystemExit(f"{directory}: use @AGENTS.md as the sole Claude import.")
+    targets = set()
     for link in re.findall(r"\]\(([^)]+)\)", guide.read_text()):
         if "://" in link:
             continue
         target = (directory / link.split("#")[0]).resolve()
         if not target.is_relative_to(root) or not target.is_file():
             raise SystemExit(f"{guide}: broken route {link}. Link the existing file.")
+        targets.add(target)
+    return targets
 
 
 def check_governance(gate, jobs):
@@ -43,17 +46,35 @@ def check_governance(gate, jobs):
         raise SystemExit(f"Restore the missing required CI jobs: {sorted(missing)}")
 
 
-def check_workspace_guides(root, patterns):
+def check_workspace_guides(root, patterns, required_indexes=()):
+    indexes = {root: check_guide(root, root)}
+
+    def require_link(index, directory):
+        guide = directory / "AGENTS.md"
+        if guide not in indexes[index]:
+            raise SystemExit(f"{index / 'AGENTS.md'}: add a link to {guide.relative_to(index)}.")
+
+    for index in required_indexes:
+        require_link(root, index)
+        indexes[index] = check_guide(index, root)
+
     for pattern in patterns:
         for manifest in sorted(root.glob(f"{pattern}/package.json")):
-            check_guide(manifest.parent, root)
+            directory = manifest.parent
+            parent = directory.parent
+            if parent != root and (parent / "AGENTS.md").is_file():
+                if parent not in indexes:
+                    require_link(root, parent)
+                    indexes[parent] = check_guide(parent, root)
+            else:
+                parent = root
+            require_link(parent, directory)
+            check_guide(directory, root)
 
 
 def check_workspace():
     manifest = json.loads((ROOT / "package.json").read_text())
-    for directory in (ROOT, ROOT / "apps", ROOT / "packages"):
-        check_guide(directory, ROOT)
-    check_workspace_guides(ROOT, manifest["workspaces"])
+    check_workspace_guides(ROOT, manifest["workspaces"], (ROOT / "apps", ROOT / "packages"))
     tasks = json.loads((ROOT / "turbo.json").read_text())["tasks"]
     for name in {"test", "//#test", *(key for key in tasks if key.endswith("#test"))}:
         if tasks.get(name, {}).get("cache") is not False:
