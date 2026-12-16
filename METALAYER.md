@@ -2,6 +2,12 @@
 
 The [contributor index](AGENTS.md) routes work. The [policy](.control/policy.yaml) configures bstack's PR gate for its operators. GitHub runs [the checks](.github/workflows/check.yml). A local checkout alone cannot enforce remote merge policy.
 
+## Independent review
+
+Mirla requires two independent reviews for governance changes. A is OpenAI Codex. C is Google Gemini on Vertex AI. Give separate reviewers the same commit and review packet. Record both decisions with the commit and packet digest. Resolve findings and repeat the reviews when the commit changes. A missing or rejected review blocks the merge.
+
+CI checks the panel configuration. The merge operator verifies the actual review records and all required checks. Use a policy reader that supports the Mirla panel. A reader that requires three reviewers must stop on this policy.
+
 ## Verify a change
 
 1. Run the focused command from the relevant guide. Check the result and a meaningful failure case.

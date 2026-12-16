@@ -117,13 +117,14 @@ def check_governance(gate, jobs):
             "scripts/workspace.py", "scripts/test_workspace.py",
         }),
         ("required_checks", {"check", "security", "stability-check"}),
-        ("required_strata", {"A", "B", "C"}),
     ):
         values = gate.get(field) if isinstance(gate, dict) else None
         if (not isinstance(values, list)
                 or not all(isinstance(value, str) and value.strip() for value in values)
                 or not minimum.issubset(values)):
             raise SystemExit(f"Restore {field} as a list containing {sorted(minimum)}.")
+    if gate.get("required_strata") not in (["A", "C"], ["C", "A"]):
+        raise SystemExit("Set required_strata to [A, C] for independent Codex and Vertex Gemini reviews.")
     pending = list(gate["required_checks"])
     graph = {}
     while pending:

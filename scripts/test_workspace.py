@@ -141,7 +141,7 @@ class GovernanceTest(unittest.TestCase):
                 checkout(options)
 
     def test_duplicate_yaml_keys(self):
-        for text in ("gate: {required_strata: [A], required_strata: [A,B,C]}",
+        for text in ("gate: {required_strata: [A], required_strata: [A,C]}",
                      "with:\n  ref: main\n  ref: stable"):
             with self.assertRaisesRegex(SystemExit, "duplicate YAML"):
                 workspace["load_yaml"](text)
@@ -155,11 +155,16 @@ class GovernanceTest(unittest.TestCase):
                 "scripts/workspace.py", "scripts/test_workspace.py",
             ],
             "required_checks": ["check", "security", "stability-check"],
-            "required_strata": ["A", "B", "C"],
+            "required_strata": ["A", "C"],
         }
         step = {"run": "echo check"}
         jobs = {name: {"steps": [step]} for name in gate["required_checks"]}
         check_governance(gate, jobs)
+        check_governance({**gate, "required_strata": ["C", "A"]}, jobs)
+        for panel in (["A", "A"], ["C", "C"], ["A", "B"], ["B", "C"],
+                      ["A", "C", "C"], ["A", "B", "C"], ["A", "C", "unknown"]):
+            with self.subTest(panel=panel), self.assertRaisesRegex(SystemExit, "required_strata"):
+                check_governance({**gate, "required_strata": panel}, jobs)
         chain = {**jobs, "security": {**jobs["security"], "needs": "prepare"},
                  "prepare": {"steps": [step], "needs": ["build"]}, "build": {"steps": [step]}}
         check_governance(gate, chain)
