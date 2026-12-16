@@ -3256,7 +3256,9 @@
         return el;
       }
       function actionsFor(el) {
-        const active = saved.has(el.id);
+        // Revocation can update a reply while another conversation is open.
+        const owner = books.find((book) => book.log.contains(el));
+        const active = owner.saved.has(el.id);
         return `<div class="controls">${tool(`reply:${el.id}`, "Reply", "reply")}${tool(`mark:${el.id}`, active ? "Remove bookmark" : "Bookmark reply", "mark", `aria-pressed="${active}"`)}${tool(`copy:${el.id}`, "Copy reply", "copy")}${el.dataset.source ? btn(`source:${el.id}`, `${icon("link") + sources[el.dataset.source].length} sources`, "source") : ""}</div>`;
       }
       function updateText(el) {

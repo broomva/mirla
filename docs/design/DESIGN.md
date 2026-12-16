@@ -57,7 +57,7 @@ metadata: {backgroundColor: '{colors.mist}', textColor: '{colors.secondary}', ty
 link: {backgroundColor: '{colors.paper}', textColor: '{colors.primary}'},
 destructive-action: {backgroundColor: '{colors.paper}', textColor: '{colors.danger}'},
 confirmed-receipt: {backgroundColor: '{colors.paper}', textColor: '{colors.success}', typography: '{typography.detail}'},
-primary-button: {backgroundColor: '{colors.ink}', textColor: '{colors.snow}', typography: '{typography.control}', rounded: '{rounded.full}'},
+primary-button: {backgroundColor: '{colors.ink}', textColor: '{colors.paper}', typography: '{typography.control}', rounded: '{rounded.full}'},
 composer: {backgroundColor: '{colors.paper}', textColor: '{colors.ink}', typography: '{typography.body}', rounded: '{rounded.full}'},
 suggestion: {backgroundColor: '{colors.lake}', textColor: '{colors.snow}', rounded: '{rounded.card}'},
 result: {backgroundColor: '{colors.mist}', textColor: '{colors.ink}', typography: '{typography.title}', rounded: '{rounded.card}'},
@@ -79,13 +79,13 @@ Start with the person’s intent, the active recipient and the verified state. R
 
 **First encounter.** Open on a beautiful, sparsely inhabited place. Mirla is already there. Give the person a direct path to talk or ask for work. Learn through the relationship. Leave sample tasks, assumed memories and setup questionnaires out of the first visit.
 
-**Creative autonomy.** Mirla can independently grow places, invent inhabitants and leave traces of shared experience. Apply eligible changes within current authority, privacy, quality and budget limits. Offer a reason, undo and a way to pause evolution. Worldbuilding grants no new permissions. See `@2026-12-16-living-world.html#experience`.
+**Creative autonomy.** Mirla can independently grow places, invent inhabitants and leave traces of shared experience. Require a trigger from authorized work or new relevant evidence. Idle time alone changes no content. Apply eligible changes within current authority, privacy, quality and budget limits. Offer a reason, undo and a way to pause evolution. Worldbuilding grants no new permissions. See `@2026-12-16-living-world.html#experience`.
 
 ## Colors
 
 Use the tokens above as a working palette. The [material study](foundations.html) pairs each reading color with a dark appearance candidate using CSS `light-dark()`. Test each pair before adopting it. Keep the landscape independent of that selection. Let people select system, light or dark interface appearance independently of the hour in the world. Sample scenery for atmospheric accents, glass and reflections. Preserve semantic roles, focus and contrast through every transition. A sunset can warm a surface while a destructive action keeps its meaning.
 
-- Paper and ink carry sustained reading. Mist groups related information. Secondary supports metadata. Pine green is the primary interactive accent on light surfaces.
+- Paper and ink carry sustained reading. Reverse that pair for the primary button in both appearances. Mist groups related information. Secondary supports metadata. Pine green is the primary interactive accent on light surfaces.
 - Lake and snow provide a dependable opaque pair over imagery. Gold belongs to Mirla’s bill, eye ring and small reflected highlights. Keep gold off pale text surfaces.
 - Pair caution with daylight. Use danger and success on paper with a verb, icon or receipt. Reserve focus for the keyboard indicator and add a light outer keyline on variable scenes.
 - Measure the composited result across bright and dark backgrounds. Require 4.5 to 1 for body text, 3 to 1 for large text and essential graphics. Increase the local scrim or use the opaque pair when contrast fails.
@@ -138,9 +138,9 @@ A quiet outcome can stay in Activity. Avoid praise loops, invented progress, gui
 ## Components
 
 - **Identity and navigation.** The portrait switches conversations. Mirla starts as primary. A switch selects a recipient and preserves separate histories. The owner changes the primary role through explicit management. The ellipsis manages this conversation. Plus adds context to the next turn. The workspace button opens or collapses the sole navigation tree.
-- **Cast.** Keep Mirla recognizable as the product’s central companion. Give the selected teammate its own face, name, voice in the conversation and the same controls. Distinguish permanent residents, temporary visitors, ambient life and objects. Only a verified agent binding can open a direct agent chat. Always identify the actual speaker and performer.
+- **Cast.** Keep Mirla recognizable as the product’s central companion. Give the selected teammate its own face, name, voice in the conversation and the same controls. Preserve the speaker on resumption and resolve saved replies within their original conversation. Distinguish permanent residents, temporary visitors, ambient life and objects. Only a verified agent binding can open a direct agent chat. Always identify the actual speaker and performer.
 - **Resident.** Match the brushwork, layered detail and light of the [painted master](world/evening.webp). Animals, plants, spirits and imagined forms share this standard. Keep identifying details through 35–40 px portraits, 46–56 px previews and 56–68 px working miniatures. Activate the working figure to inspect or stop its task. Keep a name and text status if art fails.
-- **Generated result.** Start with a sentence. Add a comparison, calendar, route, checklist, chart or editable artifact when it improves the decision. Compose trusted primitives with scoped references. Keep provenance, revision and audience reachable. Unknown components degrade to readable text and authorized links.
+- **Generated result.** Start with a sentence. Add a comparison, calendar, route, checklist, chart or editable artifact when it improves the decision. Compose trusted primitives with scoped references. Keep provenance, revision and audience reachable. Unknown components degrade to readable text and authorized links. Defer approvals when the channel cannot present the necessary decision safely. Previewing a revision never runs it. Require separate authorization for a sandbox run.
 - **Decision.** Show actor, effect, audience, scope, cost ceiling and expiry where applicable. Label the specific action and offer a clear refusal. Revalidate on activation and remove stale choices. Keep pause, cancel and access controls independent of the model.
 - **Recovery.** Show the last verified result, what remains uncertain, reserved cost and a safe next action. Resume from a reconciled checkpoint. A scene restoration changes only the presentation.
 

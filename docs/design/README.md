@@ -5,11 +5,17 @@ Mirla starts as the primary agent. A person can hand over an outcome, close the 
 ## Start here
 
 - **Designing a screen or a resident** · Read [DESIGN.md](DESIGN.md) first. Its structured tokens and interaction rules guide agents and reviewers. The early [identity studies](index.html) and their stylesheet remain exploratory.
-- **Implementing a behavior** · Read the [living world specification](2026-12-16-living-world.html) for the primitives, boundaries, examples and [acceptance cases](2026-12-16-living-world.html#acceptance). The [personal agent specification](../specs/personal-agent.md) governs work and authority. The approved v0.7 baseline includes the original workspace and the teammate extension. The [v0.8 draft](https://github.com/broomva/mirla/blob/c9a3dfdd83ec782829ce0d979fbffaaed6c0c100/docs/specs/personal-agent-v0.8-draft.md) describes proposed behavior. Implementation remains on hold.
+- **Implementing a behavior** · Read the [living world specification](2026-12-16-living-world.html) for the primitives, boundaries, examples and [acceptance cases](2026-12-16-living-world.html#acceptance). The [personal agent specification](../specs/personal-agent.md) governs work and authority. The approved v0.7 baseline includes the original workspace and the teammate extension. The [v0.8 draft](../specs/personal-agent-v0.8-draft.md) describes proposed behavior. Implementation remains on hold.
 - **Checking materials** · In [Light and material](foundations.html), use the arrow keys within each group. Cross morning and night with light and dark reading surfaces. Check that changing the system appearance preserves a manual choice while the page is open. This is a visual study with synthetic copy.
 - **Reviewing the experience** · The [specialist board](agency.webp) shows Home, the proposal and permission review. Open the conversation study below to try either path.
 
 Open the [living world study](world/conversation.html#flock) with a travel specialist already present. Try **Play activity**, enter either chat, then use the portrait to switch. **World** lets you vary the evidence behind the scene. The [specialist proposal](world/conversation.html#specialist) starts before consent. Choose **Restart**, then **Specialist study** to repeat the decision. Everything runs in memory with synthetic examples. The study makes no model calls, provider requests, deliveries or schedules.
+
+### Replay a failure case
+
+Open the established study with **Play activity**. Stop the preview and open Wayfinder’s conversation. Choose **Resume**. The check starts again without adding a message from you. Open Wayfinder’s limits and leave them open until the check finishes. The working pose should stop there and in the conversation.
+
+In Mirla’s chat, choose a Friday time and bookmark the request for approval. Before approving, switch to Wayfinder. Turn Calendar off and back on in agent settings. Return to Mirla. The old approval must be unavailable and the bookmark must still be selected.
 
 ## Design decisions
 
@@ -116,7 +122,7 @@ The [agent design guide](DESIGN.md) owns visual tokens, materials, spacing, type
 | ----------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------- |
 | PA-29 · World           | W1, W6, W7, W9–W11 | Recognizable places, quiet first use, work limits, reversible changes and independent appearance.             |
 | PA-30 · Inhabitants     | W2, W3, W8, W12    | Persistent identities, small portraits, access by name and the distinction between a visitor and an agent.    |
-| PA-31 · Presence        | W4, W6, W8, W12    | Two simultaneous tasks, accurate attribution, stale events, interruption, silence and still poses.            |
+| PA-31 · Presence        | W4, W6–W8, W12     | Two simultaneous tasks, accurate attribution, stale events, interruption, silence and still poses.            |
 | PA-32 · Personalization | W5, W10            | Explain, correct, undo and withdraw the evidence for a change.                                                |
 | PA-33 · Workspace       | W7–W9, W11, W13    | Inspect the same revision from chat and files, preserve drafts and keep decisions accessible without scenery. |
 
