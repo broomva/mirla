@@ -82,6 +82,18 @@
         "@mirla/billing": "workspace:*",
       },
     },
+    "packages/runtime": {
+      "name": "@mirla/runtime",
+      "dependencies": {
+        "@mirla/billing": "workspace:*",
+        "@mirla/capabilities": "workspace:*",
+        "@mirla/commitments": "workspace:*",
+        "@mirla/identity": "workspace:*",
+      },
+      "devDependencies": {
+        "exceljs": "4.4.0",
+      },
+    },
     "packages/sandbox": {
       "name": "@mirla/sandbox",
       "dependencies": {
@@ -168,6 +180,8 @@
     "@mirla/observability": ["@mirla/observability@workspace:packages/observability"],
 
     "@mirla/personal": ["@mirla/personal@workspace:evals/personal"],
+
+    "@mirla/runtime": ["@mirla/runtime@workspace:packages/runtime"],
 
     "@mirla/sandbox": ["@mirla/sandbox@workspace:packages/sandbox"],
 
