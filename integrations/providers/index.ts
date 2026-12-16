@@ -23,8 +23,11 @@ async function json(response: Response) {
 	requireValid(
 		response.status === 200 &&
 			!response.redirected &&
-			response.headers.get("content-type")?.split(";")[0] ===
-				"application/json" &&
+			response.headers
+				.get("content-type")
+				?.split(";")[0]
+				.trim()
+				.toLowerCase() === "application/json" &&
 			response.body,
 	);
 	const reader = response.body.getReader();

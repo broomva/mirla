@@ -75,6 +75,7 @@ async function fixture(provider: string) {
 	};
 	const state = {
 		offline: false,
+		contentType: "application/json",
 		isError: undefined as unknown,
 		paginated: false,
 		drift: false,
@@ -114,7 +115,10 @@ async function fixture(provider: string) {
 			await state.wait(request.signal);
 			if (state.forbidden) return new Response(null, { status: 403 });
 			if (request.method === "GET") {
-				if (!state.paginated) return Response.json(row);
+				if (!state.paginated)
+					return Response.json(row, {
+						headers: { "content-type": state.contentType },
+					});
 				return new URL(request.url).searchParams.get("cursor") === "part2"
 					? Response.json({
 							...row,
@@ -237,6 +241,20 @@ test("A29/A30 trusted registration, isolated tenants and the same evidence over 
 	client.disconnect();
 });
 
+test("A30 JSON media types allow case and whitespace variations", async () => {
+	const { client, handles, state, e } = await fixture("archive");
+	for (const type of [
+		"Application/JSON; charset=utf-8",
+		"application/json ; charset=utf-8",
+	]) {
+		state.contentType = type;
+		expect((await client.read(e, handles[2])).status).toBe("completed");
+	}
+	state.contentType = "application/jsonp";
+	expect((await client.read(e, handles[2])).status).toBe("failed");
+	client.disconnect();
+});
+
 test("A30 paginated exports pin one revision and transport denials never fall back", async () => {
 	const { client, handles, state, e, calls } = await fixture("archive");
 	state.paginated = true;
@@ -351,10 +369,15 @@ test.skipIf(!socket)(
 			const connection = await open(e);
 			if (!connection) throw Error();
 			const receive = subscription(connection, events, key, "forecast");
-			function signed(cursor: number, extra = {}, offset = 0) {
+			function signed(
+				cursor: number,
+				extra = {},
+				offset = 0,
+				timestamp = "2032-01-01T00:00:00.000Z",
+			) {
 				const body = JSON.stringify({
 					type: "resource.changed",
-					timestamp: "2032-01-01T00:00:00.000Z",
+					timestamp,
 					data: {
 						provider: "weather",
 						tenant: "north",
@@ -392,7 +415,13 @@ test.skipIf(!socket)(
 			])
 				expect((await receive(...args)).status).toBe("failed");
 			expect(await events.discover(e)).toBeNull();
-			const accepted = await receive(headers, body);
+			const remaining = 16384 - Buffer.byteLength(signed(1, { note: "" })[1]);
+			const note =
+				"界".repeat(Math.floor(remaining / 3)) + "a".repeat(remaining % 3);
+			const oversized = signed(1, { note: `${note}a` });
+			expect(oversized[1].length).toBeLessThan(16384);
+			expect((await receive(...oversized)).status).toBe("denied");
+			const accepted = await receive(...signed(1, { note }));
 			expect(
 				accepted.status === "completed" && accepted.value.wakes.length,
 			).toBe(1);
@@ -403,8 +432,24 @@ test.skipIf(!socket)(
 				key,
 				"forecast",
 			);
-			const replay = await restart(...signed(1, {}, 1));
-			expect(replay.status === "completed" && replay.value.wakes).toEqual([]);
+			for (const timestamp of [
+				"2032-01-01T00:00:00Z",
+				"2032-01-01T00:00:00.000000Z",
+				"2031-12-31T19:00:00-05:00",
+			]) {
+				const replay = await restart(...signed(1, {}, 1, timestamp));
+				expect(replay.status === "completed" && replay.value.wakes).toEqual([]);
+			}
+			for (const invalid of [
+				"2032-02-31T00:00:00Z",
+				"2032-01-01T24:00:00Z",
+				"2032-01-01T00:00:00",
+				"2032-01-01T00:00:00.000001Z",
+			]) {
+				expect((await receive(...signed(2, {}, 0, invalid))).status).toBe(
+					"failed",
+				);
+			}
 			expect(await events.discover(e)).toBeNull();
 			const gap = await receive(...signed(3));
 			expect(gap.status === "completed" && gap.value.gaps[0].missing).toBe(2);

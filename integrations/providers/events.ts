@@ -6,6 +6,23 @@ import {
 	envelope,
 } from "../../packages/commitments/events";
 
+// The ledger compares exact millisecond instants on replay. Never round a change.
+function eventTime(value: unknown) {
+	const match =
+		typeof value === "string" &&
+		/^(\d{4}-\d{2}-\d{2})T((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.(\d{1,3})0*)?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.exec(
+			value,
+		);
+	if (!match) throw Error("Invalid event timestamp");
+	const [, day, clock, fraction = "", zone] = match;
+	// Date can roll a nonexistent calendar day into the next month.
+	if (new Date(day).toISOString().slice(0, 10) !== day)
+		throw Error("Invalid event date");
+	return new Date(
+		`${day}T${clock}.${fraction.padEnd(3, "0")}${zone.toUpperCase()}`,
+	);
+}
+
 // Standard Webhooks v1. This profile uses one contiguous numeric revision
 // per resource as its cursor. Retries can change the delivery timestamp.
 export function subscription(
@@ -24,7 +41,8 @@ export function subscription(
 			!/^[a-zA-Z0-9_-]{1,128}$/.test(id) ||
 			!time ||
 			!/^\d{10}$/.test(time) ||
-			body.length > 16384
+			typeof body !== "string" ||
+			Buffer.byteLength(body, "utf8") > 16384
 		)
 			return { status: "denied" } as const;
 		return connection.read(
@@ -58,16 +76,14 @@ export function subscription(
 					data.resource !== resource ||
 					!Number.isSafeInteger(data.cursor) ||
 					data.cursor < 1 ||
-					data.cursor !== data.revision ||
-					typeof event.timestamp !== "string" ||
-					new Date(event.timestamp).toISOString() !== event.timestamp
+					data.cursor !== data.revision
 				)
 					throw Error("Invalid change");
 				const change: Change = {
 					id,
 					resource,
 					version: data.cursor,
-					occurredAt: new Date(event.timestamp),
+					occurredAt: eventTime(event.timestamp),
 					parent: null,
 				};
 				const mac = createHmac("sha256", internalKey)
