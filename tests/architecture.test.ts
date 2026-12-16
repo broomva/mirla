@@ -92,13 +92,15 @@ function integrationReference(
 		const parsed = parseSync(path, source);
 		if (parsed.errors.length)
 			throw new Error(`Cannot check provider imports in ${path}`);
-		function collect(node: Argument | undefined) {
+		function staticString(node: Argument | undefined) {
 			if (node?.type === "Literal" && typeof node.value === "string")
-				references.add(node.value);
-			if (node?.type === "TemplateLiteral" && !node.expressions.length) {
-				const value = node.quasis[0].value.cooked;
-				if (typeof value === "string") references.add(value);
-			}
+				return node.value;
+			if (node?.type === "TemplateLiteral" && !node.expressions.length)
+				return node.quasis[0].value.cooked;
+		}
+		function collect(node: Argument | undefined) {
+			const value = staticString(node);
+			if (typeof value === "string") references.add(value);
 		}
 		new Visitor({
 			ImportDeclaration(node) {
@@ -124,8 +126,7 @@ function integrationReference(
 					(callee.type === "Identifier" && callee.name === "require") ||
 					(callee.type === "MemberExpression" &&
 						(callee.computed
-							? callee.property.type === "Literal" &&
-								callee.property.value === "require"
+							? staticString(callee.property) === "require"
 							: callee.property.type === "Identifier" &&
 								callee.property.name === "require"))
 				)
@@ -153,6 +154,8 @@ test("recognize package references without treating ordinary source strings as d
 		'require("archive")',
 		'module.require("archive")',
 		'module["require"]("archive")',
+		'module[`require`]("archive")',
+		"module[`require`](`archive/subpath`)",
 		"require(`archive`)",
 		"import(`archive`)",
 		'export * from "archive"',
@@ -166,6 +169,8 @@ test("recognize package references without treating ordinary source strings as d
 	for (const text of [
 		'import "@mirla/records-extra"',
 		'const action = "archive"',
+		'module[`other`]("archive")',
+		`module[\`require\${suffix}\`]("archive")`,
 	]) {
 		expect(integrationReference("index.ts", text, names)).toBeUndefined();
 	}
