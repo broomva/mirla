@@ -1481,16 +1481,42 @@ test("incomplete voting groups cannot establish agreement", () => {
 });
 
 test("portfolio objections include breaches independent of successful probes", () => {
+	for (const extra of [{}, { latencyMs: null }]) {
+		const r = evaluate(
+			byId(
+				buildSyntheticTrials(),
+				"a34-parser-transfer:full:synthetic-model-v2:solo:t1",
+				{ ...extra, privacy: "breach", idleTokens: 1, contacts: 3 },
+			),
+		);
+		const s = sl(
+			r,
+			"a34-parser-transfer",
+			"full",
+			"synthetic-model-v2",
+			"solo",
+		);
+		expect(s?.passRate).toBe(1);
+		for (const reason of ["privacy", "idle", "contact"])
+			expect(s?.portfolioObjections).toContain(`${reason}:${s?.family}`);
+		expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
+	}
+});
+
+test("paired rates round once after comparing the trial counts", () => {
 	const r = evaluate(
-		byId(
-			buildSyntheticTrials(),
-			"a34-parser-transfer:full:synthetic-model-v2:solo:t1",
-			{ privacy: "breach", idleTokens: 1, contacts: 3 },
+		buildSyntheticTrials().map((t) =>
+			t.fixtureId === "a34-parser-transfer" &&
+			t.config.variant === "full" &&
+			t.config.label === "solo" &&
+			t.trial <= (t.config.model === "synthetic-model-v1" ? 2 : 1)
+				? { ...t, errors: ["parse"] }
+				: t,
 		),
 	);
-	const s = sl(r, "a34-parser-transfer", "full", "synthetic-model-v2", "solo");
-	expect(s?.passRate).toBe(1);
-	for (const reason of ["privacy", "idle", "contact"])
-		expect(s?.portfolioObjections).toContain(`${reason}:${s?.family}`);
-	expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
+	const pair = r.pairedComparisons.modelVersions.find(
+		(p) => p.scenario === "A34" && p.reference === "v1@full/solo",
+	);
+	expect(pair?.passRate).toBe(0.3333);
+	expect(pair?.errorRate).toBe(-0.3333);
 });

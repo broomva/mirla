@@ -948,7 +948,7 @@ function buildSlice(
 			idleTokens: iSpr,
 			latencyMs: lSpr,
 			costMicros: kSpr,
-			portfolioObjections: [] as readonly string[],
+			portfolioObjections: sRegs as readonly string[],
 		},
 	};
 }
@@ -978,8 +978,11 @@ function buildPaired(byKey: Map<string, Slice>) {
 		reference,
 		compared,
 		...(syn ? { syntheticLabelOnly: syn } : {}),
-		passRate: diff(r.passRate, c.passRate),
-		errorRate: diff(r.failures.rate, c.failures.rate),
+		passRate: diff(r.passed / r.evaluated, c.passed / c.evaluated),
+		errorRate: diff(
+			r.failures.count / r.observed,
+			c.failures.count / c.observed,
+		),
 		latencyMs: diff(r.latencyMs?.median ?? null, c.latencyMs?.median ?? null),
 		costMicros: diff(
 			r.costMicros?.median ?? null,
