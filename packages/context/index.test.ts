@@ -498,6 +498,14 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 				snapshot(c).live,
 				async () => true,
 			);
+		for (const resource of [undefined, null, "invalid", {}, 42]) {
+			await expect(recover({ resource, state: "pending" })).rejects.toThrow(
+				"Invalid billing receipt",
+			);
+		}
+		expect(
+			await recover({ resource: "toolCalls", state: "pending" }),
+		).toMatchObject({ held: 0, unknown: 0, spent: 0 });
 		for (const state of [undefined, null, "unexpected", "toString"]) {
 			await expect(recover({ state })).rejects.toThrow(
 				"Invalid billing receipt",

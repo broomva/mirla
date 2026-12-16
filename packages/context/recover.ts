@@ -1,4 +1,4 @@
-import type { Billing, Receipt } from "../billing";
+import { type Billing, isResource, type Receipt } from "../billing";
 import type { Goals } from "../commitments/goals";
 import type { Execution } from "../identity";
 import type { Context } from "../runtime";
@@ -80,6 +80,10 @@ export async function recoverContext(
 		artifacts.push(ref);
 	}
 	const { balances, receipts } = await billing.inspect(e);
+	if (!isResource(c.resource) || !balances.every((b) => isResource(b.resource)))
+		throw Error("Invalid resource balance");
+	if (!receipts.every((r) => isResource(r.resource)))
+		throw Error("Invalid billing receipt");
 	const limits = balances.filter((b) => b.resource === c.resource);
 	if (
 		limits.length !== 2 ||
