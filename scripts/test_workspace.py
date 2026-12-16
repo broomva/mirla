@@ -1,5 +1,7 @@
 """Exercise the governance baseline independently of the checked-in policy."""
 import runpy
+import subprocess
+import sys
 import unittest
 from tempfile import TemporaryDirectory
 from pathlib import Path
@@ -78,6 +80,21 @@ class GovernanceTest(unittest.TestCase):
             check_workspace_guides(root, ["evals/*"])
             with self.assertRaisesRegex(SystemExit, "evals/AGENTS.md"):
                 check_workspace_guides(root, ["evals/*"], (root / "evals",))
+
+    def test_extra_arguments_fail(self):
+        result = subprocess.run(
+            [sys.executable, "-I", workspace["__file__"], "actions/checkout@v4", "extra"],
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Usage:", result.stderr)
+
+    def test_setup_bun_case(self):
+        for name in ("oven-sh/setup-bun", "Oven-Sh/Setup-Bun"):
+            step = {"uses": name + "@" + "a" * 40, "with": {"bun-version": "1.4.5"}}
+            workspace["check_action"](step, "bun@1.4.5")
+            with self.subTest(name=name), self.assertRaisesRegex(SystemExit, "setup-bun"):
+                workspace["check_action"](step, "bun@1.4.6")
 
     def test_external_checkout_requires_commit(self):
         checkout = workspace["check_checkout"]

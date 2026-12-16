@@ -107,6 +107,18 @@ def check_workspace_guides(root, patterns, required_indexes=()):
             check_guide(directory, root)
 
 
+def check_action(step, manager):
+    if "uses" not in step:
+        return
+    ref = step["uses"]
+    check_pin(ref)
+    options = step.get("with", {})
+    if ref.lower().startswith("actions/checkout@"):
+        check_checkout(options)
+    if ref.lower().startswith("oven-sh/setup-bun@") and "bun@" + str(options.get("bun-version")) != manager:
+        raise SystemExit(f"Match setup-bun to {manager}.")
+
+
 def check_workspace():
     manifest = json.loads((ROOT / "package.json").read_text())
     check_workspace_guides(ROOT, manifest["workspaces"], (ROOT / "apps", ROOT / "packages"))
@@ -120,15 +132,7 @@ def check_workspace():
         jobs = yaml.safe_load(workflow.read_text())["jobs"]
         for job in jobs.values():
             for step in [job, *job.get("steps", [])]:
-                if "uses" not in step:
-                    continue
-                ref = step["uses"]
-                check_pin(ref)
-                options = step.get("with", {})
-                if ref.lower().startswith("actions/checkout@"):
-                    check_checkout(options)
-                if ref.startswith("oven-sh/setup-bun@") and "bun@" + str(options.get("bun-version")) != manager:
-                    raise SystemExit(f"{workflow}: match setup-bun to {manager}.")
+                check_action(step, manager)
     policy = yaml.safe_load((ROOT / ".control/policy.yaml").read_text())
     jobs = yaml.safe_load((workflows / "check.yml").read_text())["jobs"]
     check_governance(policy["auto_merge"]["gates"].get("governance"), jobs)
@@ -137,5 +141,7 @@ def check_workspace():
 if __name__ == "__main__":
     if len(sys.argv) == 2:
         check_pin(sys.argv[1])
-    else:
+    elif len(sys.argv) == 1:
         check_workspace()
+    else:
+        raise SystemExit("Usage: workspace.py [action-reference]")
