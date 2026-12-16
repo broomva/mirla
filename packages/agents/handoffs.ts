@@ -267,9 +267,17 @@ export async function inbox(
 ) {
 	return db.begin(async (tx) => {
 		const [t] =
-			await tx`select t.parent,t.goal from commitment_task t join commitment_goal g on t.goal=g.id where t.id=${l.task} and t.execution=${e.executionId} and t.fence=${l.fence} and g.revision=${l.revision} and g.status='active' and least(t.lease_end,g.deadline)>clock_timestamp() for update of g`;
+			await tx`select t.goal,least(t.lease_end,g.deadline) as cutoff from commitment_task t join commitment_goal g on t.goal=g.id where t.id=${l.task} and t.execution=${e.executionId} and t.fence=${l.fence} and g.revision=${l.revision} and g.status='active' and least(t.lease_end,g.deadline)>clock_timestamp() for update of g`;
 		if (!t) throw Error("Stale lease");
-		await pinTask(tx, e, t.goal, l.task, true);
+		const authority = await pinTask(tx, e, t.goal, l.task, true);
+		// Credential locks can outlast the lease or goal. Fence the read itself.
+		const cutoff = new Date(
+			Math.min(
+				t.cutoff.getTime(),
+				authority.mandateExpiresAt.getTime(),
+				authority.sessionExpiresAt?.getTime() ?? Infinity,
+			),
+		);
 		const now = new Date(Math.max(Date.now(), clock().getTime()));
 		return tx`select ev.id,ev.schema_version,ev.sender,ev.recipient,ev.kind,ev.correlation,ev.cause,ev.branch,ev.revision,ev.expires_at,
  case when ev.cause is null then
@@ -288,7 +296,8 @@ export async function inbox(
  left join "session" credential on credential.id=x.session_id and credential."userId"=x.person_id
  left join identity_link link on link.link_id=x.link_id and link.person_id=x.person_id
  left join commitment_artifact a on a.goal=b.goal and a.resource=ev.request->>'resource' and a.version::text=ev.request->>'version' and a.current
- where ev.owner_id=${e.personId} and ev.recipient=${e.agentId} and ev.revision=${l.revision} and ev.expires_at>greatest(clock_timestamp(),${now}::timestamptz)
+ where ev.owner_id=${e.personId} and ev.recipient=${e.agentId} and ev.revision=${l.revision}
+ and least(ev.expires_at,${cutoff}::timestamptz)>greatest(clock_timestamp(),${now}::timestamptz)
  and (credential."expiresAt">greatest(clock_timestamp(),${now}::timestamptz) or (link.link_id is not null and link.revoked_at is null))
  and i.state='active' and i.revision=s.agent_revision and b.goal=${t.goal}
  and ((ev.cause is null and ev.branch=${l.task}) or (ev.cause is not null and ev.correlation=${l.task}

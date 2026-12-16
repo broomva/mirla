@@ -32,3 +32,5 @@ Use RosterDenied for rejected roster requests. Skip ExecutionDenied only when ch
 A finalized decline preserves earlier messages for the same request, including published evidence. Reopen each citation under current authority. Parent withdrawal and interrupted declines cannot reveal messages from a cancelled branch.
 
 Verify sender credential ownership when reading the inbox. Rebind a synthetic sender to a different person’s session or link and confirm its messages disappear.
+
+For A45 run `bun run check packages/agents apps/worker/handoff.test.ts`. Read a finalized reply with separate caller and sender sessions. Advance only the host clock to a shortened goal deadline or caller session expiry. Expect one message just before the limit and none at equality. Inbox reads check the lease, goal, mandate and caller credentials after acquiring locks.
