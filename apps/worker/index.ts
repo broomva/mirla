@@ -137,7 +137,6 @@ export function createWorker(
  where person_id=${direct.personId} and workspace_id=${direct.workspaceId}
  and goal_id=${direct.goalId} and status='active' for update`;
 					const authority = await pin(tx, direct, true);
-					if (!goal) return { status: "idle", gaps: [] };
 					const bound = source ? await pin(tx, source) : null;
 					const credentialLimit = Math.min(
 						authority.mandateExpiresAt.getTime(),
@@ -152,10 +151,11 @@ export function createWorker(
 							Date.now(),
 							clock().getTime(),
 						);
-						if (!(now < goal.deadline.getTime())) throw elapsed;
+						if (goal && !(now < goal.deadline.getTime())) throw elapsed;
 						if (!(now < credentialLimit)) throw new CredentialExpired();
 					}
 					await checkDeadline();
+					if (!goal) return { status: "idle", gaps: [] };
 					async function admit() {
 						const client = joined(tx);
 						const sweep = new Events(client, key, clock);

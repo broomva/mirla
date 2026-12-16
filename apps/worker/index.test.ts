@@ -512,6 +512,20 @@ describe.skipIf(!socket)("Personal commitment worker", () => {
 			expect((await f.request()).status).toBe("denied");
 			expect(f.starts).toHaveLength(1);
 		});
+	for (const source of [false, true])
+		test(`A45 idle admission checks both sessions without an active goal, source=${source}`, async () => {
+			const f = await fixture();
+			const scope = source ? f.source : f.direct;
+			const id = crypto.randomUUID();
+			const expiry = "2032-03-05T12:01:00Z";
+			await db`insert into "session"(id,"expiresAt",token,"updatedAt","userId") values(${id},${new Date(expiry)},${id},now(),${scope.personId})`;
+			await db`update identity_execution set session_id=${id} where execution_id=${scope.executionId}`;
+			await db`update commitment_goal set status='paused' where goal_id=${scope.goalId}`;
+			expect((await f.wake()).status).toBe("idle");
+			f.at(expiry);
+			expect((await f.wake()).status).toBe("denied");
+			expect(f.starts).toHaveLength(0);
+		});
 	test("A3 revoked source cannot start a pending change", async () => {
 		const f = await fixture();
 		await f.request(watch);
