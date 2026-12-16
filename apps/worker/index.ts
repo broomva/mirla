@@ -17,6 +17,61 @@ export interface Host {
 	start(turn: Turn): Omit<Runtime, "goals" | "billing">;
 }
 
+function turnGuard(
+	turn: Turn,
+	provider: Runtime["identity"],
+	clock: Host["clock"],
+	source: Execution | null = null,
+) {
+	const { claim } = turn;
+	const deadline = claim.deadline.getTime();
+	let expired = false;
+	let grantCutoff = claim.mandateExpiresAt.getTime();
+	// The runtime checks the direct grant on every operation. A
+	// source-bound turn also depends on the source remaining live.
+	const identity: Runtime["identity"] = {
+		async recheck(scope) {
+			const bound = source && scope.sourceId === null;
+			const grant = bound
+				? await provider.recheck(structuredClone(source))
+				: null;
+			const current = await provider.recheck(scope);
+			// Neither clock can extend a grant beyond the other's cutoff.
+			const now = Math.max(Date.now(), clock().getTime());
+			if (expired || !(now < deadline)) {
+				expired = true;
+				return null;
+			}
+			if (
+				bound &&
+				(grant?.work !== true ||
+					grant.paused !== false ||
+					grant.state !== "active" ||
+					(grant.role !== "owner" && grant.role !== "editor") ||
+					!(
+						grant.expiresAt instanceof Date && grant.expiresAt.getTime() > now
+					) ||
+					(turn.trigger === "change" && grant.initiative !== true))
+			)
+				return null;
+			if (!(current?.expiresAt instanceof Date)) return null;
+			// A later read cannot extend authority already used by this turn.
+			grantCutoff = Math.min(
+				grantCutoff,
+				current.expiresAt.getTime(),
+				grant?.expiresAt.getTime() ?? Infinity,
+			);
+			return grantCutoff > now ? current : null;
+		},
+	};
+	return {
+		identity,
+		cutoff: () => grantCutoff,
+		status: (status: Awaited<ReturnType<typeof run>>) =>
+			expired && status === "denied" ? ("reassess" as const) : status,
+	};
+}
+
 // One personal root and its optional file source. The host delivers startup,
 // clock and capacity signals independently of any institutional scheduler.
 export function createWorker(
@@ -126,9 +181,6 @@ export function createWorker(
 				});
 			if (!("claim" in admission) || !admission.claim) return admission;
 			const { claim, gaps } = admission;
-			const deadline = claim.deadline.getTime();
-			let expired = false;
-			let grantCutoff = Number.POSITIVE_INFINITY;
 			const turn: Turn = {
 				claim,
 				signal,
@@ -140,47 +192,11 @@ export function createWorker(
 				execution: structuredClone(direct),
 				claim: structuredClone(claim),
 			});
+			const guard = turnGuard(turn, adapters.identity, clock, source);
 			const runtime = withCommitments(
 				{
 					...adapters,
-					// The runtime checks the direct grant on every operation. A
-					// source-bound turn also depends on the source remaining live.
-					identity: {
-						async recheck(scope) {
-							const bound = source && scope.sourceId === null;
-							const grant = bound
-								? await adapters.identity.recheck(structuredClone(source))
-								: null;
-							const current = await adapters.identity.recheck(scope);
-							// Neither clock can extend a grant beyond the other's cutoff.
-							const now = Math.max(Date.now(), clock().getTime());
-							if (expired || !(now < deadline)) {
-								expired = true;
-								return null;
-							}
-							if (
-								bound &&
-								(grant?.work !== true ||
-									grant.paused !== false ||
-									grant.state !== "active" ||
-									(grant.role !== "owner" && grant.role !== "editor") ||
-									!(
-										grant.expiresAt instanceof Date &&
-										grant.expiresAt.getTime() > now
-									) ||
-									(turn.trigger === "change" && grant.initiative !== true))
-							)
-								return null;
-							if (!(current?.expiresAt instanceof Date)) return null;
-							// A later read cannot extend authority already used by this turn.
-							grantCutoff = Math.min(
-								grantCutoff,
-								current.expiresAt.getTime(),
-								grant?.expiresAt.getTime() ?? Infinity,
-							);
-							return grantCutoff > now ? current : null;
-						},
-					},
+					identity: guard.identity,
 					model: {
 						profile: adapters.model.profile,
 						levels: adapters.model.levels,
@@ -208,12 +224,12 @@ export function createWorker(
 				source,
 				claim.lease,
 				clock,
-				() => grantCutoff,
+				guard.cutoff,
 				targets,
 			);
 			const status = await run(runtime, turn);
 			return {
-				status: expired && status === "denied" ? "reassess" : status,
+				status: guard.status(status),
 				reason: claim.reason,
 				gaps,
 			};
@@ -240,7 +256,7 @@ export async function runBranch(
 			await tx`select from commitment_task t join agent_task a on a.task=t.id
  join agent_event ev on ev.branch=t.id and ev.cause is null
  where t.id=${branch} and t.parent is not null and a.receiver=${e.executionId}
- and ev.revision=${revision} and ev.expires_at>${clock()} and ev.expires_at>clock_timestamp()`;
+ and ev.revision=${revision} and ev.expires_at>${new Date(Math.max(Date.now(), clock().getTime()))} and ev.expires_at>clock_timestamp()`;
 		if (!row) return null;
 		return new Goals(joined(tx)).claim(e, branch, revision, host.leaseMs);
 	});
@@ -252,9 +268,11 @@ export async function runBranch(
 		execution: structuredClone(e),
 	});
 	const l = claim.lease;
+	const guard = turnGuard(turn, adapters.identity, clock);
 	const runtime = withCommitments(
 		{
 			...adapters,
+			identity: guard.identity,
 			goals,
 			billing: new Billing(db),
 			tools: new Map(),
@@ -305,9 +323,9 @@ export async function runBranch(
 		null,
 		l,
 		clock,
-		() => claim.mandateExpiresAt.getTime(),
+		guard.cutoff,
 		[],
 		true,
 	);
-	return run(runtime, turn);
+	return guard.status(await run(runtime, turn));
 }

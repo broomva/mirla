@@ -100,6 +100,37 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				expect(assignment.remaining).toBe(0);
 			});
 		});
+		test("A44 a receiver cannot start another inference after the host deadline", async () => {
+			await scenario(async ({ root, peer, host, db }, steps) => {
+				steps.push(
+					call("agents.delegate", { ...draft, recipient: peer.agentId }),
+				);
+				await createWorker(host, root).dispatch(signal, "request");
+				const [event] =
+					await db`select branch,revision from agent_event where cause is null`;
+				let now = new Date(),
+					calls = 0;
+				const start = host.start;
+				host.clock = () => now;
+				host.start = (turn) => ({
+					...start(turn),
+					model: scripted(() => {
+						calls++;
+						now = turn.claim.deadline;
+						return calls === 1 ? { kind: "effort", level: "default" } : wait;
+					}),
+				});
+				const status = await runBranch(
+					host,
+					peer,
+					event.branch,
+					event.revision,
+					signal,
+				);
+				expect(calls).toBe(1);
+				expect(status).toBe("reassess");
+			});
+		});
 		test("A44/A45 forged cause, cycle, escalation, conflicting replay and stale evidence", async () => {
 			await scenario(async ({ root, host, db, peer, version }, steps, seen) => {
 				const input = {
