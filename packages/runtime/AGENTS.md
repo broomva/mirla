@@ -7,3 +7,5 @@ In the [runtime tests](index.test.ts), interrupt after acceptance but before rec
 From the [repository root](../../AGENTS.md) run `bun run check packages/runtime`.
 
 For PA-27 keep the admitted agent ID and revision on the execution and broker sources. A changed agent revision discards old decisions while retaining pending receipt lookup. Run `bun run check packages/runtime packages/agents` and verify a mismatched source cannot reach the adapter.
+
+For A47, migration 014 marks existing root checkpoints with the original agent ID. Only a matching claim may adopt a fieldless runtime state. Reconcile a dispatched answer before continuing. A confirmed answer must finish without another dispatch. The next checkpoint replaces the migration marker.

@@ -296,7 +296,8 @@ export class Goals {
  where goal=${g.id} and id=${task} and ${g.deadline} > clock_timestamp()
  and (state='ready' or (state='waiting' and wake_at<=clock_timestamp()))
  and (fence is null or lease_end<=clock_timestamp())
- returning id,parent,assignment,checkpoint,share::float8,fence,reason,lease_end`;
+ returning id,parent,assignment,checkpoint-'legacyAgentId' as checkpoint,
+ checkpoint->>'legacyAgentId' as legacy_agent_id,share::float8,fence,reason,lease_end`;
 			if (!t) return null;
 			if (t.parent) await countClaim(tx, e, task);
 			// Capture a stable batch. A replacement receives every uncheckpointed event.
@@ -324,6 +325,9 @@ export class Goals {
 				leaseEndsAt: t.lease_end as Date,
 				resource: g.resource,
 				checkpoint: t.checkpoint as Checkpoint | null,
+				...(t.legacy_agent_id
+					? { legacyAgentId: t.legacy_agent_id as string }
+					: {}),
 				reason: t.reason as string,
 				remaining: await availableTo(tx, e, g, t),
 			};

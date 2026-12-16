@@ -11,3 +11,5 @@ For PA-27 install [014](../agents/migrations/014_agent_limits.sql) with the rost
 A receiver can decline with `cancelBranch` on its own lease. The root can withdraw an open child. Call `recover` for unsettled operations even after cancellation. Run `bun run check packages/agents packages/commitments packages/billing` and confirm a revoked sender prevents a receiver with a live credential from spending.
 
 A44 checks that a new claim and a live allowance read both report the smaller of the task share and remaining agent ceilings. Only a successful start permits dispatch.
+
+A migrated root claim carries the original agent ID separately from its four checkpoint fields. The next checkpoint removes that marker. Run `bun run check packages/runtime packages/commitments` to verify recovery after a lost delivery receipt.

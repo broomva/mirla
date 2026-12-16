@@ -261,6 +261,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 	if (trigger !== "request" && trigger !== "change") return "denied";
 	const signal = turn.signal;
 	let restored: State | undefined;
+	let adopted = false;
 	if (checkpoint) {
 		try {
 			restored = JSON.parse(checkpoint.progress);
@@ -268,6 +269,16 @@ export async function run(runtime: Runtime, turn: Turn) {
 			return "incompatible";
 		}
 		if (!restored || !validState(restored)) return "incompatible";
+		// Only 014 can attribute a fieldless root. The next save replaces
+		// its migration marker with the normal agent-bound runtime state.
+		if (
+			c.legacyAgentId &&
+			restored.agentId === undefined &&
+			restored.agentRevision === undefined
+		) {
+			restored.agentId = c.legacyAgentId;
+			adopted = true;
+		}
 	}
 	const state: State = restored ?? {
 		version: 1,
@@ -299,8 +310,13 @@ export async function run(runtime: Runtime, turn: Turn) {
 	// Keep the old operation bound to its original revision while new events accumulate.
 	if (state.pending) state.pending.revision ??= state.revision;
 	if (state.agentRevision !== e.agentRevision) {
-		// A pending charge still needs lookup. Its old decision cannot be reused.
-		if (state.pending) state.pending.revision = 0;
+		// Keep the mandate revision for an already dispatched legacy answer.
+		// Confirmed delivery ends that turn without sending a second answer.
+		const dispatchedAnswer =
+			adopted &&
+			state.pending?.proposal.kind === "answer" &&
+			state.reason === "dispatch";
+		if (state.pending && !dispatchedAnswer) state.pending.revision = 0;
 		state.agentRevision = e.agentRevision;
 		state.revision = 0;
 	}

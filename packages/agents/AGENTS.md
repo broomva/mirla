@@ -13,3 +13,5 @@ Use `pinAgent` inside autonomous write transactions. It requires current work an
 From the [repository root](../../AGENTS.md) run `bun run check packages/agents`. The [PostgreSQL tests](index.test.ts) cover the roster portions of A40–A42, A44 and A47. Replay a consumed request and try a new one with the exhausted grant. Only the replay should return the existing ID. A synthetic session resolver stands in for Better Auth.
 
 For A47 verify that a cancelled branch signals its parent once without fabricating a result. An unrelated scheduled root keeps its original wake time and reason across configuration or pause. Fresh admission is still required after resume.
+
+Migration 014 marks open root checkpoints for one-time adoption by the original agent. Run `bun run check packages/runtime packages/agents` and confirm an interrupted delivery survives migration replay without a second send.

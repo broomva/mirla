@@ -38,13 +38,16 @@ begin
             insert into agent_task(task,agent_id,root_id)
             select t.id,r.original_id,r.original_id from commitment_task t
             join commitment_goal g on g.id=t.goal join agent_roster r using(person_id)
-            on conflict do nothing returning task
+            on conflict do nothing returning task,agent_id
         )
         update commitment_task set execution=null,fence=null,lease_end=null,
             state=case when parent is null then state else 'cancelled' end,
-            wake_at=case when parent is null then wake_at end
-        where id in (select task from migrated) and state in ('ready','waiting')
-        returning *
+            wake_at=case when parent is null then wake_at end,
+            checkpoint=case when parent is null and checkpoint is not null
+                then checkpoint || jsonb_build_object('legacyAgentId',m.agent_id)
+                else checkpoint end
+        from migrated m where id=m.task and state in ('ready','waiting')
+        returning commitment_task.*
     loop
         perform signal_cancelled_branch(affected);
     end loop;
