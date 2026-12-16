@@ -105,12 +105,15 @@ test("A12 broker forwards operation identity and in-flight cancellation independ
 	if (!handle) throw Error();
 	const tool = brokerTool(broker, source, { ...route, handle }, 1);
 	for (const id of ["one", "one", "two", "three"]) {
-		await tool.run("", {
+		const invocation = tool.run("", {
 			id,
 			signal: id === "two" ? cancel.signal : new AbortController().signal,
 			maximum: 1,
 			guard: async () => {},
 		});
+		if (id === "two")
+			await expect(invocation).rejects.toThrow("requires reconciliation");
+		else await invocation;
 	}
 	expect(
 		(await broker.use(source, { ...route, handle }, null as never)).outcome,
@@ -656,6 +659,80 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		expect(writes).toBe(1);
 		const { receipts } = await billing.inspect(f.execution);
 		expect(receipts.map((r) => r.spent)).toEqual([1, 1, 1, 1]);
+	});
+	test("A27 lost broker response retains the operation until verified lookup", async () => {
+		const f = await fixture((c) => (c.evidence.length ? wait : call("plugin")));
+		const source = {
+			...f.execution,
+			sourceId: "files",
+			grantRevision: f.execution.grantRevision + "/source",
+		};
+		const broker = createBroker({ recheck: async () => authority() }, () => {});
+		const route = { operation: "connector.read", destination: "file" } as const;
+		let calls = 0,
+			operation = "";
+		const handle = await broker.issue(source, {
+			...route,
+			sourceId: "files",
+			expiresAt: deadline.getTime(),
+			signal: f.controller.signal,
+			run: async (_, __, id) => {
+				calls++;
+				operation = id;
+				throw Error("Disconnected");
+			},
+		});
+		if (!handle) throw Error();
+		f.tools.set("plugin", () =>
+			brokerTool(broker, source, { ...route, handle }, 1),
+		);
+		expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+		expect(
+			(await billing.inspect(f.execution)).receipts.find(
+				(r) => r.operationId === operation,
+			)?.held,
+		).toBe(1);
+		f.runtime.lookup = async (id) =>
+			id === operation ? { actual: 1, result: { evidence: "verified" } } : null;
+		await goals.wake(f.execution, f.task, 1, "verify");
+		expect(await run(f.runtime, await f.turn())).toBe("waiting");
+		expect(calls).toBe(1);
+	});
+	test("A13 interrupt a stalled check and retry the check without repeating the tool", async () => {
+		const f = await fixture((c) => (c.evidence.length ? wait : call("sheet")));
+		let calls = 0;
+		f.tools.set("sheet", () => ({
+			maximum: 1,
+			run: async () => {
+				calls++;
+				return { actual: 1, evidence: "row" };
+			},
+		}));
+		f.runtime.check = async () => {
+			f.controller.abort();
+			return new Promise<never>(() => {});
+		};
+		expect(
+			await Promise.race([
+				run(f.runtime, await f.turn()),
+				Bun.sleep(1000).then(() => "stalled"),
+			]),
+		).toBe("interrupted");
+		let checks = 0;
+		f.runtime.check = async () => {
+			checks++;
+			return null;
+		};
+		await goals.wake(f.execution, f.task, 1, "verify");
+		expect(
+			await run(f.runtime, {
+				...(await f.turn()),
+				signal: new AbortController().signal,
+			}),
+		).toBe("waiting");
+		expect(checks).toBe(1);
+		expect(calls).toBe(1);
+		expect(f.contexts.at(-1)?.evidence).toEqual(["row"]);
 	});
 	test("A31 independent discrepancy, provider failure and revised solution", async () => {
 		const f = await fixture((c) =>

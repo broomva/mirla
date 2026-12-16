@@ -10,4 +10,6 @@ Use an approved compatibility profile covering data policy, residency, required 
 
 Effect adapters must honor cancellation, call the dispatch guard immediately before committing, enforce destination version fences and deduplicate by operation ID. Perform no chargeable work before the first adapter guard and propagate its rejection unchanged. A rejected first guard releases the reservation. Once that guard succeeds, any later failure requires reconciliation. A guard alone cannot make a remote write atomic. On unknown outcomes the runtime retains the reservation and yields. Trusted lookup returns measured usage plus the original result or a confirmed failure. Return null while uncertain. Never resubmit from lookup.
 
+The broker adapter charges its configured fixed cost on completion and zero for an explicit denial. A failed, expired or revoked receipt requires trusted lookup because a request may already have reached the destination. A cancelled independent check can run again against the settled receipt without invoking the tool again.
+
 The colocated tests exercise PA-02, PA-13, PA-16 and PA-21 through PA-23 with synthetic adapters and the CI PostgreSQL socket. They cover scoped A11–A13, A27, A31, A32 and A38. Live SDK wiring, channel delivery, event admission and destination guarantees belong to the host.

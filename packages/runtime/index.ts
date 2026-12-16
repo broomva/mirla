@@ -72,7 +72,17 @@ export function brokerTool(
 				id: dispatch.id,
 				signal: dispatch.signal,
 			});
-			return { actual: cost, evidence: JSON.stringify(receipt) };
+			if (
+				!reference(receipt.id) ||
+				(receipt.outcome !== "denied" &&
+					(receipt.outcome !== "completed" ||
+						receipt.operation !== request.operation))
+			)
+				throw Error("Broker outcome requires reconciliation");
+			return {
+				actual: receipt.outcome === "denied" ? 0 : cost,
+				evidence: JSON.stringify(receipt),
+			};
 		},
 	};
 }
@@ -104,6 +114,7 @@ export interface Runtime {
 	check?(
 		observation: Observation,
 		assignment: Assignment,
+		signal: AbortSignal,
 	): Promise<string | null>;
 }
 interface State {
@@ -361,15 +372,26 @@ export async function run(runtime: Runtime, turn: Turn) {
 			}
 		} else {
 			if (!observation(result)) throw Error("Invalid effect receipt");
+			if (!stale && proposal.kind === "call" && runtime.check) {
+				try {
+					signal.throwIfAborted();
+					const discrepancy = await interruptible(
+						runtime.check(
+							structuredClone(result),
+							structuredClone(assignment),
+							signal,
+						),
+						signal,
+					);
+					signal.throwIfAborted();
+					if (discrepancy) note(discrepancy);
+				} catch (error) {
+					if (signal.aborted) await stop("interrupted");
+					throw error;
+				}
+			}
 			evidence.push(result.evidence);
 			if (result.artifact) artifacts.push(result.artifact);
-			if (!stale && proposal.kind === "call") {
-				const discrepancy = await runtime.check?.(
-					structuredClone(result),
-					structuredClone(assignment),
-				);
-				if (discrepancy) note(discrepancy);
-			}
 		}
 		delete state.pending;
 		return !stale && proposal.kind === "answer";
