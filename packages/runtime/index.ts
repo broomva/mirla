@@ -192,6 +192,7 @@ function observation(result: Result): result is Observation {
 // Only the runtime can attest that dispatch never began. Adapter receipts
 // must encode a decision, observation or failure, even at zero cost.
 const undispatched = JSON.stringify({ undispatched: true });
+const deniedDispatch = JSON.stringify({ undispatched: true, denied: true });
 function encode(proof: Proof, proposal: Proposal, recovery = false) {
 	const actual = proof.actual;
 	const unresolved = { actual, evidence: null };
@@ -506,12 +507,12 @@ export async function run(runtime: Runtime, turn: Turn) {
 			}
 			if (!proof)
 				return await stop(signal.aborted ? "interrupted" : "uncertain");
-			if (proof === undispatched) {
+			if (proof === undispatched || proof === deniedDispatch) {
+				const wasDenied = proof === deniedDispatch || state.reason === "denied";
 				// Retry only under the same mandate and through the full permission gate.
 				if (revised) state.level = "default";
-				else if (proposal.kind === "model" && state.reason === "denied")
-					resetEffort("Denied");
-				else if (proposal.kind === "call" && state.reason === "denied")
+				else if (proposal.kind === "model" && wasDenied) resetEffort("Denied");
+				else if (proposal.kind === "call" && wasDenied)
 					note(`Denied: ${proposal.name}`);
 				else if (proposal.kind !== "model") state.decision = proposal;
 				delete state.pending;
@@ -740,13 +741,14 @@ export async function run(runtime: Runtime, turn: Turn) {
 				) {
 					// Keep the proposal checkpointed until the next lease reads the
 					// durable outcome, including a crash between settlement and stop.
+					const failure = error === rejected ? cause : error;
+					const evidence = failure === denied ? deniedDispatch : undispatched;
 					const outcome = await reconcile(id, async () => ({
 						actual: 0,
-						evidence: undispatched,
+						evidence,
 					}));
-					if (outcome !== undispatched) return await stop("uncertain");
+					if (outcome !== evidence) return await stop("uncertain");
 					if (signal.aborted) return await stop("interrupted");
-					const failure = error === rejected ? cause : error;
 					if (failure === approval) return await stop("approval");
 					if (failure === denied) return await stop("denied");
 					throw failure;

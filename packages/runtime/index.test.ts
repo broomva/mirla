@@ -1566,6 +1566,34 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		expect(f.contexts.map((c) => c.level)).toEqual(["default", "default"]);
 		expect(f.sent).toEqual(["replanned"]);
 	});
+	test("A31/A32 crash after settling a denied effort retains feedback", async () => {
+		let requests = 0,
+			deepChecks = 0;
+		const f = await fixture(() =>
+			++requests === 1 ? { kind: "effort", level: "deep" } : answer("done"),
+		);
+		f.runtime.policy = async (p) =>
+			p.kind === "model" && p.level === "deep" && ++deepChecks === 2
+				? "deny"
+				: "allow";
+		f.runtime.goals = {
+			available: goals.available.bind(goals),
+			start: goals.start.bind(goals),
+			checkpoint: goals.checkpoint.bind(goals),
+			async recover(...args) {
+				const proof = await goals.recover(...args);
+				if (deepChecks === 2) throw Error("Worker lost");
+				return proof;
+			},
+		};
+		await expect(run(f.runtime, await f.turn())).rejects.toThrow("Worker lost");
+		await db`update commitment_task set lease_end=now() where id=${f.task}`;
+		f.runtime.goals = goals;
+		f.runtime.policy = async () => "allow";
+		expect(await run(f.runtime, await f.turn())).toBe("complete");
+		expect(f.contexts.map((c) => c.level)).toEqual(["default", "default"]);
+		expect(f.contexts.at(-1)?.recent).toContain("Denied effort: deep");
+	});
 	test("A32 denied effort falls back on a fresh wake without bypassing policy", async () => {
 		for (const denyAt of [1, 2]) {
 			let requests = 0,
