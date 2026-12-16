@@ -134,6 +134,15 @@ export class Events {
 		required(b.key);
 		required(b.reason);
 		valid(b.expiresAt);
+		const watches = b.kind === "discovery" || b.kind === "watch";
+		if (
+			!["once", "weekly", "discovery", "watch"].includes(b.kind) ||
+			"at" in b !== (b.kind === "once" || b.kind === "watch") ||
+			"weekly" in b !== (b.kind === "weekly") ||
+			"cursor" in b !== watches ||
+			"resource" in b !== watches
+		)
+			throw Error("Invalid trigger");
 		const resource = "resource" in b ? b.resource : null;
 		if (b.kind === "discovery" || b.kind === "watch") {
 			required(b.resource);
@@ -351,7 +360,7 @@ export class Events {
  and goal_id=${e.goalId} and source=${e.sourceId} and grant_revision=${e.grantRevision} and event_id=${c.id}
  and resource=${c.resource} and version=${c.version} and occurred_at=${c.occurredAt} and parent is not distinct from ${c.parent}::uuid`;
 					if (!same) throw Error("Conflicting event ID");
-					return { wakes, gaps };
+					// Drain from the durable cursor again so a lost gap report is recoverable.
 				}
 			}
 			for (const s of active) {

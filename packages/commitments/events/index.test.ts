@@ -361,6 +361,23 @@ describe.skipIf(!socket)("PA-08/09/17/21–23 personal events", () => {
 			events.book(e, { ...watch(), resource: "other" }),
 		).rejects.toThrow();
 	});
+	test("A10 discovery cannot schedule a timer", async () => {
+		const { e } = await assigned("no-discovery-timer");
+		const extra = { ...watch(), kind: "discovery" as const, revision: null };
+		await expect(events.book(e, extra)).rejects.toThrow("Invalid trigger");
+		expect(await events.list(e)).toEqual([]);
+	});
+	test("A23 retry reproduces the outstanding gap until replay closes it", async () => {
+		const { e } = await assigned("retry-gap");
+		const id = await events.book(e, watch());
+		await send(e, 2);
+		expect(await send(e, 2)).toEqual({
+			wakes: [],
+			gaps: [{ subscription: id, missing: 1 }],
+		});
+		expect((await send(e, 1)).wakes).toHaveLength(1);
+		expect(await send(e, 2)).toEqual({ wakes: [], gaps: [] });
+	});
 	test("A10 discovery drains signed changes immediately on resume without a timer", async () => {
 		const { e } = await identity("paused-discovery");
 		const id = await events.book(e, {
