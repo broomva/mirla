@@ -38,9 +38,10 @@ async function fixture(
 	limit = 60,
 	person = "owner",
 	expiry = (_scope: Execution) => new Date("2099-01-01"),
+	initiative = true,
 ) {
 	const goal = crypto.randomUUID();
-	await db`insert into identity_goal(person_id,workspace_id,goal_id,work,initiative,expires_at) values(${person},'space',${goal},true,true,'2099-01-01')`;
+	await db`insert into identity_goal(person_id,workspace_id,goal_id,work,initiative,expires_at) values(${person},'space',${goal},true,${initiative},'2099-01-01')`;
 	await db`insert into identity_source(person_id,workspace_id,goal_id,source_id) values(${person},'space',${goal},'files')`;
 	const [direct, source]: Execution[] =
 		await db`insert into identity_execution(person_id,workspace_id,goal_id,source_id,grant_revision,session_id)
@@ -56,7 +57,7 @@ async function fixture(
 			audience: "owner",
 			capabilities: [
 				"compute",
-				"initiative",
+				...(initiative ? ["initiative"] : []),
 				"watch_resource",
 				"schedule_followup",
 				"create_routine",
@@ -76,12 +77,16 @@ async function fixture(
 		starts: Turn[] = [];
 	const counts = { shell: 0, outbound: 0 };
 	let during: (() => Promise<void>) | undefined;
-	function restart(client = db) {
+	function restart(
+		client = db,
+		files: Execution | null = source,
+		readClock = clock,
+	) {
 		return createWorker(
 			{
 				db: client,
 				key: () => key,
-				clock,
+				clock: readClock,
 				leaseMs: 60000,
 				start(turn) {
 					starts.push(turn);
@@ -96,7 +101,7 @@ async function fixture(
 								}
 								return {
 									work: true,
-									initiative: true,
+									initiative,
 									notify: false,
 									paused: false,
 									state: "active",
@@ -160,7 +165,7 @@ async function fixture(
 				},
 			},
 			direct,
-			source,
+			files,
 		);
 	}
 	function send(version: number, parent: string | null = null) {
@@ -365,6 +370,64 @@ describe.skipIf(!socket)("Personal commitment worker", () => {
 				await db`select from worker_receipt r join commitment_effect e using(operation_id) where e.task=${f.task}`,
 			).toHaveLength(0);
 		});
+	test("A23 pending changes require initiative only for autonomous turns", async () => {
+		const f = await fixture(60, "owner", undefined, false);
+		expect((await f.request(watch)).status).toBe("waiting");
+		await f.send(1);
+		expect((await f.wake()).status).toBe("denied");
+		expect((await f.restart(db, null).dispatch(signal, "request")).status).toBe(
+			"denied",
+		);
+		expect(f.starts).toHaveLength(1);
+		expect((await f.request()).status).toBe("waiting");
+		expect(f.starts[1].trigger).toBe("request");
+		expect(f.starts[1].claim.events).toHaveLength(1);
+		expect((await f.wake()).status).toBe("idle");
+	});
+	test("A3 reassessment leaves expired subscriptions and unobserved events untouched", async () => {
+		const f = await fixture();
+		await f.request(watch);
+		await f.send(1);
+		const snapshot = () =>
+			db`select s.cursor,s.next_at,ev.event_id,ev.processed from personal_commitment s join commitment_event ev on ev.task=s.task where s.task=${f.task}`;
+		const before = await snapshot();
+		expect(before).toHaveLength(1);
+		f.at("2032-06-01");
+		expect((await f.wake()).status).toBe("reassess");
+		expect(await snapshot()).toEqual(before);
+	});
+	test("A3 deadline crossed during admission rolls back the sweep and claim", async () => {
+		const f = await fixture();
+		await f.request(watch);
+		let reads = 0;
+		// Admission and both sweeps see a due watch. The final check sees expiry.
+		const w = f.restart(
+			db,
+			f.source,
+			() => new Date(++reads <= 3 ? due : "2032-06-01"),
+		);
+		expect((await w.dispatch(signal)).status).toBe("reassess");
+		expect(f.starts).toHaveLength(1);
+		expect((await f.restart().next())[0].at).toEqual(new Date(due));
+		expect(
+			await db`select from commitment_event where task=${f.task}`,
+		).toHaveLength(0);
+		f.at(due);
+		expect((await f.wake()).status).toBe("waiting");
+	});
+	test("A4 invalid weekly zones give feedback and allow a corrected booking", async () => {
+		const f = await fixture();
+		const weekly = { zone: "Unknown/Zone", isoDay: 1, time: "09:00" };
+		await f.request(
+			...[weekly, { ...weekly, zone: "UTC" }].map((w) =>
+				call("create_routine", { ...create, weekly: w, reason: "Digest" }),
+			),
+		);
+		expect(f.contexts.at(-1)?.evidence[0]).toContain(
+			"Invalid or inactive commitment",
+		);
+		expect(await f.restart().next()).toHaveLength(1);
+	});
 	test("A3 revoked source cannot start a pending change", async () => {
 		const f = await fixture();
 		await f.request(watch);

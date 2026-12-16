@@ -1,5 +1,9 @@
 import type { SQL, TransactionSQL } from "bun";
-import { Events, type Weekly } from "../../packages/commitments/events";
+import {
+	Events,
+	InvalidCommitment,
+	type Weekly,
+} from "../../packages/commitments/events";
 import type { Lease } from "../../packages/commitments/goals";
 import { pin } from "../../packages/commitments/goals/authority";
 import type { Execution } from "../../packages/identity";
@@ -35,18 +39,27 @@ function instant(at: string) {
 			at,
 		)
 	)
-		throw Error("Expected instant");
+		throw new InvalidCommitment("Expected instant");
 	const instant = new Date(at);
 	const day = at.slice(0, 10);
 	if (
 		!Number.isFinite(instant.getTime()) ||
 		new Date(day).toISOString().slice(0, 10) !== day
 	)
-		throw Error("Invalid calendar date");
+		throw new InvalidCommitment("Invalid calendar date");
 	return instant;
 }
 function routine(w: Weekly) {
+	if (!w) throw new InvalidCommitment("Missing routine");
 	return { zone: w.zone, isoDay: w.isoDay, time: w.time };
+}
+function parse(input: string) {
+	try {
+		return JSON.parse(input);
+	} catch (error) {
+		if (!(error instanceof SyntaxError)) throw error;
+		throw new InvalidCommitment("Malformed JSON");
+	}
 }
 async function apply(
 	events: Events,
@@ -55,7 +68,9 @@ async function apply(
 	kind: Kind,
 	input: string,
 ) {
-	const p = JSON.parse(input);
+	const p = parse(input);
+	if (!p || typeof p !== "object")
+		throw new InvalidCommitment("Missing action");
 	if (p.action === "create") {
 		const common = {
 			revision,
@@ -81,7 +96,8 @@ async function apply(
 	}
 	const records = (await events.list(scope)).filter((s) => s.kind === kind);
 	if (p.action === "inspect") return records;
-	if (!records.some((s) => s.id === p.id)) throw Error("Unknown commitment");
+	if (!records.some((s) => s.id === p.id))
+		throw new InvalidCommitment("Unknown commitment");
 	const edit =
 		p.action === "edit"
 			? kind === "weekly"
@@ -94,7 +110,7 @@ async function apply(
 		edit !== "cancel" &&
 		edit !== "resume"
 	)
-		throw Error("Unknown action");
+		throw new InvalidCommitment("Unknown action");
 	await events.edit(scope, p.id, edit);
 	return { id: p.id, action: p.action };
 }
@@ -119,7 +135,9 @@ export function withCommitments(
 			maximum: 1,
 			async run(input, d) {
 				await d.guard(scope);
-				const rolledBack = Error("Commitment authority expired");
+				const rolledBack = Error(
+					"Commitment not saved because the lease, goal or grant is no longer current",
+				);
 				return db
 					.begin("ISOLATION LEVEL REPEATABLE READ", async (tx) => {
 						const [effect] =
@@ -154,7 +172,7 @@ export function withCommitments(
 								await apply(events, scope, lease.revision, kind, input),
 							);
 						} catch (error) {
-							if (!(error instanceof Error) || "code" in error) throw error;
+							if (!(error instanceof InvalidCommitment)) throw error;
 							evidence = JSON.stringify({
 								error: "Invalid or inactive commitment",
 							});
@@ -174,7 +192,7 @@ export function withCommitments(
 						return {
 							actual: 0,
 							evidence: JSON.stringify({
-								error: "Commitment authority expired",
+								error: rolledBack.message,
 							}),
 						};
 					});
