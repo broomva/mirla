@@ -140,6 +140,12 @@ class GovernanceTest(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "persist-credentials"):
                 checkout(options)
 
+    def test_duplicate_json_keys(self):
+        for text in ('{"workspaces":[],"workspaces":["apps/*"]}',
+                     '{"tasks":{"test":{"cache":true,"cache":false}}}'):
+            with self.subTest(text=text), self.assertRaisesRegex(SystemExit, "duplicate JSON"):
+                workspace["load_json"](text)
+
     def test_duplicate_yaml_keys(self):
         for text in ("gate: {required_strata: [A], required_strata: [A,C]}",
                      "with:\n  ref: main\n  ref: stable"):

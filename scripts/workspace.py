@@ -24,6 +24,16 @@ def load_yaml(text):
     return yaml.load(text, Loader=UniqueLoader)
 
 
+def load_json(text):
+    def unique(pairs):
+        mapping = dict(pairs)
+        if len(mapping) != len(pairs):
+            raise SystemExit("Remove duplicate JSON keys.")
+        return mapping
+
+    return json.loads(text, object_pairs_hook=unique)
+
+
 def check_pin(ref):
     if not ref.startswith("./") and not re.fullmatch(r"[^@]+@[a-f0-9]{40}", ref):
         raise SystemExit(f"{ref}: mutable action reference. Pin a reviewed release by full commit SHA.")
@@ -203,9 +213,9 @@ def check_action(step, manager):
 
 
 def check_workspace():
-    manifest = json.loads((ROOT / "package.json").read_text())
+    manifest = load_json((ROOT / "package.json").read_text())
     check_workspace_guides(ROOT, manifest.get("workspaces"), (ROOT / "apps", ROOT / "packages"))
-    tasks = json.loads((ROOT / "turbo.json").read_text())["tasks"]
+    tasks = load_json((ROOT / "turbo.json").read_text())["tasks"]
     for name in {"test", "//#test", *(key for key in tasks if key.endswith("#test"))}:
         if tasks.get(name, {}).get("cache") is not False:
             raise SystemExit(f"turbo.json: set cache to false for {name} so skipped suites cannot be replayed.")
