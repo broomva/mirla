@@ -650,13 +650,15 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 			"Duplicate follow-up with same idempotencyKey must return the original deliveryId",
 		);
 
-		// Wait until the single follow-up turn settles on Eve's stream
-		let settledCount = 0;
-		for await (const event of clientA.sessions.attach(session.id).stream()) {
-			if (event.type === "turn.settled") {
-				settledCount += 1;
-				if (settledCount === 2) break;
-			}
+		// Follow the accepted delivery, independent of the setup turn.
+		for await (const event of clientA.sessions
+			.attach(session.id)
+			.stream({ signal: AbortSignal.timeout(5000) })) {
+			if (
+				event.type === "delivery.settled" &&
+				event.data.deliveryId === first.deliveryId
+			)
+				break;
 		}
 
 		const firstLedger = {
@@ -671,6 +673,33 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 		assert.deepEqual((await control("state")).data, firstLedger);
 		const replay = await (await session.send(workerDirective)).result();
 		assert.match(replay.reply, /"replayed":true/);
+		// A deduplicated Bun receipt alone could hide an extra Eve turn.
+		const { events } = await session.snapshot({
+			signal: AbortSignal.timeout(5000),
+		});
+		const deliveries = [c1.deliveryId, first.deliveryId, replay.deliveryId];
+		assert.equal(new Set(deliveries).size, 3);
+		const records = (type) =>
+			events.filter((e) => e.type === type).map((e) => e.data);
+		const consumed = records("delivery.consumed");
+		const settled = records("delivery.settled");
+		for (const rows of [consumed, settled]) {
+			assert.deepEqual(
+				rows.map((row) => row.deliveryId),
+				deliveries,
+			);
+		}
+		const turns = consumed.map((row) => row.turnId);
+		assert.equal(new Set(turns).size, 3);
+		assert.deepEqual(
+			settled.map((row) => row.turnId),
+			turns,
+		);
+		assert.deepEqual(
+			records("turn.settled").map((row) => row.turnId),
+			turns,
+		);
+
 		assert.deepEqual((await control("state")).data, firstLedger);
 		const pending = await session.send("cancel:hold:before-rollback");
 		let interrupted = false;
