@@ -1,0 +1,198 @@
+import type { Execution } from "../../packages/identity";
+import type {
+	Context,
+	Dispatch,
+	EveTool,
+	Runtime,
+} from "../../packages/runtime";
+import { digest } from "../../packages/sandbox";
+import { createWorker, type Host } from "../worker";
+import { type Computer, compute } from "./computer";
+import {
+	MAX_RESULT_BYTES,
+	type ReadServices,
+	readers,
+	serializeFeedback,
+	verifyRevision,
+} from "./reads";
+
+type Adapters = Pick<
+	Runtime,
+	"identity" | "profile" | "model" | "policy" | "lookup"
+>;
+export interface AgentHost
+	extends Pick<Host, "db" | "key" | "leaseMs" | "clock"> {
+	start(turn: Parameters<Host["start"]>[0]): Adapters;
+}
+type Services = ReadServices & { computer?: Computer };
+
+function bounded(name: string, id: string, value: unknown) {
+	const json = serializeFeedback(name, id, value);
+	if (Buffer.byteLength(json) > MAX_RESULT_BYTES)
+		throw Error("Result unavailable");
+	return json;
+}
+
+function live(d: Dispatch) {
+	d.signal.throwIfAborted();
+	const window = d.commitWindow?.();
+	if (!window || !(window.now < window.cutoff))
+		throw Error("Expired operation");
+}
+
+function local(
+	adapters: Adapters,
+	services: Services,
+	execution: Execution,
+): ReturnType<Host["start"]> {
+	const { model, profile, identity } = adapters;
+	const reads = readers(services, execution);
+	const tools = new Map<string, () => EveTool>();
+	// This closure belongs to one lease. Durable observations carry no private payload.
+	let pending: ((context: Context, d: Dispatch) => Promise<string>) | undefined;
+	const computer = services.computer;
+	type Refresh = () => Promise<string>;
+	function register(
+		name: string,
+		prepare: (
+			input: string,
+			id: string,
+			check: () => Promise<void>,
+		) => Promise<Refresh>,
+	) {
+		tools.set(name, () => ({
+			maximum: 1,
+			async run(input, d) {
+				// The first guard must propagate rejection so the runtime can release its hold.
+				await d.guard(execution);
+				const check = async () => {
+					live(d);
+					await d.guard(execution);
+					live(d);
+				};
+				const id = d.id;
+				const unavailable = JSON.stringify({ name, id, status: "unavailable" });
+				try {
+					live(d);
+					const refresh = await prepare(input, id, check);
+					await check();
+					pending = async (context, next) => {
+						const permitted = async () =>
+							(await adapters.policy(
+								{ kind: "call", name, input },
+								structuredClone(context),
+								next.signal,
+							)) === "allow";
+						try {
+							live(next);
+							if (!(await permitted())) return unavailable;
+							live(next);
+							const value = await refresh();
+							if (!(await permitted())) return unavailable;
+							live(next);
+							return value;
+						} catch {
+							return unavailable;
+						}
+					};
+					return {
+						actual: 1,
+						evidence: JSON.stringify({ name, id, status: "private" }),
+					};
+				} catch {
+					return { actual: 1, evidence: unavailable };
+				}
+			},
+		}));
+	}
+	for (const [name, read] of reads) {
+		register(name, async (input, id) => {
+			const fingerprint = digest(bounded(name, id, await read(input, id)));
+			return async () => {
+				// Rebuild for this request, including erasures and skill withdrawals.
+				const current = bounded(name, id, await read(input, id));
+				if (digest(current) !== fingerprint) throw Error("Result changed");
+				return current;
+			};
+		});
+	}
+	if (computer)
+		register("computer.run", async (input, id, check) => {
+			const value = bounded(
+				"computer.run",
+				id,
+				await compute(computer, services.workspace, execution, input, check),
+			);
+			// Only validated inputs reach this point. Never rerun the program.
+			const { inputs } = JSON.parse(input);
+			return async () => {
+				for (const pin of inputs) {
+					const file = await services.workspace.export(
+						structuredClone(execution),
+						pin.revisionId,
+					);
+					verifyRevision(file, pin.revisionId, pin.sha256);
+				}
+				return value;
+			};
+		});
+	return {
+		profile,
+		identity,
+		tools,
+		policy: (proposal, context, signal) =>
+			proposal.kind === "answer"
+				? Promise.resolve("deny")
+				: adapters.policy(proposal, context, signal),
+		lookup: (id, signal) => adapters.lookup(id, signal),
+		delivery: {
+			maximum: 1,
+			async run() {
+				throw Error("No delivery route");
+			},
+		},
+		model: {
+			profile: model.profile,
+			levels: model.levels,
+			async *stream(context, d) {
+				const result = pending;
+				pending = undefined;
+				if (!result) return yield* model.stream(context, d);
+				// A successful guard marks the inference as potentially billed.
+				// Refresh first so a denial during the read is still pre-contact.
+				const feedback = await result(context, d);
+				// Even unavailable feedback must pass the worker's live deadline and
+				// cancellation guard. A pre-guard throw would leave the hold unresolved.
+				await d.guard(execution);
+				live(d);
+				return yield* model.stream(
+					{ ...context, recent: [...context.recent, feedback] },
+					d,
+				);
+			},
+		},
+	};
+}
+
+export function createAgent(
+	host: AgentHost,
+	execution: Execution,
+	services: Services,
+	files: Execution | null = null,
+) {
+	const { db, clock, key, leaseMs } = host;
+	return createWorker(
+		{
+			db,
+			clock,
+			key,
+			leaseMs,
+			start(turn) {
+				const scope = structuredClone(turn.execution);
+				return local(host.start(turn), services, scope);
+			},
+		},
+		execution,
+		files,
+	);
+}

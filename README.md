@@ -37,6 +37,8 @@ Turborepo follows direct dependencies in Bun workspace manifests. Inspect the gr
 
 ### Focused checks
 
+Run `bun run check apps/agent` for the [portable tool exercise](apps/agent/AGENTS.md#synthetic-replay) with a scripted model, private workspace, memory, skills and a recoverable follow-up. Isolated compute requires the optional local Docker settings.
+
 ```sh
 bun test tests/architecture.test.ts
 bun test evals/personal/fixtures/meeting.test.ts
