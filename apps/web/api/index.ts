@@ -8,9 +8,30 @@ import {
 } from "../../../packages/identity";
 import { createMemory } from "../../../packages/memory";
 import { createWorkspace, type Verify } from "../../../packages/workspace";
+import { WorkspaceAccessDenied } from "../../../packages/workspace/access";
 import { type Command, parse } from "./contract";
 
 export type { Command } from "./contract";
+
+// The goal and commitment services currently expose plain domain errors.
+const conflicts = new Set([
+	"Goal access denied",
+	"Credential expired",
+	"Unknown goal",
+	"Goal changed",
+	"Invalid steering",
+	"Missing goal detail",
+	"Inactive commitment",
+	"Invalid routine",
+	"Invalid instant",
+	"Wrong schedule",
+	"Invalid wake",
+	"Invalid expiry",
+	"Invalid limit",
+	"Invalid memory query",
+	"Grant mismatch",
+	"Goal cancelled",
+]);
 
 function reply(status: number, data: unknown) {
 	return Response.json(data, {
@@ -170,7 +191,12 @@ export function personalApi(options: {
 				return reply(503, { error: "unavailable" });
 			}
 			return reply(
-				error instanceof Error && error.name === "APIError" ? 503 : 409,
+				error instanceof WorkspaceAccessDenied ||
+					(error instanceof Error &&
+						error.name === "Error" &&
+						conflicts.has(error.message))
+					? 409
+					: 503,
 				{ error: "unavailable" },
 			);
 		}

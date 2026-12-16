@@ -171,6 +171,35 @@ describe.skipIf(!host)("PA-01/02/05/10/18/21–23 authenticated controls", () =>
 				.status,
 		).toBe(400);
 	});
+	test("session store failures are redacted service errors", async () => {
+		const unavailable = new Proxy(auth, {
+			get(target, field) {
+				if (field !== "api") return Reflect.get(target, field);
+				return {
+					async getSession() {
+						throw Error("Session store unavailable");
+					},
+				};
+			},
+		});
+		const handler = personalApi({
+			auth: unavailable,
+			origin,
+			db,
+			pool,
+			channels,
+			verify,
+		});
+		const response = await handler(
+			new Request(`${origin}/api/personal`, {
+				method: "POST",
+				headers: alice.headers,
+				body: JSON.stringify({ op: "directory" }),
+			}),
+		);
+		expect(response.status).toBe(503);
+		expect(await response.json()).toEqual({ error: "unavailable" });
+	});
 	test("database constraint conflicts are distinct from service outages", async () => {
 		await db`alter table identity_source add constraint keep_active check (active)`;
 		const [source] = await request({ op: "sources", ...scope });
@@ -425,7 +454,10 @@ describe.skipIf(!host)("PA-01/02/05/10/18/21–23 authenticated controls", () =>
 		const billing = new Billing(db);
 		await billing.setLimit("person", alice.id, "tokens", 4);
 		await billing.setLimit("workspace", "one", "tokens", 4);
-		const root = await goals.create(e, mandate, future(45), "tokens", 6);
+		const deadline = future(45);
+		const mandateExpiresAt = (await identity.recheck(e))?.expiresAt;
+		if (!mandateExpiresAt) throw Error("Missing mandate expiry");
+		const root = await goals.create(e, mandate, deadline, "tokens", 6);
 		const worker = await goals.claim(e, root, 1, 60000);
 		if (!worker) throw Error();
 		const progress = {
@@ -450,7 +482,8 @@ describe.skipIf(!host)("PA-01/02/05/10/18/21–23 authenticated controls", () =>
 				{ checkpoint: progress, lease_end: worker.leaseEndsAt.toISOString() },
 			],
 		});
-		expect(view.deadline).not.toBe(view.mandateExpiresAt);
+		expect(view.deadline).toBe(deadline.toISOString());
+		expect(view.mandateExpiresAt).toBe(mandateExpiresAt.toISOString());
 		expect(
 			(await request({ op: "usage", ...s })).balances.map(
 				(b: { available: number }) => b.available,
