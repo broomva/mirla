@@ -190,7 +190,7 @@ export class Goals {
 			const g = await lock(tx, e);
 			const { mandateExpiresAt } = await pinTask(tx, e, g.id, undefined, true);
 			const tasks =
-				await tx`select id,parent,assignment,share::float8,state,checkpoint,wake_at,reason,lease_end from commitment_task where goal=${g.id}`;
+				await tx`select id,parent,assignment,share::float8,state,checkpoint-'legacyAgentId' as checkpoint,wake_at,reason,lease_end from commitment_task where goal=${g.id}`;
 			const history =
 				await tx`select * from commitment_revision where goal=${g.id} order by revision`;
 			const artifacts =
@@ -236,7 +236,7 @@ export class Goals {
 				(input !== "cancel" && g.revision !== revision)
 			)
 				throw Error("Goal changed");
-			await pinTask(tx, e, g.id);
+			await pinTask(tx, e, g.id, undefined, true);
 			const status =
 				input === "cancel"
 					? "cancelled"

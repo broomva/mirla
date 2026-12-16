@@ -481,6 +481,17 @@ describe.skipIf(!socket)("PA-24 / PA-25 / PA-27 durable teammates", () => {
 			{ e, l } = await f.root("goal", f.teammate),
 			op = uuid();
 		await f.goals.start(e, l, op, "compute", 4);
+		const unstarted = uuid();
+		await db.begin((tx) =>
+			ledger(tx).reserve(e, {
+				operationId: unstarted,
+				resource: "tokens",
+				maximum: 2,
+			}),
+		);
+		const [reserved] =
+			await db`select state,held::int from billing_usage where operation_id=${unstarted}`;
+		expect(reserved).toEqual({ state: "reserved", held: 2 });
 		await f.goals.checkpoint(e, l, waiting, {
 			reason: "scheduled",
 			at: new Date(Date.now() + 30000),
@@ -488,6 +499,9 @@ describe.skipIf(!socket)("PA-24 / PA-25 / PA-27 durable teammates", () => {
 		await db`insert into personal_commitment(person_id,workspace_id,goal_id,source,grant_revision,booking,original_booking,task,revision,reason,kind,cursor,next_at,expires_at)
 values(${f.person},'space','goal','direct',${e.grantRevision},'sample','{}',${l.task},1,'scheduled','once',0,now()+interval '1 minute',now()+interval '1 hour')`;
 		await f.change(f.teammate, "retire");
+		const [released] =
+			await db`select state,held::int from billing_usage where operation_id=${unstarted}`;
+		expect(released).toEqual({ state: "cancelled", held: 0 });
 		const [row] =
 			await db`select g.status,t.state,t.wake_at,p.state as subscription,p.next_at,b.state as receipt from commitment_goal g join commitment_task t on t.goal=g.id join personal_commitment p on p.task=t.id join billing_receipts b on b.operation_id=${op} where t.id=${l.task}`;
 		expect(row).toEqual({

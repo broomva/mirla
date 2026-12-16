@@ -343,7 +343,15 @@ select person_id,workspace_id,goal_id,grant_revision,session_id from identity_ex
 					Object.assign(f.execution, fresh);
 				}
 				const binding = await bind();
+				const [inspected] = (await goals.inspect(f.execution)).tasks;
 				const turn = await f.turn();
+				expect(inspected.checkpoint).toEqual(turn.claim.checkpoint);
+				expect(Object.keys(inspected.checkpoint).sort()).toEqual([
+					"artifacts",
+					"evidence",
+					"progress",
+					"questions",
+				]);
 				if (upgrade)
 					expect(
 						await run(f.runtime, {

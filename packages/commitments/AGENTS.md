@@ -12,4 +12,4 @@ Owner retirement cancels active and paused root goals, scheduled subscriptions a
 
 A44 checks that a new claim and a live allowance read both report the smaller of the task share and remaining agent ceilings. Only a successful start permits dispatch.
 
-A migrated root claim carries the original agent ID separately from its four checkpoint fields. The next checkpoint removes that marker. Run `bun run check packages/runtime packages/commitments` to verify recovery after a lost delivery receipt.
+A migrated root claim carries the original agent ID separately from its four checkpoint fields. Inspection exposes only the four checkpoint fields. The next checkpoint removes the stored marker. Steering requires a direct execution before any mutation. Run `bun run check packages/runtime packages/commitments` to verify recovery after a lost delivery receipt.
