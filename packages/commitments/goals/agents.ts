@@ -1,6 +1,6 @@
 import type { TransactionSQL } from "bun";
 import type { Execution } from "../../identity";
-import { pin } from "./authority";
+import { CredentialExpired, pin } from "./authority";
 
 // The goal lock serializes handoffs. Pin both original credentials even
 // after the sender yields its lease to wait for a result.
@@ -10,9 +10,10 @@ async function sender(tx: TransactionSQL, id: string) {
  x.source_id as "sourceId",x.grant_revision as "grantRevision",x.execution_id as "executionId",
  b.agent_id as "agentId",b.agent_revision as "agentRevision"
  from identity_execution x join agent_assignment b using(execution_id,person_id) where x.execution_id=${id}`;
-	const grant = e && (await pin(tx, e));
-	if (!grant?.initiative) throw Error("Delegation revoked");
-	return grant.sessionExpiresAt as Date | undefined;
+	if (!e) throw new CredentialExpired("Delegation revoked");
+	const grant = await pin(tx, e);
+	if (!grant.initiative) throw Error("Delegation revoked");
+	return grant.sessionExpiresAt;
 }
 
 export async function pinTask(

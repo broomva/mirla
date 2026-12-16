@@ -24,6 +24,12 @@ export function ledger(tx: TransactionSQL) {
 	return new Billing(db as unknown as import("bun").SQL);
 }
 
+export class CredentialExpired extends ExecutionDenied {
+	constructor(message = "Credential expired") {
+		super(message);
+	}
+}
+
 // Pin the same grant contributors as identity.recheck through commit.
 async function pinIdentity(tx: TransactionSQL, e: Execution, direct = false) {
 	const [row] =
@@ -42,7 +48,7 @@ async function pinIdentity(tx: TransactionSQL, e: Execution, direct = false) {
 		row.session_id !== null
 			? await tx`select 'web' as channel,"expiresAt" from "session" where id=${row.session_id} and "userId"=${e.personId} and "expiresAt">clock_timestamp() for share`
 			: await tx`select channel from identity_link where link_id=${row.link_id} and person_id=${e.personId} and revoked_at is null for share`;
-	if (!credential) throw new ExecutionDenied("Credential expired");
+	if (!credential) throw new CredentialExpired();
 	return {
 		channel: credential.channel as string,
 		sessionExpiresAt: credential.expiresAt as Date | undefined,

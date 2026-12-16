@@ -185,6 +185,77 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				).toHaveLength(0);
 			});
 		});
+		test("A45 database session expiry denies admission before adapter startup", async () => {
+			await scenario(async ({ root, peer, db, host }, steps, seen) => {
+				steps.push(
+					call("agents.delegate", { ...draft, recipient: peer.agentId }),
+				);
+				await createWorker(host, root).dispatch(signal, "request");
+				const [request] =
+					await db`select branch,revision from agent_event where cause is null`;
+				await db`update "session" set "expiresAt"=clock_timestamp()`;
+				const before = seen.length;
+				host.start = () => {
+					throw Error("Unexpected startup");
+				};
+				expect(
+					(await createWorker(host, root).dispatch(signal, "request")).status,
+				).toBe("denied");
+				expect(
+					await runBranch(host, peer, request.branch, request.revision, signal),
+				).toBe("idle");
+				expect(seen.length).toBe(before);
+			});
+		});
+		for (const link of [false, true])
+			test(`A45 losing sender credentials stops receiver effort, link=${link}`, async () => {
+				await scenario(async ({ root, peer, db, host }, steps, seen) => {
+					await db`insert into "session"(id,"expiresAt",token,"updatedAt","userId") values('peer',now()+interval '1 day','peer',now(),'owner')`;
+					await db`update identity_execution set session_id='peer' where execution_id=${peer.executionId}`;
+					if (link) {
+						const [binding] =
+							await db`insert into identity_link(person_id,channel,subject,proof_id) values('owner','local','synthetic','proof') returning link_id`;
+						await db`update identity_execution set session_id=null,link_id=${binding.link_id} where execution_id=${root.executionId}`;
+					}
+					steps.push(
+						call("agents.delegate", { ...draft, recipient: peer.agentId }),
+					);
+					await createWorker(host, root).dispatch(signal, "request");
+					const [request] =
+						await db`select branch,revision from agent_event where cause is null`;
+					steps.push({ kind: "effort", level: "default" });
+					const before = seen.length,
+						start = host.start;
+					host.start = (turn) => {
+						const a = start(turn);
+						return {
+							...a,
+							model: {
+								...a.model,
+								async *stream(c, d) {
+									const response = yield* a.model.stream(c, d);
+									if (link)
+										await db`update identity_link set revoked_at=clock_timestamp()`;
+									else await db`delete from "session" where id='session'`;
+									return response;
+								},
+							},
+						};
+					};
+					const status = await runBranch(
+						host,
+						peer,
+						request.branch,
+						request.revision,
+						signal,
+					);
+					expect(["denied", "interrupted"]).toContain(status);
+					expect(seen.length - before).toBe(1);
+					expect(
+						await db`select from agent_event where cause is not null`,
+					).toHaveLength(0);
+				});
+			});
 		for (const decision of ["approval", "effort"])
 			for (const expired of [false, true]) {
 				test(`A45 shortened sender session during ${decision}, expired=${expired}`, async () => {

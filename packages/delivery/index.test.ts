@@ -391,32 +391,39 @@ select person_id,workspace_id,goal_id,grant_revision,session_id from identity_ex
 		expect(await (await fixture()).attempt()).toBe("accepted");
 	});
 
-	test("A46 an open branch defers a reply without consuming permission", async () => {
-		const f = await fixture();
-		await db`update delivery_policy set reply_execution=${f.e.executionId},reply_fence=${f.l.fence} where goal=${f.key}`;
-		const child = await goals.delegate(
-			f.e,
-			f.l,
-			{
-				outcome: "Check",
-				stop: "One",
-				inputs: {},
-				capabilities: ["initiative"],
-			},
-			1,
-		);
-		const result = await f.save();
-		for (const expected of ["stale", "accepted"]) {
-			const d = await f.reserve();
-			const receipt = await delivery
-				.tool(f.e, f.l, result, "accept")
-				.run(artifact, d);
-			expect(await f.recover(d.id)).toBe(receipt.evidence);
-			expect(JSON.parse(receipt.evidence).outcome).toBe(expected);
-			if (expected === "stale") await goals.cancelBranch(f.e, f.l, child);
-		}
-		expect(await f.accepted()).toBe(1);
-	});
+	for (const leased of [false, true])
+		test(`A46 an open branch defers a reply without consuming permission, leased=${leased}`, async () => {
+			const f = await fixture();
+			await db`update delivery_policy set reply_execution=${f.e.executionId},reply_fence=${f.l.fence} where goal=${f.key}`;
+			const child = await goals.delegate(
+				f.e,
+				f.l,
+				{
+					outcome: "Check",
+					stop: "One",
+					inputs: {},
+					capabilities: ["initiative"],
+				},
+				1,
+			);
+			if (leased) {
+				expect(await goals.claim(f.e, child, 1, 60000)).not.toBeNull();
+				expect(
+					await db`select state from commitment_task where id=${child} and lease_end>clock_timestamp()`,
+				).toEqual([{ state: "ready" }]);
+			}
+			const result = await f.save();
+			for (const expected of ["stale", "accepted"]) {
+				const d = await f.reserve();
+				const receipt = await delivery
+					.tool(f.e, f.l, result, "accept")
+					.run(artifact, d);
+				expect(await f.recover(d.id)).toBe(receipt.evidence);
+				expect(JSON.parse(receipt.evidence).outcome).toBe(expected);
+				if (expected === "stale") await goals.cancelBranch(f.e, f.l, child);
+			}
+			expect(await f.accepted()).toBe(1);
+		});
 	test("A46 direct response needs the addressed turn even with initiative disabled", async () => {
 		const [peer] =
 			await db`insert into agent_identity(person_id,name,responsibility) values('owner','Quiet','Research') returning agent_id`;

@@ -3,7 +3,10 @@ import { inbox } from "../../packages/agents/handoffs";
 import { Billing } from "../../packages/billing";
 import { type Change, Events } from "../../packages/commitments/events";
 import { Goals } from "../../packages/commitments/goals";
-import { pin } from "../../packages/commitments/goals/authority";
+import {
+	CredentialExpired,
+	pin,
+} from "../../packages/commitments/goals/authority";
 import type { Execution } from "../../packages/identity";
 import { type Runtime, run, type Turn } from "../../packages/runtime";
 import { joined, withCommitments } from "./tools";
@@ -126,7 +129,7 @@ export function createWorker(
 		) {
 			signal.throwIfAborted();
 			const elapsed = Error("Goal deadline reached");
-			const expired = Error("Worker credential expired");
+
 			const admission = await db
 				.begin(async (tx) => {
 					// Serialize the sweep, source binding check and claim with event intake.
@@ -150,7 +153,7 @@ export function createWorker(
 							clock().getTime(),
 						);
 						if (!(now < goal.deadline.getTime())) throw elapsed;
-						if (!(now < credentialLimit)) throw expired;
+						if (!(now < credentialLimit)) throw new CredentialExpired();
 					}
 					await checkDeadline();
 					async function admit() {
@@ -198,7 +201,7 @@ export function createWorker(
 					return result;
 				})
 				.catch((error) => {
-					if (error === expired)
+					if (error instanceof CredentialExpired)
 						return { status: "denied", gaps: [], claim: undefined };
 					if (error !== elapsed) throw error;
 					return { status: "reassess", gaps: [], claim: undefined };
@@ -298,16 +301,21 @@ export async function runBranch(
 	const { db, clock } = host;
 	const goals = new Goals(db);
 	async function branchDeadline(tx: TransactionSQL) {
+		// Count both endpoints even when a temporary worker shares its sender's execution.
 		const [live] =
-			await tx`select clock_timestamp() as now, least(g.deadline,ev.expires_at, (
- select min(s."expiresAt") from identity_execution x join "session" s on s.id=x.session_id
- where x.execution_id in (a.sender,a.receiver))) as cutoff
+			await tx`select clock_timestamp() as now, least(g.deadline,ev.expires_at,min(s."expiresAt")) as cutoff
  from commitment_task t join commitment_goal g on g.id=t.goal join agent_task a on a.task=t.id
  join agent_event ev on ev.branch=t.id and ev.cause is null
- where t.id=${branch} and g.revision=${revision} and g.status='active'`;
+ cross join lateral (values (a.sender),(a.receiver)) endpoint(id)
+ join identity_execution x on x.execution_id=endpoint.id and x.person_id=g.person_id
+ left join "session" s on s.id=x.session_id and s."userId"=x.person_id
+ left join identity_link link on link.link_id=x.link_id and link.person_id=x.person_id
+ where t.id=${branch} and g.revision=${revision} and g.status='active'
+ and (s.id is not null or (link.link_id is not null and link.revoked_at is null))
+ group by g.deadline,ev.expires_at having count(*)=2`;
 		return live && live.now < live.cutoff ? live.cutoff.getTime() : 0;
 	}
-	const expired = new Error("Expired handoff");
+
 	const claim = await db
 		.begin(async (tx) => {
 			const [row] =
@@ -332,13 +340,13 @@ export async function runBranch(
 			if (
 				!(Math.max(time.now.getTime(), Date.now(), clock().getTime()) < limit)
 			)
-				throw expired;
+				throw new CredentialExpired();
 			return acquired
 				? { ...acquired, mandateExpiresAt: new Date(limit) }
 				: null;
 		})
 		.catch((error) => {
-			if (error === expired) return null;
+			if (error instanceof CredentialExpired) return null;
 			throw error;
 		});
 	if (!claim) return "idle";
@@ -445,5 +453,10 @@ export async function runBranch(
 		[],
 		true,
 	);
-	return guard.status(await run(runtime, turn));
+	try {
+		return guard.status(await run(runtime, turn));
+	} catch (error) {
+		if (error instanceof CredentialExpired) return "interrupted";
+		throw error;
+	}
 }
