@@ -1,0 +1,12 @@
+{
+	"name": "@mirla/commitments",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "bun --no-env-file test"
+	},
+	"dependencies": {
+		"@mirla/billing": "workspace:*",
+		"@mirla/identity": "workspace:*"
+	}
+}

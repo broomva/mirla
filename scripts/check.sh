@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+phase=prerequisites
+fail() {
+  echo "check: $phase failed. $*" >&2
+  exit 1
+}
+trap 'fail "See the error above and rerun the same command."' ERR
+mode=${1:-}
+[[ $mode == fast || $mode == full ]] || fail "Expected fast or full. Run bun run check or bun run check:fast."
+shift
+for tool in biome tsc turbo; do
+  [[ -x node_modules/.bin/$tool ]] || fail "Missing $tool. Run bun install --frozen-lockfile."
+done
+
+phase="static checks"
+node_modules/.bin/turbo run lint typecheck --cache=local:rw
+
+run_tests() {
+  if (( $# )); then
+    bun --no-env-file test "$@"
+  else
+    node_modules/.bin/turbo run test --cache=local:rw
+  fi
+}
+
+# Never inherit a developer's database target, service file or credentials.
+for key in ${!PG@}; do unset "$key"; done
+unset MIRLA_TEST_SOCKET DATABASE_URL
+if [[ $mode == fast ]]; then
+  unset MIRLA_DOCKER_SOCKET MIRLA_TEST_IMAGE
+  phase="service-free tests"
+  echo "Running service-free tests (PostgreSQL and Docker suites skipped)"
+  run_tests "$@"
+  exit 0
+fi
+
+phase="PostgreSQL setup"
+server_tools_available() {
+  command -v initdb >/dev/null && command -v pg_ctl >/dev/null && command -v postgres >/dev/null
+}
+if ! server_tools_available && command -v pg_config >/dev/null; then
+  pg_bin=$(pg_config --bindir) || fail "Cannot locate PostgreSQL server tools. Add their bin directory to PATH."
+  [[ $pg_bin == /* && $pg_bin != *:* && -d $pg_bin ]] || fail "Invalid pg_config output. Check your PostgreSQL installation."
+  PATH="$pg_bin:$PATH"
+fi
+for tool in initdb pg_ctl postgres; do
+  command -v "$tool" >/dev/null || fail "Missing $tool. Install PostgreSQL server tools and add their bin directory to PATH."
+done
+[[ $EUID != 0 ]] || fail "Run as an unprivileged user."
+
+cleanup() {
+  local status=$?
+  phase="PostgreSQL cleanup"
+  trap - ERR EXIT
+  trap '' INT TERM HUP
+  if [[ -f $data/postmaster.pid ]]; then
+    pg_ctl -D "$data" -m fast -w stop || fail "Could not stop disposable PostgreSQL. Data retained."
+  fi
+  rm -rf -- "${socket:?}" || fail "Could not remove disposable PostgreSQL data."
+  exit "$status"
+}
+# Create the directory ourselves. A collision must fail before cleanup is armed.
+suffix=$(bun --no-env-file -e 'console.log(crypto.randomUUID().replaceAll("-", ""))')
+[[ $suffix =~ ^[a-f0-9]{32}$ ]] || fail "Invalid temporary name. Check your Bun installation."
+socket=/tmp/mirla.$suffix
+mkdir -m 700 "$socket" || fail "Could not create a private cluster directory. Check /tmp permissions and retry."
+data=$socket/data
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+echo "Starting disposable PostgreSQL"
+initdb -D "$data" -U synthetic --auth-local=trust --auth-host=reject --encoding=UTF8 --locale=C >/dev/null
+export MIRLA_TEST_SOCKET="$socket" PGPORT=5432
+pg_ctl -D "$data" -l "$socket/server.log" -o "-k $socket -c listen_addresses='' -p $PGPORT" -w start || {
+  if [[ -r $socket/server.log ]]; then
+    tail -n 12 "$socket/server.log" | sed "s|$socket|<temporary directory>|g" >&2
+  fi
+  fail "Check PostgreSQL server tools and retry."
+}
+
+phase="tests with PostgreSQL"
+echo "Running tests with disposable PostgreSQL"
+run_tests "$@"

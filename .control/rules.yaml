@@ -1,0 +1,25 @@
+version: 1
+class_threshold: 2
+rules:
+  - id: immutable-workflow-actions
+    rule: Pin each external GitHub Action to a reviewed commit.
+    source: .github/workflows/check.yml before the workspace bootstrap
+    level: lint
+    runs_in: [agent, ci]
+    enforcer:
+      path: scripts/workspace.py
+    applies: [python3, -I, "{root}/scripts/workspace.py"]
+    proofs:
+      - from: Previous checkout invocation
+        args: ["actions/checkout@v4"]
+        expect_output: mutable action reference
+        remedy: Pin a reviewed release
+      - from: Previous Bun installer invocation
+        args: ["oven-sh/setup-bun@v2"]
+        expect_output: mutable action reference
+        remedy: Pin a reviewed release
+    controls:
+      - why: Reviewed checkout v7.0.1 commit
+        args: ["actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"]
+      - why: A local action is part of the reviewed checkout
+        args: ["./.github/actions/example"]

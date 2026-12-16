@@ -1,0 +1,17 @@
+{
+	"name": "@mirla/runtime",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "bun --no-env-file test"
+	},
+	"dependencies": {
+		"@mirla/billing": "workspace:*",
+		"@mirla/capabilities": "workspace:*",
+		"@mirla/commitments": "workspace:*",
+		"@mirla/identity": "workspace:*"
+	},
+	"devDependencies": {
+		"exceljs": "4.4.0"
+	}
+}

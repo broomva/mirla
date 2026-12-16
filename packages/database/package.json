@@ -1,0 +1,9 @@
+{
+	"name": "@mirla/database",
+	"private": true,
+	"type": "module",
+	"dependencies": {
+		"@mirla/commitments": "workspace:*",
+		"@mirla/identity": "workspace:*"
+	}
+}

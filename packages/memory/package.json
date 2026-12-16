@@ -10,5 +10,8 @@
 	},
 	"devDependencies": {
 		"@types/pg": "^8.23.1"
+	},
+	"scripts": {
+		"test": "bun --no-env-file test"
 	}
 }
