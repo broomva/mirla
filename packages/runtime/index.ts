@@ -305,11 +305,11 @@ export async function run(runtime: Runtime, turn: Turn) {
 		if (state.level !== "default") note(`${reason} effort: ${state.level}`);
 		state.level = "default";
 	}
-	function save(reason: string, release = false) {
+	function save(reason: string, release = false, progressReason = reason) {
 		// A delayed receipt changes the wait status, not the original guard decision.
 		const deferred = reason === "uncertain" || reason === "interrupted";
 		if (!(deferred && state.pending && state.reason === "denied"))
-			state.reason = reason;
+			state.reason = progressReason;
 		return goals.checkpoint(
 			e,
 			lease,
@@ -449,8 +449,24 @@ export async function run(runtime: Runtime, turn: Turn) {
 		await save(reason, true);
 		return reason;
 	}
+	async function admission() {
+		try {
+			const allowed = await authorized();
+			if (!signal.aborted) return allowed ? null : "denied";
+		} catch (error) {
+			if (!signal.aborted) throw error;
+		}
+		// Release the lease without losing the pre-dispatch journal phase.
+		await save(
+			"interrupted",
+			true,
+			state.pending ? state.reason : "interrupted",
+		);
+		return "interrupted";
+	}
 	try {
-		if (!(await authorized())) return "denied";
+		const initial = await admission();
+		if (initial) return initial;
 		if (state.pending) {
 			const { id, proposal } = state.pending;
 			const revised = state.pending.revision !== lease.revision;
@@ -510,8 +526,8 @@ export async function run(runtime: Runtime, turn: Turn) {
 			note("Unsupported effort");
 		}
 		while (true) {
-			if (signal.aborted) return await stop("interrupted");
-			if (!(await authorized())) return "denied";
+			const stopped = await admission();
+			if (stopped) return stopped;
 			const decision = state.decision;
 			delete state.decision;
 			if (decision?.kind === "yield") {

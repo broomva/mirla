@@ -1387,7 +1387,7 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		expect(await run(f.runtime, await f.turn())).toBe("waiting");
 		expect(f.sent).toEqual([]);
 	});
-	for (const stage of ["billing", "lookup"])
+	for (const stage of ["identity", "billing", "lookup"])
 		test(`A13 interrupt stalled ${stage} recovery and resume without a second delivery`, async () => {
 			const f = await fixture(() => answer("ready"));
 			let operation = "";
@@ -1403,7 +1403,9 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 				cancel.abort();
 				return new Promise<never>(() => {});
 			};
-			if (stage === "billing") f.runtime.billing = { inspect: stall };
+			const original = f.runtime.identity.recheck;
+			if (stage === "identity") f.runtime.identity.recheck = stall;
+			else if (stage === "billing") f.runtime.billing = { inspect: stall };
 			else f.runtime.lookup = stall;
 			await goals.wake(f.execution, f.task, 1, "retry");
 			const result = run(f.runtime, {
@@ -1418,6 +1420,7 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 					(r) => r.operationId === operation,
 				)?.held,
 			).toBe(1);
+			f.runtime.identity.recheck = original;
 			f.runtime.billing = billing;
 			f.runtime.lookup = async (id) =>
 				id === operation
