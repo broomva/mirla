@@ -3,6 +3,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 import mistune
 import yaml
@@ -35,6 +36,28 @@ def guide_links(nodes):
             yield from guide_links(node.get("children", ()))
 
 
+def heading_ids(path):
+    def text(nodes):
+        for node in nodes:
+            if node["type"] in ("text", "codespan"):
+                yield node["raw"]
+            yield from text(node.get("children", ()))
+
+    ids = set()
+    for heading in parse_markdown(path.read_text()):
+        if heading["type"] != "heading":
+            continue
+        title = "".join(text(heading["children"])).strip().lower()
+        base = re.sub(r"[^\w -]", "", title).replace(" ", "-")
+        slug = base
+        suffix = 0
+        while slug in ids:
+            suffix += 1
+            slug = f"{base}-{suffix}"
+        ids.add(slug)
+    return ids
+
+
 def check_guide(directory, root):
     guide = directory / "AGENTS.md"
     if not guide.is_file() or not guide.read_text().strip():
@@ -46,9 +69,12 @@ def check_guide(directory, root):
     for link in guide_links(parse_markdown(guide.read_text())):
         if "://" in link:
             continue
-        target = (directory / link.split("#")[0]).resolve()
+        name, _, fragment = link.partition("#")
+        target = (directory / unquote(name)).resolve() if name else guide.resolve()
         if not target.is_relative_to(root) or not target.is_file():
             raise SystemExit(f"{guide}: broken route {link}. Link the existing file.")
+        if fragment and target.suffix.lower() == ".md" and unquote(fragment) not in heading_ids(target):
+            raise SystemExit(f"{guide}: broken heading {link}. Update the fragment.")
         targets.add(target)
     return targets
 
@@ -76,6 +102,10 @@ def check_governance(gate, jobs):
         steps = job.get("steps", [])
         if not isinstance(steps, list) or (not steps and not job.get("uses")):
             raise SystemExit(f"{name}: restore the required steps or reusable workflow.")
+        for step in steps:
+            commands = [step[k] for k in ("run", "uses") if isinstance(step, dict) and k in step]
+            if len(commands) != 1 or not isinstance(commands[0], str) or not commands[0].strip():
+                raise SystemExit(f"{name}: each step needs exactly one nonempty run or uses string.")
         for item in [job, *steps]:
             if not isinstance(item, dict) or item.get("continue-on-error", False) is not False:
                 raise SystemExit(f"{name}: require failures to propagate from the job and each step.")

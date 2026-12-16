@@ -12,6 +12,19 @@ check_workspace_guides = workspace["check_workspace_guides"]
 
 
 class GovernanceTest(unittest.TestCase):
+    def test_heading_routes(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            guide = root / "AGENTS.md"
+            (root / "CLAUDE.md").write_text("@AGENTS.md")
+            (root / "README.md").write_text("## Local `tests`!\n## Local tests\n")
+            for link in ("README.md#obsolete", "#removed", "README.md#local-tests-2"):
+                guide.write_text(f"[missing]({link})")
+                with self.subTest(link=link), self.assertRaisesRegex(SystemExit, "broken heading"):
+                    workspace["check_guide"](root, root)
+            guide.write_text("# Work safely\n[local](#work-safely) [test](README.md#local-tests-1)")
+            workspace["check_guide"](root, root)
+
     def test_workspace_declarations(self):
         for patterns in (None, [], "apps/*", {"packages": ["apps/*"]}, [None], [" "], ["../*"], ["/tmp/*"]):
             with self.subTest(patterns=patterns), self.assertRaisesRegex(SystemExit, "workspaces"):
@@ -133,6 +146,10 @@ class GovernanceTest(unittest.TestCase):
             for invalid in (None, {}, {"steps": []}, {"steps": [None]}):
                 with self.subTest(name=name, job=invalid), self.assertRaisesRegex(SystemExit, name):
                     check_governance(gate, {**jobs, name: invalid})
+            for broken in ({}, {"run": ""}, {"run": 1}, {"uses": None}, {"uses": " "},
+                           {"uses": "./action", "run": "echo hi"}):
+                with self.subTest(step=broken), self.assertRaisesRegex(SystemExit, name):
+                    check_governance(gate, {**jobs, name: {"steps": [broken]}})
             for value in (False, "false", "${{ false }}", None):
                 for invalid in ({**job, "if": value}, {"steps": [step, {**step, "if": value}]}):
                     with self.subTest(name=name, job=invalid), self.assertRaisesRegex(SystemExit, name):
