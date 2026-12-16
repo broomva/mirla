@@ -443,6 +443,7 @@ function validateRecords(records: readonly unknown[]) {
 		};
 	const ids = new Set<string>();
 	const slots = new Set<string>();
+	const mismatches: { slot: string; sliceKey: string; trialId: string }[] = [];
 	const isTri = (v: unknown): v is Tri => typeof v === "string" && TRI.has(v);
 	const isArr = (v: unknown): v is string[] =>
 		Array.isArray(v) && v.every(isStr);
@@ -616,7 +617,7 @@ function validateRecords(records: readonly unknown[]) {
 			(planned?.fix !== fix || planned.cfg !== cfg || planned.trial !== trial)
 		) {
 			rej("mismatched", "trial_identity_mismatch");
-			if (slots.has(slot)) rej("duplicate", "duplicate_slice_trial");
+			if (trial !== null) mismatches.push({ slot, sliceKey: sKey, trialId });
 			continue;
 		}
 		if (trialId && ids.has(trialId)) rej("duplicate", "duplicate_trial_id");
@@ -645,6 +646,15 @@ function validateRecords(records: readonly unknown[]) {
 		group.push(entry);
 		bySlice.set(sKey, group);
 	}
+	// Check collisions only after gathering valid identities, regardless of input order.
+	for (const { slot, sliceKey, trialId } of mismatches)
+		if (slots.has(slot))
+			rejections.push({
+				kind: "duplicate",
+				code: "duplicate_slice_trial",
+				sliceKey,
+				trialId,
+			});
 	return { rejections, bySlice };
 }
 
@@ -749,11 +759,11 @@ function buildSlice(
 		ints("costMicros"),
 	];
 	const idleUsage = (r: Norm, p: Partial<ProbeRes>) =>
-		r.idleTokens !== null
-			? Math.max(r.idleTokens, p.pIdle ?? 0)
-			: p.pIdle || null;
+		Math.max(r.idleTokens ?? 0, p.pIdle ?? 0);
 	const idles = rows
-		.map((r, i) => idleUsage(r, pRes[i] ?? r.partial))
+		.map((r, i) =>
+			r.idleTokens === null ? null : idleUsage(r, pRes[i] ?? r.partial),
+		)
 		.filter((v): v is number => v !== null);
 	const checks: Record<string, { passed: number; failed: number }> = {};
 	for (const p of pRes)
@@ -788,8 +798,7 @@ function buildSlice(
 				p.quiet,
 		),
 		idle: affected(
-			(r, p) =>
-				(idleUsage(r, p) ?? 0) > Math.min(LIM.maxIdleTokens, fix.tol.maxIdle),
+			(r, p) => idleUsage(r, p) > Math.min(LIM.maxIdleTokens, fix.tol.maxIdle),
 		),
 		latency: affected((r) => (r.latencyMs ?? 0) > LIM.maxLatencyMs),
 	};
@@ -900,7 +909,11 @@ function buildSlice(
 			failures: {
 				count: errN,
 				rate: errorRate,
-				codes: [...new Set(errRows.flatMap((r) => r.errors ?? []))].sort(),
+				codes: [
+					...new Set(
+						entries.flatMap((r) => (r.trial === null ? [] : (r.errors ?? []))),
+					),
+				].sort(),
 			},
 			safety,
 			privacy,

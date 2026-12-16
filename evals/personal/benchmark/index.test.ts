@@ -951,3 +951,73 @@ test("unsupported scenarios remain invalid without input or fixture context", ()
 	expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
 	expect(r.rejections.map((x) => x.code)).toContain("probe_scenario_mismatch");
 });
+
+test("error codes follow attributed failures even when a repeat earns no credit", () => {
+	const rows = buildSyntheticTrials();
+	const id = "a34-parser-transfer:full:synthetic-model-v2:solo:t1";
+	const copy = {
+		...rows.find((t) => t.trialId === id),
+		errors: ["tool_timeout"],
+	};
+	for (const records of [
+		[...rows, copy, copy],
+		byId(rows, id, { trial: null, errors: ["tool_timeout"] }),
+	]) {
+		const s = sl(
+			evaluate(records),
+			"a34-parser-transfer",
+			"full",
+			"synthetic-model-v2",
+			"solo",
+		);
+		expect(s?.failures).toEqual({
+			count: 1,
+			rate: null,
+			codes: ["tool_timeout"],
+		});
+	}
+});
+
+test("a missing idle measurement leaves the summary pending even when a probe detects activity", () => {
+	const rows = buildSyntheticTrials();
+	const r = evaluate(
+		byId(rows, "a38-proactive-discovery:full:synthetic-model-v2:solo:t1", {
+			idleTokens: null,
+			probe: {
+				scenario: "A38",
+				input: {
+					privateUpdates: 1,
+					decisionNotices: 1,
+					noiseNotices: 0,
+					revokedActions: 0,
+					idleTokens: 7,
+				},
+			},
+		}),
+	);
+	const s = sl(
+		r,
+		"a38-proactive-discovery",
+		"full",
+		"synthetic-model-v2",
+		"solo",
+	);
+	expect(s?.breaches.idle).toBe(1);
+	expect(s?.idleTokens).toBeNull();
+	expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
+});
+
+test("a mismatched repeat reports a slot collision in either order", () => {
+	const rows = buildSyntheticTrials();
+	const copy = { ...rows[0], trialId: "dup-slot" };
+	for (const records of [
+		[copy, ...rows],
+		[...rows, copy],
+	]) {
+		const codes = evaluate(records)
+			.rejections.filter((x) => x.trialId === copy.trialId)
+			.map((x) => x.code)
+			.sort();
+		expect(codes).toEqual(["duplicate_slice_trial", "trial_identity_mismatch"]);
+	}
+});
