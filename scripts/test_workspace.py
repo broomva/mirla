@@ -140,6 +140,12 @@ class GovernanceTest(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "persist-credentials"):
                 checkout(options)
 
+    def test_duplicate_yaml_keys(self):
+        for text in ("gate: {required_strata: [A], required_strata: [A,B,C]}",
+                     "with:\n  ref: main\n  ref: stable"):
+            with self.assertRaisesRegex(SystemExit, "duplicate YAML"):
+                workspace["load_yaml"](text)
+
     def test_required_gates(self):
         gate = {
             "paths": [
@@ -154,6 +160,12 @@ class GovernanceTest(unittest.TestCase):
         step = {"run": "echo check"}
         jobs = {name: {"steps": [step]} for name in gate["required_checks"]}
         check_governance(gate, jobs)
+        chain = {**jobs, "security": {**jobs["security"], "needs": "prepare"},
+                 "prepare": {"steps": [step], "needs": ["build"]}, "build": {"steps": [step]}}
+        check_governance(gate, chain)
+        for override in ({"if": False}, {"needs": "missing"}, {"needs": "security"}, {"needs": None}):
+            with self.subTest(override=override), self.assertRaises(SystemExit):
+                check_governance(gate, {**chain, "build": {**chain["build"], **override}})
         for name, job in jobs.items():
             reusable = {"uses": "./.github/workflows/reusable.yml"}
             check_governance(gate, {**jobs, name: reusable})

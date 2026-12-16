@@ -2,6 +2,7 @@
 import json
 import re
 import sys
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -9,6 +10,18 @@ import mistune
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class UniqueLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        mapping = super().construct_mapping(node, deep)
+        if len(mapping) != len(node.value):
+            raise SystemExit(f"Remove duplicate YAML keys near line {node.start_mark.line + 1}.")
+        return mapping
+
+
+def load_yaml(text):
+    return yaml.load(text, Loader=UniqueLoader)
 
 
 def check_pin(ref):
@@ -111,10 +124,22 @@ def check_governance(gate, jobs):
                 or not all(isinstance(value, str) and value.strip() for value in values)
                 or not minimum.issubset(values)):
             raise SystemExit(f"Restore {field} as a list containing {sorted(minimum)}.")
-    for name in gate["required_checks"]:
+    pending = list(gate["required_checks"])
+    graph = {}
+    while pending:
+        name = pending.pop()
+        if name in graph:
+            continue
         job = jobs.get(name)
         if not isinstance(job, dict):
             raise SystemExit(f"Restore the required CI job {name}.")
+        needs = job.get("needs", [])
+        if isinstance(needs, str):
+            needs = [needs]
+        if not isinstance(needs, list) or not all(isinstance(dep, str) and dep.strip() for dep in needs):
+            raise SystemExit(f"{name}: invalid job prerequisites.")
+        graph[name] = needs
+        pending.extend(needs)
         steps = job.get("steps", [])
         if "uses" in job:
             if ("steps" in job or "runs-on" in job or not isinstance(job["uses"], str)
@@ -131,6 +156,10 @@ def check_governance(gate, jobs):
                 raise SystemExit(f"{name}: require failures to propagate from the job and each step.")
             if item.get("if", True) is not True:
                 raise SystemExit(f"{name}: keep required jobs and steps unconditional.")
+    try:
+        TopologicalSorter(graph).prepare()
+    except CycleError as exc:
+        raise SystemExit("Remove cyclic required job dependencies.") from exc
 
 
 def check_workspace_guides(root, patterns, required_indexes=()):
@@ -186,12 +215,12 @@ def check_workspace():
     workflows = ROOT / ".github/workflows"
     manager = manifest["packageManager"]
     for workflow in workflows.glob("*.y*ml"):
-        jobs = yaml.safe_load(workflow.read_text())["jobs"]
+        jobs = load_yaml(workflow.read_text())["jobs"]
         for job in jobs.values():
             for step in [job, *job.get("steps", [])]:
                 check_action(step, manager)
-    policy = yaml.safe_load((ROOT / ".control/policy.yaml").read_text())
-    jobs = yaml.safe_load((workflows / "check.yml").read_text())["jobs"]
+    policy = load_yaml((ROOT / ".control/policy.yaml").read_text())
+    jobs = load_yaml((workflows / "check.yml").read_text())["jobs"]
     check_governance(policy["auto_merge"]["gates"].get("governance"), jobs)
 
 
