@@ -20,7 +20,8 @@ language plpgsql as $$
 begin
     if child.parent is null then return; end if;
     perform 1 from commitment_task where id=child.parent and revision=child.revision
-        and state in ('ready','waiting') for update;
+        -- Serialize checkpoints while allowing a sibling insert's foreign key lock.
+        and state in ('ready','waiting') for no key update;
     if not found then return; end if;
     insert into commitment_event(task,revision,event_id)
         values(child.parent,child.revision,'child/'||child.id) on conflict do nothing;

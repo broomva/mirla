@@ -370,6 +370,40 @@ describe.skipIf(!socket)("PA-24 / PA-25 / PA-27 durable teammates", () => {
 		artifacts: [],
 		questions: [],
 	};
+	test("A47 a receiver pause can signal its parent during another handoff", async () => {
+		const f = await team(),
+			{ e, l } = await f.root(),
+			receiver = await f.execution(f.teammate);
+		const first = await f.goals.delegate(e, l, work, 3, receiver);
+		let attempt: Promise<PromiseSettledResult<string>[]> | undefined;
+		try {
+			await db.begin(async (tx) => {
+				await tx`set local lock_timeout='750ms'`;
+				await tx`select 1 from agent_identity where agent_id=${receiver.agentId} for no key update`;
+				attempt = Promise.allSettled([
+					f.goals.delegate(e, l, work, 3, receiver),
+				]);
+				const end = Date.now() + 2000;
+				while (true) {
+					const [blocked] =
+						await tx`select 1 from pg_locks where not granted and pg_backend_pid()=any(pg_blocking_pids(pid)) limit 1`;
+					if (blocked) break;
+					if (Date.now() > end) throw Error("Handoff did not reach receiver");
+					await Bun.sleep(5);
+				}
+				await tx`update agent_identity set state='paused' where agent_id=${receiver.agentId}`;
+			});
+		} finally {
+			await attempt;
+		}
+		expect((await attempt)?.[0].status).toBe("rejected");
+		expect(
+			await db`select id,state from commitment_task where parent=${l.task}`,
+		).toEqual([{ id: first, state: "cancelled" }]);
+		expect(
+			await db`select event_id from commitment_event where task=${l.task}`,
+		).toEqual([{ event_id: `child/${first}` }]);
+	});
 	for (const action of ["pause", "retire"] as const) {
 		test(`A47 receiver ${action} wakes its waiting parent once`, async () => {
 			const f = await team(),
