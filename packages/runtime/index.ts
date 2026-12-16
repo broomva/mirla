@@ -611,6 +611,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 				if (verdict !== "allow") throw denied;
 				signal.throwIfAborted();
 				await save("dispatch");
+				signal.throwIfAborted();
 				if (source && !(await authorized(source))) throw denied;
 				signal.throwIfAborted();
 			}

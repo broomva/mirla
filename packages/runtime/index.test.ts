@@ -950,6 +950,43 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 			"pending",
 		);
 	});
+	test("A13 cancellation during dispatch checkpoint skips the source recheck", async () => {
+		const f = await fixture(() => call("plugin"));
+		let guarding = false,
+			checks = 0;
+		f.runtime.identity.recheck = async (e) => {
+			if (e.sourceId) checks++;
+			return authority();
+		};
+		f.runtime.goals = {
+			start: goals.start.bind(goals),
+			available: goals.available.bind(goals),
+			recover: goals.recover.bind(goals),
+			async checkpoint(...args) {
+				const result = await goals.checkpoint(...args);
+				if (guarding && JSON.parse(args[2].progress).reason === "dispatch")
+					f.controller.abort();
+				return result;
+			},
+		};
+		f.tools.set("plugin", () => ({
+			maximum: 1,
+			async run(_, dispatch) {
+				guarding = true;
+				await dispatch.guard({
+					...f.execution,
+					sourceId: "files",
+					grantRevision: f.execution.grantRevision + "/source",
+				});
+				throw Error("Unexpected access");
+			},
+		}));
+		expect(await run(f.runtime, await f.turn())).toBe("interrupted");
+		expect(checks).toBe(0);
+		expect(
+			(await billing.inspect(f.execution)).receipts.map((r) => r.spent).sort(),
+		).toEqual([0, 1]);
+	});
 	test("A12 denied source returns control to the model on the next wake", async () => {
 		const f = await fixture((c) =>
 			c.recent.includes("Denied: plugin")
