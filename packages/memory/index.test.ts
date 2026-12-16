@@ -620,6 +620,21 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 				}),
 			).rejects.toThrow("denied");
 		}
+		for (const invalid of [
+			"infinity",
+			expiresAt.toISOString(),
+			new Date(Number.NaN),
+			null,
+		]) {
+			await expect(
+				workspace.shareWithAgent(alice.headers, scope, baseId, {
+					personId: alice.id,
+					agentId: agent.agentId,
+					expiresAt: invalid as Date,
+				}),
+			).rejects.toThrow("denied");
+		}
+		await expect(workspace.download(sibling, baseId)).rejects.toThrow("denied");
 		const grant = () =>
 			workspace.shareWithAgent(alice.headers, scope, baseId, {
 				personId: alice.id,

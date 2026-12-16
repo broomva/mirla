@@ -11,3 +11,5 @@ For PA-26 apply [013](migrations/013_agent_isolation.sql) after [011](../agents/
 For A40 stop storage traffic before upgrading. Apply 011 and 013 before starting the new storage services. Reuse the authenticated session for fresh admission. Verify that the old execution is denied and the new one reopens the original project.
 
 Keep the exact share IDs for the final expiry check after assignment locks. Run `bun run check packages/memory` for A43. Hold the reader assignment across expiry and verify that neither file bytes nor shared annotations are returned.
+
+Pass a finite Date to shareWithAgent. In the A43 memory test, verify that strings such as `infinity` leave the sibling without access before granting a dated share.

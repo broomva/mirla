@@ -307,6 +307,11 @@ export function createWorkspace(db: Pool, identity: Identity, verify: Verify) {
 		) {
 			const { personId, agentId, expiresAt } = structuredClone(reader);
 			return identity.owner(headers, async (client, person) => {
+				if (
+					!(expiresAt instanceof Date) ||
+					!Number.isFinite(expiresAt.getTime())
+				)
+					denied();
 				const {
 					rows: [row],
 				} = await client.query<{ shareId: string }>(
