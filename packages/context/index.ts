@@ -79,10 +79,12 @@ function assemble(
 	};
 	const { pairs, ...required } = state;
 	const items = recall && "items" in recall ? recall.items : [];
-	let retained = items.length;
-	let history = recent.length;
-	let paired = pairs.length;
-	function render() {
+	const removableHistory = Math.max(0, recent.length - 2);
+	function render(drop: number) {
+		const retained = Math.max(0, items.length - drop);
+		const afterRecall = Math.max(0, drop - items.length);
+		const history = recent.length - Math.min(removableHistory, afterRecall);
+		const paired = pairs.length - Math.max(0, afterRecall - removableHistory);
 		const data =
 			recall && "items" in recall
 				? {
@@ -108,25 +110,25 @@ function assemble(
 		const request = JSON.stringify(sections);
 		return { sections, request, occupied: units(window.count(request)) };
 	}
-	let view = render();
-	const original = view.occupied;
-	// Drop low-ranked recall first. Earlier pairs remain addressable in the
-	// checkpoint. Keep the latest exchange and the most recent complete pair.
-	while (view.occupied > limit) {
-		if (retained) retained--;
-		else if (history > 2) history--;
-		else if (paired > 1) paired--;
-		else throw Error("Insufficient context window for required state");
-		view = render();
+	const full = render(0);
+	const original = full.occupied;
+	if (original <= limit) return { ...full, original, compacted: false };
+	// Search in drop order: recall, older history, then older complete pairs.
+	// Keep a measured fit even when token boundaries make counts nonmonotonic.
+	let low = 0;
+	let high = items.length + removableHistory + Math.max(0, pairs.length - 1);
+	let view = render(high);
+	if (view.occupied > limit)
+		throw Error("Insufficient context window for required state");
+	while (high - low > 1) {
+		const mid = Math.floor((low + high) / 2);
+		const candidate = render(mid);
+		if (candidate.occupied <= limit) {
+			high = mid;
+			view = candidate;
+		} else low = mid;
 	}
-	return {
-		...view,
-		original,
-		compacted:
-			history < recent.length ||
-			paired < pairs.length ||
-			retained < items.length,
-	};
+	return { ...view, original, compacted: true };
 }
 
 // One instance per leased task. The host resolves authoritative state (including
@@ -160,7 +162,17 @@ export function createContext(
 		if ((await store.read()).generation !== generation)
 			throw Error("Context changed");
 	}
+	let rendering = false;
 	async function model(window: Window, force = false) {
+		if (rendering) throw Error("Context request in progress");
+		rendering = true;
+		try {
+			return await buildRequest(window, force);
+		} finally {
+			rendering = false;
+		}
+	}
+	async function buildRequest(window: Window, force: boolean) {
 		const { generation, snapshot, state } = await refresh();
 		const start = performance.now();
 		const recall = snapshot.query

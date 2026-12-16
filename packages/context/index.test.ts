@@ -385,6 +385,41 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 		}
 		expect(Object.keys(JSON.parse(cold.request)).at(-1)).toBe("budget");
 	});
+	test("A15 overlapping requests cannot race the delta base and large histories use bounded counts", async () => {
+		const { e, task } = await person("overlap");
+		const c = await claim(e, task);
+		const s = snapshot(c);
+		s.live.recent = [...Array(4096).fill("earlier"), "latest", "reply"];
+		const ctx = createContext(
+			db,
+			createMemory(pool, identity),
+			e,
+			c.lease,
+			async () => s,
+		);
+		let counts = 0;
+		const first = ctx.beforeModel({
+			...wide,
+			count(request) {
+				counts++;
+				return wide.count(request);
+			},
+		});
+		await expect(ctx.compact(wide)).rejects.toThrow(
+			"Context request in progress",
+		);
+		const view = await first;
+		expect(counts).toBeLessThanOrEqual(15);
+		expect(view.metrics.occupied).toBeLessThanOrEqual(19700);
+		expect(JSON.parse(view.request).history.recent.slice(-2)).toEqual([
+			"latest",
+			"reply",
+		]);
+		await expect(ctx.beforeModel({ ...wide, capacity: 1 })).rejects.toThrow(
+			"Insufficient context",
+		);
+		expect((await ctx.beforeModel(wide)).request).toBe(view.request);
+	});
 	test("A31 steering preserves reconciliation handles without carrying approvals into a new revision", async () => {
 		const { e, task } = await person("revision");
 		const first = await claim(e, task);
