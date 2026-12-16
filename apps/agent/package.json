@@ -15,6 +15,7 @@
 		"@mirla/workspace": "workspace:*"
 	},
 	"devDependencies": {
+		"@mirla/agents": "workspace:*",
 		"@mirla/billing": "workspace:*",
 		"@mirla/commitments": "workspace:*",
 		"pg": "^8.23.1",

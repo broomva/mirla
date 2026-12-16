@@ -62,11 +62,14 @@ function local(
 		tools.set(name, () => ({
 			maximum: 1,
 			async run(input, d) {
+				// The first guard must propagate rejection so the runtime can release its hold.
+				await d.guard(execution);
+				live(d);
 				const check = async () => {
+					live(d);
 					await d.guard(execution);
 					live(d);
 				};
-				await check();
 				const id = d.id;
 				const unavailable = JSON.stringify({ name, id, status: "unavailable" });
 				try {
@@ -79,10 +82,10 @@ function local(
 								structuredClone(context),
 								next.signal,
 							)) === "allow";
-						if (!(await permitted())) return unavailable;
-						await next.guard(execution);
-						live(next);
 						try {
+							live(next);
+							if (!(await permitted())) return unavailable;
+							live(next);
 							const value = await refresh();
 							if (!(await permitted())) return unavailable;
 							live(next);
@@ -151,8 +154,16 @@ function local(
 			async *stream(context, d) {
 				const result = pending;
 				pending = undefined;
-				if (result) context.recent.push(await result(context, d));
-				return yield* model.stream(context, d);
+				if (!result) return yield* model.stream(context, d);
+				// A successful guard marks the inference as potentially billed.
+				// Refresh first so a denial during the read is still pre-contact.
+				const feedback = await result(context, d);
+				await d.guard(execution);
+				live(d);
+				return yield* model.stream(
+					{ ...context, recent: [...context.recent, feedback] },
+					d,
+				);
 			},
 		},
 	};
