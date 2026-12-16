@@ -244,11 +244,21 @@ export function readers(
 					mode: "exact",
 					...(limit === undefined ? {} : { limit }),
 				});
-				if (!("items" in result)) {
-					if (result.status !== "unavailable" && result.status !== "failed")
-						throw new InvalidRead("Invalid memory payload");
+				// Failure status takes precedence over any stale rows a service retained.
+				if (result.status === "unavailable" || result.status === "failed")
 					return { status: result.status };
-				}
+				if (
+					(result.status !== "found" &&
+						result.status !== "contradictory" &&
+						result.status !== "missing") ||
+					result.kind !== "data" ||
+					typeof result.more !== "boolean" ||
+					!Array.isArray(result.items) ||
+					(result.status === "missing"
+						? result.items.length !== 0 || result.more
+						: result.items.length === 0)
+				)
+					throw new InvalidRead("Invalid memory payload");
 				return {
 					status: result.status,
 					kind: result.kind,

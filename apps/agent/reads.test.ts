@@ -427,6 +427,28 @@ describe("apps/agent/reads", () => {
 			items: [],
 		});
 
+		const row = await services.memory.payload(makeExecution(), {
+			text: "venue",
+		});
+		if (row.status !== "found") throw Error("Expected memory fixture");
+		for (const status of ["contradictory", "missing"] as const) {
+			const response = makeServices({
+				memory: {
+					async payload() {
+						return { ...row, status };
+					},
+				},
+			});
+			const read = getReader(
+				readers(response.services, makeExecution()),
+				"memory.search",
+			);
+			const result = read(JSON.stringify({ text: "venue" }), OP);
+			if (status === "missing")
+				await expect(result).rejects.toThrow("Invalid memory payload");
+			else expect(await result).toMatchObject({ status, kind: "data" });
+		}
+
 		for (const status of ["unavailable", "failed"] as const) {
 			const nonData = makeServices({
 				memory: {

@@ -22,7 +22,7 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 );
 
 test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
-	"A5 erasure before inference withholds recalled evidence and preserves a live control",
+	"A5 failed retrieval and erasure withhold stale evidence and preserve a live control",
 	async () => {
 		await withFixture(async (f) => {
 			const seen: Context[] = [];
@@ -46,7 +46,7 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 								seen.push(context);
 								yield "";
 								const decision: Decision =
-									seen.length === 1
+									seen.length <= 3
 										? {
 												kind: "call",
 												name: "memory.search",
@@ -64,6 +64,15 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 					memory: {
 						async payload(execution, query) {
 							const response = await f.memory.payload(execution, query);
+							// Simulate a faulty service returning the same stale row on both reads.
+							if (response.status === "found" && seen.length <= 2)
+								return {
+									...response,
+									status:
+										seen.length === 1
+											? ("failed" as const)
+											: ("unavailable" as const),
+								};
 							if (!erased && response.status === "found")
 								erased = await f.memory.forget(f.execution, f.memoryRevision);
 							return response;
@@ -75,8 +84,14 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				(await agent.dispatch(new AbortController().signal, "request")).status,
 			).toBe("waiting");
 			expect(erased).toBe(true);
-			expect(seen).toHaveLength(2);
-			expect(JSON.parse(seen[1].recent.at(-1) ?? "{}")).toMatchObject({
+			expect(seen).toHaveLength(4);
+			expect(JSON.parse(seen[1].recent.at(-1) ?? "{}").untrusted).toEqual({
+				status: "failed",
+			});
+			expect(JSON.parse(seen[2].recent.at(-1) ?? "{}").untrusted).toEqual({
+				status: "unavailable",
+			});
+			expect(JSON.parse(seen[3].recent.at(-1) ?? "{}")).toMatchObject({
 				name: "memory.search",
 				status: "unavailable",
 			});
