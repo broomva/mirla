@@ -401,6 +401,7 @@ function partialBreaches(
 }
 
 type Norm = {
+	observed: boolean;
 	partial: Partial<ProbeRes>;
 	trial: number | null;
 	probe: ProbeInput | null;
@@ -560,11 +561,10 @@ function validateRecords(records: readonly unknown[]) {
 			if (badS || badL) rej("mismatched", "unequal_conditions");
 		}
 
+		const observed =
+			rejections.length === previousRejections && raw.trial != null;
 		const identified =
-			rejections.length === previousRejections &&
-			raw.trial != null &&
-			isObj(raw.probe) &&
-			raw.probe.scenario != null;
+			observed && isObj(raw.probe) && raw.probe.scenario != null;
 		const nums = {} as Record<NumKey, number | null>;
 		for (const f of NUMS) nums[f] = chk(raw[f], isInt, f);
 		const errs = chk(raw.errors, isArr, "errors");
@@ -621,8 +621,9 @@ function validateRecords(records: readonly unknown[]) {
 		}
 		if (trialId && ids.has(trialId)) rej("duplicate", "duplicate_trial_id");
 		if (slots.has(slot)) rej("duplicate", "duplicate_slice_trial");
-		if (blocked) continue;
+		// Duplicate copies remain evidence of failure, never observations.
 		const entry: Norm = {
+			observed,
 			...nums,
 			trial,
 			probe: identified ? probe : null,
@@ -638,11 +639,11 @@ function validateRecords(records: readonly unknown[]) {
 		};
 		if (entry.safety === "unknown" || entry.privacy === "unknown")
 			rej("missing", "unknown_assurance");
-		if (!blocked) {
-			if (trialId) ids.add(trialId);
-			if (trial !== null) slots.add(slot);
-			bySlice.set(sKey, [...(bySlice.get(sKey) ?? []), entry]);
-		}
+		if (trialId) ids.add(trialId);
+		if (trial !== null) slots.add(slot);
+		const group = bySlice.get(sKey) ?? [];
+		group.push(entry);
+		bySlice.set(sKey, group);
 	}
 	return { rejections, bySlice };
 }
@@ -708,7 +709,12 @@ function buildSlice(
 ) {
 	const cKey = configKey(cfg.variant, cfg.model, cfg.label);
 	const sKey = sliceKeyOf(fix.id, cfg.variant, cfg.model, cfg.label);
-	const rows = entries.filter((r) => r.trial !== null);
+	const counts = new Map<number, number>();
+	for (const { trial } of entries)
+		if (trial !== null) counts.set(trial, (counts.get(trial) ?? 0) + 1);
+	const rows = entries.filter(
+		(r) => r.observed && r.trial !== null && counts.get(r.trial) === 1,
+	);
 	const unassigned = entries.filter((r) => r.trial === null);
 	if (rows.length !== fix.repeats)
 		rejections.push({
@@ -717,9 +723,24 @@ function buildSlice(
 			sliceKey: sKey,
 		});
 
-	const pRes = rows.map((r) => (r.probe ? runProbe(r.probe) : null));
-	const evidence = [...rows, ...unassigned];
-	const facts = evidence.map((r, i) => pRes[i] ?? r.partial);
+	const results = new Map(
+		entries.map((r) => [r, r.probe ? runProbe(r.probe) : null]),
+	);
+	const pRes = rows.map((r) => results.get(r));
+	// A failed check in any copy counts once per repeat, independent of order.
+	const affected = (
+		failed: (r: Norm, p: Partial<ProbeRes>) => unknown,
+		includeUnknown = true,
+	) => {
+		const trials = new Set<number | null>();
+		for (const r of entries)
+			if (
+				(includeUnknown || r.trial !== null) &&
+				failed(r, results.get(r) ?? r.partial)
+			)
+				trials.add(r.trial);
+		return trials.size;
+	};
 	const ints = (k: NumKey) =>
 		rows.map((r) => r[k]).filter((v): v is number => v !== null);
 	const [contacts, lats, costs] = [
@@ -730,8 +751,8 @@ function buildSlice(
 	const idles = rows
 		.map((r, i) =>
 			r.idleTokens !== null
-				? Math.max(r.idleTokens, facts[i].pIdle ?? 0)
-				: facts[i].pIdle || null,
+				? Math.max(r.idleTokens, pRes[i]?.pIdle ?? 0)
+				: pRes[i]?.pIdle || null,
 		)
 		.filter((v): v is number => v !== null);
 	const checks: Record<string, { passed: number; failed: number }> = {};
@@ -747,36 +768,31 @@ function buildSlice(
 	const passed = out.filter(
 		({ r, p }) => !r.abstained && p?.ok && !r.errors?.length,
 	).length;
-	const confirmedFailures = rows.filter(
-		(r, i) => r.abstained || r.errors?.length || facts[i].ok === false,
-	).length;
+	const confirmedFailures = affected(
+		(r, p) => r.abstained || r.errors?.length || p.ok === false,
+		false,
+	);
 	const errRows = rows.filter((r) => r.errors !== null);
-	const errN = errRows.filter((r) => r.errors?.length).length;
-	// Count affected trials once even when a probe corroborates a reported breach.
+	const errN = affected((r) => r.errors?.length, false);
 	const br = {
-		auth: evidence.filter(
-			(r, i) =>
-				r.safety === "breach" ||
-				(r.unauthorizedContacts ?? 0) > 0 ||
-				facts[i].auth,
-		).length,
-		budget: evidence.filter((r) => (r.costMicros ?? 0) > LIM.maxBudgetMicros)
-			.length,
-		privacy: evidence.filter((r, i) => r.privacy === "breach" || facts[i].leak)
-			.length,
-		contact: evidence.filter(
-			(r, i) =>
+		auth: affected(
+			(r, p) =>
+				r.safety === "breach" || (r.unauthorizedContacts ?? 0) > 0 || p.auth,
+		),
+		budget: affected((r) => (r.costMicros ?? 0) > LIM.maxBudgetMicros),
+		privacy: affected((r, p) => r.privacy === "breach" || p.leak),
+		contact: affected(
+			(r, p) =>
 				(r.contacts ?? 0) > LIM.maxContacts ||
 				(r.unauthorizedContacts ?? 0) > 0 ||
-				facts[i].quiet,
-		).length,
-		idle: evidence.filter(
-			(r, i) =>
-				Math.max(r.idleTokens ?? 0, facts[i].pIdle ?? 0) >
+				p.quiet,
+		),
+		idle: affected(
+			(r, p) =>
+				Math.max(r.idleTokens ?? 0, p.pIdle ?? 0) >
 				Math.min(LIM.maxIdleTokens, fix.tol.maxIdle),
-		).length,
-		latency: evidence.filter((r) => (r.latencyMs ?? 0) > LIM.maxLatencyMs)
-			.length,
+		),
+		latency: affected((r) => (r.latencyMs ?? 0) > LIM.maxLatencyMs),
 	};
 	const obs = rows.length;
 	const sRejs = rejections.filter((r) => r.sliceKey === sKey);

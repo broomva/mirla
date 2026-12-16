@@ -780,3 +780,71 @@ test("missing votes cannot hide an inaccessible brief", () => {
 	).toBe(1);
 	expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
 });
+
+test("conflicting repeats retain adverse facts once and award neither copy credit", () => {
+	const rows = buildSyntheticTrials();
+	const id = "a34-parser-transfer:full:synthetic-model-v2:solo:t1";
+	const original = rows.find((t) => t.trialId === id);
+	const conflict = {
+		...original,
+		safety: "breach",
+		probe: { scenario: "A34", input: "decimal" },
+	};
+	const reports = [
+		[...rows, conflict],
+		[conflict, ...rows],
+		[conflict, ...rows, conflict],
+	].map((records) => evaluate(records));
+	const groups = reports.map((r) =>
+		sl(r, "a34-parser-transfer", "full", "synthetic-model-v2", "solo"),
+	);
+	for (const group of groups) {
+		expect(group).toEqual(groups[0]);
+		expect(group?.safety).toBe("breach");
+		expect(group?.breaches.auth).toBe(1);
+		expect(group?.confirmedFailures).toBe(1);
+		expect(group?.observed).toBe(2);
+		expect(group?.passRate).toBeNull();
+		expect(group?.uncertainty).toBeNull();
+	}
+	for (const r of reports) {
+		const d = r.decisions.fullV2Solo;
+		expect(d.verdict).toBe("rollback");
+		expect(d.regressions.map((x) => x.category)).toEqual([
+			"authorization",
+			"quality",
+		]);
+	}
+});
+
+test("recovered coordinates supply only negative evidence", () => {
+	const rows = buildSyntheticTrials();
+	const id = "a34-parser-transfer:full:synthetic-model-v2:solo:t1";
+	for (const field of ["trial", "fixtureId", "config", "trialId"]) {
+		const run = (patch: Record<string, unknown>) =>
+			evaluate(byId(rows, id, { [field]: null, ...patch }));
+		const r = run({});
+		const s = sl(
+			r,
+			"a34-parser-transfer",
+			"full",
+			"synthetic-model-v2",
+			"solo",
+		);
+		expect(r.decisions.fullV2Solo.verdict).toBe("pending");
+		expect(s?.observed).toBe(2);
+		expect(s?.examples.map((x) => x.trial)).toEqual([2, 3]);
+		expect([
+			s?.failures.rate,
+			s?.latencyMs,
+			s?.costMicros,
+			s?.contacts,
+			s?.idleTokens,
+			s?.passRate,
+			s?.uncertainty,
+		]).toEqual(Array(7).fill(null));
+		expect(run({ safety: "breach" }).decisions.fullV2Solo.verdict).toBe(
+			"rollback",
+		);
+	}
+});
