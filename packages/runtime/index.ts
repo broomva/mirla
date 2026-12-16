@@ -280,8 +280,8 @@ export async function run(runtime: Runtime, turn: Turn) {
 				: undefined,
 		);
 	}
-	async function authorized() {
-		const a = await runtime.identity.recheck(e);
+	async function authorized(execution = e) {
+		const a = await runtime.identity.recheck(execution);
 		return (
 			a?.work === true &&
 			a.paused === false &&
@@ -511,7 +511,8 @@ export async function run(runtime: Runtime, turn: Turn) {
 				signal.throwIfAborted();
 				if (
 					source &&
-					(source.personId !== e.personId ||
+					(!reference(source.grantRevision) ||
+						source.personId !== e.personId ||
 						source.workspaceId !== e.workspaceId ||
 						source.goalId !== e.goalId ||
 						(e.sourceId !== null
@@ -519,12 +520,16 @@ export async function run(runtime: Runtime, turn: Turn) {
 								source.grantRevision !== e.grantRevision
 							: source.sourceId === null
 								? source.grantRevision !== e.grantRevision
-								: !source.grantRevision.startsWith(e.grantRevision + "/")))
+								: !source.grantRevision.startsWith(e.grantRevision + "/") ||
+									!reference(
+										source.grantRevision.slice(e.grantRevision.length + 1),
+									)))
 				)
 					throw denied;
 				if ((await permission()) !== "allow") throw denied;
 				signal.throwIfAborted();
 				await save("dispatch");
+				if (source && !(await authorized(source))) throw denied;
 				signal.throwIfAborted();
 			}
 			// Only the first adapter guard can prove a commit was never authorized.

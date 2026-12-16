@@ -691,6 +691,33 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 			(await billing.inspect(f.execution)).receipts.map((r) => r.spent).sort(),
 		).toEqual([0, 1]);
 	});
+	for (const suffix of ["", "revoked"]) {
+		test(`A12 reject a ${suffix || "missing"} source revision before charging`, async () => {
+			const f = await fixture((c) =>
+				c.evidence.length ? wait : call("plugin"),
+			);
+			let reads = 0;
+			f.runtime.identity.recheck = async (e) =>
+				e.sourceId && suffix ? null : authority();
+			f.tools.set("plugin", () => ({
+				maximum: 1,
+				async run(_, d) {
+					await d.guard({
+						...f.execution,
+						sourceId: "files",
+						grantRevision: f.execution.grantRevision + "/" + suffix,
+					});
+					reads++;
+					return { actual: 1, evidence: "read" };
+				},
+			}));
+			expect(await run(f.runtime, await f.turn())).toBe("denied");
+			expect(reads).toBe(0);
+			const { receipts } = await billing.inspect(f.execution);
+			expect(receipts.map((r) => r.spent).sort()).toEqual([0, 1]);
+			expect(receipts.every((r) => r.held === 0)).toBe(true);
+		});
+	}
 	test("A12 a source grant extends the current goal revision only", async () => {
 		for (const current of [false, true]) {
 			const f = await fixture((c) =>
