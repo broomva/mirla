@@ -1,6 +1,7 @@
 """Check the public instruction routes and CI action pins."""
 import json
 import re
+import stat
 import sys
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
@@ -176,6 +177,34 @@ def check_governance(gate, jobs):
         raise SystemExit("Remove cyclic required job dependencies.") from exc
 
 
+def workspace_manifests(root, pattern):
+    directories = [root]
+    try:
+        for part in pattern.split("/"):
+            children = []
+            for directory in directories:
+                if part == "*":
+                    children.extend(sorted(directory.iterdir()))
+                else:
+                    children.append(directory / part)
+            directories = []
+            for child in children:
+                try:
+                    if stat.S_ISDIR(child.stat().st_mode):
+                        directories.append(child)
+                except FileNotFoundError:
+                    continue
+        for directory in directories:
+            manifest = directory / "package.json"
+            try:
+                manifest.stat()
+            except FileNotFoundError:
+                continue
+            yield manifest
+    except OSError as exc:
+        raise SystemExit(f"Cannot inspect workspace pattern {pattern}: {exc}") from exc
+
+
 def check_workspace_guides(root, patterns, required_indexes=()):
     if not isinstance(patterns, list) or not patterns or any(
         not isinstance(pattern, str)
@@ -196,7 +225,7 @@ def check_workspace_guides(root, patterns, required_indexes=()):
         indexes[index] = check_guide(index, root)
 
     for pattern in patterns:
-        for manifest in sorted(root.glob(f"{pattern}/package.json")):
+        for manifest in workspace_manifests(root, pattern):
             directory = manifest.parent
             parent = directory.parent
             if parent != root and (parent / "AGENTS.md").is_file():

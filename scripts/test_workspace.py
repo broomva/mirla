@@ -3,6 +3,7 @@ import runpy
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 from tempfile import TemporaryDirectory
 from pathlib import Path
 
@@ -55,6 +56,16 @@ class GovernanceTest(unittest.TestCase):
                          ["packages/{billing,identity}"], ["!apps/*"], ["packages/**"], ["apps/[ab]"]):
             with self.subTest(patterns=patterns), self.assertRaisesRegex(SystemExit, "workspaces"):
                 check_workspace_guides(workspace["ROOT"], patterns)
+
+    def test_unreadable_workspace_directory(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "AGENTS.md").write_text("Root")
+            (root / "CLAUDE.md").write_text("@AGENTS.md")
+            (root / "integrations").mkdir()
+            with patch.object(Path, "iterdir", side_effect=PermissionError("access denied")):
+                with self.assertRaisesRegex(SystemExit, "Cannot inspect workspace pattern integrations"):
+                    check_workspace_guides(root, ["integrations/*"])
 
     def test_new_workspace_requires_local_guidance(self):
         with TemporaryDirectory() as tmp:
