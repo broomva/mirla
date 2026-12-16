@@ -569,3 +569,7 @@ Every implementation change should name the PA identifiers it serves, the accept
 2. **Which runtimes and connected services must the first pilot support?** Use the spreadsheet and report journey to select a minimum useful toolchain and test network restrictions. Keep the agent interface independent of that choice.
 3. **What are the actual budgets and retention periods?** Price the A2 and A3 runs, review who needs raw records and agree on ceilings, access and deletion before enabling production collection or autonomous spending.
 4. **Which identities may link and share?** Verify membership and ownership with two test accounts and a role change before opening cross-channel access.
+
+## Design drafts
+
+[Mirla v0.8 · A living world and an inspectable computer](personal-agent-v0.8-draft.md) records the proposed experience and review cases. Implementation remains on hold. The v0.7 requirements and acceptance criteria above still govern delivery.
