@@ -545,7 +545,7 @@ async function enqueue(
  and ((b.root is not distinct from ${root} and
        (${version === null} or exists(select from personal_evidence prev where prev.batch=b.id and prev.version=${version}::int-1)))
    or (b.root is null and b.due_at is not null and not exists(select from personal_evidence where batch=b.id)
-       and (${root === null} or not exists(select from personal_batch child where child.root=b.id))))
+       and not exists(select from personal_batch child where child.root=b.id)))
  order by exists(select from personal_evidence where batch=b.id) desc, b.id limit 1`;
 	// Attach more evidence to an existing descendant even at the fan-out limit.
 	// A timer-only fallback adopts the first change's root and counts as a descendant.

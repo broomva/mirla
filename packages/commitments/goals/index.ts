@@ -271,8 +271,10 @@ export class Goals {
  returning id,parent,assignment,checkpoint,share::float8,fence,reason,lease_end`;
 			if (!t) return null;
 			// Capture a stable batch. A replacement receives every uncheckpointed event.
-			const events = await tx`update commitment_event set observed_by=${t.fence}
- where task=${task} and revision=${revision} and not processed returning event_id`;
+			const events = await tx`with observed as (
+ update commitment_event set observed_by=${t.fence}
+ where task=${task} and revision=${revision} and not processed returning event_id,enqueue_order
+) select event_id from observed order by enqueue_order`;
 			const results = t.parent
 				? []
 				: await tx`select id,assignment,checkpoint from commitment_task

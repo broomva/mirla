@@ -104,6 +104,7 @@ describe.skipIf(!socket)("PA-08/09/17/21–23 personal events", () => {
 			"../../billing/migrations/002_billing.sql",
 			"../goals/migrations/005_goals.sql",
 			"migrations/007_events.sql",
+			"../goals/migrations/008_event_order.sql",
 		])
 			await db.file(`${import.meta.dir}/${path}`);
 		await db`insert into identity_workspace(workspace_id,work,initiative) values('space',true,true)`;
@@ -797,17 +798,24 @@ describe.skipIf(!socket)("PA-08/09/17/21–23 personal events", () => {
 		const ids: string[] = [];
 		for (const [i, parent] of [a, b, a, a].entries())
 			ids.push(...(await send(e, i + 1, "folder", parent)).wakes);
+		// A row rewrite can change scan order without changing arrival order.
+		await db`update commitment_event set processed=false where task=${task} and event_id=${ids[0]}`;
 		const claim = await goals.claim(e, task, 1, 60000);
+		if (!claim) throw Error("Missing claim");
+		const claimed = claim.events.filter((id) => ids.includes(id));
+		expect(claimed).toEqual(ids);
+		await db`update commitment_task set lease_end=now() where id=${task}`;
+		const replacement = await goals.claim(e, task, 1, 60000);
+		expect(replacement?.events).toEqual(claim.events);
 		const batches = await Promise.all(
-			ids.map(async (id) => {
-				expect(claim?.events).toContain(id);
+			claimed.map(async (id) => {
 				return (await events.evidence(e, id)).changes.map((c) => c.version);
 			}),
 		);
 		expect(batches).toEqual([[1], [2], [3, 4]]);
 	});
 	test("A23 a timer with descendants remains a separate causal root", async () => {
-		const { e } = await assigned("root-limit");
+		const { e, task } = await assigned("root-limit");
 		await events.book(e, watch());
 		for (const name of ["a", "b", "c", "d", "other"])
 			await events.book(e, { ...watch(name), at: null });
@@ -816,9 +824,16 @@ describe.skipIf(!socket)("PA-08/09/17/21–23 personal events", () => {
 		for (const name of ["a", "b", "c"])
 			expect((await send(e, 1, name, timer)).wakes).toHaveLength(1);
 		const [other] = (await send(e, 1, "other")).wakes;
-		expect((await send(e, 1, "folder", other)).wakes).toHaveLength(1);
+		const [first] = (await send(e, 1, "folder", other)).wakes;
+		expect(first).toBeDefined();
 		expect((await send(e, 1, "d", timer)).wakes).toEqual([]);
+		const [second] = (await send(e, 2, "folder")).wakes;
+		expect(second).toBeDefined();
 		expect((await events.evidence(e, timer)).changes).toHaveLength(0);
+		const claim = await goals.claim(e, task, 1, 60000);
+		expect(
+			claim?.events.filter((id) => [timer, first, second].includes(id)),
+		).toEqual([timer, first, second]);
 	});
 	test("A23 independent resources and bounded causal fan-out", async () => {
 		const { e } = await assigned("fanout");

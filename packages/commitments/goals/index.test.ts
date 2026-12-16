@@ -50,6 +50,7 @@ describe.skipIf(!socket)("PA-08 / PA-16 disposable PostgreSQL", () => {
 			"../../identity/migrations/001_identity.sql",
 			"../../billing/migrations/002_billing.sql",
 			"migrations/005_goals.sql",
+			"migrations/008_event_order.sql",
 		])
 			await db.file(`${import.meta.dir}/${file}`);
 		await db
