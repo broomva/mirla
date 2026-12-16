@@ -345,7 +345,7 @@ export async function runSyntheticTeamJourney(
 	let report: JourneyReport | undefined;
 
 	await syntheticTeam(
-		isEveModel(model) ? model : unusedSeedModel,
+		unusedSeedModel,
 		async ({ db, root, peer, host, task, version }) => {
 			// Isolate peer credentials onto a dedicated session so root and peer
 			// sessions can be revoked independently (PA-26).
@@ -666,7 +666,11 @@ export async function runSyntheticTeamJourney(
 				}
 
 				if (settledAny && revocation === "root_session_after_child") {
-					await db`update "session" set "expiresAt"=clock_timestamp()-interval '1 second' where id='session'`;
+					const [expired] =
+						await db`update "session" s set "expiresAt"=clock_timestamp()-interval '1 second'
+ from identity_execution x where x.execution_id=${activeRoot.executionId}
+ and x.person_id=${activeRoot.personId} and s.id=x.session_id and s."userId"=x.person_id returning s.id`;
+					if (!expired) throw Error("Root session unavailable for revocation");
 				}
 
 				const [pendingRootEvent] =

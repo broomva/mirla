@@ -601,7 +601,14 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 						}),
 					},
 					revoke === "session"
-						? { revocation: "root_session_after_child" }
+						? {
+								revocation: "root_session_after_child",
+								async afterChildSettle({ db, root }) {
+									const id = crypto.randomUUID();
+									await db`insert into "session"(id,"expiresAt",token,"updatedAt","userId") values(${id},now()+interval '1 day',${id},now(),${root.personId})`;
+									await db`update identity_execution set session_id=${id} where execution_id=${root.executionId}`;
+								},
+							}
 						: {
 								async afterChildSettle({ db, root }) {
 									await db`update delivery_policy set reply_execution=${root.executionId}, reply_fence=${staleFence}`;
