@@ -86,6 +86,17 @@
         "@mirla/identity": "workspace:*",
       },
     },
+    "packages/delivery": {
+      "name": "@mirla/delivery",
+      "dependencies": {
+        "@mirla/commitments": "workspace:*",
+        "@mirla/identity": "workspace:*",
+        "@mirla/runtime": "workspace:*",
+      },
+      "devDependencies": {
+        "@mirla/billing": "workspace:*",
+      },
+    },
     "packages/identity": {
       "name": "@mirla/identity",
       "dependencies": {
@@ -219,6 +230,8 @@
     "@mirla/context": ["@mirla/context@workspace:packages/context"],
 
     "@mirla/database": ["@mirla/database@workspace:packages/database"],
+
+    "@mirla/delivery": ["@mirla/delivery@workspace:packages/delivery"],
 
     "@mirla/identity": ["@mirla/identity@workspace:packages/identity"],
 

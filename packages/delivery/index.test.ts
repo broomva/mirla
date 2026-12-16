@@ -93,7 +93,7 @@ describe.skipIf(!socket)("PA-02/10/16 synthetic delivery", () => {
 	beforeAll(async () => {
 		admin = new SQL({ ...options, database: "postgres" });
 		await admin`create database ${admin(database)}`.simple();
-		db = new SQL(options);
+		db = new SQL({ ...options, max: 3 });
 		goals = new Goals(db);
 		delivery = new Delivery(db);
 		for (const file of [
