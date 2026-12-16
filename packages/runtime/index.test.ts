@@ -1002,17 +1002,23 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 				(await billing.inspect(f.execution)).receipts.map((r) => r.spent),
 			).toEqual(phase === "entry" ? [] : [0]);
 		});
-	test("A13 aborting a delta prevents the next stream pull", async () => {
+	test("A13 aborting a delta closes the stream without another pull", async () => {
 		const f = await fixture(() => answer("ignored"));
 		let resumed = false;
+		let released = false;
 		f.runtime.delta = () => f.controller.abort();
 		f.runtime.model.stream = async function* () {
-			yield "draft";
-			resumed = true;
-			return { actual: 1, decision: answer("late") };
+			try {
+				yield "draft";
+				resumed = true;
+				return { actual: 1, decision: answer("late") };
+			} finally {
+				released = true;
+			}
 		};
 		expect(await run(f.runtime, await f.turn())).toBe("interrupted");
 		expect(resumed).toBe(false);
+		expect(released).toBe(true);
 		expect(f.sent).toEqual([]);
 		expect((await billing.inspect(f.execution)).receipts[0].state).toBe(
 			"pending",

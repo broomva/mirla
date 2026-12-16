@@ -670,18 +670,27 @@ export async function run(runtime: Runtime, turn: Turn) {
 					signal.throwIfAborted();
 					invoked = true;
 					const stream = model.stream(input, dispatch);
-					signal.throwIfAborted();
-					let chunk = await interruptible(stream.next(), signal);
-					while (!chunk.done) {
+					try {
 						signal.throwIfAborted();
-						// A stream that has emitted output may already incur charges.
-						authorizedCommit = true;
-						runtime.delta?.(chunk.value);
-						signal.throwIfAborted();
-						chunk = await interruptible(stream.next(), signal);
+						let chunk = await interruptible(stream.next(), signal);
+						while (!chunk.done) {
+							signal.throwIfAborted();
+							// A stream that has emitted output may already incur charges.
+							authorizedCommit = true;
+							runtime.delta?.(chunk.value);
+							signal.throwIfAborted();
+							chunk = await interruptible(stream.next(), signal);
+						}
+						const { actual, ...result } = chunk.value;
+						proof = { actual, result };
+					} catch (error) {
+						// A stalled pull can block return indefinitely. Preserve the original failure.
+						const iterator: AsyncGenerator<string, unknown> = stream;
+						void Promise.resolve()
+							.then(() => iterator.return(undefined))
+							.catch(() => {});
+						throw error;
 					}
-					const { actual, ...result } = chunk.value;
-					proof = { actual, result };
 				} else {
 					if (!tool) throw Error("Unavailable tool");
 					invoked = true;
