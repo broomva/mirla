@@ -1374,6 +1374,38 @@ test("a malformed error list retains readable codes only as adverse evidence", (
 	]);
 });
 
+test("unassigned codes survive malformed lists without adding attributed failures", () => {
+	const rows = buildSyntheticTrials();
+	const original = rows.find(
+		(t) => t.trialId === "a34-parser-transfer:full:synthetic-model-v2:solo:t1",
+	);
+	const extra = {
+		...original,
+		trialId: null,
+		trial: null,
+		errors: ["parse", null, " ", "parse"],
+	};
+	for (const records of [
+		[...rows, extra],
+		[extra, ...rows],
+	]) {
+		const r = evaluate(records);
+		const s = sl(
+			r,
+			"a34-parser-transfer",
+			"full",
+			"synthetic-model-v2",
+			"solo",
+		);
+		expect(s?.unassignedErrorCodes).toEqual(["parse"]);
+		expect(s?.unassignedError).toBeTrue();
+		expect(s?.failures).toEqual({ count: 0, rate: null, codes: [] });
+		expect(s?.confirmedFailures).toBe(0);
+		expect(s?.observed).toBe(3);
+		expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
+	}
+});
+
 test("unanimous ties express no preference without disagreement", () => {
 	const r = evaluate(
 		buildSyntheticTrials().map((t) =>

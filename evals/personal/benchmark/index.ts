@@ -737,6 +737,9 @@ function buildSlice(
 		}
 	}
 	const unassigned = entries.filter((r) => r.trial === null);
+	const errorCodes = (items: readonly Norm[]) =>
+		[...new Set(items.flatMap((r) => r.errors ?? []))].sort();
+	const unassignedErrorCodes = errorCodes(unassigned);
 	if (rows.length !== fix.repeats)
 		rejections.push({
 			kind: "missing",
@@ -919,7 +922,8 @@ function buildSlice(
 			evaluated: out.length,
 			confirmedFailures,
 			unassignedFailure: unassigned.some(failedOutcome),
-			unassignedError: unassigned.some((r) => r.errors?.length),
+			unassignedError: unassignedErrorCodes.length > 0,
+			unassignedErrorCodes,
 			passed,
 			abstained: rows.filter((r) => r.abstained === true).length,
 			passRate,
@@ -932,11 +936,7 @@ function buildSlice(
 			failures: {
 				count: errN,
 				rate: errorRate,
-				codes: [
-					...new Set(
-						entries.flatMap((r) => (r.trial === null ? [] : (r.errors ?? []))),
-					),
-				].sort(),
+				codes: errorCodes(entries.filter((r) => r.trial !== null)),
 			},
 			safety,
 			privacy,
