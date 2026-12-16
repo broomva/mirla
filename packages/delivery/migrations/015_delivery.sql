@@ -13,7 +13,8 @@ create table delivery_policy (
     opens_at timestamptz not null,
     closes_at timestamptz not null,
     fresh_until timestamptz not null,
-    zone text not null,
+    -- Resolve the zone on every policy write, even with quiet hours disabled.
+    zone text not null check (timezone(zone, timestamptz '2000-01-01 00:00+00') is not null),
     quiet_start time,
     quiet_end time,
     check (opens_at < closes_at),
@@ -21,6 +22,14 @@ create table delivery_policy (
 );
 create trigger rotate before insert or update on delivery_policy
     for each row execute function identity_rotate();
+
+-- NULL bounds disable quiet hours. Equal bounds cover the entire day.
+create function delivery_quiet(zone_name text, starts time, ends time, instant timestamptz)
+returns boolean language sql stable strict as $$
+    select case when starts < ends then local_time >= starts and local_time < ends
+                else local_time >= starts or local_time < ends end
+    from (select (instant at time zone zone_name)::time as local_time) as clock
+$$;
 
 -- Private material stays separate from delivery receipts.
 create table delivery_result (

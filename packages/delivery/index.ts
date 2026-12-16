@@ -175,9 +175,7 @@ export class Delivery {
  when not ${authority.notify && authority.initiative && !!link} or not p.allowed then 'denied'
  when p.acknowledged or p.evidence=p.previous or not (r.judgment->>'notify')::boolean then 'silent'
  when at_time<p.opens_at or at_time>=p.closes_at then 'window'
- when p.quiet_start is not null and case when p.quiet_start<p.quiet_end
- then (at_time at time zone p.zone)::time>=p.quiet_start and (at_time at time zone p.zone)::time<p.quiet_end
- else (at_time at time zone p.zone)::time>=p.quiet_start or (at_time at time zone p.zone)::time<p.quiet_end end then 'quiet'
+ when delivery_quiet(p.zone,p.quiet_start,p.quiet_end,at_time) then 'quiet'
  when exists(select from delivery_receipt where goal=g.id and evidence=r.evidence and outcome='accepted') then 'duplicate'
  else ${simulate === "reject" ? "rejected" : "accepted"} end
  from delivery_result r join commitment_goal g on g.id=r.goal join commitment_task t on t.goal=g.id

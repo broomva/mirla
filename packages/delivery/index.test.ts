@@ -182,6 +182,68 @@ select person_id,workspace_id,goal_id,grant_revision,session_id from identity_ex
 		expect(await f.accepted()).toBe(1);
 	});
 
+	test("A6 reject an unknown zone before it can invalidate a review", async () => {
+		const f = await fixture();
+		const review = await delivery.review(f.e);
+		await expect(
+			db`update delivery_policy set zone='Unknown/Nowhere' where goal=${f.key}`.execute(),
+		).rejects.toThrow("time zone");
+		expect(await delivery.review(f.e)).toEqual(review);
+		expect(await f.attempt()).toBe("accepted");
+	});
+	test("A6 quiet hours include opening and exclude closing in local time", async () => {
+		const [row] = await db`select
+ delivery_quiet('America/Bogota','09:00','17:00','2032-01-15 14:00+00') as day_start,
+ delivery_quiet('America/Bogota','09:00','17:00','2032-01-15 22:00+00') as day_end,
+ delivery_quiet('UTC','22:00','06:00','2032-01-15 22:00+00') as night_start,
+ delivery_quiet('UTC','22:00','06:00','2032-01-16 01:00+00') as after_midnight,
+ delivery_quiet('UTC','22:00','06:00','2032-01-16 06:00+00') as night_end`;
+		expect(row).toEqual({
+			day_start: true,
+			day_end: false,
+			night_start: true,
+			after_midnight: true,
+			night_end: false,
+		});
+	});
+	test("A6 a future window and a revoked destination block delivery", async () => {
+		const f = await fixture();
+		await db`update delivery_policy set opens_at=now()+interval '15 minutes' where goal=${f.key}`;
+		expect(await f.attempt()).toBe("window");
+		const [route] =
+			await db`insert into identity_link(person_id,channel,subject,proof_id) values('owner','private','test','d') returning link_id`;
+		await db`update delivery_policy set opens_at=now(),channel='private',link=${route.link_id} where goal=${f.key}`;
+		const saved = await f.save(),
+			d = await f.reserve();
+		await db`update identity_link set revoked_at=now() where link_id=${route.link_id}`;
+		const receipt = await delivery.tool(f.e, f.l, saved).run(artifact, d);
+		expect(JSON.parse(receipt.evidence).outcome).toBe("denied");
+		await f.recover(d.id);
+		expect(await f.accepted()).toBe(0);
+	});
+	for (const expiry of ["session", "mandate"] as const) {
+		test(`A6 expired ${expiry} stops a reserved operation`, async () => {
+			const f = await fixture(),
+				saved = await f.save(),
+				d = await f.reserve();
+			try {
+				if (expiry === "session")
+					await db`update "session" set "expiresAt"=now() where id='session'`;
+				else
+					await db`update identity_goal set expires_at=now() where goal_id=${f.e.goalId}`;
+				await expect(
+					delivery.tool(f.e, f.l, saved).run(artifact, d),
+				).rejects.toThrow(
+					expiry === "session" ? "Credential expired" : "Goal access denied",
+				);
+				expect(await f.accepted()).toBe(0);
+				expect(await f.recover(d.id)).toContain("abandoned");
+			} finally {
+				if (expiry === "session")
+					await db`update "session" set "expiresAt"=now()+interval '1 day' where id='session'`;
+			}
+		});
+	}
 	test("A6 window, quiet hours, stale evidence, consent and wrong recipient block delivery", async () => {
 		const f = await fixture();
 		await db`update delivery_policy set closes_at=now() where goal=${f.key}`;
