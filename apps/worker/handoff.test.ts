@@ -428,6 +428,55 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				expect(status).toBe("reassess");
 			});
 		});
+		for (const receiver of [false, true])
+			for (const expiry of ["deadline", "session"] as const)
+				test(`A44 shortened ${expiry} during effort change, receiver=${receiver}`, async () => {
+					await scenario(async ({ root, peer, host, db }, steps, seen) => {
+						if (receiver) {
+							steps.push(
+								call("agents.delegate", { ...draft, recipient: peer.agentId }),
+							);
+							await createWorker(host, root).dispatch(signal, "request");
+						}
+						const [event] =
+							await db`select branch,revision from agent_event where cause is null`;
+						steps.push({ kind: "effort", level: "default" });
+						let now = new Date();
+						const before = seen.length;
+						const start = host.start;
+						host.clock = () => now;
+						host.start = (turn) => {
+							const adapters = start(turn);
+							const cutoff = new Date(turn.claim.deadline.getTime() - 60000);
+							return {
+								...adapters,
+								model: {
+									...adapters.model,
+									async *stream(c, d) {
+										const response = yield* adapters.model.stream(c, d);
+										if (expiry === "deadline")
+											await db`update commitment_goal set deadline=${cutoff}`;
+										else await db`update "session" set "expiresAt"=${cutoff}`;
+										now = cutoff;
+										return response;
+									},
+								},
+							};
+						};
+						const status = receiver
+							? await runBranch(
+									host,
+									peer,
+									event.branch,
+									event.revision,
+									signal,
+								)
+							: (await createWorker(host, root).dispatch(signal, "request"))
+									.status;
+						expect(seen.length - before).toBe(1);
+						expect(status).toBe(expiry === "deadline" ? "reassess" : "denied");
+					});
+				});
 		test("A44/A45 forged cause, cycle, escalation, conflicting replay and stale evidence", async () => {
 			await scenario(async ({ root, host, db, peer, version }, steps, seen) => {
 				const input = {
