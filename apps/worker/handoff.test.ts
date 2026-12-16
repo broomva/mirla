@@ -104,6 +104,20 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				expect(assignment.remaining).toBe(0);
 			});
 		});
+		test("A45 oversized multibyte request IDs leave no branch or event", async () => {
+			await scenario(async ({ root, host, db }, steps, seen) => {
+				const requestId = Array.from({ length: 2048 }, (_, i) =>
+					String.fromCharCode(0x4e00 + i),
+				).join("");
+				steps.push(call("agents.delegate", { ...draft, requestId }));
+				await createWorker(host, root).dispatch(signal, "request");
+				expect(seen.at(-1)?.evidence.at(-1)).toContain("unauthorized");
+				expect(
+					await db`select from commitment_task where parent is not null`,
+				).toHaveLength(0);
+				expect(await db`select from agent_event`).toHaveLength(0);
+			});
+		});
 		test("A44 a receiver cannot start another inference after the host deadline", async () => {
 			await scenario(async ({ root, peer, host, db }, steps) => {
 				steps.push(

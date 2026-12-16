@@ -82,6 +82,11 @@ async function pinAssignment(
 	return { agentId: e.agentId, executionId: e.executionId };
 }
 
+// Roster and handoff keys share a byte bound for composite PostgreSQL indexes.
+export function validRequestId(value: unknown): value is string {
+	return label(value) && Buffer.byteLength(value, "utf8") <= 2048;
+}
+
 function label(value: unknown): value is string {
 	return (
 		typeof value === "string" &&
@@ -103,7 +108,7 @@ async function request(
 	requireCurrent(
 		label(name) &&
 			name.length <= 100 &&
-			label(requestId) &&
+			validRequestId(requestId) &&
 			label(responsibility) &&
 			label(revision),
 	);

@@ -4,7 +4,7 @@ import { Goals, type Lease } from "../commitments/goals";
 import { pinTask } from "../commitments/goals/agents";
 import { pin } from "../commitments/goals/authority";
 import type { Execution } from "../identity";
-import { forAgent } from "./index";
+import { forAgent, validRequestId } from "./index";
 
 export const operations = [
 	"agents.discover",
@@ -114,7 +114,7 @@ export async function coordinate(
 			return { cancelled: p.branch };
 		}
 	}
-	requireInput(label(p.requestId) && label(p.kind ?? name));
+	requireInput(validRequestId(p.requestId) && label(p.kind ?? name));
 	// PostgreSQL jsonb rejects unpaired surrogates and NUL even on replay.
 	requireInput(!/\\u(?:0000|d[89a-f][0-9a-f]{2})/i.test(JSON.stringify(p)));
 	const root = t.parent ?? l.task;
