@@ -459,6 +459,59 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 			expect(row.value).toBe(json);
 		}
 	});
+	test("A31 A32 recovery distinguishes every billing state and rejects missing or unknown states", async () => {
+		const { e, task, id } = await person("receipts");
+		const billing = new Billing(db);
+		await billing.setLimit("workspace", "space", "tokens", 100);
+		await billing.setLimit("person", id, "tokens", 100);
+		const c = await claim(e, task);
+		expect(
+			await goals.start(e, c.lease, crypto.randomUUID(), "write", 15),
+		).toBeTrue();
+		const view = await billing.inspect(e);
+		const receipt = view.receipts[0];
+		const recover = (changes: Record<string, unknown>) =>
+			recoverContext(
+				goals,
+				{
+					inspect: async () => ({
+						...view,
+						receipts: [{ ...receipt, ...changes }],
+					}),
+				},
+				e,
+				c,
+				snapshot(c).live,
+				async () => true,
+			);
+		for (const state of [undefined, null, "unexpected", "toString"]) {
+			await expect(recover({ state })).rejects.toThrow(
+				"Invalid billing receipt",
+			);
+		}
+		for (const [state, held, spent, unknown] of [
+			["pool", 15, null, 0],
+			["closed", 0, null, 0],
+			["reserved", 15, null, 0],
+			["started", 15, null, 0],
+			["pending", 15, null, 15],
+			["settled", 0, 7, 0],
+			["cancelled", 0, null, 0],
+		] as const) {
+			expect(await recover({ state, held, spent })).toMatchObject({
+				held,
+				spent: spent ?? 0,
+				unknown,
+			});
+		}
+		for (const invalid of [
+			{ state: "settled", held: 0, spent: null },
+			{ state: "pending", spent: 2 },
+			{ state: "closed", held: 15 },
+			{ state: "pending", held: 0 },
+		])
+			await expect(recover(invalid)).rejects.toThrow("Invalid billing receipt");
+	});
 	test("A32 invalid clocks prevent model access and settlement", async () => {
 		const { e, task } = await person("clocks");
 		const c = await claim(e, task);

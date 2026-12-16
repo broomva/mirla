@@ -1,4 +1,4 @@
-import type { Billing } from "../billing";
+import type { Billing, Receipt } from "../billing";
 import type { Goals } from "../commitments/goals";
 import type { Execution } from "../identity";
 import type { Context } from "../runtime";
@@ -13,6 +13,36 @@ function units(value: number) {
 export function validateBudget({ remaining, spent, held, unknown }: Context) {
 	for (const value of [remaining, spent, held, unknown]) units(value);
 	if (unknown > held) throw Error("Invalid resource balance");
+}
+
+// Match the billing_usage view before treating any hold as known or pending.
+function validateReceipt(r: Receipt) {
+	const maximum = units(r.maximum);
+	if (!maximum || (r.state === "settled") !== (r.spent !== null))
+		throw Error("Invalid billing receipt");
+	let expectedHeld: number;
+	switch (r.state) {
+		case "pool":
+			expectedHeld = maximum - units(r.allocated);
+			break;
+		case "reserved":
+		case "started":
+		case "pending":
+			expectedHeld = maximum;
+			break;
+		case "closed":
+		case "cancelled":
+		case "settled":
+			expectedHeld = 0;
+			break;
+		default:
+			throw Error("Invalid billing receipt");
+	}
+	if (
+		units(r.held) !== expectedHeld ||
+		(r.spent !== null && units(r.spent) > maximum)
+	)
+		throw Error("Invalid billing receipt");
 }
 
 // Rebuild the portable part of a runtime input after provider loss. The new
@@ -46,6 +76,7 @@ export async function recoverContext(
 	);
 	const now = Date.now();
 	const usage = receipts.filter((r) => r.resource === c.resource);
+	for (const receipt of usage) validateReceipt(receipt);
 	const context = {
 		assignment: c.assignment,
 		revision: c.lease.revision,
@@ -65,15 +96,8 @@ export async function recoverContext(
 		mandateMs: c.mandateExpiresAt.getTime() - now,
 		resource: c.resource,
 		remaining,
-		spent: usage.reduce(
-			(n, r) =>
-				n +
-				(r.spent === null && r.state !== "settled"
-					? 0
-					: units(r.spent as number)),
-			0,
-		),
-		held: usage.reduce((n, r) => n + units(r.held), 0),
+		spent: usage.reduce((n, r) => n + (r.spent ?? 0), 0),
+		held: usage.reduce((n, r) => n + r.held, 0),
 		unknown: usage.reduce(
 			(n, r) => n + (r.state === "pending" ? r.held : 0),
 			0,
