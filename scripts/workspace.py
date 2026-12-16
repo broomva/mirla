@@ -4,6 +4,7 @@ import re
 import sys
 from pathlib import Path
 
+import mistune
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,6 +15,17 @@ def check_pin(ref):
         raise SystemExit(f"{ref}: mutable action reference. Pin a reviewed release by full commit SHA.")
 
 
+parse_markdown = mistune.create_markdown(renderer="ast", plugins=["table"])
+
+
+def guide_links(nodes):
+    for node in nodes:
+        if node["type"] == "link":
+            yield node["attrs"]["url"]
+        elif node["type"] != "image":
+            yield from guide_links(node.get("children", ()))
+
+
 def check_guide(directory, root):
     guide = directory / "AGENTS.md"
     if not guide.is_file() or not guide.read_text().strip():
@@ -22,7 +34,7 @@ def check_guide(directory, root):
     if not bridge.is_file() or bridge.read_text().strip() != "@AGENTS.md":
         raise SystemExit(f"{directory}: use @AGENTS.md as the sole Claude import.")
     targets = set()
-    for link in re.findall(r"\]\(([^)]+)\)", guide.read_text()):
+    for link in guide_links(parse_markdown(guide.read_text())):
         if "://" in link:
             continue
         target = (directory / link.split("#")[0]).resolve()
@@ -34,6 +46,10 @@ def check_guide(directory, root):
 
 def check_governance(gate, jobs):
     for field, minimum in (
+        ("paths", {
+            "AGENTS.md", "CLAUDE.md", "METALAYER.md", ".control/policy.yaml",
+            ".control/rules.yaml", ".control/rcs-parameters.toml", ".github/workflows/check.yml",
+        }),
         ("required_checks", {"check", "security", "stability-check"}),
         ("required_strata", {"A", "B", "C"}),
     ):

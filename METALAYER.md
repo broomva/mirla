@@ -6,7 +6,7 @@ The [contributor index](AGENTS.md) routes work. The [policy](.control/policy.yam
 
 1. Run the focused command from the relevant guide. Check the result and a meaningful failure case.
 2. Run `bun run check` before handoff. Inspect which suites executed. Docker cases require [explicit local configuration](packages/sandbox/README.md#local-tests).
-3. For workflow or guide edits run `python3 -I scripts/workspace.py` with Python 3.12 and PyYAML 6.0.5. Run `bash scripts/governance.sh` for the complete stability check and rule replay. Set `BSTACK_ROOT` to a bstack checkout and `BSTACK_CORRECT` to the correct skill's `scripts/correct.py` if they are outside the default skill directory. The workflow pins both revisions.
+3. For workflow or guide edits run `python3 -I scripts/workspace.py` with Python 3.12, PyYAML 6.0.5 and Mistune 3.4.0. Run `bash scripts/governance.sh` for the complete stability check and rule replay. Set `BSTACK_ROOT` to a bstack checkout and `BSTACK_CORRECT` to the correct skill's `scripts/correct.py` if they are outside the default skill directory. The workflow pins both revisions.
 4. Review the exact commit. After a merge compare the resulting tree with the tested combination and rerun affected checks.
 
 ## Turn a correction into a check

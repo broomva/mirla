@@ -52,7 +52,12 @@ class GovernanceTest(unittest.TestCase):
             (root / "AGENTS.md").write_text("[apps](apps/AGENTS.md)")
             with self.assertRaisesRegex(SystemExit, "web/AGENTS.md"):
                 check_workspace_guides(root, patterns)
-            (parent / "AGENTS.md").write_text("[web](web/AGENTS.md)")
+            link = "[web](web/AGENTS.md)"
+            for example in (f"`{link}`", f"```md\n{link}\n```", f"~~~\n{link}\n~~~", f"!{link}"):
+                (parent / "AGENTS.md").write_text(example)
+                with self.subTest(example=example), self.assertRaisesRegex(SystemExit, "web/AGENTS.md"):
+                    check_workspace_guides(root, patterns)
+            (parent / "AGENTS.md").write_text(link)
             check_workspace_guides(root, patterns)
             leaf.rename(parent / "client")
             with self.assertRaisesRegex(SystemExit, "broken route"):
@@ -75,11 +80,21 @@ class GovernanceTest(unittest.TestCase):
                 check_workspace_guides(root, ["evals/*"], (root / "evals",))
 
     def test_required_gates(self):
-        gate = {"required_checks": ["check", "security", "stability-check"], "required_strata": ["A", "B", "C"]}
+        gate = {
+            "paths": [
+                "AGENTS.md", "CLAUDE.md", "METALAYER.md", ".control/policy.yaml",
+                ".control/rules.yaml", ".control/rcs-parameters.toml", ".github/workflows/check.yml",
+            ],
+            "required_checks": ["check", "security", "stability-check"],
+            "required_strata": ["A", "B", "C"],
+        }
         jobs = dict.fromkeys(gate["required_checks"])
         check_governance(gate, jobs)
         for field, values in gate.items():
-            for invalid in ([], "", None, values[:-1], [*values, None]):
+            with self.subTest(missing=field), self.assertRaisesRegex(SystemExit, field):
+                check_governance({k: v for k, v in gate.items() if k != field}, jobs)
+            shortened = [values[:i] + values[i + 1:] for i in range(len(values))]
+            for invalid in ([], "", None, [*values, None], *shortened):
                 with self.subTest(field=field, invalid=invalid), self.assertRaisesRegex(SystemExit, field):
                     check_governance({**gate, field: invalid}, jobs)
         del jobs["security"]
