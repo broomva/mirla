@@ -187,5 +187,8 @@ export function createBroker(
 		);
 	}
 
-	return { issue, use };
+	async function current(execution: Execution, expiresAt: number) {
+		return (await authorized(execution, expiresAt)) && expiresAt > now();
+	}
+	return { issue, use, current };
 }
