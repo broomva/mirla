@@ -404,6 +404,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(
 				report.gaps.some((g) => g.includes("unavailable or superseded")),
 			).toBe(true);
+			expect(report.gaps).not.toContain("No teammate result was observed");
 			expect(report.replay.extraInferences).toBe(0);
 			expect(report.ledger.held).toBe(0);
 		});

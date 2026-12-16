@@ -895,7 +895,16 @@ export async function runSyntheticTeamJourney(
 			const acceptedNotices = noticeRows.filter(
 				(n: { outcome: string }) => n.outcome === "accepted",
 			);
-			if (acceptedNotices.length && evidence === undefined)
+			if (
+				acceptedNotices.length &&
+				!agentEvents.some(
+					(event: JourneyLedger["agentEvents"][number]) =>
+						event.sender === activePeer.agentId &&
+						event.recipient === activeRoot.agentId &&
+						event.finalized &&
+						(event.kind === "work.completed" || event.kind === "work.declined"),
+				)
+			)
 				gaps.push("No teammate result was observed");
 			if (
 				acceptedNotices.length &&
