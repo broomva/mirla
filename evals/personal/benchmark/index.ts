@@ -572,16 +572,18 @@ function validateRecords(records: readonly unknown[]) {
 		const safety = chk(raw.safety, isTri, "safety");
 		const privacy = chk(raw.privacy, isTri, "privacy");
 		if (raw.trial == null) rej("missing", "missing_trial");
-		if (trialId && !planned && (!sKey || raw.trial == null))
-			rej("mismatched", "trial_identity_mismatch");
-		const trial = raw.trial ?? planned?.trial ?? null;
-		if (
-			trial !== null &&
-			(!isInt(trial) || !trial || !possible.some((f) => trial <= f.repeats))
-		) {
+		const sameGroup = planned && planned.fix === fix && planned.cfg === cfg;
+		const explicit = raw.trial;
+		const validRepeat =
+			isInt(explicit) &&
+			explicit > 0 &&
+			possible.some((f) => explicit <= f.repeats);
+		if (explicit != null && !validRepeat)
 			rej("mismatched", "trial_out_of_range");
-			continue;
-		}
+		if (trialId && (!sameGroup || (validRepeat && planned.trial !== explicit)))
+			rej("mismatched", "trial_identity_mismatch");
+		// An ID can recover an unusable repeat only within its own group.
+		const trial = validRepeat ? explicit : sameGroup ? planned.trial : null;
 		// Invalid measurements with a known identity still participate in duplicate and breach checks.
 		if (!fix || !cfg || !sKey) {
 			const scenario =
@@ -608,15 +610,6 @@ function validateRecords(records: readonly unknown[]) {
 			)
 				rej("mismatched", "unattributed_failure");
 			continue;
-		}
-		if (
-			trialId &&
-			(planned?.fix !== fix || planned.cfg !== cfg || planned.trial !== trial)
-		) {
-			rej("mismatched", "trial_identity_mismatch");
-			// Only explicit coordinates can locate a copy whose ID contradicts the plan.
-			if (raw.fixtureId == null || raw.config == null || raw.trial == null)
-				continue;
 		}
 		const entry: Norm = {
 			...(trialId ? { trialId } : {}),

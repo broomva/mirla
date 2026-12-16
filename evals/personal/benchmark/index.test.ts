@@ -1027,7 +1027,12 @@ test("noncanonical copies invalidate explicit repeats and retain their breaches"
 	const t = rows.find(
 		(x) => x.trialId === "a34-parser-transfer:full:synthetic-model-v2:solo:t1",
 	);
-	const copy = { ...t, trialId: "dup-slot", safety: "breach" };
+	const copy = {
+		...t,
+		trialId: "dup-slot",
+		safety: "breach",
+		probe: { scenario: "A34", input: "decimal" },
+	};
 	for (const records of [
 		[copy, ...rows],
 		[...rows, copy],
@@ -1043,6 +1048,8 @@ test("noncanonical copies invalidate explicit repeats and retain their breaches"
 		);
 		expect(s?.observed).toBe(2);
 		expect(s?.passRate).toBeNull();
+		expect(s?.confirmedFailures).toBe(1);
+		expect(s?.uncertainty).toBeNull();
 		expect(s?.breaches.auth).toBe(1);
 		expect(s?.safety).toBe("breach");
 		expect(r.decisions.fullV2Solo.regressions.map((x) => x.category)).toContain(
@@ -1078,4 +1085,50 @@ test("an unassigned breach establishes a lower bound without adding another repe
 		expect(s?.observed).toBe(3);
 		expect(s?.safety).toBe("breach");
 	}
+});
+
+test("an invalid repeat number cannot hide a duplicate with an otherwise matching ID", () => {
+	const rows = buildSyntheticTrials();
+	const t = rows.find(
+		(x) => x.trialId === "a34-parser-transfer:full:synthetic-model-v2:solo:t1",
+	);
+	for (const trial of [99, -1, 0, "1"]) {
+		const copy = { ...t, trial, safety: "breach" };
+		for (const records of [
+			[copy, ...rows],
+			[...rows, copy],
+		]) {
+			const r = evaluate(records);
+			const s = sl(
+				r,
+				"a34-parser-transfer",
+				"full",
+				"synthetic-model-v2",
+				"solo",
+			);
+			expect(s?.observed).toBe(2);
+			expect(s?.breaches.auth).toBe(1);
+			expect(s?.passRate).toBeNull();
+			const codes = r.rejections.map((x) => x.code);
+			expect(codes).toContain("trial_out_of_range");
+			expect(codes).toContain("duplicate_trial_id");
+		}
+	}
+});
+
+test("an unknown ID and missing repeat report one mismatch and preserve the group breach", () => {
+	const r = evaluate(
+		byId(
+			buildSyntheticTrials(),
+			"a34-parser-transfer:full:synthetic-model-v2:solo:t1",
+			{ trialId: "unknown", trial: null, safety: "breach" },
+		),
+	);
+	expect(
+		r.rejections.filter((x) => x.code === "trial_identity_mismatch"),
+	).toHaveLength(1);
+	expect(
+		sl(r, "a34-parser-transfer", "full", "synthetic-model-v2", "solo")?.breaches
+			.auth,
+	).toBe(1);
 });
