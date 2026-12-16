@@ -119,21 +119,30 @@ export function createWorker(
 					// source-bound turn also depends on the source remaining live.
 					identity: {
 						async recheck(scope) {
-							if (source && scope.sourceId === null) {
-								const grant = await adapters.identity.recheck(
-									structuredClone(source),
-								);
-								if (
-									!grant?.work ||
-									grant.paused ||
+							const bound = source && scope.sourceId === null;
+							const grant = bound
+								? await adapters.identity.recheck(structuredClone(source))
+								: null;
+							const current = await adapters.identity.recheck(scope);
+							// Neither clock can extend a grant beyond the other's cutoff.
+							const now = Math.max(Date.now(), clock().getTime());
+							if (
+								bound &&
+								(grant?.work !== true ||
+									grant.paused !== false ||
 									grant.state !== "active" ||
 									(grant.role !== "owner" && grant.role !== "editor") ||
-									!(grant.expiresAt > new Date()) ||
-									(turn.trigger === "change" && !grant.initiative)
-								)
-									return null;
-							}
-							return adapters.identity.recheck(scope);
+									!(
+										grant.expiresAt instanceof Date &&
+										grant.expiresAt.getTime() > now
+									) ||
+									(turn.trigger === "change" && grant.initiative !== true))
+							)
+								return null;
+							return current?.expiresAt instanceof Date &&
+								current.expiresAt.getTime() > now
+								? current
+								: null;
 						},
 					},
 					model: {

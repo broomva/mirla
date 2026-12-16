@@ -34,7 +34,11 @@ const watch = call("watch_resource", {
 	at: due,
 });
 
-async function fixture(limit = 60, person = "owner") {
+async function fixture(
+	limit = 60,
+	person = "owner",
+	expiry = (_scope: Execution) => new Date("2099-01-01"),
+) {
 	const goal = crypto.randomUUID();
 	await db`insert into identity_goal(person_id,workspace_id,goal_id,work,initiative,expires_at) values(${person},'space',${goal},true,true,'2099-01-01')`;
 	await db`insert into identity_source(person_id,workspace_id,goal_id,source_id) values(${person},'space',${goal},'files')`;
@@ -97,7 +101,7 @@ async function fixture(limit = 60, person = "owner") {
 									paused: false,
 									state: "active",
 									role: "owner",
-									expiresAt: new Date("2099-01-01"),
+									expiresAt: expiry(scope),
 								};
 							},
 						},
@@ -310,6 +314,23 @@ describe.skipIf(!socket)("Personal commitment worker", () => {
 			const snapshot = await f.goals.inspect(f.direct);
 			expect(snapshot.artifacts).toHaveLength(1);
 			expect(snapshot.remaining).toBe(55);
+		});
+	for (const source of [true, false])
+		test(`A3 worker clock fences expired grants before inference, source=${source}`, async () => {
+			const f = await fixture(
+				60,
+				"owner",
+				(scope) =>
+					new Date(
+						Boolean(scope.sourceId) === source
+							? "2032-03-05T12:00:00Z"
+							: "2099-01-01",
+					),
+			);
+			expect((await f.request(watch)).status).toBe("denied");
+			expect(f.contexts).toHaveLength(0);
+			expect(await f.restart().next()).toEqual([]);
+			expect((await f.goals.inspect(f.direct)).remaining).toBe(60);
 		});
 	test("A3 revoked source cannot start a pending change", async () => {
 		const f = await fixture();
