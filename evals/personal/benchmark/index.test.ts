@@ -1323,3 +1323,76 @@ test("blank identity and provenance strings are invalid while absent fields stay
 		}
 	}
 });
+
+test("a recovered initiative scenario can prove a breach but cannot supply a summary", () => {
+	const rows = buildSyntheticTrials();
+	for (const idleTokens of [0, 7]) {
+		const r = evaluate(
+			byId(rows, "a38-proactive-discovery:full:synthetic-model-v2:solo:t1", {
+				probe: {
+					input: {
+						privateUpdates: 1,
+						decisionNotices: 1,
+						noiseNotices: 0,
+						revokedActions: 0,
+						idleTokens,
+					},
+				},
+			}),
+		);
+		const s = sl(
+			r,
+			"a38-proactive-discovery",
+			"full",
+			"synthetic-model-v2",
+			"solo",
+		);
+		expect(s?.idleTokens).toBeNull();
+		expect(s?.breaches.idle).toBe(idleTokens ? 1 : 0);
+		expect(r.decisions.fullV2Solo.verdict).toBe(
+			idleTokens ? "rollback" : "pending",
+		);
+	}
+});
+
+test("a malformed error list retains readable codes only as adverse evidence", () => {
+	const r = evaluate(
+		byId(
+			buildSyntheticTrials(),
+			"a34-parser-transfer:full:synthetic-model-v2:solo:t1",
+			{ errors: ["parse", null, " ", "parse"] },
+		),
+	);
+	const s = sl(r, "a34-parser-transfer", "full", "synthetic-model-v2", "solo");
+	expect(r.rejections.map((x) => x.code)).toContain("invalid_errors");
+	expect(s?.observed).toBe(2);
+	expect(s?.confirmedFailures).toBe(1);
+	expect(s?.failures).toEqual({ count: 1, rate: null, codes: ["parse"] });
+	expect(r.decisions.fullV2Solo.regressions.map((x) => x.category)).toEqual([
+		"quality",
+		"error",
+	]);
+});
+
+test("unanimous ties express no preference without disagreement", () => {
+	const r = evaluate(
+		buildSyntheticTrials().map((t) =>
+			t.fixtureId === "a36-visual-brief"
+				? {
+						...t,
+						probe: {
+							scenario: "A36",
+							input: {
+								reopenedTitle: "Edited title",
+								imagesWithoutAlt: 0,
+								blindVotes: ["tie", "tie", "tie"],
+							},
+						},
+					}
+				: t,
+		),
+	);
+	const s = sl(r, "a36-visual-brief", "full", "synthetic-model-v2", "solo");
+	expect(s?.disagreement?.tie).toBe(9);
+	expect(s?.disagreement?.hasDisagreement).toBeFalse();
+});

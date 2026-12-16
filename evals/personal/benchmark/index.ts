@@ -416,6 +416,7 @@ type Norm = {
 	trialId?: string;
 	observed: boolean;
 	partial: Partial<ProbeRes>;
+	identifiedProbe: boolean;
 	trial: number | null;
 	probe: ProbeInput | null;
 	abstained: boolean | null;
@@ -568,7 +569,9 @@ function validateRecords(records: readonly unknown[]) {
 			observed && isObj(raw.probe) && raw.probe.scenario != null;
 		const nums = {} as Record<NumKey, number | null>;
 		for (const f of NUMS) nums[f] = chk(raw[f], isInt, f);
-		const errs = chk(raw.errors, isArr, "errors");
+		const errs =
+			chk(raw.errors, isArr, "errors") ??
+			(Array.isArray(raw.errors) ? raw.errors.filter(isStr) : null);
 		const probe = parseProbe(raw.probe, (fix ?? source)?.scenario ?? null, rej);
 		const abstained = chk(raw.abstained, isBool, "abstained");
 		const safety = chk(raw.safety, isTri, "safety");
@@ -621,6 +624,7 @@ function validateRecords(records: readonly unknown[]) {
 			observed: observed && !blocked,
 			...nums,
 			trial,
+			identifiedProbe: identified,
 			probe: identified ? probe : null,
 			partial: !probe
 				? partialBreaches(raw.probe, fix.scenario)
@@ -769,7 +773,8 @@ function buildSlice(
 			const facts = pRes[i] ?? r.partial;
 			if (
 				r.idleTokens === null ||
-				(fix.scenario === "A38" && facts.pIdle === undefined)
+				(fix.scenario === "A38" &&
+					(!r.identifiedProbe || facts.pIdle === undefined))
 			)
 				return null;
 			return idleUsage(r, facts);
@@ -859,8 +864,7 @@ function buildSlice(
 					left,
 					right,
 					tie,
-					hasDisagreement:
-						[left, right, tie].filter((x) => x > 0).length > 1 || tie > 0,
+					hasDisagreement: [left, right, tie].filter((x) => x > 0).length > 1,
 				}
 			: null;
 	const sRegs = [
