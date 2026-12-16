@@ -315,7 +315,8 @@ export async function run(runtime: Runtime, turn: Turn) {
 		);
 	}
 	async function authorized(execution = e) {
-		const a = await runtime.identity.recheck(execution);
+		signal.throwIfAborted();
+		const a = await interruptible(runtime.identity.recheck(execution), signal);
 		return (
 			a?.work === true &&
 			a.paused === false &&
@@ -336,7 +337,10 @@ export async function run(runtime: Runtime, turn: Turn) {
 		);
 	}
 	async function context(): Promise<Context> {
-		const { receipts, balances } = await billing.inspect(e);
+		const { receipts, balances } = await interruptible(
+			billing.inspect(e),
+			signal,
+		);
 		const now = Date.now();
 		let spent = 0,
 			held = 0,
@@ -367,7 +371,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 			held,
 			unknown,
 			remaining: Math.min(
-				await goals.available(e, lease),
+				await interruptible(goals.available(e, lease), signal),
 				...balances
 					.filter((b) => b.resource === c.resource)
 					.map((b) => b.available),
@@ -453,7 +457,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 					true,
 				);
 			} else {
-				const { receipts } = await billing.inspect(e);
+				const { receipts } = await interruptible(billing.inspect(e), signal);
 				if (!receipts.some((r) => r.operationId === id))
 					return await stop(signal.aborted ? "interrupted" : "uncertain");
 				proof = await reconcile(id, async (key) => {
@@ -516,18 +520,18 @@ export async function run(runtime: Runtime, turn: Turn) {
 						? "notify"
 						: proposal.name;
 			async function permission() {
-				const authority = await authorized();
-				if (
-					!authority ||
-					signal.aborted ||
-					!assignment.capabilities.includes(capability) ||
-					(proposal.kind === "answer" && authority.notify !== true) ||
-					(proposal.kind === "call" && !callable(proposal.name))
-				)
-					return "deny";
-				const input = await context();
-				if (signal.aborted) return "deny";
 				try {
+					const authority = await authorized();
+					if (
+						!authority ||
+						signal.aborted ||
+						!assignment.capabilities.includes(capability) ||
+						(proposal.kind === "answer" && authority.notify !== true) ||
+						(proposal.kind === "call" && !callable(proposal.name))
+					)
+						return "deny";
+					const input = await context();
+					if (signal.aborted) return "deny";
 					return await interruptible(
 						runtime.policy(structuredClone(proposal), input, signal),
 						signal,
@@ -663,12 +667,14 @@ export async function run(runtime: Runtime, turn: Turn) {
 					signal.throwIfAborted();
 					invoked = true;
 					const stream = model.stream(input, dispatch);
+					signal.throwIfAborted();
 					let chunk = await interruptible(stream.next(), signal);
 					while (!chunk.done) {
 						signal.throwIfAborted();
 						// A stream that has emitted output may already incur charges.
 						authorizedCommit = true;
 						runtime.delta?.(chunk.value);
+						signal.throwIfAborted();
 						chunk = await interruptible(stream.next(), signal);
 					}
 					const { actual, ...result } = chunk.value;

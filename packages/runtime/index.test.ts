@@ -973,6 +973,51 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 			(await billing.inspect(f.execution)).receipts.map((r) => r.spent),
 		).toEqual([0]);
 	});
+	for (const phase of ["entry", "reserved"])
+		test(`A13 stalled identity at ${phase} cannot prevent interruption`, async () => {
+			const f = await fixture(() => answer("ignored"));
+			let reserved = false;
+			f.runtime.goals = {
+				available: goals.available.bind(goals),
+				checkpoint: goals.checkpoint.bind(goals),
+				recover: goals.recover.bind(goals),
+				async start(...args) {
+					reserved = await goals.start(...args);
+					return reserved;
+				},
+			};
+			f.runtime.identity.recheck = async () => {
+				if (phase === "reserved" && !reserved) return authority();
+				f.controller.abort();
+				return new Promise<never>(() => {});
+			};
+			expect(
+				await Promise.race([
+					run(f.runtime, await f.turn()),
+					Bun.sleep(1000).then(() => "stalled"),
+				]),
+			).toBe("interrupted");
+			expect(f.contexts).toHaveLength(0);
+			expect(
+				(await billing.inspect(f.execution)).receipts.map((r) => r.spent),
+			).toEqual(phase === "entry" ? [] : [0]);
+		});
+	test("A13 aborting a delta prevents the next stream pull", async () => {
+		const f = await fixture(() => answer("ignored"));
+		let resumed = false;
+		f.runtime.delta = () => f.controller.abort();
+		f.runtime.model.stream = async function* () {
+			yield "draft";
+			resumed = true;
+			return { actual: 1, decision: answer("late") };
+		};
+		expect(await run(f.runtime, await f.turn())).toBe("interrupted");
+		expect(resumed).toBe(false);
+		expect(f.sent).toEqual([]);
+		expect((await billing.inspect(f.execution)).receipts[0].state).toBe(
+			"pending",
+		);
+	});
 	test("A13 cancellation interrupts a stalled stream without sending provisional text", async () => {
 		const f = await fixture(() => answer("ignored"));
 		f.runtime.model.stream = async function* () {
