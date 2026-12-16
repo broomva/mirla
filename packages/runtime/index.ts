@@ -68,7 +68,10 @@ export function brokerTool(
 		maximum: cost,
 		async run(_, dispatch) {
 			await dispatch.guard(source);
-			const receipt = await broker.use(source, request);
+			const receipt = await broker.use(source, request, {
+				id: dispatch.id,
+				signal: dispatch.signal,
+			});
 			return { actual: cost, evidence: JSON.stringify(receipt) };
 		},
 	};
@@ -177,7 +180,7 @@ function encode(proof: Proof, proposal: Proposal) {
 	const actual = proof.actual;
 	const unresolved = { actual, evidence: null };
 	try {
-		const evidence = JSON.stringify(proof.result);
+		const evidence = JSON.stringify(structuredClone(proof.result));
 		if (!evidence) return unresolved;
 		const result: Result = JSON.parse(evidence);
 		if (!result || typeof result !== "object" || Array.isArray(result))
@@ -187,7 +190,9 @@ function encode(proof: Proof, proposal: Proposal) {
 			"failure" in result
 				? keys.length === 1 && reference(result.failure)
 				: proposal.kind === "model"
-					? keys.length === 1 && "decision" in result
+					? keys.length === 1 &&
+						"decision" in result &&
+						validDecision(result.decision)
 					: keys.every((k) => k === "evidence" || k === "artifact") &&
 						observation(result);
 		return valid ? { actual, evidence } : unresolved;
@@ -576,7 +581,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 					}
 					proof = {
 						actual: chunk.value.actual,
-						result: { decision: structuredClone(chunk.value.decision) },
+						result: { decision: chunk.value.decision },
 					};
 				} else {
 					if (!tool) throw Error("Unavailable tool");
@@ -612,9 +617,8 @@ export async function run(runtime: Runtime, turn: Turn) {
 				await reconcile(id, async () => null);
 				return await stop(signal.aborted ? "interrupted" : "uncertain");
 			}
-			const committed = await reconcile(id, async () =>
-				encode(proof, proposal),
-			);
+			const encoded = encode(proof, proposal);
+			const committed = await reconcile(id, async () => encoded);
 			if (!committed) return await stop("uncertain");
 			if (await accept(proposal, JSON.parse(committed)))
 				return await stop("complete");

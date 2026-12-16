@@ -73,6 +73,53 @@ test("A12 revoking a broker handle prevents further source reads", async () => {
 	expect(reads).toBe(1);
 });
 
+test("A12 broker forwards operation identity and in-flight cancellation independently of the grant", async () => {
+	const source = {
+		executionId: "session",
+		sourceId: "files",
+		personId: "owner",
+		workspaceId: "space",
+		goalId: "goal",
+		grantRevision: "1/source",
+	};
+	const broker = createBroker({ recheck: async () => authority() }, () => {});
+	const route = { operation: "connector.read", destination: "file" } as const;
+	const ids: string[] = [];
+	const receipts = new Set<string>();
+	const cancel = new AbortController();
+	let cancelled = false;
+	const handle = await broker.issue(source, {
+		...route,
+		sourceId: "files",
+		expiresAt: deadline.getTime(),
+		signal: new AbortController().signal,
+		run: async (receipt, signal, id) => {
+			receipts.add(receipt);
+			ids.push(id);
+			if (ids.length === 3) {
+				cancel.abort();
+				cancelled = signal.aborted;
+			}
+		},
+	});
+	if (!handle) throw Error();
+	const tool = brokerTool(broker, source, { ...route, handle }, 1);
+	for (const id of ["one", "one", "two", "three"]) {
+		await tool.run("", {
+			id,
+			signal: id === "two" ? cancel.signal : new AbortController().signal,
+			maximum: 1,
+			guard: async () => {},
+		});
+	}
+	expect(
+		(await broker.use(source, { ...route, handle }, null as never)).outcome,
+	).toBe("denied");
+	expect(receipts.size).toBe(4);
+	expect(ids).toEqual(["one", "one", "two", "three"]);
+	expect(cancelled).toBe(true);
+});
+
 async function fixture(choose: (c: Context) => Decision, limit = 30) {
 	const goal = crypto.randomUUID();
 	await db`insert into identity_goal(person_id,workspace_id,goal_id,work,notify,initiative,expires_at) values('owner','space',${goal},true,true,true,now()+interval '1 day')`;
@@ -422,6 +469,46 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 			expect(f.sent).toEqual(["ready"]);
 		}
 	});
+	for (const malformed of [true, false]) {
+		test(`A31 invalid model receipt remains recoverable with ${malformed ? "excess" : "valid"} usage`, async () => {
+			const f = await fixture(() => wait);
+			let calls = 0,
+				operation = "";
+			f.runtime.model.stream = async function* (_, d) {
+				calls++;
+				operation = d.id;
+				yield "partial";
+				return {
+					actual: malformed ? 2 : 1,
+					decision: (malformed
+						? { ...answer("ready"), extra: () => {} }
+						: null) as unknown as Decision,
+				};
+			};
+			expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+			const receipt = (await billing.inspect(f.execution)).receipts.find(
+				(r) => r.operationId === operation,
+			);
+			expect(receipt?.invalid).toBe(malformed);
+			expect(receipt?.held).toBe(1);
+			for (const corrected of [false, true]) {
+				f.runtime.lookup = async (id) => {
+					expect(id).toBe(operation);
+					return {
+						actual: 1,
+						result: {
+							decision: corrected ? wait : (null as unknown as Decision),
+						},
+					};
+				};
+				await goals.wake(f.execution, f.task, 1, String(corrected));
+				expect(await run(f.runtime, await f.turn())).toBe(
+					corrected ? "waiting" : "uncertain",
+				);
+				expect(calls).toBe(1);
+			}
+		});
+	}
 	test("A32 out-of-bounds delivery usage freezes spending until verified recovery", async () => {
 		const f = await fixture(() => answer("sent"));
 		f.runtime.delivery.run = async (text, d) => {
