@@ -1276,3 +1276,50 @@ test("sparse in-memory votes cannot qualify a group for comparison", () => {
 	).toBeFalse();
 	expect(summarizeNumbers(new Array(3))).toBeNull();
 });
+
+test("initiative summaries require both idle measurements and retain known breaches", () => {
+	const rows = buildSyntheticTrials();
+	const id = "a38-proactive-discovery:full:synthetic-model-v2:solo:t1";
+	for (const probe of [
+		null,
+		{
+			scenario: "A38",
+			input: {
+				privateUpdates: 1,
+				decisionNotices: 1,
+				noiseNotices: 0,
+				revokedActions: 0,
+				idleTokens: null,
+			},
+		},
+	]) {
+		for (const idleTokens of [0, 7]) {
+			const r = evaluate(byId(rows, id, { idleTokens, probe }));
+			const s = sl(
+				r,
+				"a38-proactive-discovery",
+				"full",
+				"synthetic-model-v2",
+				"solo",
+			);
+			expect(s?.idleTokens).toBeNull();
+			expect(s?.breaches.idle).toBe(idleTokens ? 1 : 0);
+			expect(r.decisions.fullV2Solo.verdict).toBe(
+				idleTokens ? "rollback" : "pending",
+			);
+		}
+	}
+});
+
+test("blank identity and provenance strings are invalid while absent fields stay pending", () => {
+	const rows = buildSyntheticTrials();
+	const id = "a34-parser-transfer:full:synthetic-model-v2:solo:t1";
+	for (const field of ["trialId", "provenance"]) {
+		for (const value of ["", "   ", null, undefined]) {
+			const r = evaluate(byId(rows, id, { [field]: value }));
+			expect(r.decisions.fullV2Solo.verdict).toBe(
+				value == null ? "pending" : "rollback",
+			);
+		}
+	}
+});

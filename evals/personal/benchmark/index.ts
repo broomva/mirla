@@ -508,12 +508,7 @@ function validateRecords(records: readonly unknown[]) {
 			rej(v == null ? "missing" : "mismatched", v == null ? miss : bad, blk);
 
 		if (hasExtra(raw, REC_KEYS)) rej("mismatched", "unknown_field");
-		if (!trialId)
-			need(
-				raw.trialId === "" ? null : raw.trialId,
-				"missing_trial_id",
-				"invalid_trial_id",
-			);
+		if (!trialId) need(raw.trialId, "missing_trial_id", "invalid_trial_id");
 
 		for (const [f, exp, k, c] of EXACT) {
 			if (raw[f] == null) rej("missing", `missing_${f}`);
@@ -528,11 +523,7 @@ function validateRecords(records: readonly unknown[]) {
 				`public-synthetic-fixture:${f.id}@${f.fixtureVersion}`,
 		);
 		if (!isStr(raw.provenance))
-			need(
-				raw.provenance === "" ? null : raw.provenance,
-				"missing_provenance",
-				"invalid_provenance",
-			);
+			need(raw.provenance, "missing_provenance", "invalid_provenance");
 		else if (!source) rej("contaminated", "contaminated_provenance");
 		if (raw.fixtureId == null) rej("missing", "missing_fixture_id");
 		else if (!fix) rej("mismatched", "unknown_fixture");
@@ -774,9 +765,15 @@ function buildSlice(
 	const idleUsage = (r: Norm, p: Partial<ProbeRes>) =>
 		Math.max(r.idleTokens ?? 0, p.pIdle ?? 0);
 	const idles = rows
-		.map((r, i) =>
-			r.idleTokens === null ? null : idleUsage(r, pRes[i] ?? r.partial),
-		)
+		.map((r, i) => {
+			const facts = pRes[i] ?? r.partial;
+			if (
+				r.idleTokens === null ||
+				(fix.scenario === "A38" && facts.pIdle === undefined)
+			)
+				return null;
+			return idleUsage(r, facts);
+		})
 		.filter((v): v is number => v !== null);
 	const checks: Record<string, { passed: number; failed: number }> = {};
 	for (const p of pRes)
