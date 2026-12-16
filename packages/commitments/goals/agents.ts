@@ -40,6 +40,8 @@ export async function bindRoot(tx: TransactionSQL, e: Execution, task: string) {
 		await tx`insert into agent_task(task,agent_id,root_id) values(${task},${e.agentId},${e.agentId})`;
 }
 
+export class DelegationDenied extends Error {}
+
 export async function bindChild(
 	tx: TransactionSQL,
 	e: Execution,
@@ -60,7 +62,7 @@ export async function bindChild(
 		!(await pin(tx, e)).initiative ||
 		!(await pin(tx, receiver)).initiative
 	)
-		throw Error("Delegation denied");
+		throw new DelegationDenied("Delegation denied");
 	await tx`insert into agent_task(task,agent_id,root_id,sender,receiver)
  values(${task},${receiver.agentId},${e.agentId},${e.executionId},${receiver.executionId})`;
 }

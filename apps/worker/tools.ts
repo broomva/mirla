@@ -1,4 +1,5 @@
 import type { SQL, TransactionSQL } from "bun";
+import { RosterDenied } from "../../packages/agents";
 import { coordinate, operations } from "../../packages/agents/handoffs";
 import {
 	Events,
@@ -6,6 +7,7 @@ import {
 	type Weekly,
 } from "../../packages/commitments/events";
 import type { Lease } from "../../packages/commitments/goals";
+import { DelegationDenied } from "../../packages/commitments/goals/agents";
 import { pin } from "../../packages/commitments/goals/authority";
 import type { Execution } from "../../packages/identity";
 import type { EveTool, Runtime } from "../../packages/runtime";
@@ -125,7 +127,7 @@ export function withCommitments(
 	source: Execution | null,
 	lease: Lease,
 	clock: () => Date,
-	grantCutoff: () => number,
+	grantCutoff: (limit: number) => number,
 	targets?: readonly Execution[],
 	branch = false,
 ): Runtime {
@@ -173,13 +175,14 @@ export function withCommitments(
 							if (!effect) throw Error("Stale operation");
 							const owner = await pin(tx, direct, true);
 							const files = source ? await pin(tx, source) : null;
-							const cutoff = new Date(
-								Math.min(
-									grantCutoff(),
-									owner.mandateExpiresAt.getTime(),
-									files?.mandateExpiresAt.getTime() ?? Infinity,
-								),
+							const pinned = Math.min(
+								owner.mandateExpiresAt.getTime(),
+								owner.sessionExpiresAt?.getTime() ?? Infinity,
+								files?.sessionExpiresAt?.getTime() ?? Infinity,
+								files?.mandateExpiresAt.getTime() ?? Infinity,
 							);
+							// Preserve a shorter credential lifetime for subsequent model calls.
+							const cutoff = new Date(Math.min(pinned, grantCutoff(pinned)));
 							const [prior] =
 								await tx`select evidence from worker_receipt where operation_id=${d.id}`;
 							if (prior) return { actual: 0, evidence: prior.evidence };
@@ -212,17 +215,8 @@ export function withCommitments(
 									!(error instanceof InvalidCommitment) &&
 									!(
 										kind === null &&
-										error instanceof Error &&
-										[
-											"Agent access denied or stale revision",
-											"Delegation exceeds scope",
-											"Delegation limit reached",
-											"Share unavailable",
-											"Delegation denied",
-											"Stale agent assignment",
-											"Credential expired",
-											"Goal access denied",
-										].includes(error.message)
+										(error instanceof RosterDenied ||
+											error instanceof DelegationDenied)
 									)
 								)
 									throw error;

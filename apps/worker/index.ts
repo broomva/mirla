@@ -66,7 +66,10 @@ function turnGuard(
 	};
 	return {
 		identity,
-		cutoff: () => grantCutoff,
+		cutoff(limit = Infinity) {
+			grantCutoff = Math.min(grantCutoff, limit);
+			return grantCutoff;
+		},
 		status: (status: Awaited<ReturnType<typeof run>>) =>
 			expired && status === "denied" ? ("reassess" as const) : status,
 	};

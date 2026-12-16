@@ -35,8 +35,10 @@ type Roster = {
 };
 type Actor = { agentId: string; executionId: string };
 
+export class RosterDenied extends Error {}
+
 function requireCurrent(value: unknown): asserts value {
-	if (!value) throw Error("Agent access denied or stale revision");
+	if (!value) throw new RosterDenied("Agent access denied or stale revision");
 }
 
 async function lock(tx: TransactionSQL, person: string): Promise<Roster> {

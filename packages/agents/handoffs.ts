@@ -3,7 +3,7 @@ import { InvalidCommitment } from "../commitments/events";
 import { Goals, type Lease } from "../commitments/goals";
 import { pinTask } from "../commitments/goals/agents";
 import { pin } from "../commitments/goals/authority";
-import type { Execution } from "../identity";
+import { type Execution, ExecutionDenied } from "../identity";
 import { forAgent, validRequestId } from "./index";
 
 export const operations = [
@@ -94,16 +94,7 @@ export async function coordinate(
 					current.set(target.agentId, target);
 			} catch (error) {
 				// A host snapshot may outlive an individual peer's grant.
-				if (
-					!(error instanceof Error) ||
-					![
-						"Goal access denied",
-						"Credential expired",
-						"Stale agent assignment",
-						"Missing agent assignment",
-					].includes(error.message)
-				)
-					throw error;
+				if (!(error instanceof ExecutionDenied)) throw error;
 			}
 		}
 		return current;

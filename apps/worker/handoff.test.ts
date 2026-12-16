@@ -142,6 +142,30 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				).toEqual([{ outcome }]);
 			});
 		});
+		test("A45 a caller session expiring during inference leaves no handoff receipt", async () => {
+			await scenario(async ({ root, host, db }) => {
+				let now = new Date();
+				const expiry = new Date(now.getTime() + 30000);
+				await db`update "session" set "expiresAt"=${expiry}`;
+				host.clock = () => now;
+				const start = host.start;
+				let calls = 0;
+				host.start = (turn) => ({
+					...start(turn),
+					model: scripted(() => {
+						now = expiry;
+						return ++calls === 1 ? call("agents.delegate", draft) : wait;
+					}),
+				});
+				await createWorker(host, root).dispatch(signal, "request");
+				expect(calls).toBe(1);
+				expect(await db`select from worker_receipt`).toHaveLength(0);
+				expect(await db`select from agent_event`).toHaveLength(0);
+				expect(
+					await db`select from commitment_task where parent is not null`,
+				).toHaveLength(0);
+			});
+		});
 		test("A44 a receiver cannot start another inference after the host deadline", async () => {
 			await scenario(async ({ root, peer, host, db }, steps) => {
 				steps.push(

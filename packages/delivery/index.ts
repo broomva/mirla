@@ -167,10 +167,14 @@ export class Delivery {
 					const [link] =
 						await tx`select link_id from identity_link where link_id=${p?.link ?? null}
  and channel=${p?.channel ?? null} and person_id=${e.personId} and revoked_at is null for share`;
-					const eligible = p?.reply
-						? p.reply === e.executionId && p.reply_fence === l.fence
-						: authority.initiative &&
-							(roster?.primary_id === e.agentId || p?.proactive === e.agentId);
+					const eligible =
+						!!e.agentId &&
+						!!roster &&
+						(p?.reply
+							? p.reply === e.executionId && p.reply_fence === l.fence
+							: authority.initiative &&
+								(roster.primary_id === e.agentId ||
+									p?.proactive === e.agentId));
 					d.signal.throwIfAborted();
 					const [row] =
 						await tx`with instant as materialized (select clock_timestamp() as at_time)

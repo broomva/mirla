@@ -1,6 +1,10 @@
 import type { TransactionSQL } from "bun";
 import { Billing } from "../../billing";
-import { type Execution, pinExecutionAgent } from "../../identity";
+import {
+	type Execution,
+	ExecutionDenied,
+	pinExecutionAgent,
+} from "../../identity";
 
 export const billingIsolation = "ISOLATION LEVEL READ COMMITTED";
 
@@ -33,14 +37,15 @@ async function pinIdentity(tx: TransactionSQL, e: Execution, direct = false) {
  and s.goal_id=x.goal_id and s.source_id=x.source_id and s.active for share))
  for share`;
 	if (!row || (direct && e.sourceId !== null))
-		throw Error("Goal access denied");
+		throw new ExecutionDenied("Goal access denied");
 	const [credential] =
 		row.session_id !== null
-			? await tx`select 'web' as channel from "session" where id=${row.session_id} and "userId"=${e.personId} and "expiresAt">clock_timestamp() for share`
+			? await tx`select 'web' as channel,"expiresAt" from "session" where id=${row.session_id} and "userId"=${e.personId} and "expiresAt">clock_timestamp() for share`
 			: await tx`select channel from identity_link where link_id=${row.link_id} and person_id=${e.personId} and revoked_at is null for share`;
-	if (!credential) throw Error("Credential expired");
+	if (!credential) throw new ExecutionDenied("Credential expired");
 	return {
 		channel: credential.channel as string,
+		sessionExpiresAt: credential.expiresAt as Date | undefined,
 		mandateExpiresAt: row.expires_at as Date,
 		notify: row.notify as boolean,
 		initiative: row.initiative as boolean,
@@ -53,7 +58,7 @@ export async function pin(tx: TransactionSQL, e: Execution, direct = false) {
 		await tx`select to_regclass('agent_assignment') is not null as installed`;
 	if (!schema.installed) {
 		if (e.agentId !== undefined || e.agentRevision !== undefined)
-			throw Error("Agent access denied");
+			throw new ExecutionDenied("Agent access denied");
 		return authority;
 	}
 	const actor = await pinExecutionAgent(tx, e);
