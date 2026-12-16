@@ -114,6 +114,11 @@ export function verifyControlRequest({
 	}
 
 	const rawTimestamp = getHeader("x-mirla-timestamp");
+	if (
+		typeof rawTimestamp !== "string" ||
+		!/^(0|[1-9][0-9]*)$/.test(rawTimestamp)
+	)
+		return { ok: false, status: 401, code: "invalid_timestamp" };
 	const timestamp = Number(rawTimestamp);
 	if (
 		!Number.isSafeInteger(timestamp) ||

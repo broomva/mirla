@@ -194,7 +194,16 @@ await syntheticTeam(
 				busy = true;
 				try {
 					return await route(path, JSON.parse(raw));
-				} catch {
+				} catch (error) {
+					// Keep request bodies, assertion values and stack traces out of diagnostics.
+					const kind =
+						error instanceof assert.AssertionError
+							? "assertion"
+							: error instanceof SyntaxError
+								? "parse"
+								: "runtime";
+					console.error("fixture_failed", kind);
+					process.exitCode = 1;
 					fenced = true;
 					return answer(500, { code: "fixture_failed" });
 				} finally {
