@@ -643,6 +643,10 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 			});
 		}
 		for (const invalid of [
+			{ maximum: Infinity },
+			{ state: "pool", allocated: -1 },
+			{ state: "pending", held: 1.5 },
+			{ state: "settled", held: 0, spent: NaN },
 			{ state: "settled", held: 0, spent: null },
 			{ state: "pending", spent: 2 },
 			{ state: "closed", held: 15 },

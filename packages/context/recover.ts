@@ -5,9 +5,8 @@ import type { Context } from "../runtime";
 
 type Claim = NonNullable<Awaited<ReturnType<Goals["claim"]>>>;
 
-function units(value: number) {
-	if (!Number.isSafeInteger(value) || value < 0)
-		throw Error("Invalid resource balance");
+function units(value: number, message = "Invalid resource balance") {
+	if (!Number.isSafeInteger(value) || value < 0) throw Error(message);
 	return value;
 }
 function text(value: unknown) {
@@ -69,13 +68,14 @@ export function validateLive(live: Context) {
 
 // Match the billing_usage view before treating any hold as known or pending.
 function validateReceipt(r: Receipt) {
-	const maximum = units(r.maximum);
+	const quantity = (value: number) => units(value, "Invalid billing receipt");
+	const maximum = quantity(r.maximum);
 	if (!maximum || (r.state === "settled") !== (r.spent !== null))
 		throw Error("Invalid billing receipt");
 	let expectedHeld: number;
 	switch (r.state) {
 		case "pool":
-			expectedHeld = maximum - units(r.allocated);
+			expectedHeld = maximum - quantity(r.allocated);
 			break;
 		case "reserved":
 		case "started":
@@ -91,8 +91,8 @@ function validateReceipt(r: Receipt) {
 			throw Error("Invalid billing receipt");
 	}
 	if (
-		units(r.held) !== expectedHeld ||
-		(r.spent !== null && units(r.spent) > maximum)
+		quantity(r.held) !== expectedHeld ||
+		(r.spent !== null && quantity(r.spent) > maximum)
 	)
 		throw Error("Invalid billing receipt");
 }
