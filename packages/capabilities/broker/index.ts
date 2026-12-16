@@ -17,7 +17,11 @@ export interface Approval {
 	destination: string;
 	expiresAt: number;
 	signal: AbortSignal;
-	run: (receiptId: string, signal: AbortSignal) => Promise<unknown>;
+	run: (
+		receiptId: string,
+		signal: AbortSignal,
+		operationId: string,
+	) => Promise<unknown>;
 }
 
 export interface Receipt {
@@ -116,9 +120,15 @@ export function createBroker(
 	}
 
 	// Context comes from the authenticated worker channel, never the request.
-	async function use(context: Execution, request: Request): Promise<Receipt> {
+	async function use(
+		context: Execution,
+		request: Request,
+		dispatch?: { id: string; signal: AbortSignal },
+	): Promise<Receipt> {
 		const id = crypto.randomUUID();
 		const grant = grants.get(request.handle);
+		const operationId = dispatch === undefined ? id : dispatch?.id;
+		const cancellation = dispatch?.signal;
 		let operation: Operation | null = null;
 		async function finish(outcome: Receipt["outcome"]) {
 			const receipt = Object.freeze({ id, operation, outcome });
@@ -131,6 +141,9 @@ export function createBroker(
 		}
 		if (
 			!grant ||
+			typeof operationId !== "string" ||
+			!operationId.trim() ||
+			(dispatch !== undefined && !(cancellation instanceof AbortSignal)) ||
 			!matches(context, grant.execution) ||
 			request.operation !== grant.operation ||
 			request.destination !== grant.destination
@@ -138,22 +151,33 @@ export function createBroker(
 			return finish("denied");
 		operation = grant.operation;
 
-		const blocked = (allowed: boolean) => {
+		const blocked = (allowed: boolean, beforeDispatch = false) => {
 			if (now() >= grant.expiresAt) {
 				grant.revoke();
-				return finish("expired");
+				return finish(beforeDispatch ? "denied" : "expired");
 			}
 			if (!allowed || grant.signal.aborted) {
 				grant.revoke();
-				return finish("revoked");
+				return finish(beforeDispatch ? "denied" : "revoked");
 			}
 		};
-		const denial = blocked(await authorized(grant.execution, grant.expiresAt));
+		if (cancellation?.aborted) return finish("denied");
+		const denial = blocked(
+			await authorized(grant.execution, grant.expiresAt),
+			dispatch !== undefined,
+		);
 		if (denial) return denial;
+		// Cancellation may arrive during authorization. No adapter ran yet.
+		if (cancellation?.aborted) return finish("denied");
 		let outcome: Receipt["outcome"] = "completed";
 		try {
-			const { run, signal } = grant;
-			await run(id, signal);
+			const signal = cancellation
+				? AbortSignal.any([grant.signal, cancellation])
+				: grant.signal;
+			signal.throwIfAborted();
+			const { run } = grant;
+			await run(id, signal, operationId);
+			signal.throwIfAborted();
 		} catch {
 			outcome = "failed";
 		}
