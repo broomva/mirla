@@ -123,7 +123,8 @@ export function journal(db: SQL, execution: Execution, lease: Lease) {
 				await tx`insert into context_checkpoint(task,generation,revision,grant_revision,source_id,body,agent_id,agent_revision)
  values(${l.task},${generation + 1},${l.revision},${e.grantRevision},${e.sourceId},${next},${agentId},${e.agentRevision})
  on conflict(task) do update set generation=excluded.generation, revision=excluded.revision,
- agent_revision=excluded.agent_revision,grant_revision=excluded.grant_revision,source_id=excluded.source_id,body=excluded.body where context_checkpoint.agent_id=excluded.agent_id returning body`;
+ agent_id=excluded.agent_id,agent_revision=excluded.agent_revision,grant_revision=excluded.grant_revision,
+ source_id=excluded.source_id,body=excluded.body where context_checkpoint.generation=${generation} returning body`;
 			if (!isDeepStrictEqual(saved?.body, next))
 				throw Error("Incomplete checkpoint");
 			return {

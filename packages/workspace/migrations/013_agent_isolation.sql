@@ -30,13 +30,22 @@ begin
     drop index workspace_live_share;
     create unique index workspace_active_reader on workspace_share(revision_id,recipient,reader_id) where revoked_at is null;
 
-    if to_regclass('memory_record') is not null then
+end $$;
+
+-- Optional stores may have been installed since the last run.
+do $$
+begin
+    if to_regclass('memory_record') is not null and not exists(
+        select from pg_attribute where attrelid=to_regclass('memory_record')
+        and attname='agent_id' and not attisdropped) then
         alter table memory_record add column agent_id uuid;
         update memory_record m set agent_id=r.original_id from agent_roster r where r.person_id=m.person_id;
         alter table memory_record alter column agent_id set not null,
             add foreign key(person_id,agent_id) references agent_identity(person_id,agent_id) on delete cascade;
     end if;
-    if to_regclass('skill_version') is not null then
+    if to_regclass('skill_version') is not null and not exists(
+        select from pg_attribute where attrelid=to_regclass('skill_version')
+        and attname='agent_id' and not attisdropped) then
         alter table skill_version add column agent_id uuid;
         alter table skill_rejection add column agent_id uuid;
         alter table skill_use add column agent_id uuid;
@@ -47,7 +56,9 @@ begin
         alter table skill_rejection drop constraint skill_rejection_pkey, add primary key(goal,agent_id,topic);
         alter table skill_use drop constraint skill_use_pkey, add primary key(goal,agent_id,run,topic);
     end if;
-    if to_regclass('context_checkpoint') is not null then
+    if to_regclass('context_checkpoint') is not null and not exists(
+        select from pg_attribute where attrelid=to_regclass('context_checkpoint')
+        and attname='agent_id' and not attisdropped) then
         alter table context_checkpoint add column agent_id uuid, add column agent_revision uuid;
         update context_checkpoint c set agent_id=r.original_id from commitment_task t
             join commitment_goal g on g.id=t.goal join agent_roster r using(person_id) where t.id=c.task;

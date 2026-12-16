@@ -6,6 +6,7 @@ import { Goals } from "../commitments/goals";
 import { createAuth, createIdentity, type Execution } from "../identity";
 import { createMemory } from "../memory";
 import { createWorkspace } from "../workspace";
+import { journal } from "./checkpoint";
 import { createContext, type Snapshot, type Window } from "./index";
 import { recoverContext } from "./recover";
 
@@ -119,11 +120,12 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 			"identity/migrations/001_identity.sql",
 			"billing/migrations/002_billing.sql",
 			"workspace/migrations/003_workspace.sql",
-			"memory/migrations/004_memory.sql",
 			"commitments/goals/migrations/005_goals.sql",
 			"commitments/goals/migrations/008_event_order.sql",
-			"context/migrations/009_context.sql",
 			"agents/migrations/011_agents.sql",
+			"workspace/migrations/013_agent_isolation.sql",
+			"memory/migrations/004_memory.sql",
+			"context/migrations/009_context.sql",
 			"workspace/migrations/013_agent_isolation.sql",
 		])
 			await db.file(`${import.meta.dir}/../${path}`);
@@ -564,6 +566,31 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 			(await changed.beforeModel({ ...wide, capacity: 3400 })).metrics
 				.checkpointed,
 		).toBeTrue();
+	});
+	test("A43 a replacement agent starts fresh under the current fence", async () => {
+		const { id, origin, e, task } = await person("handoff");
+		const first = await claim(e, task);
+		const previous = journal(db, e, first.lease);
+		await previous.save(0, {
+			...snapshot(first).state,
+			wake: "private",
+			cursor: 5,
+		});
+		const [agent] =
+			await db`insert into agent_identity(person_id,name,responsibility) values(${id},'Writer','Prepare') returning agent_id as "agentId",revision as "agentRevision"`;
+		const writer = await identity.admit(origin, scope, null, agent);
+		if (!writer) throw Error("Missing assignment");
+		await db`update commitment_task set lease_end=now() where id=${task}`;
+		const second = await claim(writer, task);
+		const current = journal(db, writer, second.lease);
+		const cold = await current.read();
+		expect(cold.state).toBeNull();
+		expect(cold.superseded).toBeNull();
+		await current.save(cold.generation, snapshot(second).state);
+		await expect(previous.save(1, snapshot(first).state)).rejects.toThrow(
+			"Stale context lease",
+		);
+		expect((await current.read()).state).toEqual(snapshot(second).state);
 	});
 	test("A31 unrelated grant and source checkpoints stay private and newer revisions cannot be overwritten", async () => {
 		const { e, task } = await person("grant");
