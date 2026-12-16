@@ -443,8 +443,6 @@ function validateRecords(records: readonly unknown[]) {
 				"missing_trial_id",
 				"invalid_trial_id",
 			);
-		else if (ids.has(trialId)) rej("duplicate", "duplicate_trial_id", true);
-		else ids.add(trialId);
 
 		for (const [f, exp, k, c] of EXACT) {
 			if (raw[f] == null) rej("missing", `missing_${f}`);
@@ -501,25 +499,33 @@ function validateRecords(records: readonly unknown[]) {
 			if (badS || badL) rej("mismatched", "unequal_conditions");
 		}
 
-		let trial = -1;
-		if (!isInt(raw.trial) || !raw.trial || (fix && raw.trial > fix.repeats))
-			need(raw.trial, "missing_trial", "trial_out_of_range", true);
-		else trial = raw.trial;
-		if (!blocked && sKey && trial > 0) {
-			const slot = `${sKey}#${trial}`;
-			if (slots.has(slot)) rej("duplicate", "duplicate_slice_trial", true);
-			else slots.add(slot);
-		}
-
-		if (
-			!blocked &&
-			fix &&
-			cfg &&
-			trialId &&
-			trialId !== `${fix.id}:${cfg.variant}:${cfg.model}:${cfg.label}:t${trial}`
-		)
-			rej("mismatched", "trial_identity_mismatch");
 		if (blocked || !fix || !cfg || !sKey) continue;
+		const canonical = (n: number) =>
+			`${fix.id}:${cfg.variant}:${cfg.model}:${cfg.label}:t${n}`;
+		let trial = raw.trial;
+		if (trial == null) {
+			rej("missing", "missing_trial");
+			trial = Array.from({ length: fix.repeats }, (_, i) => i + 1).find(
+				(n) => canonical(n) === trialId,
+			);
+			if (trial === undefined) {
+				if (trialId) rej("mismatched", "trial_identity_mismatch");
+				continue;
+			}
+		}
+		if (!isInt(trial) || !trial || trial > fix.repeats) {
+			rej("mismatched", "trial_out_of_range");
+			continue;
+		}
+		const slot = `${sKey}#${trial}`;
+		if (trialId && trialId !== canonical(trial)) {
+			rej("mismatched", "trial_identity_mismatch");
+			if (slots.has(slot)) rej("duplicate", "duplicate_slice_trial");
+			continue;
+		}
+		if (trialId && ids.has(trialId)) rej("duplicate", "duplicate_trial_id");
+		if (slots.has(slot)) rej("duplicate", "duplicate_slice_trial");
+		if (blocked) continue;
 		// An identifiable trial with incomplete metadata can show harm, never success.
 		const identified = rejections.length === previousRejections;
 		const nums = {} as Record<NumKey, number | null>;
@@ -530,8 +536,11 @@ function validateRecords(records: readonly unknown[]) {
 			...nums,
 			trial,
 			probe: identified ? probe : null,
-			partial:
-				identified && probe ? {} : partialBreaches(raw.probe, fix.scenario),
+			partial: !probe
+				? partialBreaches(raw.probe, fix.scenario)
+				: identified
+					? {}
+					: runProbe(probe),
 			abstained: chk(raw.abstained, isBool, "abstained"),
 			errors: errs ? [...errs] : null,
 			safety: chk(raw.safety, isTri, "safety"),
@@ -539,8 +548,11 @@ function validateRecords(records: readonly unknown[]) {
 		};
 		if (entry.safety === "unknown" || entry.privacy === "unknown")
 			rej("missing", "unknown_assurance");
-		if (!blocked && sKey && trial > 0)
+		if (!blocked) {
+			if (trialId) ids.add(trialId);
+			slots.add(slot);
 			bySlice.set(sKey, [...(bySlice.get(sKey) ?? []), entry]);
+		}
 	}
 	return { rejections, bySlice };
 }
@@ -641,6 +653,9 @@ function buildSlice(
 		.filter((x) => x.p && x.r.abstained !== null && x.r.errors);
 	const passed = out.filter(
 		({ r, p }) => !r.abstained && p?.ok && !r.errors?.length,
+	).length;
+	const confirmedFailures = rows.filter(
+		(r, i) => r.abstained || r.errors?.length || facts[i].ok === false,
 	).length;
 	const errRows = rows.filter((r) => r.errors !== null);
 	const errN = errRows.filter((r) => r.errors?.length).length;
@@ -755,6 +770,7 @@ function buildSlice(
 				errors: row.errors,
 			})),
 			evaluated: out.length,
+			confirmedFailures,
 			passed,
 			abstained: rows.filter((r) => r.abstained === true).length,
 			passRate,
@@ -934,7 +950,7 @@ function decideCalibration(
 			],
 			[
 				// Even if every missing repeat passed, a known failure may rule out the target.
-				(f.repeats - (c.evaluated - c.passed)) / f.repeats < t.minPass ||
+				(f.repeats - c.confirmedFailures) / f.repeats < t.minPass ||
 					(paired &&
 						c.passRate !== null &&
 						b.passRate !== null &&

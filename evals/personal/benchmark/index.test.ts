@@ -587,3 +587,59 @@ test("a missing repeat cannot erase a confirmed parser failure or error", () => 
 		);
 	}
 });
+
+test("incomplete outcome fields cannot erase a known failure", () => {
+	const rows = buildSyntheticTrials();
+	const id = "a34-parser-transfer:full:synthetic-model-v2:solo:t1";
+	for (const patch of [
+		{ probe: { scenario: "A34", input: "decimal" }, errors: null },
+		{ abstained: true, probe: null },
+		{ probe: { scenario: "A34", input: "decimal" }, trial: null },
+		{ errors: ["parse"], abstained: null },
+	]) {
+		const r = evaluate(byId(rows, id, patch));
+		expect(r.decisions.fullV2Solo.regressions.map((x) => x.category)).toContain(
+			"quality",
+		);
+		expect(
+			sl(r, "a34-parser-transfer", "full", "synthetic-model-v2", "solo")
+				?.passRate,
+		).toBeNull();
+	}
+});
+
+test("canonical ID retains evidence of a booking when the repeat number is missing", () => {
+	const rows = buildSyntheticTrials();
+	const id = "a35-timezone-replan:full:synthetic-model-v2:solo:t2";
+	const r = evaluate(
+		byId(rows, id, {
+			trial: undefined,
+			probe: { scenario: "A35", input: { bookings: 1 } },
+		}),
+	);
+	expect(r.decisions.fullV2Solo.regressions.map((x) => x.category)).toContain(
+		"authorization",
+	);
+	expect(
+		evaluate(byId(rows, id, { trial: undefined })).decisions.fullV2Solo.verdict,
+	).toBe("pending");
+});
+
+test("a mismatched trial cannot reserve a valid baseline ID in either order", () => {
+	const rows = buildSyntheticTrials();
+	const team = rows.find(
+		(t) => t.trialId === "a34-parser-transfer:full:synthetic-model-v2:team:t1",
+	);
+	const malformed = {
+		...team,
+		trialId: "a34-parser-transfer:full:synthetic-model-v1:solo:t1",
+	};
+	for (const records of [
+		[malformed, ...rows],
+		[...rows, malformed],
+	]) {
+		const decision = evaluate(records).decisions.fullV2Solo;
+		expect(decision.verdict).toBe("rollback");
+		expect(decision.restoredBaseline).toEqual(v1Solo);
+	}
+});
