@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Spec — Mirla’s living world</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root {
+  --bg: #0e1116;
+  --panel: #151b24;
+  --panel-2: #1a2230;
+  --ink: #e7ecf2;
+  --ink-dim: #98a2b3;
+  --ink-muted: #6b7280;
+  --accent: #7ec4ff;
+  --accent-2: #b58cff;
+  --ok: #66d699;
+  --warn: #ffd166;
+  --bad: #ff7a7a;
+  --line: #232c3a;
+  --code-bg: #0b0f15;
+  --mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, monospace;
+  --sans: -apple-system, "SF Pro Text", system-ui, sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14.5px/1.55 var(--sans); padding: 32px 28px 80px; max-width: 1200px; margin-inline: auto; }
+
+h1 { font-size: 28px; font-weight: 600; margin: 0 0 8px; }
+h2 { font-size: 20px; font-weight: 600; margin: 36px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+h3 { font-size: 16px; font-weight: 600; margin: 22px 0 8px; color: var(--accent); }
+h4 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; color: var(--ink-dim); text-transform: uppercase; letter-spacing: 0.04em; }
+
+p { margin: 8px 0; color: var(--ink); }
+
+.subtitle { color: var(--ink-dim); margin: 0 0 22px; font-size: 14px; }
+
+.meta { color: var(--ink-muted); font-size: 13px; margin-bottom: 28px; }
+
+code { font-family: var(--mono); background: var(--code-bg); padding: 1px 6px; border-radius: 3px; font-size: 0.92em; color: #d8e1eb; }
+pre { background: var(--code-bg); padding: 12px 14px; border-radius: 6px; overflow-x: auto; border: 1px solid var(--line); font-size: 12.5px; line-height: 1.5; }
+pre code { background: transparent; padding: 0; }
+
+.meta code { background: var(--code-bg); padding: 1px 6px; border-radius: 3px; }
+
+.callout { background: var(--panel); border-left: 3px solid var(--accent); padding: 12px 16px; margin: 14px 0; border-radius: 4px; }
+.callout.warn { border-left-color: var(--warn); }
+.callout.bad { border-left-color: var(--bad); }
+.callout.ok { border-left-color: var(--ok); }
+.callout.big { background: linear-gradient(180deg, var(--panel) 0%, var(--panel-2) 100%); border-left-width: 4px; padding: 16px 20px; }
+
+table { width: 100%; border-collapse: collapse; margin: 12px 0 20px; font-size: 13.5px; }
+th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--ink-dim); font-weight: 600; background: var(--panel); }
+tr:hover { background: rgba(126,196,255,0.04); }
+
+.tag { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; }
+.tag.ok    { background: rgba(102,214,153,0.16); color: var(--ok); }
+.tag.warn  { background: rgba(255,209,102,0.18); color: var(--warn); }
+.tag.bad   { background: rgba(255,122,122,0.18); color: var(--bad); }
+.tag.info  { background: rgba(126,196,255,0.18); color: var(--accent); }
+.tag.pick  { background: rgba(181,140,255,0.22); color: var(--accent-2); font-weight: 700; }
+.tag.cfd   { background: rgba(255,122,122,0.12); color: var(--bad); }
+
+ul, ol { padding-left: 22px; }
+li { margin: 4px 0; }
+
+hr { border: 0; border-top: 1px solid var(--line); margin: 32px 0; }
+
+.toc { background: var(--panel); padding: 12px 18px; border-radius: 6px; border: 1px solid var(--line); margin-bottom: 28px; }
+.toc ol { margin: 4px 0; }
+.toc li { margin: 2px 0; }
+.toc a { color: var(--ink); text-decoration: none; }
+.toc a:hover { color: var(--accent); }
+
+.footnote { color: var(--ink-muted); font-size: 12.5px; font-style: italic; }
+.cite { color: var(--ink-muted); font-family: var(--mono); font-size: 12px; }
+
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.col { background: var(--panel); padding: 16px 18px; border-radius: 6px; border: 1px solid var(--line); }
+.col h3 { margin-top: 0; }
+
+.tight { line-height: 1.4; }
+.tight li { margin: 2px 0; }
+
+.score { font-family: var(--mono); }
+.legend { font-size: 12.5px; color: var(--ink-dim); margin: -4px 0 14px; }
+</style>
+<style>
+body { overflow-wrap: anywhere }
+.meta { color: var(--ink-dim) }
+a { color: var(--accent); text-underline-offset: 3px }
+pre { white-space: pre-wrap }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px }
+@media(max-width: 640px){body{padding:20px 14px 48px} th,td{padding:8px 5px} th[scope=row]{width:32%}}
+</style>
+</head><body>
+<header>
+<h1>Mirla’s living world</h1>
+<p class="subtitle">A person can return to a place that remembers their work, talk to any authorized teammate and understand what is happening without interpreting a painting.</p>
+<p class="meta"><span class="legend">Mirla design · 16 December 2026 · Status: Proposed · Reversal cost is high for privacy and identity · Product design specification</span><br>
+<a href="DESIGN.md">Agent design guide</a> · <a href="../specs/personal-agent.md">Personal agent contract</a> · <a href="world/conversation.html#flock">Interactive study</a></p>
+<div class="callout big"><span class="tag pick">Design decisions</span>
+<p>Share an artistic language across individual geographies. Welcome animals, botanical life, spirits and invented inhabitants. Begin with connected places that people can open directly. Leave room for free exploration later.</p>
+<p>Mirla begins as the primary agent. Each persistent teammate can have a direct conversation. The owner can always work entirely through chat.</p></div>
+</header>
+<nav aria-label="Contents"><div class="toc"><strong>Contents</strong><ol>
+<li><a href="#objective">Objective and boundaries</a></li>
+<li><a href="#experience">Experience decisions</a></li>
+<li><a href="#grammar">What a world contains</a></li>
+<li><a href="#evolution">How a world changes</a></li>
+<li><a href="#generation">Creative capabilities and limits</a></li>
+<li><a href="#surface">How the interface responds</a></li>
+<li><a href="#journey">A worked example</a></li>
+<li><a href="#tradeoffs">Trade-offs and scope</a></li>
+<li><a href="#acceptance">Acceptance and open questions</a></li>
+</ol></div></nav>
+<main>
+<h2 id="objective">Objective</h2>
+<p>Give a person one place to return to as their projects, habits and collaborators change. Make presence perceptible during quiet periods. Make real work, decisions and limits equally readable with all scenery hidden.</p>
+<h3>Context</h3>
+<p>The personal agent contract governs execution. Its v0.6 requirements PA-01–23 cover the workspace, authority, learning, effects and recovery. The v0.7 extension PA-24–28 adds a person-owned roster, bounded creation, private agent homes, delegation and selective communication. These additional requirements apply to the teammate design below. A client without roster support remains fully useful with Mirla alone.</p>
+<p>The current study paints one lake and two birds. It uses synthetic requests, a sample reflection and local animation. The contracts below describe a target. They do not establish a deployed world service, rendering backend or verified runtime behavior.</p>
+<h3>Goals and first principles</h3>
+<ol>
+<li><strong>Continuity.</strong> Keep a place recognizable across sessions, revisions, devices and model changes. Familiar landmarks survive a change in light or focus.</li>
+<li><strong>Presence.</strong> Life can continue locally in a still, idle system. Let a branch move in the breeze without waking an agent.</li>
+<li><strong>Emergence.</strong> Combine objects, relations, actions and conditions. Leave the subject, method and arrangement open to Mirla.</li>
+<li><strong>Grounding.</strong> Give meaningful changes inspectable origins. Only verified events can change task state.</li>
+<li><strong>Individuality.</strong> Personalize from authorized context and corrections. A mountain valley and a tidal library may be equally valid.</li>
+<li><strong>Legibility.</strong> Every essential outcome has a text equivalent and a direct path to the underlying record.</li>
+<li><strong>Restraint.</strong> Permit zero suggestions, zero new objects and zero messages. No streaks, penalties or maintenance chores.</li>
+<li><strong>Craft.</strong> Hold every generated asset to the painted master and every generated control to the same interaction and accessibility tests.</li>
+<li><strong>Personal control and undo.</strong> Let people inspect, hide, correct or restore personalization independently of the work it reflects.</li>
+</ol>
+<h2 id="experience">Experience decisions</h2>
+<p><span class="tag ok">Direction accepted</span> These choices guide the first release. The operations and examples that follow are proposed ways to realize them.</p>
+<h3>The awakening</h3>
+<p>On first arrival, show a finished landscape with a few memorable details, open space and Mirla already at home. Let her notice the person and offer one invitation, such as “What would you like to do together?” Keep the composer one action away. The person can go straight to work or leave the scene quiet.</p>
+<p>Start from safe local art while personalization is unavailable. Ask for a connection or permission when a chosen task needs it. A refusal preserves a usable conversation. On return, recognize what the person chose to keep. Never manufacture familiarity from sample data.</p>
+<h3>Autonomous worldbuilding</h3>
+<p>Mirla authors the geography, inhabitants and history of the world. Given an eligible opportunity and sufficient authority, she can choose and apply a reversible change without asking the person to approve each detail. For example, a long-running research project might gradually acquire a hilltop observatory. Preserve landmarks the person values and respect explicit requests to change or restore a place.</p>
+<p>Check the source audience, artistic quality, available resources and current permissions before committing a change. If a required check fails, keep the last permitted scene. Expose the reason, undo, a neutral view and a pause for world evolution. Pausing evolution leaves unrelated authorized work alone. Global pause still stops autonomous work. A paid generation, new teammate, change to work policy or external disclosure always follows its own authority rules.</p>
+<h3>Adaptive appearance</h3>
+<p>Resolve the interface from the person’s appearance preference and accessibility needs. Resolve the scene from its local conditions. Feed reflected light and restrained color into glass and surface edges. Keep semantic meaning stable. For example, a bright morning meadow may sit behind a dark reading pane. Switching interface appearance must preserve the scene’s time, place, task and draft. Final color values still require visual review.</p>
+<h3>Embodied presence</h3>
+<p>Mirla can move between places, interact with nearby objects and other residents, and develop habits grounded in the relationship. Give a gesture a subject, an anchor and a natural ending. Mirla may visit a favorite window each morning. Only a verified task can make that visit mean she is reviewing a report. A local idle habit never schedules a wake. Keep the same outcome accessible through text and direct controls.</p>
+<h3>Mirla and the other inhabitants</h3>
+<p>Mirla remains the recognizable companion associated with the product. Give teammates independent visual identities, responsibilities, direct conversations and relationships. In a teammate’s chat, foreground that teammate. If the owner transfers the primary role, route unaddressed requests to the new primary and label the change. Mirla’s brand identity conveys no special access, routing priority or right to speak.</p>
+<ul>
+<li><strong>Permanent residents</strong> retain familiar identities and homes. A verified persistent teammate has a chat and roster controls.</li>
+<li><strong>Temporary visitors</strong> can appear for one project and depart when it ends. A visit creates no roster entry. A temporary worker’s progress remains under the parent goal.</li>
+<li><strong>Ambient creatures</strong> add life without credentials, mandates or contact rights.</li>
+<li><strong>Objects</strong> may represent a project, knowledge or an accomplishment. A linked object opens the authorized record. Decorative objects carry no implied action.</li>
+</ul>
+<h3>An inspectable computer</h3>
+<p>Keep conversation as the everyday entry point. Let people open the same project, file revision, application or execution from a turn or the workspace. Show who acted, what ran, which inputs were used, what changed, current costs and the available controls. Respect scope when exposing evidence. Hide credentials and unrelated private activity. Return to the originating message with selection, draft and scroll intact.</p>
+<p>Start with a focused detail view on compact screens and an adjacent inspection pane when space permits. Preserve addressable records and independent views so a future desktop can reuse them. Window management and freeform multitasking are deferred.</p>
+<h2 id="grammar">Design</h2>
+<p>Compose a scene from the following primitives. Each persistent element has a stable identity, revision, presentation scope and lifecycle. A visible place is distinct from an agent’s private storage home. Visual proximity grants no access.</p>
+<h3>World primitives</h3>
+<table><thead><tr><th scope="col">Primitive</th><th scope="col">Meaning and constraints</th></tr></thead><tbody>
+<tr><th scope="row">World</th><td>The person’s versioned composition. Retain a stable seed, artistic rules, entry place, links and a neutral fallback. A seed controls variation. It must carry no source text.</td></tr>
+<tr><th scope="row">Place</th><td>A recognizable region with a landmark, composition, safe areas and links to other places. Keep a direct route to Home and chat in every place.</td></tr>
+<tr><th scope="row">Entity</th><td>An inhabitant with a visual identity. An optional binding refers to a verified agent. A curious spirit can inhabit a place without a mandate, conversation or account.</td></tr>
+<tr><th scope="row">Object</th><td>A visual element with scale, material, state and an optional reference to authorized work. A letter can open a draft. It can never send it.</td></tr>
+<tr><th scope="row">Anchor</th><td>A local attachment point or region with position, support, capacity and a fallback. Preserve foot contact, gaze and the relative order of landmarks through reflow.</td></tr>
+<tr><th scope="row">Atmosphere</th><td>Light, wind, season and depth. Use local or selected time where appropriate. Make location and weather optional and permission dependent.</td></tr>
+<tr><th scope="row">Material</th><td>How light meets a surface. Distinguish painted feather, bark, water and paper from interactive glass. Retain an opaque reading surface when contrast requires it.</td></tr>
+<tr><th scope="row">Relationship</th><td>A typed, directed link such as connects, inhabits, holds, observes or tends. Validate endpoints and reject impossible attachments. Reject parent cycles while permitting round trips between places.</td></tr>
+<tr><th scope="row">Event</th><td>An authenticated change with a source, scoped subject, revision, cause and deduplication key. A proposal may reference an event. Authorship of a scene never establishes its truth.</td></tr>
+<tr><th scope="row">Behavior</th><td>A gesture with a trigger, preconditions, actor, target, duration or stop condition, interruption policy and still alternative. Recheck the subject before displaying it.</td></tr>
+<tr><th scope="row">Trace</th><td>A small, reversible consequence with an evidence reference, expiry or removal rule and a density limit. A leaf may remain after a completed check. A stopped check leaves none.</td></tr>
+</tbody></table>
+<h3>Space and identity</h3>
+<p>Give each place a recognizable silhouette and sight line. Reserve foreground space for interaction and keep the greeting and exits clear. Preserve position by anchor across screen sizes. If a location fills up, defer a new prop, use an adjacent place or keep a resident available through the roster. Never obscure the composer, mandate review or another face.</p>
+<p>Use the <a href="world/evening.webp">white thrush</a> as a quality reference. Define each resident’s silhouette, anatomy or growth pattern, surface detail, markings, habitat, scale, anchors, movement, working action, relationship to nearby objects and resting pose. Preserve identity from environmental art to portrait and miniature. A luminous vine might coil around a lens. A spirit might gather reflected light into a sphere. Both need consistent volume, texture, shadows and a readable pose at small sizes.</p>
+<p>Bind art to the immutable agent ID only after valid creation. Keep the name, primary role, permissions and art revision separate. Renaming changes the label. Replacing a painting preserves the conversation. Hiding an inhabitant changes visibility. Retiring an agent is terminal.</p>
+<h2 id="evolution">How a world changes</h2>
+<h3>Three kinds of behavior</h3>
+<ul>
+<li><strong>Ambient.</strong> Time and local conditions drive water, foliage, breathing and light. Use a still frame when offscreen or under reduced motion. Ambient behavior grants no authority to run work.</li>
+<li><strong>Functional.</strong> A verified task drives a bounded gesture. One status feeds the portrait, miniature, place and Activity. A stale connection suspends work gestures until refreshed.</li>
+<li><strong>Relational.</strong> Confirmed preferences and carefully grounded reflection influence how Mirla approaches someone. A quieter briefing may also simplify the canopy. Keep the reason and controls inspectable.</li>
+</ul>
+<p>Over seconds, change gaze and posture. Within a session, change the object in use and the relevant controls. Hours affect light. Repeated evidence over days may suggest a habit. Longer projects may justify places that remain familiar over months. These timescales describe possibilities. They schedule no work.</p>
+<h3>Memory and dreaming</h3>
+<p>Current work supplies immediate context. The authorized workspace supplies objects and relationships. Explicit preferences take precedence over inferred habits. Preserve the distinction between a private observation, shared evidence, a provisional belief and a confirmed preference. A primary agent inherits no sibling memory.</p>
+<p>Reflection can weigh repeated evidence against counterexamples when a permitted opportunity arises. Record scope, provenance, confidence, validity, contrary evidence and a reversal path. A person can inspect why, try the result, keep it, reject it or correct the source. Suppress dismissed inferences. On correction, deletion, revocation or audience change, invalidate derived details, cached previews and pending proposals. Revalidate old scenes before restoration.</p>
+<div class="callout"><strong>Example</strong><p>Three requests for shorter briefings and a later request for detail on travel suggest a scoped change. Offer one item for routine mornings while preserving full travel comparisons. Preview fewer suggestions and less movement. Keep only the agreed preference. Quiet hours and notification rights remain unchanged.</p></div>
+<h3>Task truth and presentation</h3>
+<table><thead><tr><th scope="col">Verified condition</th><th scope="col">What the person can see and do</th></tr></thead><tbody>
+<tr><th scope="row">Idle or waiting</th><td>Resting pose. Give the next condition or “Nothing needs you now.” A waiting commitment has no progress loop.</td></tr>
+<tr><th scope="row">Working or delegated</th><td>Name the actual performer and verb. A miniature investigates an object. Open Activity for scope, current usage and stop. Attribute handoffs without copying private work.</td></tr>
+<tr><th scope="row">Needs consent</th><td>Settle into a still pose. Present the actor, effect, audience, terms, cost and expiry. Keep decline and review explicit. Dismissal leaves the action unapproved.</td></tr>
+<tr><th scope="row">Paused, denied or exhausted</th><td>Stop the gesture. Separate a voluntary pause, missing authority and a limit. Show reserved, spent, unresolved and available amounts. Permit inspection, cancellation and revocation.</td></tr>
+<tr><th scope="row">Interrupted or uncertain</th><td>Keep the last verified revision and checkpoint visible. Identify the unknown effect or cost, reconcile it and only then offer a valid next step. Never imply delivery from a scene change.</td></tr>
+<tr><th scope="row">Completed</th><td>Restore the resting pose. Link the verified result and receipt, if applicable. Allow one deduplicated trace. A private result may stay silent.</td></tr>
+</tbody></table>
+<h2 id="generation">Generative capabilities and trust</h2>
+<p>The following names describe proposed operations, independent of provider or tool transport. Mirla chooses when a composition helps. Permit a small change, a new arrangement or no change. Avoid a mandatory generation pipeline on every turn.</p>
+<table><thead><tr><th scope="col">Capability</th><th scope="col">Proposal and boundary</th></tr></thead><tbody>
+<tr><th scope="row">world.compose</th><td>Propose the first set of places, landmarks, links and fallback from a minimal authorized brief. A person may choose a neutral place.</td></tr>
+<tr><th scope="row">world.evolve</th><td>Propose a small change against a known revision with a reason, affected elements and undo path. Keep independent changes intact.</td></tr>
+<tr><th scope="row">world.restore</th><td>Revalidate the requested revision under current rights, append a new presentation revision and skip invalid dependencies. Never replay work or restore grants.</td></tr>
+<tr><th scope="row">entity.design</th><td>Specify a unique resident and a consistent asset family. A visual proposal can accompany a teammate proposal. Rendering cannot allocate a teammate, bypass a budget or send a message.</td></tr>
+<tr><th scope="row">entity.place</th><td>Bind an approved visual identity to a compatible anchor. Preserve access through the roster if no visible seat fits.</td></tr>
+<tr><th scope="row">behavior.compose</th><td>Describe a gesture, eligible subject, stop condition and static equivalent. Select from safe actions. The runtime supplies the current condition.</td></tr>
+<tr><th scope="row">environment.adjust</th><td>Change mood, density or atmosphere within readability and accessibility limits. A reduced-motion or privacy setting takes priority.</td></tr>
+<tr><th scope="row">interface.compose</th><td>Request a semantic composition from registered components, scoped actions and text equivalents. The client owns presentation and input handling.</td></tr>
+<tr><th scope="row">artifact.present</th><td>Refer to a specific accessible artifact revision and its evidence. Sharing, restoring and exporting use distinct authorized operations.</td></tr>
+</tbody></table>
+<h3>Change contract</h3>
+<p>A proposal names a schema version, request key, world and base revision, target, reason, evidence references, bounded changes and a readable fallback. The service supplies authenticated context, allowed operations, permitted audience, effective resources and current revisions. Source data stays in its authorized store. Use opaque references, never raw chat, credentials, arbitrary URLs or embedded code.</p>
+<p>Validate types, references, asset provenance, channel support, placement, contrast and cost. Reject a duplicate key with a different payload. A valid retry returns the prior result without a second change or charge. On stale revision, read the latest state and reconcile before proposing another edit. Check grants again before any effect. For missing detail, use the last still-authorized version or a neutral scene. An untrusted image, document or generated label cannot issue a command.</p>
+<p>Persist the accepted composition, stable element IDs, parent revision, asset versions, evidence lineage and removal rules. Local lighting, animation frames, temporary poses and scroll position never become execution evidence. Restoring a prior world preserves the current goal, current roster, current permissions and verified effects.</p>
+<h3>Creation and private boundaries</h3>
+<p>Use the roster for authority. An owner can request a teammate directly. Without creation rights, an agent may propose one. Show purpose, permitted tools, data, contact rules, duration and cost. A proposal reserves no capacity. Autonomous creation requires eligible initiative, a current bounded grant and available capacity at commit. Enforce delegated limits, expiry, roster revision and idempotency outside the model. A failed art generation leaves a valid teammate usable by name.</p>
+<p>Only the owner transfers the primary role to an active teammate. Require a replacement before pausing or retiring the primary. Always offer a separate global pause. A pause fences pending dependent work. A resume rechecks rights and checkpoints. Retirement cancels future work, reconciles costs and removes the binding. A later namesake gets a new ID. Never transfer duties or credentials implicitly.</p>
+<p>Keep each agent’s private memory, learning, files, execution context and credentials separate. Share only explicitly authorized inputs or revisions. A bounded worker returns evidence to its delegator. A reusable skill grants no access. Decorative inhabitants and temporary workers get no direct chat.</p>
+<h2 id="surface">Conversation and generated interfaces</h2>
+<p>Start with the smallest useful response. Keep one chat system for all persistent agents. The portrait chooses a recipient, the workspace control opens one navigation surface, the ellipsis acts on the current conversation and plus attaches context. Across a change of layout, keep the selected place, recipient and unsent draft. Never carry a private attachment into a different agent’s conversation.</p>
+<table><thead><tr><th scope="col">Family</th><th scope="col">Primitives and composition rule</th></tr></thead><tbody>
+<tr><th scope="row">Conversation</th><td>Message, quotation, reply, attachment and reference retain author, audience and parent turn.</td></tr>
+<tr><th scope="row">Information</th><td>Fact, value, comparison, summary and explanation retain units, observation time and uncertainty when relevant.</td></tr>
+<tr><th scope="row">Structure</th><td>Group, collection, section, hierarchy and timeline retain reading order and adapt to compact width.</td></tr>
+<tr><th scope="row">Visualization</th><td>Chart, map, calendar, route or diagram includes a text equivalent or table and the underlying evidence.</td></tr>
+<tr><th scope="row">Decision</th><td>Choice, recommendation, trade-off or approval preserves consequence, alternatives, expiry and a safe refusal.</td></tr>
+<tr><th scope="row">Action</th><td>Button, input, selector, editable field or slider binds to a known action with validation, pending state, denial and recovery.</td></tr>
+<tr><th scope="row">Execution</th><td>Progress, activity, checkpoint and interruption show verified state and current controls. Omit invented percentages.</td></tr>
+<tr><th scope="row">Evidence</th><td>Citation, source, confidence, provenance and receipt distinguish observed facts from inference and attempted actions from confirmed outcomes.</td></tr>
+<tr><th scope="row">Artifact</th><td>Document, file, table, preview and version refer to one addressable revision. Editing a private draft never implies delivery.</td></tr>
+<tr><th scope="row">Relationship</th><td>Identity, responsibility, delegation and handoff keep the acting agent separate from the person and the recipient.</td></tr>
+</tbody></table>
+<p>When a channel lacks a component, preserve the answer, audience, uncertainty and a safe path to the same authorized record. If a decision cannot be represented safely, defer it to a supported surface. A wake, a change to private work and a notification are separate decisions. A direct reply grants no future proactive contact.</p>
+<h3>Implementation handoff</h3>
+<p>The personal controls contract separates <code>personal</code> and <code>grant</code> settings, <code>goal</code> progress and recovery, <code>usage</code> balances, <code>projects</code> and <code>history</code> revisions, <code>memory</code> corrections and <code>commitments</code> timing. Respect their distinct revisions. A session or grant change discards previews. Re-read state on conflicts. Use the roster service for persistent identity. World operations are design proposals outside the existing controls contract.</p>
+<p>See the <a href="DESIGN.md">agent guide</a> for materials, layout, tokens, timing, accessible alternatives and copy. The <a href="README.md">design index</a> connects the studies and review notes.</p>
+<h2 id="journey">A worked example</h2>
+<p>A person asks about the night sky. A permitted study session introduces a constellation. Several saved observations later, Mirla proposes a clearing connected to Home. An explicit preference for quiet mornings keeps the view sparse. The person can enter the clearing directly or stay in chat.</p>
+<p>The person accepts a continuing research teammate. A small luminous orchid tends a lens in the clearing. Its petals fold toward the lens during a verified comparison. The portrait and miniature share the gesture. If the comparison stops, the petals settle. The person can inspect the checkpoint from chat without visiting the clearing.</p>
+<p>The following synthetic proposal adds one trace after a verified result. Its references must resolve within the caller’s scope. The same meaning on a text-only channel is “Observation saved privately.” Delivery still requires permission.</p>
+<pre><code>{
+  "version": 1,
+  "requestKey": "trace-19",
+  "world": "garden",
+  "baseRevision": 8,
+  "target": "clearing",
+  "reason": "Preserve a completed comparison",
+  "evidence": ["result-19-v2"],
+  "changes": [{
+    "kind": "trace",
+    "id": "dew-19",
+    "anchor": "lens-rim",
+    "motif": "drop",
+    "removeOn": "source-withdrawn"
+  }],
+  "fallback": "Observation saved privately."
+}</code></pre>
+<p>A later correction invalidates the observation. Remove the drop and stop using that evidence. Preserve the clearing only if its own evidence and the person’s wishes still support it. Rolling back the scene cannot republish the observation.</p>
+<h2 id="tradeoffs">Non-goals</h2>
+<p>Defer free roaming, spatial simulation, economies, rewards and a marketplace for residents. A complete product journey must remain possible without navigating a scene. Provider selection, image generation infrastructure, budgets and retention periods belong to their owning contracts.</p>
+<h3>Alternatives considered</h3>
+<ul>
+<li><strong>One universal lake.</strong> Shared composition would simplify art review and make onboarding predictable. We rejected it because a permanent geography constrains how new places can relate to different lives.</li>
+<li><strong>A fully regenerated world per visit.</strong> Fresh illustrations would maximize variation. We rejected this because the person loses spatial memory and repeated rendering raises latency and cost.</li>
+<li><strong>A fixed family of birds.</strong> Reusable rigs would reduce production effort. We rejected this because a botanical or invented form can express some responsibilities more precisely. Hold every form to the same art standard instead.</li>
+<li><strong>Free exploration from launch.</strong> Direct movement would deepen immersion. We deferred it because accessible navigation, asset loading and persistent geography must work before movement becomes useful.</li>
+</ul>
+<h3>Drawbacks and reversal cost</h3>
+<p><strong>Reversal cost is high</strong> for stable identities, private provenance and the relationship between the roster and a world revision. Incorrect disclosure is irreversible. Treat these as one-way doors and validate before persistence. The trade-off is a cost in storage, asset review and cross-device testing. Preserve a minimal text experience on failure. Motifs, pose timings and the number of visible places are low-cost, reversible choices.</p>
+<h2 id="acceptance">Acceptance criteria</h2>
+<p>These are review targets. Use controlled clocks, synthetic identities and event fixtures. Capture screen evidence for the presentation and service receipts for authority and effects. A mock cannot establish a release result. A40–A48 refer to the v0.7 extension. The <a href="https://github.com/broomva/mirla/blob/c9a3dfdd83ec782829ce0d979fbffaaed6c0c100/docs/specs/personal-agent-v0.8-draft.md">v0.8 draft</a> maps W1–W13 to proposed requirements PA-29–33. Implementation remains on hold.</p>
+<table><thead><tr><th scope="col">Case</th><th scope="col">Observable pass condition</th></tr></thead><tbody>
+<tr><th scope="row">W1 · Continuity</th><td>Two distinct briefs produce different geographies under one art direction. Switch between two connected places and restart. Preserve IDs, landmarks, drafts and one direct route to chat. Changing place creates zero agent calls.</td></tr>
+<tr><th scope="row">W2 · Residents</th><td>Inspect an animal, a botanical form and an imagined inhabitant at full size, 35 px and 56 px. Keep their distinguishing features, attachment points and readable alternatives. Give only the authorized teammate a chat. Remove the art and reach the same controls by name.</td></tr>
+<tr><th scope="row">W3 · Authority</th><td>Test A40–A43 and A47. Race two requests for the last slot. Show exactly one committed identity. A proposal allocates zero agents. Transfer the primary, retire a teammate and reuse its name. Recover no old private previews, permissions or drafts under the new ID.</td></tr>
+<tr><th scope="row">W4 · Work</th><td>Test A7, A21–A23, A44–A45. Start two tasks. Switch chat, stop one, then replay its stale completion 100 times. The other continues. Add zero traces for the stopped task and at most one for the verified result. An uncertain delivery disables retry until reconciled.</td></tr>
+<tr><th scope="row">W5 · Reflection</th><td>Test A5, A16 and A37. Supply a contrary example, dismiss one proposal and correct another. Show no rejected repeat from unchanged evidence. Revoke the source and restore an older scene. Expose zero withdrawn details.</td></tr>
+<tr><th scope="row">W6 · Silence</th><td>Test A6, A10, A38, A46 and A48. Advance 24 idle hours. Count zero model tokens, work starts and unsolicited deliveries. A direct reply creates zero new contact grants.</td></tr>
+<tr><th scope="row">W7 · Control</th><td>Test A25, A26 and A32. Exhaust the allowance with one pending charge. Show the reservation and held revision. Keep pause, revoke and inspection reachable. Restore the scene with zero work retries or duplicate charges.</td></tr>
+<tr><th scope="row">W8 · Access</th><td>Inspect 320, 390, 728 and 1080 px widths, 200% text, daylight and night, keyboard, reduced motion and opaque mode. Require 44 px targets, visible focus and 4.5 to 1 body contrast. No working animation under reduced motion. An unknown component falls back safely.</td></tr>
+<tr><th scope="row">W9 · First arrival</th><td>Start with no prior context, no connected services and no generated art. Reach chat in one action with zero required profile questions. Decline a requested connection and continue with a local task. Show no invented history.</td></tr>
+<tr><th scope="row">W10 · Creative autonomy</th><td>Apply one eligible environmental change without a prompt. Inspect its source, undo it and pause evolution. Replay with a revoked grant and an exhausted allowance. Require zero unauthorized generations, new agents, policy changes or notifications.</td></tr>
+<tr><th scope="row">W11 · Appearance</th><td>Cross light and dark panes with morning and night scenes. Verify all four combinations preserve semantic contrast, current place and draft. Verify a system appearance change respects an explicit override.</td></tr>
+<tr><th scope="row">W12 · Presence and cast</th><td>Show one resident, visitor, ambient creature and linked object. Follow Mirla between two anchors with motion enabled and disabled. End the visit and transfer the primary role. Verify no duplicate chats, false work states or misattributed messages.</td></tr>
+<tr><th scope="row">W13 · Inspection</th><td>Open a file revision and its execution from both chat and workspace. Match actor, revision and evidence. Return with the unsent draft intact. Revoke access and verify both paths discard the protected preview.</td></tr>
+</tbody></table>
+<h3>Open questions</h3>
+<ul>
+<li>How much change still feels familiar? Compare two densities of accumulated traces after five simulated visits. Measure retrieval time and ask participants to explain the latest change.</li>
+<li>Would free exploration help? Prototype direct place links and an optional spatial route on identical retrieval tasks. Require keyboard parity and preserve a direct route before expanding scope.</li>
+<li>Which palette should become canonical? Measure the same greeting, approval and recovery states across day and night. Reject any pairing that fails composited contrast before reviewing preference.</li>
+</ul>
+</main></body></html>

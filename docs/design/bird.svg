@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
+<title>White thrush</title>
+<path fill="none" stroke="#dca247" stroke-width="3" stroke-linecap="round" d="m127 155 12 35 13 2m-13-2-9 4m25-41 6 37 14 3m-14-3-9 4"/>
+<path fill="#b1ced4" d="M105 120 9 226q17 1 33-11l73-58Z"/>
+<path fill="white" d="M18 217 95 107c24-35 13-84 65-84 19 0 30 8 39 22l-12 14c-9 18 9 30 4 62-7 44-47 62-87 46l-31-9Z"/>
+<path fill="#dcecef" d="M191 117q-21 61-93 28l-34 20-36 44 57-46q92 39 106-46"/>
+<path fill="#a9c9d0" d="M48 180C77 137 82 84 149 76q14 68-101 104"/>
+<path fill="#f6faf9" d="M46 174c37-50 33-104 104-100q-7 50-104 100"/>
+<path fill="#dcecef" d="M63 155q48-43 82-62-27 35-82 62m33-45q25-31 49-30-21 7-49 30"/>
+<path fill="#ffbf34" d="m188 40 42-5-43 20Z"/>
+<path fill="#c67412" d="m188 49 42-14-43 20Z"/>
+<circle cx="166" cy="45" r="12" fill="#ffc035"/>
+<circle cx="166" cy="45" r="8" fill="#102e40"/>
+<circle cx="169" cy="42" r="2" fill="white"/>
+</svg>
