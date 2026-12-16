@@ -302,7 +302,10 @@ export async function run(runtime: Runtime, turn: Turn) {
 		state.recent = [...state.recent.slice(-7), message];
 	}
 	function save(reason: string, release = false) {
-		state.reason = reason;
+		// A delayed receipt changes the wait status, not the original guard decision.
+		const deferred = reason === "uncertain" || reason === "interrupted";
+		if (!(deferred && state.pending && state.reason === "denied"))
+			state.reason = reason;
 		return goals.checkpoint(
 			e,
 			lease,

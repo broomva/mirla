@@ -1090,6 +1090,14 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 			},
 		}));
 		expect(await run(f.runtime, await f.turn())).toBe("denied");
+		f.runtime.billing = {
+			async inspect(e) {
+				return { ...(await billing.inspect(e)), receipts: [] };
+			},
+		};
+		await goals.wake(f.execution, f.task, 1, "partial");
+		expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+		f.runtime.billing = billing;
 		await goals.wake(f.execution, f.task, 1, "retry");
 		expect(await run(f.runtime, await f.turn())).toBe("complete");
 		expect(attempts).toBe(1);
