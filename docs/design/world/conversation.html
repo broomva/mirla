@@ -1,0 +1,4597 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="preload" as="image" href="residents.webp" />
+    <title>Mirla · A conversation by the lake</title>
+    <link rel="stylesheet" href="palette.css" />
+    <style>
+      @font-face {
+        font-family: Geist;
+        font-weight: 100 900;
+        font-display: swap;
+        src: url(geist.woff2) format("woff2");
+      }
+      @font-face {
+        font-family: Newsreader;
+        font-weight: 200 800;
+        font-display: swap;
+        src: url(newsreader.woff2) format("woff2");
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        color: var(--foreground, #142527);
+        font:
+          425 16px/1.42 Geist,
+          system-ui,
+          sans-serif;
+        letter-spacing: -0.012em;
+      }
+      main {
+        margin: auto;
+        max-width: 1080px;
+      }
+      button,
+      textarea,
+      input {
+        font: inherit;
+        letter-spacing: inherit;
+        color: inherit;
+        min-width: 0;
+      }
+      button {
+        border: 0;
+        background: none;
+        padding: 0;
+        min-height: 44px;
+        cursor: pointer;
+        touch-action: manipulation;
+        border-radius: 20px;
+      }
+      button:where(:active) {
+        transform: scale(0.975);
+        filter: brightness(1.12);
+      }
+      :focus-visible {
+        outline: 3px solid var(--focus-ring);
+        outline-offset: 2px;
+        box-shadow: 0 0 0 5px white;
+      }
+      svg {
+        width: 21px;
+        height: 21px;
+        stroke: currentColor;
+        stroke-width: 1.65;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        fill: none;
+        flex: none;
+        vertical-align: middle;
+      }
+      h1,
+      h2,
+      p,
+      ol,
+      li {
+        margin: 0;
+      }
+      h1,
+      h2 {
+        font-family: Newsreader, Georgia, serif;
+        font-weight: 500;
+        letter-spacing: -0.04em;
+        line-height: 1.05;
+      }
+      strong {
+        font-weight: 640;
+      }
+      :where(footer) button {
+        font-weight: 600;
+        min-width: 66px;
+      }
+      #lake {
+        --tint: rgba(8, 28, 32, 0.63);
+
+        isolation: isolate;
+        overflow: hidden;
+        position: relative;
+        background: #163431;
+        border-radius: 28px;
+        color: #fff;
+        display: flex;
+        flex-direction: column;
+        height: 740px;
+        max-height: 100svh;
+        min-height: 535px;
+      }
+      #lake[data-hour="evening"] {
+        --tint: rgba(12, 25, 52, 0.51);
+        background: #121d39;
+      }
+      #lake[data-hour="night"] {
+        --tint: rgba(13, 27, 53, 0.51);
+        background: #101f38;
+      }
+      #land,
+      #land:after,
+      #view,
+      #view img,
+      #sparkles {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+      }
+      #land {
+        z-index: -2;
+        overflow: hidden;
+      }
+      #view img,
+      #sparkles {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        object-position: 74% 50%;
+      }
+      #view img {
+        opacity: 0;
+        transition: opacity 0.6s ease;
+      }
+      #view img.lit {
+        opacity: 1;
+      }
+      #meadow {
+        position: absolute;
+        display: none;
+        inset: 0;
+        overflow: hidden;
+      }
+      #meadow img {
+        position: absolute;
+        width: 212%;
+        height: 116%;
+        object-fit: cover;
+        object-position: left bottom;
+        left: 0;
+        bottom: 0;
+        filter: brightness(0.74);
+        opacity: 0;
+        transition: opacity 0.6s ease;
+      }
+      #meadow img.lit {
+        opacity: 1;
+      }
+      #land:after {
+        content: "";
+        background: linear-gradient(
+          #091c2d75,
+          transparent 19%,
+          transparent 35%,
+          #06192070 50%,
+          #0116123b 90%,
+          #0318235e
+        );
+      }
+
+      .glass {
+        position: relative;
+        isolation: isolate;
+        background: var(--tint);
+        box-shadow:
+          0 6px 24px #00152218,
+          inset 0 1px 0 #ffffff2e;
+        backdrop-filter: blur(15px) saturate(135%);
+        -webkit-backdrop-filter: blur(15px) saturate(135%);
+      }
+      .round {
+        display: grid;
+        place-items: center;
+        flex: none;
+        border-radius: 50%;
+        height: 46px;
+        width: 46px;
+      }
+      header,
+      #composer,
+      .suggestion,
+      footer {
+        display: flex;
+        align-items: center;
+      }
+      header {
+        justify-content: space-between;
+        padding: 17px 18px 10px;
+        position: relative;
+        z-index: 2;
+      }
+      header h1,
+      #welcome {
+        position: relative;
+        isolation: isolate;
+        width: fit-content;
+      }
+      header h1:before,
+      #welcome:before {
+        content: "";
+        position: absolute;
+        z-index: -1;
+        inset: -25px -58px;
+        background: radial-gradient(
+          ellipse,
+          #01182488 28%,
+          #01182466 58%,
+          transparent 71%
+        );
+      }
+      header h1 {
+        font-size: 30px;
+        text-shadow:
+          0 1px 8px #03142095,
+          0 2px 20px #061a2390;
+        padding-top: 6px;
+      }
+      #lighting {
+        margin: 0;
+        position: absolute;
+        right: 16px;
+        top: 72px;
+        border-radius: 24px;
+        padding: 6px;
+        min-width: 186px;
+        --tint: #0a1e32bb;
+      }
+      :where(#lighting) button {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        width: 100%;
+        padding: 0 13px;
+        text-align: left;
+        font-size: 15px;
+      }
+      #lighting [aria-pressed="true"] {
+        background: #fffc;
+        color: #162833;
+      }
+      #garden,
+      #stage {
+        display: flex;
+        flex-direction: column;
+        flex: 1;
+        min-height: 0;
+      }
+      #home,
+      .thread {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        scrollbar-width: none;
+        overscroll-behavior: contain;
+      }
+      #home {
+        display: flex;
+        flex-direction: column;
+        justify-content: safe flex-end;
+        padding: 30px 16px 11px;
+      }
+      .greeting {
+        font-size: clamp(36px, 9.8vw, 50px);
+        text-shadow:
+          0 2px 18px #07172199,
+          0 1px 4px #06152270;
+        margin: 0 5px 15px;
+      }
+
+      #suggestions,
+      #empty {
+        border-radius: 29px;
+        background: rgba(4, 21, 32, 0.16);
+        backdrop-filter: blur(6px) saturate(125%);
+        -webkit-backdrop-filter: blur(6px) saturate(125%);
+        text-shadow: 0 1px 5px #001728bf;
+        padding: 3px 5px;
+      }
+      #lake[data-hour="morning"] #suggestions {
+        background: rgba(4, 24, 26, 0.41);
+      }
+
+      .suggestion {
+        gap: 15px;
+        width: 100%;
+        padding: 12px 14px;
+        position: relative;
+        min-height: 68px;
+        text-align: left;
+        border-radius: 24px;
+      }
+      .suggestion + .suggestion:before {
+        content: "";
+        position: absolute;
+        inset: 0 16px auto 50px;
+        height: 1px;
+        background: #ffffff30;
+      }
+      :where(.suggestion) span {
+        flex: 1;
+      }
+      .suggestion strong,
+      .suggestion small {
+        display: block;
+      }
+      .suggestion strong {
+        font-weight: 555;
+        line-height: 1.4;
+      }
+      .suggestion small {
+        font-size: 13px;
+        line-height: 1.4;
+        margin-top: 1px;
+      }
+      :where(.suggestion) svg:where(:last-child) {
+        width: 16px;
+        opacity: 0.8;
+      }
+      :where(.suggestion) svg:where(:first-child) {
+        width: 22px;
+        height: 22px;
+      }
+      #ask {
+        margin: 4px 16px 17px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        border-radius: 35px;
+        min-height: 55px;
+        padding: 0 17px 0 20px;
+        background: rgba(245, 250, 248, 0.75);
+        color: #20343c;
+        text-shadow: none;
+        font-weight: 510;
+      }
+      :where(#ask) svg {
+        width: 22px;
+        height: 22px;
+      }
+      #garden {
+        transition: visibility 0s 310ms;
+      }
+      #garden[inert] {
+        visibility: hidden;
+      }
+      #garden:not([inert]) {
+        transition-delay: 0s;
+      }
+      #conversation[inert] {
+        transform: translateX(100%);
+        visibility: hidden;
+        transition-delay: 0s, 310ms;
+      }
+      #conversation {
+        --soft: var(--secondary-ink);
+        --pine: var(--primary-ink);
+        z-index: 3;
+        position: absolute;
+        inset: 0;
+        transition:
+          transform 310ms cubic-bezier(0.2, 0.8, 0.2, 1),
+          visibility 0s;
+        background: var(--paper);
+        color: var(--ink);
+      }
+      #desk {
+        position: relative;
+        width: min(100%, 700px);
+        margin: auto;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+      }
+      #conversation .glass {
+        background: #ffffff86;
+        box-shadow:
+          inset 0 1px 1px #ffffff85,
+          0 3px 15px #142b3412,
+          0 1px 3px #142b340a;
+        backdrop-filter: blur(22px) saturate(130%);
+        -webkit-backdrop-filter: blur(22px) saturate(130%);
+      }
+      #conversation header,
+      #dock {
+        position: absolute;
+        left: 0;
+        width: 100%;
+        padding: 15px 17px;
+        gap: 11px;
+      }
+      #conversation header {
+        top: 0;
+        background: linear-gradient(var(--paper), transparent);
+      }
+      #identity {
+        display: flex;
+        justify-content: center;
+        flex-wrap: wrap;
+        line-height: 1.2;
+        align-items: center;
+        font-weight: 590;
+        font-size: 17px;
+        gap: 9px;
+        padding: 5px 8px;
+      }
+      :where(#menu) svg {
+        stroke-width: 3;
+      }
+      :where(#identity) svg {
+        width: 14px;
+        stroke-width: 2;
+        color: var(--soft);
+        margin-left: -4px;
+      }
+      .thread {
+        --bottom: 98px;
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+        padding: var(--top, 87px) 21px var(--bottom);
+        scroll-padding: var(--top, 87px) 0 var(--bottom);
+        mask-image: linear-gradient(
+          to bottom,
+          transparent calc(var(--top, 87px) - 33px),
+          black var(--top, 87px),
+          black calc(100% - var(--bottom)),
+          transparent calc(100% - var(--bottom) + 42px)
+        );
+      }
+      .thread:before {
+        content: "Today";
+        font-size: 13px;
+        color: var(--soft);
+        text-align: center;
+      }
+      .message {
+        flex: none;
+        line-height: 1.5;
+        overflow-wrap: anywhere;
+      }
+      .mine {
+        white-space: pre-wrap;
+        align-self: flex-end;
+        background: #24282a;
+        color: white;
+        border-radius: 23px;
+        padding: 11px 17px;
+        max-width: min(84%, 450px);
+      }
+      .response {
+        align-self: stretch;
+      }
+      .response p + p {
+        margin-top: 10px;
+      }
+      .response h2 {
+        font-size: 29px;
+        margin: 6px 0 12px;
+      }
+      .response small,
+      .hint {
+        display: block;
+        color: var(--soft);
+        font-size: 13px;
+        line-height: 1.45;
+      }
+      .message > small {
+        margin-top: 6px;
+      }
+      .result {
+        margin: 15px 0 0;
+        border-radius: 23px;
+        padding: 17px;
+        background: var(--mist);
+      }
+      .result .hint,
+      .meta {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 13px;
+        font-weight: 510;
+        color: var(--soft);
+      }
+      :where(.meta) svg {
+        width: 17px;
+      }
+      .route {
+        display: flex;
+        gap: 12px;
+        margin: 16px 0 10px;
+        align-items: center;
+      }
+      .route div:last-child {
+        text-align: right;
+      }
+      .route b {
+        font-weight: 560;
+        font-size: 23px;
+        letter-spacing: -0.045em;
+        line-height: 1.2;
+      }
+      .route .path {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        color: var(--soft);
+        gap: 5px;
+      }
+      .path:before,
+      .path:after {
+        content: "";
+        flex: 1;
+        border-top: 1px dashed #99a5a4;
+      }
+      .actions,
+      .controls,
+      .buttons {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+      .actions {
+        margin-top: 14px;
+        gap: 8px;
+      }
+      .actions button,
+      .pill {
+        background: #fff;
+        box-shadow: 0 1px 4px #1936290b;
+        padding: 0 16px;
+        font-weight: 530;
+        font-size: 14px;
+        border-radius: 26px;
+      }
+      .actions .primary {
+        background: var(--ink);
+        color: white;
+      }
+      .slots button {
+        flex: 1;
+        padding: 0 6px;
+      }
+      .controls {
+        margin: 2px 0 -8px -10px;
+        color: var(--soft);
+        gap: 0;
+      }
+      .controls button {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        min-width: 44px;
+        font-size: 13px;
+      }
+      :where(.controls) svg {
+        width: 18px;
+        height: 18px;
+      }
+      :where(.controls button[aria-pressed="true"]) svg {
+        fill: var(--pine);
+        stroke: var(--pine);
+      }
+      .controls .source {
+        padding: 0 10px;
+        margin-left: auto;
+      }
+      .checking {
+        font-size: 15px;
+        color: var(--soft);
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .checking:before {
+        width: 15px;
+        height: 15px;
+        border-radius: 50%;
+        content: "";
+        border: 2px solid #cbd3ce;
+        border-top-color: var(--pine);
+        animation: spin 0.9s linear infinite;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      #dock {
+        bottom: 0;
+        display: flex;
+        align-items: flex-end;
+        background: linear-gradient(transparent, var(--paper) 90%);
+      }
+      #latest {
+        position: absolute;
+        bottom: 100%;
+        left: calc(50% - 23px);
+      }
+      #more {
+        margin-bottom: 3px;
+      }
+      #composer {
+        flex: 1;
+        min-width: 0;
+        padding: 4px 4px 4px 16px;
+        display: flex;
+        align-items: flex-end;
+        flex-wrap: wrap;
+        border-radius: 27px;
+      }
+      #input,
+      #query {
+        background: none;
+        color: var(--ink);
+        border: 0;
+        outline: none;
+        resize: none;
+        font: inherit;
+        letter-spacing: inherit;
+        min-width: 0;
+        flex: 1;
+        max-height: max(106px, 3lh);
+        padding: 11px 0;
+        line-height: 1.375;
+        min-height: max(44px, calc(1lh + 22px));
+        box-shadow: none;
+      }
+      #input::placeholder {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #input::placeholder,
+      #query::placeholder {
+        color: var(--soft);
+      }
+      #composer:focus-within,
+      .search:where(:focus-within) {
+        outline: 2px solid #336c79;
+        outline-offset: 2px;
+      }
+      #context {
+        width: 100%;
+        padding: 6px 6px 0 0;
+        display: flex;
+        gap: 4px;
+        overflow: auto;
+      }
+      .attachment button {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        max-width: 100%;
+        flex: none;
+        background: var(--mist);
+        padding: 0 10px;
+        font-size: 13px;
+      }
+      :where(#context) span {
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      :where(#context) svg {
+        width: 16px;
+      }
+      #send {
+        height: 44px;
+        width: 44px;
+        color: white;
+        background: var(--ink);
+        box-shadow: inset 0 0 0 3px white;
+      }
+      :where(#send) svg {
+        stroke-width: 2;
+      }
+      #send.idle {
+        background: none;
+        color: var(--ink);
+        box-shadow: none;
+      }
+      #paneltitle {
+        padding-inline: 4px;
+      }
+      #overlay {
+        position: absolute;
+        inset: 0;
+        z-index: 5;
+        display: flex;
+        align-items: flex-end;
+        justify-content: center;
+        padding: 12px;
+        background: #16211f24;
+      }
+      #conversation #panel {
+        background: #f9fbf7e6;
+        border-radius: 30px;
+        padding: 12px;
+        max-height: 94%;
+        width: min(100%, 480px);
+        overflow: auto;
+        overscroll-behavior: contain;
+        box-shadow:
+          0 14px 48px #182c361a,
+          0 1px 6px #182c360c;
+      }
+      #overlay[data-view="options"] {
+        align-items: flex-start;
+        justify-content: flex-end;
+        padding-top: 68px;
+        padding-right: max(12px, calc(50% - 336px));
+        background: #16211f12;
+      }
+      #overlay[data-view="options"] #panel {
+        width: min(100%, 290px);
+        border-radius: 24px;
+        padding: 8px;
+      }
+      .panelhead {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 0 8px 9px;
+        gap: 6px;
+      }
+      .panelhead h2 {
+        flex: 1;
+        font:
+          610 18px/1.2 Geist,
+          system-ui,
+          sans-serif;
+        letter-spacing: -0.03em;
+      }
+      .panelhead .round {
+        background: #122a2210;
+        width: 44px;
+        height: 44px;
+      }
+      :where(.panelhead) svg {
+        width: 18px;
+      }
+      .row {
+        min-height: 46px;
+        width: 100%;
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        border-radius: 15px;
+        padding: 12px;
+        text-align: left;
+        font-weight: 500;
+        font-size: 15px;
+        line-height: 1.4;
+      }
+      .row span {
+        min-width: 0;
+        flex: 1;
+        overflow-wrap: anywhere;
+      }
+      .row small {
+        display: block;
+        color: var(--soft);
+        font-size: 13px;
+        margin-top: 2px;
+        font-weight: 420;
+      }
+      :where(.row) svg:where(:last-child) {
+        width: 16px;
+        color: var(--soft);
+      }
+      #panel p {
+        font-size: 14px;
+        padding: 6px 10px 14px;
+        color: #475355;
+      }
+      #panel .label {
+        font-weight: 570;
+        color: var(--soft);
+        font-size: 13px;
+        margin: 11px 11px 4px;
+      }
+      #panel hr {
+        border: 0;
+        border-top: 1px solid #152c2517;
+        margin: 5px 9px;
+      }
+      .search {
+        display: flex;
+        gap: 10px;
+        border-radius: 20px;
+        background: #152c250b;
+        padding: 1px 14px;
+        align-items: center;
+        margin: 0 3px 8px;
+      }
+      .tiles {
+        display: flex;
+        gap: 8px;
+        margin: 2px 2px 14px;
+      }
+      .tiles button {
+        flex: 1;
+        display: grid;
+        justify-items: center;
+        gap: 7px;
+        font-size: 13px;
+        background: #fff;
+        border-radius: 19px;
+        padding: 15px 0;
+        font-weight: 510;
+        box-shadow: 0 2px 8px #132f2506;
+      }
+      :where(.tiles) svg {
+        width: 24px;
+        height: 24px;
+      }
+      :where(.row[aria-pressed]) i {
+        background: #798281;
+        width: 40px;
+        height: 24px;
+        border-radius: 20px;
+        display: flex;
+        align-items: center;
+        padding: 3px;
+      }
+      .row[aria-pressed] i:before {
+        content: "";
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        background: white;
+      }
+      :where(.row[aria-pressed="true"]) i {
+        background: var(--pine);
+        justify-content: flex-end;
+      }
+      @media (hover: hover) {
+        .row:hover,
+        .controls button:hover,
+        #identity:hover {
+          background: #051b180a;
+        }
+        .suggestion:hover {
+          background: #ffffff12;
+        }
+        .actions button:hover,
+        .tiles button:hover {
+          filter: brightness(0.94);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .checking:before {
+          animation: none;
+        }
+      }
+      @media (max-width: 380px) {
+        .actions button {
+          padding-inline: 11px;
+        }
+        .slots button {
+          padding-inline: 5px;
+          font-size: 13px;
+        }
+        .route b {
+          font-size: 20px;
+        }
+        .result {
+          padding: 14px;
+        }
+        .suggestion {
+          gap: 10px;
+          padding-inline: 10px;
+        }
+      }
+
+      #empty p {
+        font-size: 15px;
+      }
+      .glass:where(#empty) button {
+        font-size: 15px;
+        font-weight: 620;
+        text-decoration: underline;
+      }
+      footer {
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 13px;
+        line-height: 1.35;
+        padding: 4px 4px 0;
+      }
+
+      #lake [hidden],
+      #lake #suggestions:empty {
+        display: none;
+      }
+      @media (max-width: 619px) {
+        #meadow {
+          display: block;
+          mask-image: linear-gradient(transparent 50%, black 72%);
+        }
+        #view {
+          height: 72%;
+          mask-image: linear-gradient(black 0% 74%, transparent 100%);
+        }
+        #land {
+          background:
+            radial-gradient(ellipse at 90% 85%, #55602388, transparent 48%),
+            radial-gradient(ellipse at 20% 90%, #077a8566, transparent 50%);
+        }
+        #lake:not([data-hour="morning"]) #land {
+          background:
+            radial-gradient(ellipse at 5% 73%, #6c4d6e, transparent 50%),
+            radial-gradient(ellipse at 97% 87%, #235581, transparent 52%);
+        }
+      }
+      @media (max-width: 358px) {
+        #view img {
+          object-position: 76% center;
+        }
+        .suggestion {
+          padding: 10px 11px;
+          gap: 9px;
+        }
+        #home {
+          padding-inline: 12px;
+        }
+        .suggestion small {
+          font-size: 12px;
+        }
+        .thread {
+          padding-inline: 12px;
+        }
+      }
+      @media (min-width: 620px) {
+        #lake {
+          height: 680px;
+        }
+        #stage {
+          max-width: 478px;
+          width: 59%;
+          padding-left: 10px;
+        }
+        #view img {
+          object-position: 70% center;
+        }
+        #land:after {
+          background:
+            linear-gradient(#02171966, transparent 22%),
+            radial-gradient(
+              ellipse 68% 71% at 11% 77%,
+              #001d31a3,
+              transparent 94%
+            );
+        }
+        header {
+          padding: 21px 26px 10px;
+        }
+        #home {
+          padding-bottom: 13px;
+        }
+        #home h2 {
+          font-size: clamp(39px, 6vw, 52px);
+        }
+        #ask {
+          margin-bottom: 24px;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #lake #garden,
+        #lake #conversation,
+        #meadow img {
+          transition: none;
+        }
+        #view img {
+          transition: none;
+        }
+        button:where(:active) {
+          transform: none;
+        }
+      }
+      @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+        #lake #garden .glass,
+        #lake #conversation .glass {
+          background: #102a35;
+          border: 1px solid #fff;
+          backdrop-filter: none;
+          -webkit-backdrop-filter: none;
+        }
+        #lake #garden .glass {
+          color: white;
+        }
+        #lake #conversation .glass {
+          background: white;
+          border-color: #60656a;
+        }
+        #lake h1,
+        #home h2 {
+          background: #102a35;
+          padding: 8px 12px;
+          border-radius: 16px;
+          width: fit-content;
+        }
+      }
+
+      #rail {
+        display: none;
+      }
+      #rail hr {
+        width: 100%;
+        border: 0;
+        border-top: 1px solid var(--line);
+        margin: 9px auto;
+      }
+      #rail .label {
+        font-size: 20px;
+        font-family: Newsreader, Georgia, serif;
+        font-weight: 560;
+        letter-spacing: -0.04em;
+        margin: 10px 11px 20px;
+      }
+      :where(#rail .row) svg:where(:last-child) {
+        display: none;
+      }
+      #rail .row {
+        font-size: 14px;
+        gap: 10px;
+      }
+      #rail .row:where(:last-child) {
+        margin-top: auto;
+      }
+      @media (min-width: 680px) {
+        #conversation {
+          display: flex;
+        }
+        #rail {
+          display: flex;
+          flex-direction: column;
+          width: clamp(195px, 25%, 248px);
+          padding: 21px 12px;
+          overflow: auto;
+          background: #f1f4f2;
+          flex-shrink: 0;
+        }
+        #desk {
+          min-width: 0;
+        }
+        #overlay:not(
+          [data-view="options"],
+          [data-view="add"],
+          [data-view="switcher"]
+        ) {
+          justify-content: flex-start;
+          align-items: stretch;
+        }
+        #overlay:not(
+            [data-view="options"],
+            [data-view="add"],
+            [data-view="switcher"]
+          )
+          #panel {
+          width: 340px;
+          max-height: 100%;
+        }
+        #overlay[data-view="add"] {
+          padding-left: 26%;
+        }
+        #overlay[data-view="options"] {
+          padding-right: max(14px, calc(38% - 336px));
+        }
+      }
+      .checklist progress {
+        width: 100%;
+        accent-color: var(--pine);
+        height: 7px;
+      }
+      .checklist button {
+        display: flex;
+        width: 100%;
+        align-items: center;
+        gap: 10px;
+        font-size: 15px;
+        text-align: left;
+        overflow-wrap: anywhere;
+      }
+      .checklist i {
+        display: grid;
+        place-items: center;
+        width: 21px;
+        height: 21px;
+        border-radius: 50%;
+        box-shadow: inset 0 0 0 1px #74817b;
+        flex: none;
+      }
+      .checklist button[aria-pressed="true"] {
+        text-decoration: line-through;
+        color: var(--soft);
+      }
+      .checklist button[aria-pressed="true"] i {
+        background: var(--pine);
+        color: white;
+      }
+      :where(.checklist i) svg {
+        width: 15px;
+      }
+      .field {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 12px;
+        font-size: 15px;
+      }
+      .field select,
+      .field input,
+      .draft {
+        border: 0;
+        font: inherit;
+        color: inherit;
+        background: white;
+        border-radius: 14px;
+        padding: 10px;
+        min-height: 44px;
+        min-width: 0;
+      }
+      .draft {
+        width: 100%;
+        min-height: 130px;
+        resize: vertical;
+      }
+      .connection {
+        font-size: 13px;
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        color: var(--pine);
+        font-weight: 510;
+      }
+      :where(.connection) svg {
+        width: 16px;
+      }
+
+      #panel .meta {
+        margin-top: 9px;
+      }
+      :where(.actions) svg {
+        width: 16px;
+        margin-right: 4px;
+      }
+
+      .ticket {
+        background: var(--mist);
+      }
+      .destination {
+        margin: -17px -17px 0;
+        padding: 21px 17px 13px;
+        border-radius: 23px 23px 0 0;
+        background:
+          linear-gradient(95deg, #021927c9, #06183275 43%, transparent 85%),
+          url(evening.webp) 9% 55% / 200% auto;
+        color: white;
+      }
+      .destination h2 {
+        margin: 0 0 1px;
+        font-size: 26px;
+        line-height: 1.1;
+      }
+      .destination small {
+        color: white;
+        text-shadow: 0 1px 4px #061a2b;
+        font-weight: 480;
+      }
+      @media (max-width: 380px) {
+        .destination {
+          margin: -14px -14px 0;
+        }
+      }
+
+      #conversation {
+        isolation: isolate;
+        background: var(--paper);
+      }
+      #conversation:before {
+        content: "";
+        position: absolute;
+        inset: -75px;
+        z-index: -1;
+        background: url(morning.webp) center / cover;
+        filter: blur(56px) saturate(120%);
+        opacity: 0.17;
+        pointer-events: none;
+      }
+      #conversation #rail {
+        background: #f6fbf8a3;
+        backdrop-filter: blur(22px);
+      }
+      #desk {
+        background: linear-gradient(
+          170deg,
+          #ffffff60,
+          #fffefaf2 48%,
+          #fffdfaa6 87%,
+          #ffffff4d
+        );
+      }
+      #conversation header {
+        background: linear-gradient(#f2f6f3cc, transparent);
+        display: grid;
+        grid-template-columns: 1fr auto 1fr;
+        overflow-wrap: anywhere;
+        gap: 4px;
+        padding: 14px;
+      }
+      #menu {
+        justify-self: end;
+      }
+      #leading {
+        display: flex;
+        gap: 3px;
+        align-items: center;
+        border-radius: 32px;
+        justify-self: start;
+      }
+      #leading button {
+        width: 44px;
+        height: 44px;
+      }
+
+      #dock {
+        background: linear-gradient(transparent, #e4ece870);
+      }
+
+      #conversation .result {
+        background: linear-gradient(118deg, #eef3f0d1, #e4ece8ac);
+        box-shadow:
+          inset 0 1px #ffffff70,
+          0 3px 12px #212a3010;
+      }
+      .traveller {
+        margin-top: 16px;
+        max-width: 478px;
+        border-radius: 26px;
+        overflow: hidden;
+        isolation: isolate;
+        background: #203d43 url(morning.webp) 5% 62% / 182% auto;
+        box-shadow:
+          0 10px 30px #0a273317,
+          0 1px 3px #0b242211;
+      }
+      .vista {
+        display: flex;
+        gap: 13px;
+        align-items: center;
+        color: white;
+        padding: 24px 18px 38px;
+        background: linear-gradient(95deg, #041e30b8, #07172899 60%, #04182726);
+        font-size: 13px;
+        line-height: 1.3;
+        text-shadow: 0 1px 6px #061823;
+      }
+      .vista h2 {
+        font-size: 32px;
+        margin: 0 0 2px;
+      }
+      .bearing {
+        width: 48px;
+        height: 48px;
+        display: grid;
+        place-items: center;
+        border-radius: 50%;
+        flex: none;
+        background: #17303365;
+        box-shadow: inset 0 1px 2px #ffffff70;
+        backdrop-filter: blur(10px);
+      }
+      .bearing svg {
+        color: #ffe8ad;
+        width: 29px;
+        height: 29px;
+        stroke-width: 1.35;
+      }
+      .frost {
+        border-radius: 24px 24px 0 0;
+        margin-top: -20px;
+        padding: 16px 17px;
+        background: linear-gradient(115deg, #f7fcf9e6, #fbfaf2c9);
+        backdrop-filter: blur(22px) saturate(145%);
+        -webkit-backdrop-filter: blur(22px) saturate(145%);
+        box-shadow: inset 0 1px 2px #ffffff80;
+        font-size: 15px;
+      }
+      .pair {
+        display: flex;
+        gap: 8px;
+        margin-top: 15px;
+      }
+      .pair .pill {
+        flex: 1;
+        padding: 0 5px;
+        background: #ffffffb5;
+      }
+      #conversation .pill.primary {
+        background: #143e39;
+        color: white;
+      }
+      .condition {
+        display: flex;
+        gap: 7px;
+        font-size: 14px;
+        align-items: center;
+        font-weight: 560;
+        color: #153930;
+      }
+      #conversation .frost .row {
+        margin-top: 10px;
+        padding: 9px 0 0;
+        border-radius: 0;
+        border-top: 1px solid #24444023;
+      }
+      #panel .vista {
+        border-radius: 22px;
+        padding-bottom: 25px;
+        margin-bottom: 10px;
+        background:
+          linear-gradient(95deg, #001621bc, #142434a6 60%, #102c3645),
+          url(morning.webp) left 57% / 180% auto;
+      }
+      .portraitScene {
+        height: 158px;
+        border-radius: 22px;
+        background: url(evening.webp) 72% 42% / cover;
+        margin-bottom: 12px;
+      }
+      .bounds {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        column-gap: 14px;
+        margin: 0 10px 14px;
+        font-size: 14px;
+        line-height: 1.4;
+      }
+      .bounds > * {
+        padding: 9px 0;
+        margin: 0;
+        border-top: 1px solid #203b3322;
+      }
+      .bounds dt {
+        color: #505e5c;
+      }
+      .bounds dd {
+        font-weight: 510;
+      }
+      .full {
+        display: block;
+        width: 100%;
+        margin-top: 5px;
+        font-weight: 535;
+        font-size: 15px;
+      }
+      @media (max-width: 375px) {
+        #conversation header {
+          padding-inline: 9px;
+        }
+        #identity {
+          font-size: 16px;
+          gap: 6px;
+          padding-inline: 4px;
+        }
+        .pair .pill {
+          font-size: 13px;
+        }
+        .frost {
+          padding: 14px;
+        }
+      }
+      @media (max-width: 343px) {
+        .pair {
+          flex-direction: column;
+        }
+        #identity svg {
+          display: none;
+        }
+      }
+      @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+        #conversation:before {
+          display: none;
+        }
+        #conversation #rail,
+        #conversation .result,
+        #conversation .frost,
+        #conversation .vista,
+        #conversation .traveller,
+        #conversation #panel .vista {
+          background: #f4f7f6;
+          color: #131d23;
+          text-shadow: none;
+          backdrop-filter: none;
+        }
+        #conversation .bearing {
+          background: #143e39;
+        }
+      }
+      @media (max-width: 358px) {
+        footer {
+          font-size: 12px;
+        }
+        footer > span {
+          max-width: 106px;
+        }
+      }
+
+      #weather,
+      #flight,
+      #habitat {
+        position: absolute;
+        pointer-events: none;
+      }
+      #weather {
+        inset: 0;
+        z-index: -1;
+        background: radial-gradient(
+          ellipse at 5% 23%,
+          var(--bloom),
+          transparent 52%
+        );
+        mix-blend-mode: screen;
+        opacity: 0.16;
+        transition: opacity 0.6s ease;
+      }
+      [data-space="studio"] #weather {
+        opacity: 0.44;
+        background:
+          radial-gradient(ellipse at 9% 32%, var(--bloom), transparent 46%),
+          linear-gradient(130deg, #b6385f77, transparent 70%);
+      }
+      [data-personal="false"] #weather {
+        display: none;
+      }
+      #habitat {
+        left: 0;
+        width: min(43%, 220px, var(--room, 145px));
+        top: min(19%, var(--branch-top, 74px));
+        aspect-ratio: 240/220;
+        z-index: 1;
+      }
+      #tree,
+      .bough {
+        width: 100%;
+        height: 100%;
+        display: block;
+        stroke: none;
+      }
+      #perch {
+        position: absolute;
+        display: grid;
+        left: 31%;
+        width: 59%;
+        top: -2%;
+        pointer-events: auto;
+        filter: drop-shadow(0 2px 2px #06182e55);
+      }
+      /* Each cell of the atlas is 512px square. Register the painted
+         toes on the same point of the perch across successive poses. */
+      .mascot {
+        --row: 0%;
+        --glance: 48.25%;
+        --study: 98.1%;
+        --cadence: 3.3s;
+        display: inline-block;
+        vertical-align: middle;
+        position: relative;
+        flex: none;
+        width: 72px;
+        aspect-ratio: 1;
+        line-height: 0;
+        pointer-events: none;
+      }
+      .vista .mascot {
+        width: 56px;
+        filter: drop-shadow(0px 2px 3px #06182355);
+      }
+      .mascot.scout {
+        --row: 100%;
+        --glance: 48.55%;
+        --study: 97%;
+        --cadence: 2.4s;
+      }
+      .plumage {
+        display: block;
+        position: absolute;
+        inset: 0;
+        background: url(residents.webp) no-repeat 0% var(--row) / 300% 200%;
+      }
+      .scout .plumage {
+        filter: hue-rotate(calc(var(--hue) * 0.34));
+      }
+      #perch .mascot {
+        width: 100%;
+      }
+      /* A close portrait at small sizes retains the eye ring and feather markings. */
+      #identity .mascot,
+      #panel .person .mascot {
+        flex: none;
+        width: 40px;
+        border-radius: 50%;
+        overflow: hidden;
+        background: radial-gradient(ellipse at 20% 15%, #507991, #072d3d 79%);
+      }
+      #identity .scout,
+      #panel .person .scout {
+        background: radial-gradient(ellipse at 70% 20%, #f4d8a8, #8fa29b 84%);
+      }
+      :is(#identity, #panel .person) .plumage {
+        width: 180%;
+        height: 180%;
+        left: -42%;
+        top: 2%;
+      }
+      :is(#identity, #panel .person) .scout .plumage {
+        width: 166%;
+        height: 166%;
+        left: -49%;
+        top: -4%;
+      }
+      #identity .busy {
+        box-shadow:
+          0 0 0 2px #fff,
+          0 0 0 3px #41766b;
+      }
+      #flight {
+        width: 27%;
+        height: 98px;
+        left: 37%;
+        top: 24%;
+        z-index: 1;
+        display: none;
+      }
+      [data-mirla="working"][data-personal="true"] #flight {
+        display: block;
+      }
+      #flight i {
+        width: 16px;
+        height: 12px;
+        background: linear-gradient(
+          145deg,
+          var(--air) 45%,
+          var(--bloom) 46% 66%,
+          white 68%
+        );
+        clip-path: polygon(0 0, 100% 30%, 35% 100%, 35% 56%);
+        position: absolute;
+        left: 60%;
+        top: 20%;
+        filter: drop-shadow(0 0 5px gold);
+      }
+      #flight i:nth-child(2) {
+        left: 30%;
+        top: 30%;
+        animation-delay: -1.1s;
+      }
+      #flight i:nth-child(3) {
+        left: 0;
+        top: 60%;
+        animation-delay: -2.2s;
+      }
+      #doing {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        position: absolute;
+        bottom: calc(100% - 11px);
+        left: 19px;
+        font-size: 14px;
+        color: #29443f;
+        max-width: calc(100% - 80px);
+        border-radius: 40px;
+      }
+      #doing > span:last-child {
+        margin-top: 13px;
+        padding: 9px 14px;
+        background: #edf4f2c9;
+        border-radius: 22px;
+        box-shadow:
+          0 2px 11px #29434309,
+          inset 0 1px 1px #ffffffba;
+        backdrop-filter: blur(18px) saturate(140%);
+        -webkit-backdrop-filter: blur(18px) saturate(140%);
+      }
+      #lake .suggestion .mascot {
+        flex: 0 0 46px;
+      }
+      #lake #doing .mascot {
+        width: clamp(56px, 17vw, 68px);
+        filter: drop-shadow(0px 2px 3px #16374442);
+      }
+      #doing .thrush::before {
+        content: "";
+        position: absolute;
+        inset: 5%;
+        border-radius: 50%;
+        background: radial-gradient(
+          ellipse at 49% 48%,
+          #5b859e70,
+          transparent 72%
+        );
+      }
+      #doing:not([hidden]) + #latest {
+        left: auto;
+        right: 15px;
+      }
+      #garden header {
+        z-index: 3;
+      }
+      #home {
+        position: relative;
+      }
+      #worldEditor {
+        border: 0;
+        color: #17302c;
+        background: #f6f9f3ed;
+        backdrop-filter: blur(32px) saturate(120%);
+        width: min(422px, 96%);
+        max-height: 95svh;
+        border-radius: 28px;
+        padding: 21px;
+        box-shadow: 0 10px 55px #00152230;
+        font-size: 14px;
+      }
+      #worldEditor::backdrop {
+        background: #09202d42;
+      }
+      #worldEditor p,
+      #explain {
+        line-height: 1.45;
+        color: #3e514e;
+        font-size: 14px;
+      }
+      .worldHead,
+      .worldActions,
+      #prompts,
+      .choice {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        justify-content: space-between;
+      }
+      .worldHead h2 {
+        font-size: 26px;
+      }
+      #dismissWorld {
+        min-width: 44px;
+        background: #2849450e;
+        font-size: 22px;
+      }
+      #worldEditor label {
+        font-weight: 560;
+        margin: 14px 0 6px;
+      }
+      #worldEditor label:not(.choice),
+      #explain {
+        display: block;
+      }
+      #worldEditor input:not([type="checkbox"]),
+      #worldEditor select {
+        border: 1px solid #9bacaa;
+        background: #ffffffb0;
+        padding: 9px;
+        border-radius: 13px;
+        font: inherit;
+        font-size: 16px;
+        width: 100%;
+        min-height: 44px;
+        color: #132d2a;
+      }
+      #worldEditor select {
+        font-size: 14px;
+      }
+      #prompts button {
+        font-size: 13px;
+        color: #23554c;
+        text-decoration: underline;
+      }
+      #worldEditor .choice {
+        justify-content: flex-start;
+        min-height: 44px;
+      }
+      #worldEditor .choice input {
+        accent-color: #21594e;
+        width: 19px;
+        height: 19px;
+        flex: none;
+      }
+      .dream {
+        border-block: 1px solid #c5d1cb;
+        padding: 12px 0;
+        margin-top: 12px;
+      }
+      .dream h3 {
+        font:
+          500 21px Newsreader,
+          Georgia,
+          serif;
+        margin: 0 0 5px;
+      }
+      #worldEditor .dream p {
+        margin-bottom: 9px;
+      }
+      .worldActions {
+        margin-top: 15px;
+      }
+      #worldEditor .worldActions button {
+        padding: 0 18px;
+        background: #244c420f;
+        font-weight: 560;
+        border-radius: 26px;
+      }
+      #worldEditor .worldActions button[type="submit"] {
+        background: #194f43;
+        color: white;
+      }
+      :where(main > footer > button:disabled),
+      #worldEditor .worldActions button:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+      #lake [data-do^="talk:"] strong {
+        display: block;
+      }
+      @media (min-width: 620px) {
+        #habitat {
+          width: min(34%, 260px, var(--room, 145px));
+        }
+        #flight {
+          left: 32%;
+          width: 35%;
+          top: 30%;
+        }
+      }
+      @media (max-height: 660px) {
+        #habitat {
+          max-width: 155px;
+        }
+        #home {
+          padding-top: 124px;
+        }
+        #lake #suggestions .suggestion {
+          min-height: 54px;
+          padding-block: 7px;
+        }
+      }
+      @media (max-width: 375px) {
+        #identity .mascot {
+          width: 35px;
+        }
+        #identity {
+          font-size: 15px;
+          gap: 4px;
+        }
+        #conversation header {
+          gap: 1px;
+        }
+        footer {
+          gap: 4px;
+        }
+      }
+      @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+        #worldEditor,
+        #doing > span:last-child {
+          background: #f6f9f3;
+        }
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        .chime {
+          transform-box: fill-box;
+        }
+        .busy .plumage {
+          animation: read-work var(--cadence) steps(1, end) infinite;
+          animation-delay: var(--elapsed, 0s);
+        }
+        @keyframes read-work {
+          0%,
+          52%,
+          100% {
+            background-position-x: 0%;
+          }
+          14%,
+          46%,
+          73% {
+            background-position-x: var(--glance);
+          }
+          19% {
+            background-position-x: var(--study);
+          }
+          83% {
+            background-position-x: 0%;
+          }
+        }
+        [data-wayfinder="working"] .chime {
+          transform-origin: 50% -30px;
+          animation: chime 2.4s ease-in-out infinite;
+          filter: drop-shadow(0 0 5px #ffbc59);
+        }
+        #flight i:nth-child(n) {
+          left: 0;
+          top: 0;
+          animation: gather 3.3s ease-in-out infinite;
+        }
+        @keyframes chime {
+          0%,
+          100% {
+            transform: rotate(-10deg);
+          }
+          50% {
+            transform: rotate(12deg);
+          }
+        }
+        @keyframes gather {
+          0% {
+            transform: translateY(65px) rotate(30deg);
+            opacity: 0;
+          }
+          20% {
+            opacity: 1;
+          }
+          48% {
+            transform: translate(9vw, 4px) rotate(-16deg);
+          }
+          80% {
+            opacity: 1;
+          }
+          100% {
+            transform: translate(21vw, 30px) rotate(15deg);
+            opacity: 0;
+          }
+        }
+      }
+      #garden[inert] :not(.plumage) {
+        animation-play-state: paused;
+      }
+      #canopy {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        overflow: hidden;
+      }
+      #lake #canopy svg {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: min(80%, 500px);
+        height: auto;
+        stroke: none;
+      }
+      #lake #overlay[data-view="switcher"] {
+        align-items: flex-start;
+        justify-content: center;
+        padding-top: 66px;
+      }
+      #lake #overlay[data-view="switcher"] #panel {
+        width: min(100%, 342px);
+        height: auto;
+        max-height: 100%;
+        padding: 12px;
+      }
+      @media (min-width: 680px) {
+        #lake #rail:not([hidden]) ~ #overlay[data-view="switcher"] {
+          padding-left: 196px;
+        }
+      }
+
+      #lake .suggestion .mascot.thrush {
+        filter: drop-shadow(0 2px 3px #182e46);
+      }
+      #lake #perch:focus-visible {
+        outline-color: white;
+      }
+      #lake[data-hour="night"] #habitat {
+        filter: brightness(0.82) saturate(0.85);
+      }
+      #trace {
+        position: absolute;
+        left: 24%;
+        top: 18%;
+        width: 33%;
+        height: auto;
+        display: none;
+        stroke: none;
+        filter: drop-shadow(0 0 5px #ffbf51);
+        pointer-events: none;
+      }
+      [data-wayfinder="working"][data-personal="true"] #trace {
+        display: block;
+      }
+      @media (min-width: 620px) {
+        #trace {
+          left: 31%;
+          top: 18%;
+          width: 29%;
+        }
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        [data-wayfinder="working"] #trace path {
+          animation: follow 3.3s linear infinite;
+        }
+        @keyframes follow {
+          to {
+            stroke-dashoffset: -120;
+          }
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <dialog id="worldEditor" aria-labelledby="worldTitle">
+        <form id="worldForm">
+          <div class="worldHead">
+            <h2 id="worldTitle">How this place grows</h2>
+            <button
+              type="button"
+              id="dismissWorld"
+              aria-label="Close world study"
+            >
+              ×
+            </button>
+          </div>
+          <p>
+            Try a different day in this local study. All memories and workspaces
+            here are examples.
+          </p>
+          <label for="intent">What you asked Mirla to do</label>
+          <input id="intent" maxlength="128" required autocomplete="off" />
+          <div id="prompts">
+            <button type="button">Plan a trip</button
+            ><button type="button">Write a letter</button
+            ><button type="button">Study stars</button>
+          </div>
+          <label for="space">Workspace</label
+          ><select id="space">
+            <option value="field">Field notes · open air, wild leaves</option>
+            <option value="studio">Studio · blossoms, evening haze</option>
+          </select>
+          <label class="choice"
+            ><input type="checkbox" id="warmth" /> Remembered preference for
+            warm light</label
+          >
+          <div class="dream">
+            <h3>From reflection</h3>
+            <p id="finding">
+              You asked for just the main change in three briefings. Should I
+              lead with one thing and keep Home quieter?
+            </p>
+            <select aria-label="Reflection decision" id="reflection">
+              <option value="open">Leave as a suggestion</option>
+              <option value="kept">Try one thing at a time</option>
+              <option value="rejected">Dismiss this pattern</option>
+            </select>
+          </div>
+          <label class="choice"
+            ><input type="checkbox" id="privacy" /> Keep work details out of the
+            landscape</label
+          >
+          <output id="explain"></output>
+          <div class="worldActions">
+            <button type="button" id="undoWorld">Undo</button
+            ><button type="submit">See my world</button>
+          </div>
+        </form>
+      </dialog>
+      <div id="lake" data-mode="home" data-hour="evening">
+        <div id="garden">
+          <div id="canopy" aria-hidden="true"></div>
+          <div id="weather" aria-hidden="true"></div>
+          <div id="habitat">
+            <div id="tree"></div>
+            <button
+              type="button"
+              id="perch"
+              aria-label="Open Wayfinder chat"
+              data-do="talk:wayfinder"
+              hidden
+            ></button>
+          </div>
+          <svg id="trace" viewBox="0 0 220 90" aria-hidden="true">
+            <path
+              d="M4 64C51 83 70 6 108 24S177 95 216 34"
+              stroke="var(--air)"
+              stroke-width="1.6"
+              stroke-dasharray="3 7"
+            />
+            <circle cx="108" cy="24" r="3" fill="var(--air)" />
+            <circle cx="216" cy="34" r="3" fill="var(--air)" />
+          </svg>
+          <div id="flight" aria-hidden="true"><i></i><i></i><i></i></div>
+          <div id="land" aria-hidden="true">
+            <div id="view">
+              <img data-sky="morning" src="morning.webp" alt="" />
+              <img data-sky="evening" src="evening.webp" alt="" class="lit" />
+              <img data-sky="night" src="night.webp" alt="" />
+              <canvas id="sparkles"></canvas>
+            </div>
+          </div>
+          <header>
+            <button
+              type="button"
+              class="round glass"
+              id="switch"
+              aria-label="Open conversation"
+            ></button>
+            <h1>Mirla</h1>
+            <button
+              type="button"
+              class="round glass"
+              id="hour"
+              aria-label="Choose the time of day"
+              aria-expanded="false"
+              aria-controls="lighting"
+            ></button>
+            <fieldset
+              id="lighting"
+              class="glass"
+              hidden
+              aria-label="Lake lighting"
+            ></fieldset>
+          </header>
+          <div id="stage">
+            <div id="home">
+              <h2 id="welcome" class="greeting">Good evening.</h2>
+              <div id="suggestions" class="glass"></div>
+              <div id="empty" class="glass" hidden>
+                <p>You’re all caught up.</p>
+                <button type="button" data-action="chat">
+                  Back to our conversation
+                </button>
+              </div>
+            </div>
+            <button id="ask" type="button" class="glass"></button>
+          </div>
+        </div>
+        <section id="conversation" aria-label="Mirla chat" inert>
+          <nav id="rail" aria-label="Personal workspace"></nav>
+          <div id="desk">
+            <header>
+              <div id="leading" class="glass">
+                <button
+                  type="button"
+                  class="round"
+                  id="back"
+                  aria-label="Back to home"
+                ></button
+                ><button
+                  type="button"
+                  class="round"
+                  id="navigation"
+                  aria-label="Open workspace"
+                ></button>
+              </div>
+              <button
+                type="button"
+                id="identity"
+                aria-label="Mirla profile"
+                data-panel="switcher"
+              >
+                Mirla
+              </button>
+              <button
+                type="button"
+                class="round glass"
+                id="menu"
+                aria-label="Conversation options"
+                data-panel="options"
+              ></button>
+            </header>
+            <div
+              id="thread"
+              class="thread"
+              role="log"
+              aria-label="Your conversation with Mirla"
+              aria-live="polite"
+            ></div>
+            <div id="dock">
+              <button
+                type="button"
+                id="doing"
+                aria-live="polite"
+                aria-haspopup="dialog"
+                data-panel="activity"
+                hidden
+              ></button>
+              <button
+                type="button"
+                id="latest"
+                class="round glass"
+                hidden
+                aria-label="Jump to latest message"
+              ></button>
+              <button
+                type="button"
+                class="round glass"
+                id="more"
+                aria-label="Add to message"
+                data-panel="add"
+              ></button>
+              <form id="composer" class="glass">
+                <div id="context" class="attachment" hidden></div>
+                <textarea
+                  aria-label="Message Mirla"
+                  id="input"
+                  rows="1"
+                  placeholder="Message Mirla"
+                  autocomplete="off"
+                ></textarea>
+                <button
+                  id="send"
+                  class="round"
+                  type="submit"
+                  aria-label="Send message"
+                ></button>
+              </form>
+            </div>
+          </div>
+          <div id="overlay" hidden>
+            <section
+              id="panel"
+              class="glass"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="paneltitle"
+            ></section>
+          </div>
+          <input type="file" id="photos" accept="image/*" multiple hidden />
+          <input type="file" id="files" multiple hidden />
+        </section>
+      </div>
+      <footer>
+        <span id="demoLabel">Demo</span
+        ><button type="button" id="editWorld">World</button
+        ><button type="button" id="playJobs">Specialist study</button
+        ><button id="reset" type="button">Restart</button>
+      </footer>
+    </main>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const lake = $("lake"),
+        input = $("input");
+      let thread = $("thread");
+      const motion = matchMedia("(prefers-reduced-motion: reduce)");
+      const icons = {
+        rail: "M3 5q0-1 1-1h16q1 0 1 1v14q0 1-1 1H4q-1 0-1-1ZM9 4v16",
+        compass:
+          "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM16.5 7.5l-3 6-6 3 3-6Z",
+        list: "M3 6l1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2M10 6h11M10 12h11M10 18h11",
+        pulse: "M2 12h5l3-8 4 16 3-8h5",
+        history: "M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2",
+        mail: "M3 5h18v14H3zM3 6l9 7 9-7",
+        spark: "M11 4Q10 12 3 13q7 1 8 9 1-8 8-9-7-1-8-9M19 2v6m-3-3h6",
+
+        down: "m6 9 6 6 6-6",
+        close: "m6 6 12 12M18 6 6 18",
+        search: "M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Zm-2 6 6 6",
+        mark: "M5 21V5q0-2 2-2h10q2 0 2 2v16l-7-5Z",
+        copy: "M9 9h12v12H9zM5 15H3V3h12v2",
+        reply: "M10 6 3 12l7 6v-4q8 0 11 5 0-11-11-10Z",
+        wave: "M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4",
+        stop: "M6 6h12v12H6z",
+        pause: "M8 5v14M16 5v14",
+        play: "M6 4v16l13-8z",
+        photo:
+          "M3 3h18v18H3zM4 17l5-6 4 4 3-3 5 5M15 8a1 1 0 1 1 2 0 1 1 0 0 1-2 0",
+        folder: "M3 19V5h7l2 3h9v11Z",
+        settings:
+          "M3 7h4m4 0h10M3 17h10m4 0h4M7 7a2 2 0 1 1 4 0 2 2 0 1 1-4 0M13 17a2 2 0 1 1 4 0 2 2 0 1 1-4 0",
+        link: "m9 15 6-6M6 11l-2 2a5 5 0 0 0 7 7l2-2m-2-12 2-2a5 5 0 0 1 7 7l-2 2",
+        lock: "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3m-4 4v3",
+
+        chat: "M21 11.5a9 8 0 0 1-9 8q-2 0-4-.8L3 21l1.4-5.2A9 8 0 1 1 21 11.5ZM8 11.5h.1m3.9 0h.1m3.9 0h.1",
+        back: "m15 5-7 7 7 7",
+        menu: "M5 12h.5m6.25 0h.5m6.25 0h.5",
+        next: "m9 6 6 6-6 6",
+        open: "M6 18 18 6M7 6h11v11",
+        send: "M12 20V4m-7 7 7-7 7 7",
+        plus: "M5 12h14M12 5v14",
+        sun: "M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5",
+        night: "M21 13a9 9 0 1 1-10-10 7.1 7.1 0 0 0 10 10Z",
+        evening:
+          "M3 17h18M6 21h12M7 14a5 5 0 0 1 10 0M2 13h2m16 0h2M5 6l1.5 1.5M19 6l-1.5 1.5M12 3v3",
+        time: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2",
+        file: "M5 3h9l5 5v13H5ZM14 3v5h5M9 12h6M9 16h4",
+        train:
+          "M5 15V6q0-4 7-4t7 4v9q0 3-3 3H8q-3 0-3-3ZM5 11h14M5 6h14M8 18l-3 4m11-4 3 4M9 15h.1M15 15h.1",
+        calendar:
+          "M3 7q0-2 2-2h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2ZM3 10h18M8 3v4m8-4v4M7 14h1m3 0h1m3 0h1m-9 3h1m3 0h1",
+        brief:
+          "M3 17c4-1 7 0 9 2 2-2 5-3 9-2V5c-4-1-7 0-9 2-2-2-5-3-9-2ZM12 7v12",
+        check: "M4 13l5 5L20 6",
+        undo: "M9 4 4 9l5 5M5 9h10a5 5 0 0 1 0 10h-4",
+      };
+      const icon = (n) =>
+        `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[n]}"/></svg>`;
+      $("switch").innerHTML = icon("chat");
+      $("ask").innerHTML = `Ask Mirla${icon("chat")}`;
+      $("back").innerHTML = icon("back");
+      $("menu").innerHTML = icon("menu");
+      $("send").innerHTML = icon("send");
+      $("more").innerHTML = icon("plus");
+      const modes = {
+        auto: ["time", "Local time"],
+        morning: ["sun", "Daylight"],
+        evening: ["evening", "Dusk"],
+        night: ["night", "Night"],
+      };
+      const meadow = document.createElement("div");
+      meadow.id = "meadow";
+      for (const image of $("view").querySelectorAll("img"))
+        meadow.append(image.cloneNode());
+      $("land").prepend(meadow);
+      let light = "auto",
+        hour;
+      function lightScene() {
+        const h = new Date().getHours();
+        const auto =
+          h < 6 || h >= 21 ? "night" : h < 17 ? "morning" : "evening";
+        hour = light === "auto" ? auto : light;
+        lake.dataset.hour = hour;
+        $("welcome").textContent =
+          hour === "night"
+            ? "A quiet night."
+            : hour === "evening"
+              ? "Good evening."
+              : light === "auto" && h >= 12
+                ? "Good afternoon."
+                : "Good morning.";
+        for (const img of $("land").querySelectorAll("img"))
+          img.classList.toggle("lit", img.dataset.sky === hour);
+        $("hour").innerHTML = icon(modes[hour][0]);
+        $("lighting").innerHTML = Object.entries(modes)
+          .map(
+            ([k, [symbol, label]]) =>
+              `<button type="button" aria-pressed="${k === light}" data-hour-choice="${k}">${icon(symbol)}${label}</button>`,
+          )
+          .join("");
+      }
+      function toggle(id, trigger, on) {
+        $(id).hidden = !on;
+        $(trigger).setAttribute("aria-expanded", String(on));
+      }
+      function syncTime() {
+        if (!document.hidden && light === "auto" && $("lighting").hidden)
+          lightScene();
+      }
+      lightScene();
+      setInterval(syncTime, 60000);
+      document.addEventListener("visibilitychange", syncTime);
+      const actions = {
+        route: [
+          "train",
+          "Check my train",
+          "The venue moved to Lake Hall.",
+          "Can I leave later for my train tomorrow?",
+        ],
+        meet: [
+          "calendar",
+          "Find a time with Mara",
+          "She asked for 30 minutes on Friday.",
+          "Find 30 minutes with Mara on Friday.",
+        ],
+        brief: [
+          "brief",
+          "Brief me for tomorrow",
+          "Two updates since your last check.",
+          "What needs my attention tomorrow?",
+        ],
+        save: [
+          "check",
+          "Save the new plan",
+          "",
+          "Save the new itinerary privately.",
+        ],
+        keep: ["undo", "Keep the original", "", "Keep my original itinerary."],
+        undo: [
+          "undo",
+          "Restore version 2",
+          "",
+          "Restore the previous version.",
+        ],
+        cancel: ["undo", "Remove my hold", "", "Remove the private hold."],
+        change: [
+          "calendar",
+          "Choose another time",
+          "",
+          "Show me the other times.",
+        ],
+        budget: ["time", "What did this cost?", "", "What did this cost?"],
+        show: ["file", "Open my itinerary", "", "Show me my itinerary."],
+        pick: [
+          "calendar",
+          "Choose a time for Friday",
+          "Mara is waiting for a reply.",
+          "Show me Friday’s times again.",
+        ],
+        decide: [
+          "file",
+          "Review my train plan",
+          "The new route saves 25 minutes.",
+          "Show me the new route again.",
+        ],
+      };
+      const slots = ["9:00 am", "10:30 am", "11:00 am"];
+      for (const [i, t] of slots.entries())
+        actions[`slot${i}`] = ["time", t, "", `Let’s try ${t}.`];
+      let state;
+      // A preview may run just one of the two independent examples.
+      function previewBlock(book) {
+        if (state.paused || !state.calendar || !state.limit) return ["settings"];
+        if (book === mainChat) return state.disabled[1] ? ["skill", "1"] : null;
+        if (state.disabled[2]) return ["skill", "2"];
+        return hasAgent() && state.guide !== "paused" ? null : ["guide"];
+      }
+      function homeList() {
+        for (const book of books) {
+          if (!book.job) continue;
+          const blocked = book.job.demo
+            ? previewBlock(book)
+            : book === guideChat &&
+              (!hasAgent() || travelStatus() !== "Waiting for a change");
+          if (blocked) stop(book);
+        }
+        refreshScene();
+        workspaceNav();
+        updateTravel();
+        for (const link of pane.querySelectorAll(".connection"))
+          link.innerHTML = `${icon("calendar")} ${state.calendar ? "Calendar connected" : "Calendar disconnected"} ${icon("next")}`;
+        const list = [];
+        if (!state.plan && !state.disabled[2])
+          list.push(state.route ? "decide" : "route");
+        if (!state.slot) list.push(state.meet ? "pick" : "meet");
+        if (!state.brief && !state.disabled[1]) list.push("brief");
+        if (state.paused || state.quiet || !state.calendar) list.length = 0;
+        $("empty").querySelector("p").textContent = state.paused
+          ? "Background work is paused."
+          : state.quiet
+            ? "Suggestions are muted."
+            : !state.calendar
+              ? "Calendar access is off."
+              : "You’re all caught up.";
+        $("empty").querySelector("button").textContent = "Open conversation";
+
+        const hint = workHint();
+        if (hint && list.length) {
+          actions.focus = hint;
+          list.unshift("focus");
+          list.splice(3);
+        }
+        if (garden.reflection === "kept") list.splice(1);
+        const working = books
+          .filter((b) => b.job)
+          .map(
+            (b) =>
+              `<button type="button" class="suggestion" data-do="talk:${b.name}">${plumage(b.name, true)}<span><strong>${b.title}</strong><small>${statusText(b.job.k)}…</small></span>${icon("next")}</button>`,
+          )
+          .join("");
+        if (working) list.length = 0;
+        $("suggestions").innerHTML =
+          working +
+          list
+            .map((k) => {
+              const [symbol, title, reason] = actions[k];
+              return `<button type="button" class="suggestion" data-action="${k}">${icon(symbol)}<span><strong>${title}</strong><small>${reason}</small></span>${icon("next")}</button>`;
+            })
+            .join("");
+        $("empty").hidden = !!list.length || !!working;
+      }
+
+      const skills = [
+        [
+          "list",
+          "Make a checklist",
+          "Turn a comma-separated list into checkable items.",
+          "Make a checklist: ",
+        ],
+        [
+          "brief",
+          "Daily briefing",
+          "Summarize upcoming events and decisions.",
+          "Brief me for tomorrow.",
+        ],
+        [
+          "train",
+          "Journey planner",
+          "Compare a route with your return ticket.",
+          "Check my train route.",
+        ],
+      ];
+      function workspaceLinks() {
+        return (
+          row("activity", "pulse", "Activity") +
+          row("history", "history", "History") +
+          row("library", "folder", "Files & sources") +
+          (hasAgent() ? row("agents", "compass", "Agents") : "") +
+          "<hr>" +
+          row("skills", "spark", "Skills") +
+          row("schedules", "time", "Commitments") +
+          row("integrations", "link", "Connections")
+        );
+      }
+      function historyList() {
+        const items = msgs()
+          .filter((m) => m.classList.contains("mine"))
+          .reverse();
+        return (
+          (items.length
+            ? label("Today") +
+              items
+                .map((m) =>
+                  row(
+                    `jump:${m.id}`,
+                    "chat",
+                    escapeText(messageText(m).slice(0, 70)),
+                  ),
+                )
+                .join("")
+            : "") +
+          (active === guideChat
+            ? ""
+            : label("Earlier") +
+              row(
+                "past:0",
+                "brief",
+                "Morning briefing",
+                "Yesterday · 8:00 am",
+              ) +
+              row("past:1", "train", "Return trip", "Monday · 3:45 pm"))
+        );
+      }
+      function checklist(c) {
+        const count = c.items.filter((i) => i.done).length;
+        return `<div class="result checklist"><div class="meta">${icon("list")} Checklist · ${count} of ${c.items.length}</div><progress value="${count}" max="${c.items.length}" aria-label="Checklist progress"></progress>${c.items.map((it, i) => `<button type="button" aria-pressed="${it.done}" data-do="tick:${i}"><i>${it.done ? icon("check") : ""}</i>${escapeText(it.name)}</button>`).join("")}</div>`;
+      }
+      function createList(el, text) {
+        const names = text
+          .replace(/^.*?checklist[ :–-]*/i, "")
+          .split(/[,\n]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (!names.length)
+          return complete(
+            el,
+            "<p>Which items should I include? Separate them with commas or put each on a new line.</p>" +
+              buttons(btn("use:0", "Write a list")),
+          );
+        const c = {
+          id: el.id,
+          items: names.map((name) => ({ name, done: false })),
+        };
+        state.lists.unshift(c);
+        complete(
+          el,
+          `<p>I put this list in your workspace.</p>${checklist(c)}`,
+        );
+      }
+      function workViews(view, arg) {
+        const run = state.routine;
+        switch (view) {
+          case "hub":
+            return [
+              "Personal workspace",
+              workspaceLinks() +
+                "<hr>" +
+                row("settings", "settings", "Agent settings"),
+            ];
+          case "history":
+            return [
+              "History",
+              row("search", "search", "Search this chat") + historyList(),
+            ];
+          case "past":
+            return arg === "0"
+              ? [
+                  "Morning briefing",
+                  "<p>Yesterday · 8:00 am</p><p>Mara asked about Friday. Your train is booked for 6:15 pm. Both are in your personal workspace.</p>" +
+                    row("act:brief", "brief", "Get a fresh briefing"),
+                ]
+              : [
+                  "Return trip",
+                  "<p>Monday · 3:45 pm</p><p>I found the 6:15 pm train on platform 2. Your original departure was 5:15 pm.</p>" +
+                    row("inspect:0", "file", "Return ticket") +
+                    row("act:route", "train", "Check current route"),
+                ];
+          case "skills":
+            return [
+              "Skills",
+              skills
+                .map(([ic, name, desc], i) =>
+                  row(`skill:${i}`, ic, name, state.disabled[i] ? "Off" : desc),
+                )
+                .join("") +
+                "<p>Skills format a request. They never grant access to an app.</p>",
+            ];
+          case "skill":
+            return [
+              skills[arg][1],
+              `<p>${skills[arg][2]}</p>` +
+                row(
+                  `enable:${arg}`,
+                  "settings",
+                  "Use in chat",
+                  "",
+                  !state.disabled[arg],
+                ) +
+                (!state.disabled[arg]
+                  ? row(`use:${arg}`, "plus", "Add to draft")
+                  : ""),
+            ];
+          case "integrations":
+            return [
+              "Connections",
+              label("Sample apps") +
+                row(
+                  "connect:calendar",
+                  "calendar",
+                  "Calendar",
+                  state.calendar
+                    ? "Connected · Ask before changes"
+                    : "Disconnected",
+                ) +
+                row(
+                  "connect:mail",
+                  "mail",
+                  "Mail",
+                  state.mail ? "Connected · Drafts only" : "Disconnected",
+                ) +
+                "<p>Preview only. No accounts are linked.</p>",
+            ];
+          case "connect": {
+            const calendar = arg === "calendar";
+            return [
+              calendar ? "Calendar" : "Mail",
+              `<p>${calendar ? "Read sample events and availability. Each change needs separate approval." : "Prepare drafts in this demo. Mirla can’t deliver email."}</p>` +
+                row(
+                  calendar ? "access" : "mail",
+                  "link",
+                  state[arg] ? "Disconnect" : "Allow sample access",
+                ) +
+                (!calendar && state.mail
+                  ? row("draft", "mail", "Draft a reply to Mara")
+                  : ""),
+            ];
+          }
+          case "schedules":
+            return [
+              "Commitments",
+              (state.travelId && state.guide !== "offered"
+                ? row("responsibility", "train", "Return trips", travelStatus())
+                : "") +
+                `${row(
+                  "schedule",
+                  "time",
+                  "Morning briefing",
+                  `${run.repeat} · ${run.time} · ${run.paused || state.paused ? "Paused" : !state.calendar ? "Access needed" : state.disabled[1] ? "Skill off" : "Bogotá"}`,
+                )}<p>Sample routine. Nothing runs outside this preview.</p>`,
+            ];
+          case "schedule":
+            return [
+              "Morning briefing",
+              "<p>Review upcoming meetings and flag anything that needs a decision.</p>" +
+                `<label class="field">Repeat<select id="repeat">${["Weekdays", "Every day", "Mondays"].map((x) => `<option ${x === run.repeat ? "selected" : ""}>${x}</option>`).join("")}</select></label><label class="field">Bogotá time<input id="when" required type="time" value="${run.time}"></label>` +
+                row("saveRun", "check", "Save preview changes") +
+                row(
+                  "pauseRun",
+                  run.paused ? "play" : "pause",
+                  run.paused ? "Resume routine" : "Pause routine",
+                ) +
+                row("act:brief", "brief", "Preview in chat"),
+            ];
+          case "composeMail":
+            return [
+              "Draft for Mara",
+              `<p>To Mara · Friday meeting</p><textarea id="bodyText" class="draft" aria-label="Email draft">${escapeText(state.draft)}</textarea>` +
+                row("keepMail", "file", "Save private draft") +
+                "<p>Nothing will be sent.</p>",
+            ];
+        }
+      }
+      function workspaceAction(cmd, arg, button) {
+        switch (cmd) {
+          case "mail":
+            state.mail = !state.mail;
+            show("integrations");
+            return;
+          case "draft":
+            closePanel(false);
+            send("mail", "Draft a reply to Mara.");
+            return;
+          case "keepMail":
+            state.draft = $("bodyText").value;
+            closePanel();
+            for (const node of thread.querySelectorAll(".draftBody")) {
+              node.textContent = state.draft;
+              updateText(node.closest(".message"));
+            }
+            return;
+          case "enable":
+            state.disabled[arg] = !state.disabled[arg];
+            homeList();
+            show("skill", arg);
+            return;
+          case "use":
+            closePanel(false);
+            input.value = skills[arg][3] + input.value;
+            updateComposer();
+            input.focus();
+            return;
+          case "tick": {
+            const el = button.closest(".message"),
+              c = state.lists.find((list) => list.id === el.id);
+            const item = c.items[arg];
+            item.done = !item.done;
+            button.setAttribute("aria-pressed", String(item.done));
+            button.querySelector("i").innerHTML = item.done
+              ? icon("check")
+              : "";
+            const box = button.closest(".checklist"),
+              done = c.items.filter((i) => i.done).length;
+            box.querySelector(".meta").innerHTML =
+              `${icon("list")}Checklist · ${done} of ${c.items.length}`;
+            box.querySelector("progress").value = done;
+            updateText(el);
+            return;
+          }
+          case "saveRun":
+          case "pauseRun": {
+            const run = state.routine;
+            if (cmd === "pauseRun") run.paused = !run.paused;
+            else {
+              if (!$("when").reportValidity()) return;
+              run.time = $("when").value;
+              run.repeat = $("repeat").value;
+            }
+            show("schedules");
+            return;
+          }
+          default:
+            show(cmd, arg);
+        }
+      }
+
+      const pane = $("conversation"),
+        panel = $("panel"),
+        overlay = $("overlay");
+      const escapeText = (value) =>
+        String(value)
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;");
+      const btn = (key, label, kind = "") =>
+        `<button type="button" class="${kind}" data-do="${key}">${label}</button>`;
+      const row = (key, symbol, label, detail = "", on) =>
+        btn(
+          key,
+          icon(symbol) +
+            `<span>${label}${detail ? `<small>${detail}</small>` : ""}</span>` +
+            (on === undefined ? icon("next") : "<i></i>"),
+          "row",
+        ).replace(
+          'class="row"',
+          on === undefined ? 'class="row"' : `class="row" aria-pressed="${on}"`,
+        );
+      const label = (t) => `<div class="label">${t}</div>`;
+      const tool = (key, name, symbol, attr = "") =>
+        `<button type="button" aria-label="${name}" data-do="${key}" ${attr}>${icon(symbol)}</button>`;
+      const sources = {
+        route: [
+          "Calendar · Lake Hall",
+          "Ticket · 6:15 pm, platform 2",
+          "Walking estimate · 15 minutes",
+        ],
+        meet: [
+          "Mara’s message · 30 minutes on Friday",
+          "Private calendar · Bogotá time",
+        ],
+        brief: ["Calendar · Venue updated", "Mara’s message · Meeting request"],
+      };
+      const docs = ["Return ticket", "Friday calendar", "Venue update"];
+      const stateDefaults = () => ({
+        travelId: null,
+        guide: "none",
+        collapsed: false,
+        brief: false,
+        route: false,
+        plan: null,
+        slot: null,
+        holdRevision: 0,
+        meet: false,
+        quiet: false,
+        paused: false,
+        calendar: true,
+        limit: 1,
+        disabled: [false, false, false],
+        lists: [],
+        routine: { repeat: "Weekdays", time: "08:00", paused: false },
+        mail: false,
+        draft: "Hi Mara, would Friday morning work for a 30-minute catch-up?",
+      });
+      let attachments = [],
+        opener,
+        counter = 0;
+
+      // World study. Only normalized inputs reach the scene composer.
+      const initialGarden = () => ({
+        request: "Plan my train through the valley",
+        space: "field",
+        warmth: true,
+        reflection: "open",
+        privateMode: false,
+      });
+      let resident;
+      let garden = initialGarden(),
+        previousGarden;
+      function seedOf(text) {
+        let h = 2166136261;
+        for (const c of text) h = Math.imul(h ^ c.codePointAt(0), 16777619);
+        return h >>> 0;
+      }
+      // Freeze a resident on acceptance so a change of task cannot recast it.
+      function composeResident(role, context) {
+        const home = composeWorld(context, false);
+        const seed = seedOf(
+          [role, home.style, home.topic, home.tint[1]].join("|"),
+        );
+        return {
+          version: 1,
+          id: "wayfinder",
+          role,
+          body: "kingfisher",
+          perch: "west",
+          hue: (seed % 28) - 14,
+          gesture: "trace",
+          fallback: "Comparing routes",
+        };
+      }
+      function composeWorld(
+        { request, space, warmth, reflection, privateMode },
+        specialist,
+      ) {
+        const quiet = reflection === "kept";
+        const topic = privateMode
+          ? "rest"
+          : /writ|draft|book|essay|newsletter|poem|letter|chapter/i.test(
+                request,
+              )
+            ? "writing"
+            : /study|learn|research|read|review|star/i.test(request)
+              ? "study"
+              : /travel|trip|train|route|visit|journey|flight|rail|station/i.test(
+                    request,
+                  )
+                ? "journey"
+                : "rest";
+        const style = privateMode ? "field" : space;
+        const seed = seedOf(
+          privateMode ? "still" : request.trim().toLowerCase() + style,
+        );
+
+        return {
+          version: 1,
+          seed,
+          topic,
+          style,
+          quiet,
+          visible: !privateMode,
+          tint:
+            !privateMode && warmth
+              ? ["#ffe6a4", "#f49c53", "#c75352"]
+              : ["#ecf9ff", "#9edff3", "#787bc9"],
+          flowers: quiet || privateMode ? 2 : style === "studio" ? 11 : 6,
+          resident: specialist ? resident : null,
+          routeLeaves:
+            privateMode || !specialist ? 0 : Math.min(3, guideChat.completions),
+        };
+      }
+      function plumage(name, busy = false) {
+        const bird =
+          name === "wayfinder"
+            ? resident || composeResident("rail", garden)
+            : { body: "thrush", hue: 0 };
+        const scout = bird.body === "kingfisher";
+        // A shared timeline keeps a task in phase as its owner changes panes.
+        const elapsed = busy
+          ? -((document.timeline.currentTime || 0) % (scout ? 2400 : 3300))
+          : 0;
+        return `<span aria-hidden="true" style="--hue:${bird.hue}deg;--elapsed:${elapsed}ms" class="mascot ${scout ? "scout" : "thrush"} ${busy ? "busy" : ""}"><i class="plumage"></i></span>`;
+      }
+      // The perch is a stable landmark. New work changes the growth around it.
+
+      function canopy(w) {
+        if (!w.visible || w.quiet) return "";
+        let seed = w.seed;
+        const random = () => {
+          seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+          return seed / 4294967296;
+        };
+        const [light, mid, shade] = w.tint;
+        let sky = "";
+        if (w.topic === "study") {
+          let prev;
+          for (let n = 0; n < 10; n++) {
+            const x = 15 + 28 * n,
+              y = 30 + random() * 65,
+              r = 1.4 + random() * 1.8;
+            if (prev)
+              sky += `<path d="M${prev}L${x} ${y}" stroke="${light}" opacity=".53" stroke-width=".8"/>`;
+            sky += `<circle cx="${x}" cy="${y}" r="${r * 3}" fill="${mid}" opacity=".16"/><circle cx="${x}" cy="${y}" r="${r}" fill="${light}"/>`;
+            prev = `${x} ${y}`;
+          }
+        }
+        if (w.topic === "writing" || w.style === "studio") {
+          // New growth follows curved stems. Keep the central reading area clear.
+          for (let n = 0; n < 12; n++) {
+            const x = n * 12 - 38,
+              fall = random() * 75 + 47;
+            sky += `<path d="M${x} -8q12 ${fall * 0.6} -2 ${fall}" stroke="#8c974e" stroke-width="1.3" opacity=".72"/>`;
+            for (let j = 0; j < 12; j++) {
+              const y = (j * fall) / 12,
+                turn = (j % 2 ? -1 : 1) * (25 + random() * 44),
+                s = 0.5 + random() * 0.56;
+              sky += `<g transform="translate(${x + Math.sin(j / 4) * 5} ${y}) rotate(${turn}) scale(${s})"><path fill="${j < 5 ? "#184342" : j < 7 ? shade : mid}" d="M0 0q-9 6 0 17Q10 9 0 0"/><path fill="${j < 6 ? "#add088" : light}" opacity=".8" d="M0 0q-6 10 0 17Z"/></g>`;
+            }
+          }
+        }
+        return `<svg viewBox="0 0 300 150" aria-hidden="true">${sky}</svg>`;
+      }
+      function workHint() {
+        const goal = composeWorld(garden, false).topic;
+        if (goal === "writing")
+          return [
+            "file",
+            "Shape an opening",
+            garden.space === "studio"
+              ? "Try a scene from your draft."
+              : "Start from a field note.",
+            "Help me open the piece.",
+          ];
+        if (goal === "study")
+          return [
+            "brief",
+            "Pick a research question",
+            garden.space === "studio"
+              ? "Try a visual comparison."
+              : "Start with one observation.",
+            "Where should I start studying?",
+          ];
+      }
+      function creativeReply(w) {
+        const study = w.topic === "study";
+        const point = study
+          ? w.style === "studio"
+            ? "Put two views of the same subject side by side. What changed between them?"
+            : "Choose one observation you can repeat tomorrow. What would you expect to stay the same?"
+          : w.style === "studio"
+            ? "Start with the scene just before something changed. What did you notice first?"
+            : "Start with a detail from your notes. Which sound or image stayed with you?";
+        return [
+          `<p>${point}</p>${w.quiet ? "" : "<p>Send me a few lines and we can work from there.</p>"}`,
+        ];
+      }
+      function grow(w) {
+        let seed = w.seed;
+        const rand = () => {
+          seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+          return seed / 4294967296;
+        };
+        const [light, mid, shade] = w.tint;
+        let leaves = "",
+          blooms = "",
+          marks = "";
+        for (let i = 0; i < 30; i++) {
+          const x = rand() * 100,
+            y = 161 - x * 0.37,
+            a = rand() * 112 - 75,
+            scale = (0.4 + rand() * 0.85) * (w.style === "studio" ? 0.72 : 1);
+          leaves += `<g transform="translate(${x} ${y}) rotate(${a}) scale(${scale})"><path d="M0 0Q-26 -7 -27 -32Q-3 -27 0 0" fill="${["#173b41", "#2d5653", "#427664", "#183946"][i % 4]}"/><path d="M0 0L-27 -32Q-5 -18 0 0" fill="#e1d978" opacity=".22"/></g>`;
+        }
+        for (let i = 0; i < w.flowers; i++) {
+          const x = rand() * 79,
+            y = 159 - x * 0.39 - rand() * 30,
+            s = rand() * 0.56 + 0.4;
+          blooms += `<g transform="translate(${x} ${y}) scale(${s})"><path d="M0 0l6 24" stroke="#a8ae6a"/>${Array.from({ length: 5 }, (_, n) => `<ellipse rx="4.4" ry="7.6" cy="-6" transform="rotate(${72 * n + i * 19})" fill="${n % 2 ? mid : light}" opacity=".92"/>`).join("")}<circle r="4" fill="${shade}"/><circle r="2" fill="${light}"/></g>`;
+        }
+        const ornaments = {
+          journey:
+            '<path d="M0 -13L4 -2 13 0 2 3 0 13 -2 3 -13 0 -3 -2Z"/><circle r="9" fill="none" stroke-width=".8"/>',
+          writing:
+            '<path d="M-13 -7h26v15h-26z"/><path d="M-13 -7L0 2 13 -7" fill="none" stroke="#886246"/>',
+          study:
+            '<circle r="6"/><ellipse rx="14" ry="4" transform="rotate(-28)" fill="none"/>',
+          rest: '<path d="M0 10Q-16 -4 0 -14Q15 0 0 10"/>',
+        };
+        if (w.visible) {
+          for (let i = 0; i < w.routeLeaves; i++) {
+            marks += `<g transform="translate(${163 + i * 14} ${111 - i}) rotate(${i * 21 - 15})"><path d="M0 0q-10-11 0-20Q9-10 0 0" fill="${mid}"/><path d="M0 0q-6-9 0-20Z" fill="${light}"/></g>`;
+          }
+          const n = w.quiet ? 1 : w.style === "studio" ? 3 : 2;
+          for (let i = 0; i < n; i++) {
+            const x = 121 + i * 29,
+              y = 163 + rand() * 25 - (i % 2) * 20;
+            marks += `<path d="M${x} ${120 - (x - 121) * 0.14}V${y}" stroke="${mid}" stroke-width=".95"/><g transform="translate(${x} ${y}) scale(${i ? 0.62 : 1})"><g class="chime" fill="${light}" stroke="${mid}" stroke-width="1.1">${ornaments[w.topic]}</g></g>`;
+          }
+        }
+        return `<svg class="bough" viewBox="0 0 240 220" aria-hidden="true"><path d="M-4 145Q94 123 137 112L209 108Q159 116 133 122Q41 144 -4 181" fill="#351f21"/><path d="M-4 150Q94 127 144 113L218 106Q162 115 141 118Q41 143 -4 166" fill="#825237"/><path d="M0 144Q96 121 138 112L208 108 140 114 41 141" fill="#cca966"/>${leaves + marks + blooms}</svg>`;
+      }
+
+      const guideLog = thread.cloneNode(false);
+      guideLog.id = "guideLog";
+      guideLog.hidden = true;
+      guideLog.setAttribute("aria-label", "Your conversation with Wayfinder");
+      thread.after(guideLog);
+      const book = (name, title, log) => ({
+        name,
+        title,
+        log,
+        draft: "",
+        files: [],
+        saved: new Set(),
+        scroll: 0,
+        job: null,
+        completions: 0,
+      });
+      const mainChat = book("mirla", "Mirla", thread);
+      const guideChat = book("wayfinder", "Wayfinder", guideLog);
+      const books = [mainChat, guideChat];
+      let active = mainChat,
+        saved = active.saved;
+      const statusText = (k) =>
+        ({
+          route: "Comparing routes",
+          decide: "Checking the walk",
+          meet: "Checking availability",
+          brief: "Gathering your briefing",
+          list: "Organizing notes",
+          mail: "Drafting a reply",
+        })[k] || "Preparing a reply";
+      function selectBook(next) {
+        if (next === active) return;
+        active.scroll = thread.scrollTop;
+        active.files = attachments;
+        active.draft = input.value;
+        thread.hidden = true;
+        active = next;
+        thread = active.log;
+        thread.hidden = false;
+        saved = active.saved;
+        input.value = active.draft;
+        attachments = active.files;
+        updateComposer();
+        thread.scrollTop = active.scroll;
+        sync();
+      }
+      function talk(name) {
+        const next = name === "wayfinder" && hasAgent() ? guideChat : mainChat;
+        selectBook(next);
+        mode(true);
+        if (!thread.childElementCount) {
+          if (active === guideChat)
+            complete(
+              message(""),
+              "<p>I’m Wayfinder. I can compare your walk from Lake Hall with the <strong>6:15 pm</strong> train. Your ticket stays as it is.</p>" +
+                buttons(
+                  action("route", "Check the route", true),
+                  btn("guide", "My limits"),
+                ),
+              "route",
+            );
+          else enter(false);
+        }
+        refreshScene();
+        $("identity").focus({ preventScroll: true });
+      }
+      function pickAgent() {
+        return [
+          "Conversations",
+          books
+            .filter((b) => b === mainChat || hasAgent())
+            .map((b) =>
+              btn(
+                `talk:${b.name}`,
+                plumage(b.name, !!b.job) +
+                  `<span>${b.title}<small>${b.job ? statusText(b.job.k) : b === mainChat ? "Personal assistant" : travelStatus()}</small></span>` +
+                  (b === active ? icon("check") : icon("next")),
+                "row person",
+              ),
+            )
+            .join("") +
+            "<hr>" +
+            row("profile", "settings", "Mirla’s preferences") +
+            (hasAgent() ? row("guide", "compass", "Wayfinder’s limits") : ""),
+        ];
+      }
+      function refreshScene() {
+        const w = composeWorld(garden, hasAgent());
+        const key = JSON.stringify(w);
+        if ($("tree").dataset.key !== key) {
+          $("tree").dataset.key = key;
+          $("tree").innerHTML = grow(w);
+          $("canopy").innerHTML = canopy(w);
+          $("habitat").hidden = !w.visible && !hasAgent();
+          lake.dataset.topic = w.topic;
+          lake.dataset.space = w.style;
+          lake.style.setProperty("--bloom", w.tint[1]);
+          lake.style.setProperty("--air", w.tint[0]);
+          lake.dataset.personal = String(w.visible);
+          $("perch").hidden = !hasAgent();
+          $("perch").dataset.pose = "";
+        }
+        for (const b of books) {
+          const busy = !!b.job;
+          lake.dataset[b.name] = busy ? "working" : "resting";
+          if (
+            b === guideChat &&
+            hasAgent() &&
+            $("perch").dataset.pose !== String(busy)
+          ) {
+            $("perch").innerHTML = plumage(b.name, busy);
+            $("perch").dataset.pose = String(busy);
+          }
+        }
+        const portrait = $("identity");
+        const pose = active.name + (active.job ? "busy" : "rest");
+        if (portrait.dataset.pose !== pose) {
+          portrait.dataset.pose = pose;
+          portrait.innerHTML =
+            plumage(active.name, !!active.job) + active.title + icon("down");
+          portrait.setAttribute(
+            "aria-label",
+            "Switch conversation, " +
+              active.title +
+              (active.job ? ", working" : ""),
+          );
+          pane.setAttribute("aria-label", `${active.title} chat`);
+          input.setAttribute("aria-label", `Message ${active.title}`);
+          fitPrompt();
+        }
+        const line = $("doing"),
+          work = active.job ? statusText(active.job.k) : "";
+        if (
+          line.dataset.status !== work ||
+          line.dataset.agent !== active.name
+        ) {
+          line.dataset.agent = active.name;
+          if (!work && line === document.activeElement)
+            input.focus({ preventScroll: true });
+          line.hidden = !work;
+          line.setAttribute(
+            "aria-label",
+            `${active.title} · ${work} · Open activity`,
+          );
+          line.dataset.status = work;
+          line.innerHTML = work
+            ? `${plumage(active.name, true)}<span>${work}…</span>`
+            : "";
+        }
+        const busy = books.filter((b) => b.job);
+        $("playJobs").textContent = !hasAgent()
+          ? "Specialist study"
+          : busy.length
+            ? "Stop preview"
+            : "Play activity";
+        $("playJobs").disabled =
+          hasAgent() &&
+          !busy.length &&
+          books.every(previewBlock);
+        $("playJobs").hidden = !pane.inert;
+        $("editWorld").hidden = !pane.inert;
+        $("demoLabel").textContent = pane.inert
+          ? "Demo"
+          : "Local demo · No live actions";
+        if (
+          !overlay.hidden &&
+          ["switcher", "activity", "guide", "responsibility"].includes(overlay.dataset.view)
+        ) {
+          const old = document.activeElement?.dataset.do;
+          const [, rows] = views(overlay.dataset.view);
+
+          for (const el of [...panel.children].slice(1)) el.remove();
+          panel.insertAdjacentHTML("beforeend", rows);
+          if (old)
+            (
+              Array.from(panel.querySelectorAll("button")).find(
+                (b) => b.dataset.do === old,
+              ) || panel.querySelector("button")
+            ).focus({ preventScroll: true });
+        }
+        sync();
+      }
+      function updateWorld(next) {
+        previousGarden = garden;
+        garden = next;
+        homeList();
+      }
+      const editor = $("worldEditor");
+      const readWorld = () => ({
+        request: $("intent").value.trim(),
+        space: $("space").value,
+        warmth: $("warmth").checked,
+        privateMode: $("privacy").checked,
+        reflection: $("reflection").value,
+      });
+      function explain() {
+        const draft = readWorld(),
+          w = composeWorld(draft, hasAgent());
+        $("intent").required = !draft.privateMode;
+        $("explain").textContent =
+          (w.visible
+            ? {
+                journey: "Brass compasses mark the journey.",
+                study: "Small planets gather in the branches.",
+                writing: "Folded letters hang from the bough.",
+                rest: "New leaves gather on the bough.",
+              }[w.topic]
+            : "Only the familiar landscape and residents remain.") +
+          (w.quiet ? " One suggestion and shorter briefings." : "");
+        if (w.routeLeaves)
+          $("explain").textContent +=
+            " Wayfinder has left " +
+            (w.routeLeaves === 1 ? "one leaf" : `${w.routeLeaves} leaves`) +
+            " from recent route checks.";
+        $("finding").textContent =
+          draft.reflection === "rejected"
+            ? "This pattern will stay hidden unless you restore it."
+            : "You asked for just the main change in three briefings. Should I lead with one thing and keep Home quieter?";
+      }
+      $("editWorld").onclick = () => {
+        $("intent").value = garden.request;
+        $("space").value = garden.space;
+        $("warmth").checked = garden.warmth;
+        $("privacy").checked = garden.privateMode;
+        $("reflection").value = garden.reflection;
+        $("undoWorld").disabled = !previousGarden;
+        explain();
+        editor.showModal();
+        $("dismissWorld").focus();
+      };
+      $("prompts").onclick = (e) => {
+        if (e.target.tagName === "BUTTON") {
+          $("intent").value = e.target.textContent;
+          explain();
+        }
+      };
+      $("worldForm").oninput = explain;
+      $("worldForm").onsubmit = (e) => {
+        e.preventDefault();
+        const draft = readWorld();
+        if (!draft.privateMode && !draft.request) return $("intent").focus();
+        updateWorld(draft);
+        editor.close();
+      };
+      $("undoWorld").onclick = () => {
+        if (previousGarden) updateWorld(previousGarden);
+        previousGarden = undefined;
+        editor.close();
+      };
+      $("dismissWorld").onclick = () => editor.close();
+      $("playJobs").onclick = () => {
+        if (!hasAgent()) return travelStudy();
+        if (books.some((b) => b.job)) {
+          for (const b of books) stop(b);
+          return;
+        }
+        for (const b of books) {
+          if (previewBlock(b)) continue;
+          selectBook(b);
+          send(b === mainChat ? "brief" : "route", "", [], true);
+        }
+        selectBook(mainChat);
+        refreshScene();
+      };
+
+      const msgs = () => Array.from(thread.children);
+      const messageText = (node) => node.dataset.text;
+      function mode(chat) {
+        closePanel(false);
+        if (chat === !pane.inert) return;
+        lake.dataset.mode = chat ? "chat" : "home";
+        $("garden").inert = chat;
+        pane.inert = !chat;
+        refreshScene();
+        animate();
+        $(chat ? "back" : "switch").focus({ preventScroll: true });
+      }
+      function sync() {
+        const bottom = $("dock").offsetHeight + 14 + $("doing").offsetHeight;
+        thread.style.setProperty("--bottom", `${bottom}px`);
+        thread.tabIndex = thread.scrollHeight > thread.clientHeight ? 0 : -1;
+        $("latest").hidden =
+          thread.scrollHeight - thread.clientHeight - thread.scrollTop < 90;
+      }
+      function updateComposer() {
+        input.style.height = "auto";
+        input.style.height = `${input.scrollHeight}px`;
+        const kind = active.job
+          ? "stop"
+          : input.value.trim() || attachments.length
+            ? "send"
+            : "wave";
+        $("send").innerHTML = icon(kind);
+        $("send").classList.toggle("idle", kind === "wave");
+        $("send").setAttribute(
+          "aria-label",
+          { wave: "Try voice input", stop: "Stop work", send: "Send message" }[
+            kind
+          ],
+        );
+        $("context").hidden = !attachments.length;
+        $("context").innerHTML = attachments
+          .map((a, i) =>
+            btn(
+              `remove:${i}`,
+              icon(a.icon) +
+                `<span>${escapeText(a.name)}</span>` +
+                icon("close"),
+            ),
+          )
+          .join("");
+        sync();
+      }
+      function add(a) {
+        closePanel(false);
+        attachments.push(a);
+        updateComposer();
+        input.focus();
+      }
+      function message(html, own = false) {
+        const el = document.createElement("div");
+        el.id = `msg${++counter}`;
+        el.className = `message ${own ? "mine" : "response"}`;
+        el.innerHTML = html;
+        el.dataset.text = el.textContent;
+        thread.append(el);
+        return el;
+      }
+      function actionsFor(el) {
+        // Revocation can update a reply while another conversation is open.
+        const owner = books.find((book) => book.log.contains(el));
+        const active = owner.saved.has(el.id);
+        return `<div class="controls">${tool(`reply:${el.id}`, "Reply", "reply")}${tool(`mark:${el.id}`, active ? "Remove bookmark" : "Bookmark reply", "mark", `aria-pressed="${active}"`)}${tool(`copy:${el.id}`, "Copy reply", "copy")}${el.dataset.source ? btn(`source:${el.id}`, `${icon("link") + sources[el.dataset.source].length} sources`, "source") : ""}</div>`;
+      }
+      function updateText(el) {
+        const copy = el.cloneNode(true);
+        for (const group of copy.querySelectorAll(
+          ".actions,.connection,.controls",
+        ))
+          group.remove();
+        for (const block of copy.querySelectorAll("p,div,h2,small,b,button"))
+          block.append(" ");
+        el.dataset.text = copy.textContent.trim().replace(/\s+/g, " ");
+      }
+      function complete(el, html, source) {
+        el.innerHTML = html;
+        if (source) el.dataset.source = source;
+        updateText(el);
+        el.insertAdjacentHTML("beforeend", actionsFor(el));
+        sync();
+      }
+      function jump(el) {
+        if (!el) return;
+        if (!thread.contains(el))
+          selectBook(guideLog.contains(el) ? guideChat : mainChat);
+        refreshScene();
+        closePanel(false);
+        thread.scrollTop +=
+          el.getBoundingClientRect().top -
+          thread.getBoundingClientRect().top -
+          (header.offsetHeight + 12);
+        el.tabIndex = -1;
+        el.focus({ preventScroll: true });
+        if (!motion.matches)
+          el.animate([{ opacity: 0.45 }, { opacity: 1 }], { duration: 320 });
+      }
+      function action(key, text, primary = false) {
+        return btn(`act:${key}`, text, primary ? "primary" : "");
+      }
+      function buttons(...items) {
+        return `<div class="actions">${items.join("")}</div>`;
+      }
+      function itinerary() {
+        return `<div class="result ticket"><div class="destination"><h2>Return train</h2><small>Tomorrow · Platform 2</small></div><div class="route"><div><b>5:40 pm</b><small>Lake Hall</small></div><div class="path">${icon("train")}</div><div><b>6:15 pm</b><small>Train departs</small></div></div><small>15 min walk · 20 min at the station</small>${state.plan === "new" ? buttons(action("undo", "Restore original")) : buttons(action("save", "Save itinerary", true), action("keep", "Keep original"))}</div>`;
+      }
+      function response(k) {
+        if (k === "mail")
+          return [
+            state.mail
+              ? `<div class="result"><div class="meta">${icon("mail")} Draft · To Mara</div><p class="draftBody">${escapeText(state.draft)}</p>${buttons(btn("composeMail", "Edit draft", "primary"))}</div>`
+              : "<p>Mail is disconnected.</p>" +
+                buttons(btn("integrations", "Review apps")),
+          ];
+        if (k === "brief") {
+          state.brief = true;
+          if (garden.reflection === "kept")
+            return [
+              "<h2>One thing for tomorrow</h2><p>" +
+                (state.plan === "new"
+                  ? "Your walk to the station starts at <strong>5:40 pm</strong>."
+                  : state.plan === "old"
+                    ? "You’re still leaving at <strong>5:15 pm</strong>."
+                    : "The venue moved closer. You can leave <strong>25 minutes later</strong>.") +
+                "</p>" +
+                buttons(action("route", "View route")),
+              "brief",
+            ];
+          return [
+            `<h2>Tomorrow at a glance</h2><p>${state.plan === "new" ? "Your new walk from Lake Hall starts at <strong>5:40 pm</strong>." : state.plan === "old" ? "You’re leaving at <strong>5:15 pm</strong> as planned." : "Your event moved to <strong>Lake Hall</strong>. You can leave 25 minutes later for the same train."}</p><p>${state.slot ? `You’ve held <strong>${state.slot}</strong> on Friday. Mara hasn’t been notified.` : "Mara asked for half an hour on Friday. You have three openings that morning."}</p>${buttons(action("route", "View route"), action("meet", state.slot ? "Change time" : "Find a time"), btn("schedule", `${icon("time")} Routine`))}`,
+            "brief",
+          ];
+        }
+        if (k === "route" || k === "decide") {
+          state.route = true;
+          return [
+            `<p>${state.plan === "new" ? "Your updated itinerary is saved privately." : "You can leave <strong>25 minutes later</strong>. You’ll still have 20 minutes at the station."}</p>${itinerary()}`,
+            "route",
+          ];
+        }
+        if (k === "meet" || k === "pick" || k === "change") {
+          state.meet = true;
+          return [
+            `<p>Friday morning works. Which time should I hold for you?</p><div class="result"><div class="meta">${icon("calendar")} Friday · 30 min · Bogotá</div><div class="actions slots">${slots.map((t, i) => action(`slot${i}`, t)).join("")}</div></div>${btn("connect:calendar", `${icon("calendar")} Calendar connected ${icon("next")}`, "connection")}`,
+            "meet",
+          ];
+        }
+        if (k.startsWith("slot")) {
+          const i = Number(k.slice(-1));
+          return [
+            `<p>${state.slot ? `Replace your ${state.slot} hold with` : "Add"} a private hold for <strong>Friday at ${slots[i]}</strong>?</p><div class="result"><div class="meta">${icon("lock")} Calendar · One change</div><p>Only you can see it. No invite will be sent to Mara.</p>${buttons(btn(`allow:${i}`, "Allow once", "primary"), btn("decline", "Decline"))}</div>`,
+            "meet",
+          ];
+        }
+        if (k === "save") {
+          state.plan = "new";
+          return [
+            `<p>Itinerary saved privately. Leave at <strong>5:40 pm</strong>. Your ticket is unchanged.</p>${buttons(action("undo", "Undo"))}`,
+            "route",
+          ];
+        }
+        if (k === "keep" || k === "undo") {
+          state.plan = "old";
+          return [
+            "<p>Kept your original <strong>5:15 pm</strong> departure. Your ticket is unchanged.</p>",
+            "route",
+          ];
+        }
+        if (k === "cancel") {
+          state.slot = null;
+          state.holdRevision++;
+          return [
+            "<p>Removed your private hold. Mara hasn’t been notified.</p>",
+          ];
+        }
+        if (k === "budget")
+          return [
+            "<p>No charges. This preview runs locally.</p>" +
+              buttons(btn("settings", "Review limits")),
+          ];
+        if (k === "file")
+          return [
+            "<p>The attachment is here as a preview. I haven’t read or uploaded its contents.</p>",
+          ];
+        return [
+          "<p>I can turn your message into a checklist in this demo. Separate items with commas.</p>" +
+            buttons(btn("convert", "Make a checklist")),
+        ];
+      }
+      function stop(owner = active) {
+        if (!owner.job) return;
+        const { el, k, demo } = owner.job;
+        clearTimeout(owner.job.timer);
+        el.hidden = false;
+        owner.job = null;
+        complete(
+          el,
+          "<p>Stopped before making changes.</p>" +
+            buttons(btn(`${demo ? "preview" : "retry"}:${k}`, "Resume", "primary")),
+        );
+        updateComposer();
+        homeList();
+      }
+      function send(k, text, context = [], demo = false) {
+        const personal = composeWorld(garden, false);
+        const task = composeWorld(
+          { ...garden, request: text, privateMode: false },
+          false,
+        );
+        const owner = active;
+        const log = thread;
+        if (!demo) mode(true);
+        if (owner.job) stop();
+        if (demo && !log.childElementCount)
+          complete(
+            message(""),
+            "<p>Your event moved to <strong>Lake Hall</strong>. I’ll check your walk against the <strong>6:15 pm</strong> train.</p>",
+            "route",
+          );
+        const own = demo
+          ? null
+          : message(
+              context
+                .map((a) => `<div>${icon(a.icon)} ${escapeText(a.name)}</div>`)
+                .join("") + escapeText(text),
+              true,
+            );
+        const el = message("");
+        // A later decision must also retire actions on failed and stopped replies.
+        const group = category(k);
+        if (group) el.dataset.group = group;
+        if (k === "cancel") el.dataset.hold = String(state.holdRevision);
+        el.hidden = true;
+        const needsCalendar =
+          context.some((a) => a.icon === "calendar") ||
+          [
+            "brief",
+            "meet",
+            "change",
+            "pick",
+            "decide",
+            "route",
+            "cancel",
+          ].includes(k) || k.startsWith("slot");
+        function finish() {
+          el.hidden = false;
+          const reading =
+            log.scrollHeight - log.clientHeight - log.scrollTop > 110;
+          owner.job = null;
+          if (k === "cancel" && (!state.slot || el.dataset.hold !== String(state.holdRevision))) {
+            complete(el, "<p>That hold changed. No calendar changes were made.</p>");
+            updateComposer();
+            homeList();
+            return;
+          }
+          const skill =
+            k === "list"
+              ? 0
+              : k === "brief"
+                ? 1
+                : category(k) === "travel" &&
+                    k !== "save" &&
+                    k !== "undo" &&
+                    k !== "keep"
+                  ? 2
+                  : -1;
+          if (
+            owner === guideChat &&
+            (category(k) !== "travel" ||
+              context.some((a) => a.local) ||
+              travelStatus() !== "Waiting for a change")
+          ) {
+            const blocked = travelStatus() !== "Waiting for a change";
+            complete(
+              el,
+              blocked
+                ? "<p>" +
+                    travelStatus() +
+                    ". I haven’t changed the itinerary.</p>" +
+                    buttons(btn("guide", "Review limits"))
+                : "<p>I only handle return trips. You can ask Mirla in your main conversation.</p>" +
+                    buttons(btn("talk:mirla", "Open Mirla")),
+            );
+          } else if (state.disabled[skill])
+            complete(
+              el,
+              "<p>This skill is off.</p>" +
+                buttons(btn(`skill:${skill}`, "Review skill")),
+            );
+          else if (k === "list") createList(el, text);
+          else if (!state.calendar && needsCalendar) {
+            complete(
+              el,
+              "<p>Calendar access is off. You can review access and try again.</p>" +
+                buttons(
+                  btn("settings", "Review access"),
+                  btn(`retry:${k}`, "Retry"),
+                ),
+            );
+          } else {
+            if (
+              !demo &&
+              owner === mainChat &&
+              !garden.privateMode &&
+              (k === "creative" || k === "route")
+            )
+              updateWorld({ ...garden, request: text.slice(0, 128) });
+            if (group)
+              for (const previous of pane.querySelectorAll(
+                `[data-group="${group}"] .actions`,
+              ))
+                previous.remove();
+            if (owner === guideChat && (k === "route" || k === "decide"))
+              owner.completions++;
+            complete(
+              el,
+              ...(k === "focus"
+                ? creativeReply(personal)
+                : k === "creative"
+                  ? creativeReply(task)
+                  : response(k)),
+            );
+          }
+          updateComposer();
+          homeList();
+          if (owner === active && !pane.inert && !reading)
+            scrollTurn(own || el);
+          else if (demo) owner.scroll = 1e6;
+        }
+        // Explain a pre-existing pause before registering any work.
+        if (owner === guideChat && travelStatus() !== "Waiting for a change")
+          return finish();
+        owner.job = {
+          needsCalendar,
+          demo,
+          k,
+          el,
+          finish,
+          timer: setTimeout(
+            finish,
+            demo
+              ? k === "route"
+                ? 16000
+                : 11500
+              : [
+                    "route",
+                    "meet",
+                    "brief",
+                    "decide",
+                    "pick",
+                    "focus",
+                    "creative",
+                  ].includes(k)
+                ? 4200
+                : 250,
+          ),
+        };
+        updateComposer();
+        homeList();
+        if (own) scrollTurn(own);
+        else owner.scroll = 1e6;
+      }
+      function category(k) {
+        if (["route", "decide", "save", "keep", "undo"].includes(k))
+          return "travel";
+        if (
+          ["meet", "change", "pick", "cancel"].includes(k) ||
+          k.startsWith("slot")
+        )
+          return "calendar";
+        return "";
+      }
+      function scrollTurn(el) {
+        thread.scrollTop +=
+          el.getBoundingClientRect().top -
+          thread.getBoundingClientRect().top -
+          90;
+      }
+      function ask(k) {
+        if (pane.inert)
+          selectBook(
+            hasAgent() && category(k) === "travel" ? guideChat : mainChat,
+          );
+        send(k, actions[k][3]);
+      }
+      function infer(text) {
+        if (/^(no|cancel|stop|don’t|don't|never)\b/i.test(text))
+          return "unknown";
+        if (/checklist/i.test(text)) return "list";
+        if (
+          /write|writing|letter|essay|study|research|poem|newsletter|chapter/i.test(
+            text,
+          )
+        )
+          return "creative";
+        if (/draft|email/i.test(text)) return "mail";
+        if (/train|leave|station|ticket|route|travel|itinerary/i.test(text))
+          return "route";
+        if (/meet|mara|time|calendar|friday|schedule/i.test(text))
+          return "meet";
+        if (/brief|tomorrow|today|morning|update/i.test(text)) return "brief";
+        if (/budget|cost|spent/i.test(text)) return "budget";
+        return "unknown";
+      }
+
+      const wide = matchMedia("(min-width:680px)");
+      const rail = $("rail"),
+        navigation = $("navigation");
+      const hasAgent = () => ["waiting", "paused"].includes(state.guide);
+      function travelStatus() {
+        if (state.paused) return "Background work paused";
+        if (!state.calendar) return "Calendar access needed";
+        if (!state.limit) return "Budget reached";
+        if (state.disabled[2]) return "Journey planner off";
+        if (state.guide === "paused") return "Paused";
+        return "Waiting for a change";
+      }
+      function workspaceNav() {
+        const open = wide.matches && !state.collapsed;
+        rail.hidden = !open;
+        navigation.setAttribute(
+          "aria-expanded",
+          String(open || (!overlay.hidden && overlay.dataset.view === "hub")),
+        );
+        navigation.setAttribute(
+          "aria-label",
+          open ? "Collapse workspace" : "Open workspace",
+        );
+        navigation.setAttribute(
+          "aria-controls",
+          wide.matches ? "rail" : "panel",
+        );
+        const current = String(hasAgent());
+        if (rail.dataset.agent !== current) {
+          rail.dataset.agent = current;
+          rail.innerHTML =
+            label("Workspace") +
+            workspaceLinks() +
+            row("settings", "settings", "Settings");
+        }
+      }
+      navigation.innerHTML = icon("rail");
+      navigation.onclick = () => {
+        if (!wide.matches) return show("hub");
+        state.collapsed = !state.collapsed;
+        workspaceNav();
+      };
+      wide.addEventListener("change", () => {
+        if (!overlay.hidden && stack.some((entry) => entry.view === "hub"))
+          closePanel();
+        workspaceNav();
+      });
+      function cover(agent, caption) {
+        return `<div class="vista">${agent ? plumage("wayfinder", !!guideChat.job) : `<span class="bearing">${icon("train")}</span>`}<div><h2>${agent ? "Wayfinder" : "Return trains"}</h2><div>${caption}</div></div></div>`;
+      }
+      function travelCard() {
+        const proposal = state.guide === "offered";
+        const agent = hasAgent();
+        const heading = agent || proposal;
+        return `<div class="traveller">${cover(heading, proposal ? "Proposed travel specialist" : agent ? "Travel specialist" : "Managed by Mirla")}
+ <div class="frost">${
+   proposal
+     ? `<p>Watch return trains across trips and flag changes that put a connection at risk.</p><div class="pair">${btn("review", "Review limits", "pill")}${btn("solo", "Keep with Mirla", "pill")}</div>`
+     : `<div class="condition">${icon("time")}${agent && guideChat.job ? statusText(guideChat.job.k) : travelStatus()}</div>${row(agent ? "guide" : "responsibility", "file", "Return train · 6:15 pm", agent ? "Inspect specialist" : "View trip details")}`
+ }</div></div>`;
+      }
+      function updateTravel() {
+        if (!state.travelId) return;
+        const holder = $(state.travelId);
+        const intro =
+          state.guide === "offered"
+            ? "I can handle this myself or bring in a travel specialist. You’ll still hear from me either way."
+            : hasAgent()
+              ? "Wayfinder has a chat for your trips. I’ll bring decisions back here."
+              : "I’ll keep your return trips here. Your itinerary and limits stay the same.";
+        if (!holder.querySelector(".traveller"))
+          complete(holder, `<p>${intro}</p>${travelCard()}`, "route");
+        else {
+          holder.firstElementChild.textContent = intro;
+          holder.querySelector(".traveller").outerHTML = travelCard();
+          updateText(holder);
+        }
+      }
+      function travelStudy() {
+        selectBook(mainChat);
+        refreshScene();
+        mode(true);
+        if (state.travelId) return jump($(state.travelId));
+        const request = message(
+          "Keep an eye on my return trains across trips.",
+          true,
+        );
+        const holder = message("");
+        state.travelId = holder.id;
+        state.guide = "offered";
+        updateTravel();
+        homeList();
+        scrollTurn(request);
+      }
+      function chooseGuide(choice) {
+        if (
+          state.guide !== "offered" ||
+          (!overlay.hidden && overlay.dataset.view !== "review")
+        )
+          return;
+        if (choice === "waiting" && travelStatus() !== "Waiting for a change")
+          return show("review");
+        state.guide = choice;
+        if (choice === "waiting") resident = composeResident("rail", garden);
+        closePanel(false);
+        homeList();
+        jump($(state.travelId));
+      }
+      function limitRows() {
+        return `<dl class="bounds">
+ <dt>Can read</dt><dd>Trip calendar and rail tickets</dd>
+ <dt>Can change</dt><dd>Private itinerary drafts only</dd>
+ <dt>Excluded</dt><dd>Bookings, payments and messages</dd>
+ <dt>Budget</dt><dd>Up to $${Math.min(1, state.limit)} from the existing daily limit</dd>
+ <dt>Ends</dt><dd>31 May, 6 pm · Bogotá</dd>
+ </dl>`;
+      }
+      function travelPanel(view) {
+        const permission = travelStatus();
+        const blocked = permission !== "Waiting for a change";
+        const status = guideChat.job ? statusText(guideChat.job.k) : permission;
+        switch (view) {
+          case "switcher":
+            return pickAgent();
+          case "profile":
+            return [
+              "Mirla",
+              `<div class="portraitScene"></div><p>One assistant across your conversations. I’ll bring decisions back here, even when I delegate.</p>` +
+                row(
+                  "settings",
+                  "settings",
+                  "Personal controls",
+                  state.paused
+                    ? "Background work paused"
+                    : state.quiet
+                      ? "Suggestions muted"
+                      : "Initiative and permissions",
+                ) +
+                row(
+                  "pause",
+                  "pause",
+                  state.paused
+                    ? "Resume background work"
+                    : "Pause background work",
+                ),
+            ];
+          case "review":
+            return [
+              "Review specialist",
+              cover(true, "Travel specialist") +
+                "<p>Wayfinder would check routes when trip details change. You can chat directly. I’ll bring decisions back to you.</p>" +
+                "<p>A kingfisher will perch by the lake and follow the route while checking a trip.</p>" +
+                limitRows() +
+                (blocked
+                  ? row(
+                      !state.paused &&
+                        state.calendar &&
+                        state.limit &&
+                        state.disabled[2]
+                        ? "skill:2"
+                        : "settings",
+                      "settings",
+                      status,
+                      "Review controls",
+                    )
+                  : btn("accept", "Add Wayfinder", "pill primary full")) +
+                btn("solo", "Keep with Mirla", "full"),
+            ];
+          case "agents":
+            return [
+              "Agents",
+              row("talk:wayfinder", "chat", "Chat with Wayfinder", status) +
+                row("guide", "compass", "Manage Wayfinder") +
+                "<p>Mirla coordinates your specialist and brings decisions to this conversation.</p>",
+            ];
+          case "guide":
+          case "responsibility":
+            return [
+              "Return trips",
+              cover(hasAgent(), status) +
+                label("Next check") +
+                "<p>When your trip calendar changes, compare the walk with your train’s departure.</p>" +
+                limitRows() +
+                row(
+                  `jump:${state.travelId}`,
+                  "chat",
+                  "Return to conversation",
+                ) +
+                (hasAgent()
+                  ? row(
+                      "toggleGuide",
+                      state.guide === "paused" ? "play" : "pause",
+                      state.guide === "paused"
+                        ? "Resume Wayfinder"
+                        : "Pause Wayfinder",
+                    ) + row("retire", "undo", "Retire specialist")
+                  : ""),
+            ];
+          case "retire":
+            return [
+              "Retire Wayfinder?",
+              "<p>The specialist will leave your workspace. Your private itinerary stays with you. Mirla can continue under the current trip permissions.</p>" +
+                btn("confirmRetire", "Retire Wayfinder", "pill primary full") +
+                btn("guide", "Keep specialist", "full"),
+            ];
+        }
+      }
+      function results(query, savedOnly = false) {
+        const matches = msgs()
+          .filter(
+            (m) =>
+              (!savedOnly || saved.has(m.id)) &&
+              messageText(m).toLowerCase().includes(query.toLowerCase()),
+          )
+          .reverse();
+        return (
+          matches
+            .map((m) =>
+              row(
+                `jump:${m.id}`,
+                m.classList.contains("mine") ? "chat" : "brief",
+                escapeText(messageText(m).slice(0, 100)),
+              ),
+            )
+            .join("") ||
+          `<p>${savedOnly ? "Use the bookmark below a reply to save it here." : "No matching messages."}</p>`
+        );
+      }
+      function views(view, arg) {
+        const workspaceView = travelPanel(view) || workViews(view, arg);
+        if (workspaceView) return workspaceView;
+        switch (view) {
+          case "options":
+            return [
+              "Conversation",
+              row("search", "search", "Search messages") +
+                row(
+                  "saved",
+                  "mark",
+                  "Saved replies",
+                  saved.size ? `${String(saved.size)} saved` : "",
+                ) +
+                row("chatFiles", "file", "Files in this chat"),
+            ];
+          case "chatFiles":
+            return [
+              "Files in this chat",
+              (state.travelId || state.route
+                ? row("inspect:0", "train", "Return ticket")
+                : "") +
+                state.lists
+                  .filter((c) => thread.contains($(c.id)))
+                  .map((c) =>
+                    row(
+                      `jump:${c.id}`,
+                      "list",
+                      escapeText(c.items[0].name.slice(0, 42)),
+                    ),
+                  )
+                  .join("") +
+                row("library", "folder", "Browse workspace"),
+            ];
+          case "add":
+            return [
+              "Add to message",
+              `<div class="tiles">${btn("photos", `${icon("photo")}Photos`)}${btn("files", `${icon("file")}Files`)}${btn("workspace", `${icon("folder")}Workspace`)}</div>` +
+                row("skills", "spark", "Use a skill") +
+                row("savedContext", "mark", "Saved replies") +
+                row(
+                  "calendar",
+                  "calendar",
+                  "Calendar",
+                  state.calendar ? "Include availability" : "Review access",
+                ) +
+                row("voice", "wave", "Voice input", "Try a sample transcript") +
+                "<hr><p>Only file names appear in this demo. Nothing is uploaded.</p>",
+            ];
+          case "search":
+            return [
+              "Search messages",
+              `<div class="search">${icon("search")}<input id="query" aria-label="Search messages" placeholder="Find in conversation" autocomplete="off"></div><div id="matches">${results("")}</div>`,
+            ];
+          case "saved":
+            return ["Saved replies", results("", true)];
+          case "savedContext":
+            return [
+              "Saved replies",
+              Array.from(saved)
+                .map((id) =>
+                  row(
+                    `attach:${id}`,
+                    "mark",
+                    escapeText(messageText($(id)).slice(0, 80)),
+                  ),
+                )
+                .join("") ||
+                "<p>Bookmark a reply to reuse it in a message.</p>",
+            ];
+          case "library":
+          case "workspace":
+            return [
+              view === "library" ? "Files & sources" : "From workspace",
+              state.lists
+                .map((c) =>
+                  row(
+                    view === "library" ? `jump:${c.id}` : `attach:${c.id}`,
+                    "list",
+                    escapeText(c.items[0].name.slice(0, 42)),
+                    c.items.filter((i) => i.done).length +
+                      " of " +
+                      c.items.length +
+                      " checked",
+                  ),
+                )
+                .join("") +
+                docs
+                  .map((d, i) =>
+                    row(
+                      (view === "library" ? "inspect:" : "doc:") + i,
+                      i === 1 ? "calendar" : "file",
+                      d,
+                      [
+                        "Travel · Private",
+                        "Availability · Private",
+                        "Event · Private",
+                      ][i],
+                    ),
+                  )
+                  .join("") +
+                (state.plan === "new"
+                  ? row(
+                      view === "library" ? "inspect:3" : "doc:3",
+                      "train",
+                      "Updated itinerary",
+                      "Saved privately",
+                    )
+                  : ""),
+            ];
+          case "inspect":
+            return [
+              docs[arg] || "Updated itinerary",
+              `<p>${[sources.route[1], state.calendar ? (state.slot ? `Private hold at ${state.slot}` : "Friday · 9:00, 10:30 and 11:00 am") : "Calendar access is off.", sources.route[0], "Walk from Lake Hall at 5:40 pm. Your train departs at 6:15 pm."][arg]}</p>` +
+                row(`doc:${arg}`, "plus", "Add to message"),
+            ];
+          case "source":
+            return [
+              "Sources",
+              sources[$(arg).dataset.source]
+                .map((s, i) => `<p>${i + 1}. &nbsp; ${s}</p>`)
+                .join("") + row("library", "folder", "Browse workspace"),
+            ];
+          case "voice":
+            return [
+              "Voice input",
+              "<p>This preview uses a sample recording transcript. Your microphone stays off.</p>" +
+                row(
+                  "dictate",
+                  "wave",
+                  "“What’s on my calendar Friday?”",
+                  "Insert into draft",
+                ),
+            ];
+          case "settings":
+            return [
+              "Agent settings",
+              label("Initiative") +
+                row(
+                  "pause",
+                  "pause",
+                  "Background work",
+                  state.paused
+                    ? "Paused · Direct chat still works"
+                    : "Check for relevant changes",
+                  !state.paused,
+                ) +
+                row(
+                  "mute",
+                  "night",
+                  "Quiet mode",
+                  "Hide proactive suggestions",
+                  state.quiet,
+                ) +
+                "<hr>" +
+                label("Access & spending") +
+                row(
+                  "access",
+                  "calendar",
+                  "Calendar",
+                  "Ask before each change",
+                  state.calendar,
+                ) +
+                row(
+                  "limit",
+                  "settings",
+                  "Daily limit",
+                  `$0 used of $${state.limit} · Sample budget`,
+                ) +
+                "<p>These controls apply only to this local preview.</p>",
+            ];
+          case "limit":
+            return [
+              "Daily limit",
+              "<p>Sample allowance for background work. The preview never incurs charges.</p>" +
+                [0, 1, 5, 10]
+                  .map((v) =>
+                    row(
+                      `cap:${v}`,
+                      state.limit === v ? "check" : "time",
+                      v ? `$${v} per day` : "No spending",
+                    ),
+                  )
+                  .join(""),
+            ];
+          case "activity": {
+            const current = msgs().filter(
+              (m) => m.querySelector(".actions") && m.dataset.group,
+            );
+            return [
+              `${active.title}’s activity`,
+              (state.guide === "offered"
+                ? row(
+                    "review",
+                    "compass",
+                    "Travel specialist",
+                    "Optional · Review limits",
+                  )
+                : state.travelId
+                  ? row(
+                      "responsibility",
+                      "train",
+                      "Return trips",
+                      guideChat.job
+                        ? "Review scope and limits"
+                        : travelStatus(),
+                    )
+                  : "") +
+                (active.job
+                  ? row(
+                      "close",
+                      "time",
+                      statusText(active.job.k),
+                      "Return to chat",
+                    ) + row("stop", "stop", "Stop work")
+                  : "") +
+                (current.length
+                  ? label("In conversation") +
+                    current
+                      .reverse()
+                      .map((el) =>
+                        row(
+                          `jump:${el.id}`,
+                          el.dataset.group === "travel" ? "train" : "calendar",
+                          el.querySelector("[data-do^='allow']")
+                            ? "Waiting for approval"
+                            : el.dataset.group === "travel"
+                              ? "Travel plan"
+                              : "Friday meeting",
+                          escapeText(messageText(el).slice(0, 78)),
+                        ),
+                      )
+                      .join("")
+                  : "") +
+                label("Background") +
+                row(
+                  "pauseActivity",
+                  state.paused ? "play" : "pause",
+                  state.paused
+                    ? "Resume background work"
+                    : "Pause background work",
+                  state.paused
+                    ? "Paused"
+                    : !state.limit
+                      ? "No spending allowed"
+                      : books.some((b) => b.job?.demo)
+                        ? "Working now"
+                        : "Idle · Waiting for changes",
+                ) +
+                row(
+                  "settings",
+                  "settings",
+                  "Agent settings",
+                  `$0 used of $${state.limit} today`,
+                ),
+            ];
+          }
+        }
+      }
+      function closePanel(restore = true) {
+        if (overlay.hidden) return;
+        overlay.hidden = true;
+        workspaceNav();
+        $("desk").inert = false;
+        $("rail").inert = false;
+        if (restore)
+          (opener?.isConnected && !opener.hidden
+            ? opener
+            : $("identity")
+          ).focus({
+            preventScroll: true,
+          });
+      }
+      const stack = [];
+      function show(view, arg, back = false) {
+        if (overlay.hidden) stack.length = 0;
+        if (!back) {
+          const prev = stack.findIndex((x) => x.view === view);
+          if (prev !== -1) stack.length = prev;
+          stack.push({ view, arg });
+        }
+
+        const [title, contents] = views(view, arg);
+        if (overlay.hidden) opener = document.activeElement;
+        overlay.dataset.view = view;
+        overlay.hidden = false;
+        workspaceNav();
+        $("desk").inert = true;
+        $("rail").inert = true;
+        panel.innerHTML = `<div class="panelhead">${stack.length > 1 ? tool("previous", "Previous panel", "back", 'class="round"') : ""}<h2 id="paneltitle">${title}</h2>${tool("close", "Close", "close", 'class="round"')}</div>${contents}`;
+        panel.scrollTop = 0;
+        if (!motion.matches)
+          panel.animate(
+            [
+              {
+                opacity: 0,
+                transform:
+                  "translateY(" +
+                  (view === "options" ? "-5" : "12") +
+                  "px) scale(.98)",
+              },
+              { opacity: 1, transform: "none" },
+            ],
+            { duration: 175, easing: "ease-out" },
+          );
+        if (view === "search")
+          $("query").oninput = () => {
+            $("matches").innerHTML = results($("query").value);
+          };
+        ($("query") || panel.querySelector("button")).focus({
+          preventScroll: true,
+        });
+      }
+      function reset() {
+        selectBook(mainChat);
+        garden = initialGarden();
+        resident = undefined;
+        previousGarden = undefined;
+        for (const b of books) {
+          clearTimeout(b.job?.timer);
+          b.job = null;
+          b.completions = 0;
+          b.log.replaceChildren();
+          b.saved.clear();
+          b.files = [];
+          b.draft = "";
+          b.scroll = 0;
+        }
+        state = stateDefaults();
+        attachments = [];
+        saved.clear();
+        input.value = "";
+        thread.replaceChildren();
+        mode(false);
+        homeList();
+        updateComposer();
+      }
+      function enter(focus) {
+        selectBook(mainChat);
+        refreshScene();
+        mode(true);
+        if (!thread.childElementCount) {
+          complete(
+            message(""),
+            "<p>Your event moved to <strong>Lake Hall</strong>. It’s closer to the station, so you may have a little longer before your train.</p>" +
+              buttons(action("route", "Check the route", true)),
+            "route",
+          );
+        }
+        if (focus) input.focus({ preventScroll: true });
+      }
+      function handle(key, button) {
+        const [cmd, arg] = key.split(":");
+        switch (cmd) {
+          case "talk":
+            talk(arg);
+            break;
+          case "solo":
+            chooseGuide("solo");
+            break;
+          case "accept":
+            chooseGuide("waiting");
+            break;
+          case "toggleGuide":
+            state.guide = state.guide === "paused" ? "waiting" : "paused";
+            homeList();
+            show(overlay.dataset.view);
+            break;
+          case "confirmRetire":
+            state.guide = "retired";
+            resident = undefined;
+            selectBook(mainChat);
+            closePanel(false);
+            homeList();
+            jump($(state.travelId));
+            break;
+          case "study":
+            travelStudy();
+            break;
+          case "previous": {
+            stack.pop();
+            const prev = stack.at(-1);
+            show(prev.view, prev.arg, true);
+            break;
+          }
+          case "act":
+            ask(arg);
+            break;
+          case "convert":
+            input.value =
+              "Make a checklist: " +
+              button.closest(".response").previousElementSibling.textContent;
+            updateComposer();
+            input.focus();
+            break;
+          case "preview": {
+            // Background work has no person-authored message to replay.
+            const blocked = previewBlock(active);
+            if (blocked) return show(...blocked);
+            button.closest(".actions").remove();
+            send(arg, "", [], true);
+            break;
+          }
+          case "retry": {
+            const node = button.closest(".response");
+            button.closest(".actions").remove();
+            if (arg === "cancel" && node.dataset.hold !== String(state.holdRevision)) {
+              complete(node, "<p>That hold changed. No calendar changes were made.</p>");
+              break;
+            }
+            send(
+              arg,
+              node.previousElementSibling?.textContent ||
+                actions[arg]?.[3] ||
+                "Try again",
+            );
+            break;
+          }
+          case "stop":
+            closePanel();
+            stop();
+            break;
+          case "close":
+            closePanel();
+            break;
+          case "jump":
+            jump($(arg));
+            break;
+          case "remove":
+            attachments.splice(+arg, 1);
+            updateComposer();
+            input.focus();
+            break;
+          case "reply":
+          case "attach":
+            add({
+              icon: "reply",
+              name: messageText($(arg)).slice(0, 72),
+              topic: $(arg).dataset.source,
+            });
+            break;
+          case "copy": {
+            const t = messageText($(arg));
+            const fallback = () => {
+              const range = document.createRange();
+              range.selectNodeContents($(arg).firstElementChild);
+              const selection = getSelection();
+              selection.removeAllRanges();
+              selection.addRange(range);
+            };
+            if (!navigator.clipboard) fallback();
+            else
+              navigator.clipboard
+                .writeText(t)
+                .then(() => {
+                  button.innerHTML = icon("check");
+                  setTimeout(() => {
+                    button.innerHTML = icon("copy");
+                  }, 1100);
+                })
+                .catch(fallback);
+            break;
+          }
+          case "mark": {
+            if (saved.has(arg)) saved.delete(arg);
+            else saved.add(arg);
+            button.setAttribute("aria-pressed", String(saved.has(arg)));
+            button.setAttribute(
+              "aria-label",
+              saved.has(arg) ? "Remove bookmark" : "Bookmark reply",
+            );
+            break;
+          }
+          case "allow":
+          case "decline": {
+            const el = button.closest(".response");
+            if (cmd === "allow" && state.calendar) {
+              state.slot = slots[arg];
+              state.holdRevision++;
+              complete(
+                el,
+                `<p>Held <strong>Friday at ${state.slot}</strong> for 30 minutes. Only you can see it. Mara hasn’t been notified.</p>${buttons(action("change", "Change time"), action("cancel", "Remove hold"))}`,
+                "meet",
+              );
+            } else
+              complete(
+                el,
+                "<p>No calendar changes were made.</p>" +
+                  buttons(action("meet", "Review times")),
+              );
+            homeList();
+            jump(el);
+            break;
+          }
+          case "files":
+          case "photos":
+            $(cmd).click();
+            break;
+          case "calendar":
+          case "doc": {
+            const i = cmd === "calendar" ? 1 : +arg;
+            if (i === 1 && !state.calendar) return show("settings");
+            add({
+              icon: i === 1 ? "calendar" : "file",
+              name: docs[i] || "Updated itinerary",
+              topic: i === 1 ? "meet" : "route",
+            });
+            break;
+          }
+          case "dictate":
+            closePanel(false);
+            input.value += `${input.value ? " " : ""}What’s on my calendar Friday?`;
+            updateComposer();
+            input.focus();
+            break;
+          case "quiet":
+            state.quiet = !state.quiet;
+            homeList();
+            closePanel();
+            break;
+          case "mute":
+          case "pause":
+          case "pauseActivity":
+          case "access":
+          case "cap": {
+            if (cmd === "cap") state.limit = Number(arg);
+            else if (cmd === "mute") state.quiet = !state.quiet;
+            else if (cmd === "access") {
+              state.calendar = !state.calendar;
+              if (!state.calendar) {
+                // A grant belongs to the workspace, including inactive chats.
+                active.files = attachments;
+                for (const book of books) {
+                  book.files = book.files.filter((a) => a.icon !== "calendar");
+                  if (book.job?.needsCalendar) stop(book);
+                  for (const approval of book.log.querySelectorAll('[data-do^="allow:"]'))
+                    complete(
+                      approval.closest(".response"),
+                      "<p>Calendar access changed. Request cancelled.</p>",
+                    );
+                }
+                attachments = active.files;
+                updateComposer();
+              }
+            } else state.paused = !state.paused;
+            homeList();
+            show(cmd === "pauseActivity" ? "activity" : "settings");
+            panel
+              .querySelector(`[data-do="${cmd === "cap" ? "limit" : cmd}"]`)
+              ?.focus();
+            break;
+          }
+          default:
+            workspaceAction(cmd, arg, button);
+        }
+      }
+      $("composer").onsubmit = (e) => {
+        e.preventDefault();
+        if (active.job) return stop();
+        const text = input.value.trim();
+        if (!text && !attachments.length) return show("voice");
+        if (
+          /^(?:show me |try |review )?(?:a )?(?:travel )?specialist[.!?]?$/i.test(
+            text,
+          )
+        ) {
+          input.value = "";
+          updateComposer();
+          travelStudy();
+          return;
+        }
+        const k = infer(text),
+          context = attachments;
+        input.value = "";
+        attachments = [];
+        send(
+          context.some((a) => a.local)
+            ? "file"
+            : k === "unknown"
+              ? context.find((a) => a.topic)?.topic || "unknown"
+              : k,
+          text,
+          context,
+        );
+      };
+      input.oninput = updateComposer;
+      input.onkeydown = (e) => {
+        if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+          e.preventDefault();
+          if (!active.job) $("composer").requestSubmit();
+        }
+      };
+      for (const id of ["photos", "files"])
+        $(id).onchange = (e) => {
+          for (const f of e.target.files)
+            add({
+              icon: id === "photos" ? "photo" : "file",
+              name: f.name,
+              local: true,
+            });
+          e.target.value = "";
+        };
+      $("identity").insertAdjacentHTML("beforeend", icon("down"));
+      $("latest").innerHTML = icon("down");
+      $("latest").onclick = () => {
+        thread.scrollTop = thread.scrollHeight;
+        input.focus({ preventScroll: true });
+      };
+      $("switch").onclick = () => enter(false);
+      $("ask").onclick = () => enter(true);
+      $("back").onclick = () => mode(false);
+      $("reset").onclick = reset;
+      $("hour").onclick = () =>
+        toggle("lighting", "hour", $("lighting").hidden);
+      document.addEventListener("click", (e) => {
+        if (e.target === overlay) return closePanel();
+        if (!e.target.closest("#hour,#lighting"))
+          toggle("lighting", "hour", false);
+        const b = e.target.closest("button");
+        if (!b) return;
+        if (b.dataset.hourChoice) {
+          light = b.dataset.hourChoice;
+          lightScene();
+          toggle("lighting", "hour", false);
+          $("hour").focus();
+        } else if (b.dataset.action === "chat") enter(false);
+        else if (b.dataset.action) ask(b.dataset.action);
+        else if (b.dataset.panel) show(b.dataset.panel);
+        else if (b.dataset.do) handle(b.dataset.do, b);
+      });
+      document.addEventListener("keydown", (e) => {
+        if (editor.open) return;
+        if (e.key === "Escape") {
+          if (!overlay.hidden) closePanel();
+          else if (!$("lighting").hidden) {
+            toggle("lighting", "hour", false);
+            $("hour").focus();
+          } else mode(false);
+        } else if (e.key === "Tab" && !overlay.hidden) {
+          const items = panel.querySelectorAll("button,input,textarea,select");
+          const first = items[0],
+            last = items[items.length - 1];
+          if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          }
+          if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      });
+      // A hanging object must clear the greeting even after text reflows.
+      function placeBranch() {
+        const branch = $("habitat");
+        const top = $("garden").querySelector("header").offsetHeight;
+        const room = $("welcome").offsetTop - $("home").scrollTop - 12;
+        // The portrait switcher remains available when space is too tight.
+        branch.style.visibility = room < 88 ? "hidden" : "";
+        branch.style.setProperty("--room", `${Math.max(0, room)}px`);
+        branch.style.setProperty("--branch-top", `${top + Math.max(0, room - 220) / 2}px`);
+      }
+      const layout = new ResizeObserver(placeBranch);
+      for (const id of ["home", "welcome", "suggestions", "empty"])
+        layout.observe($(id));
+      $("home").addEventListener("scroll", placeBranch);
+      function fitPrompt() {
+        const width = input.clientWidth / parseFloat(getComputedStyle(input).fontSize);
+        input.placeholder = width < 9 ? "Message" : `Message ${active.title}`;
+      }
+      const header = $("desk").querySelector("header");
+      new ResizeObserver(() => {
+        $("desk").style.setProperty("--top", `${header.offsetHeight + 9}px`);
+      }).observe(header);
+      new ResizeObserver(fitPrompt).observe(input);
+      new ResizeObserver(sync).observe($("dock"));
+      thread.onscroll = guideLog.onscroll = sync;
+      reset();
+
+      const canvas = $("sparkles"),
+        ctx = canvas.getContext("2d");
+      let frame = 0,
+        last = 0;
+      function glint(x, y, r, opacity) {
+        const light = ctx.createRadialGradient(x, y, 0, x, y, r);
+        light.addColorStop(0, `rgba(255,249,175,${opacity})`);
+        light.addColorStop(0.24, `rgba(255,200,65,${opacity * 0.6})`);
+        light.addColorStop(1, "rgba(255,193,72,0)");
+        ctx.fillStyle = light;
+        ctx.fillRect(x - r, y - r, r * 2, r * 2);
+      }
+      function paint(t) {
+        frame = requestAnimationFrame(paint);
+        if (t - last < 50) return;
+        last = t;
+        const w = canvas.width,
+          h = canvas.height;
+        ctx.clearRect(0, 0, w, h);
+        const img = $("view").querySelector("img.lit");
+        const pos = parseFloat(getComputedStyle(img).objectPosition) / 100;
+        const scale = Math.max(w / 1672, h / 941);
+        ctx.save();
+        ctx.translate((w - 1672 * scale) * pos, (h - 941 * scale) * 0.5);
+        ctx.scale(scale, scale);
+        for (let i = 0; i < 43; i++) {
+          const y = 486 + ((i * 57) % 100);
+          const x = 395 + ((i * 173) % 370) + Math.sin(i * 2 + t * 0.00087) * 5;
+          const k = Math.sin(i * 1.7 + t * (0.0011 + i * 0.000018));
+          ctx.fillStyle = `rgba(255,248,204,${0.31 * Math.max(0, k) ** 3})`;
+          ctx.fillRect(x, y, 6 + 6 * k, 2);
+        }
+        for (let i = 0; i < 18; i++) {
+          const a = i * 19.86,
+            tick = t * 0.00028;
+          const x =
+            370 +
+            ((i * 93) % 1080) +
+            21 * Math.sin(a + tick * 0.87) +
+            7 * Math.sin(a + tick * 2.5);
+          const y =
+            540 +
+            ((i * 199) % 340) +
+            26 * Math.sin(a + tick) +
+            8 * Math.cos(a + tick * 2.1);
+          glint(
+            x,
+            y,
+            hour === "morning" ? 4 : 10,
+            (hour === "morning" ? 0.42 : 0.94) *
+              (0.5 + 0.5 * Math.sin(a + tick * (1.2 + i * 0.1))) ** 3,
+          );
+        }
+        ctx.restore();
+      }
+      let visible = true;
+      function animate() {
+        cancelAnimationFrame(frame);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        if (pane.inert && visible && !motion.matches && !document.hidden)
+          frame = requestAnimationFrame(paint);
+      }
+      new ResizeObserver(() => {
+        canvas.width = canvas.clientWidth * Math.min(devicePixelRatio, 2);
+        canvas.height = canvas.clientHeight * Math.min(devicePixelRatio, 2);
+        animate();
+      }).observe(canvas);
+      new IntersectionObserver((entries) => {
+        visible = entries[0].isIntersecting;
+        animate();
+      }).observe(canvas);
+      motion.addEventListener("change", animate);
+      document.addEventListener("visibilitychange", animate);
+      if (location.hash === "#conversation") enter(false);
+      if (location.hash === "#specialist") travelStudy();
+      if (location.hash === "#flock") {
+        light = "evening";
+        lightScene();
+        travelStudy();
+        chooseGuide("waiting");
+        mode(false);
+      }
+    </script>
+  </body>
+</html>

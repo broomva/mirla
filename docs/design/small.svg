@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+<title>Mirla</title>
+<rect width="16" height="16" rx="4" fill="#10354b"/>
+<path fill="white" d="M1 14C5 9 2 2 8 2q4 0 4 4L11 8q2 6-4 6Z"/>
+<path fill="#ffbf34" d="M11 5h5l-5 3Z"/>
+<circle cx="8" cy="6" r="2" stroke="#ffbf34" fill="#10354b"/>
+</svg>
