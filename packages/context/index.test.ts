@@ -1105,6 +1105,12 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 		const revised = await author.beforeModel(wide);
 		expect(revised.request).toContain("corrected count");
 		expect(revised.request).not.toContain("private count");
+		sa.state.sources.push(corrected.revision);
+		const readCorrection = () => author.beforeOperation([corrected.revision]);
+		expect(await readCorrection()).toMatchObject({
+			status: "found",
+			data: [{ revision: corrected.revision, assertion: "corrected count" }],
+		});
 		const cached = await memory.payload(a.e, sa.query);
 		await memory.forget(a.e, corrected.revision);
 		const staleAuthor = createContext(
@@ -1121,9 +1127,7 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 		const erased = await author.beforeModel(wide);
 		expect(erased.request).not.toContain("corrected count");
 		expect(erased.request).not.toContain("inferred count");
-		expect((await author.beforeOperation([privateFact.revision])).status).toBe(
-			"unavailable",
-		);
+		expect(await readCorrection()).toEqual({ status: "unavailable" });
 		await db`update identity_member set active=false where person_id=${a.id}`;
 		await expect(author.beforeModel(wide)).rejects.toThrow();
 		await expect(author.beforeOperation([])).rejects.toThrow();
