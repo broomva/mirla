@@ -1,6 +1,13 @@
 import type { SQL, TransactionSQL } from "bun";
 import type { Resource } from "../../billing";
 import type { Execution } from "../../identity";
+import {
+	agentRemaining,
+	bindChild,
+	bindRoot,
+	pinTask,
+	takeAttempt,
+} from "./agents";
 import { billingIsolation, ledger, pin } from "./authority";
 
 export interface Assignment {
@@ -102,6 +109,23 @@ async function remaining(tx: TransactionSQL, g: Goal, t: Task) {
 	return t.share - row.allocated;
 }
 
+async function availableTo(tx: TransactionSQL, e: Execution, g: Goal, t: Task) {
+	const share = await remaining(tx, g, t);
+	return e.agentId
+		? Math.min(share, await agentRemaining(tx, t.id, g.resource))
+		: share;
+}
+
+async function signalParent(
+	tx: TransactionSQL,
+	g: Goal,
+	parent: string,
+	child: string,
+) {
+	const eventId = `child/${child}`;
+	await tx`insert into commitment_event(task,revision,event_id) values(${parent},${g.revision},${eventId})`;
+	await tx`update commitment_task set state='ready',reason=${eventId},wake_at=null where id=${parent} and state='waiting'`;
+}
 async function publish(
 	tx: TransactionSQL,
 	g: Goal,
@@ -150,12 +174,21 @@ export class Goals {
 		required(m.success);
 		required(m.audience);
 		return this.db.begin(async (tx) => {
+			// Retirement holds the roster exclusively while enumerating roots.
+			// Join that order before inserting a goal that a claim could lock.
+			if (e.agentId !== undefined || e.agentRevision !== undefined) {
+				const [schema] =
+					await tx`select to_regclass('agent_roster') is not null as installed`;
+				if (!schema.installed) throw Error("Agent access denied");
+				await tx`select 1 from agent_roster where person_id=${e.personId} for share`;
+			}
 			const [g] =
 				await tx`insert into commitment_goal(person_id,workspace_id,goal_id,mandate,deadline,resource,ceiling)
  values(${e.personId},${e.workspaceId},${e.goalId},${m},${expires},${resource},${units(ceiling)}) returning id`;
 			await record(tx, g.id, e);
 			const [root] =
 				await tx`insert into commitment_task(goal,assignment,share,reason) values(${g.id},${m},${ceiling},'request') returning id`;
+			await bindRoot(tx, e, root.id);
 			return root.id as string;
 		});
 	}
@@ -163,9 +196,9 @@ export class Goals {
 		const e = structuredClone(execution);
 		return this.db.begin(async (tx) => {
 			const g = await lock(tx, e);
-			const { mandateExpiresAt } = await pin(tx, e, true);
+			const { mandateExpiresAt } = await pinTask(tx, e, g.id, undefined, true);
 			const tasks =
-				await tx`select id,parent,assignment,share::float8,state,checkpoint,wake_at,reason,lease_end from commitment_task where goal=${g.id}`;
+				await tx`select id,parent,assignment,share::float8,state,checkpoint-'legacyAgentId' as checkpoint,wake_at,reason,lease_end from commitment_task where goal=${g.id}`;
 			const history =
 				await tx`select * from commitment_revision where goal=${g.id} order by revision`;
 			const artifacts =
@@ -205,12 +238,14 @@ export class Goals {
 			throw Error("Invalid steering");
 		await this.db.begin(billingIsolation, async (tx) => {
 			const g = await lock(tx, e);
+			await pinTask(tx, e, g.id, undefined, true);
 			if (
 				g.status === "cancelled" ||
 				g.status === "complete" ||
 				(input !== "cancel" && g.revision !== revision)
 			)
 				throw Error("Goal changed");
+
 			const status =
 				input === "cancel"
 					? "cancelled"
@@ -249,7 +284,7 @@ export class Goals {
 		const e = structuredClone(execution);
 		return this.db.begin(async (tx) => {
 			const g = await lock(tx, e);
-			await pin(tx, e, true);
+			await pinTask(tx, e, g.id, undefined, true);
 			return publish(tx, g, resource, base, artifact);
 		});
 	}
@@ -262,7 +297,7 @@ export class Goals {
 		const e = structuredClone(execution);
 		return this.db.begin(async (tx) => {
 			const g = await lock(tx, e);
-			const { mandateExpiresAt } = await pin(tx, e);
+			const { mandateExpiresAt } = await pinTask(tx, e, g.id, task);
 			if (g.status !== "active" || revision !== g.revision) return null;
 			const [t] =
 				await tx`update commitment_task set fence=gen_random_uuid(),execution=${e.executionId},
@@ -270,8 +305,18 @@ export class Goals {
  where goal=${g.id} and id=${task} and ${g.deadline} > clock_timestamp()
  and (state='ready' or (state='waiting' and wake_at<=clock_timestamp()))
  and (fence is null or lease_end<=clock_timestamp())
- returning id,parent,assignment,checkpoint,share::float8,fence,reason,lease_end`;
+ returning id,parent,assignment,checkpoint-'legacyAgentId' as checkpoint,
+ checkpoint->>'legacyAgentId' as legacy_agent_id,share::float8,fence,reason,lease_end`;
 			if (!t) return null;
+			if (t.parent && !(await takeAttempt(tx, e, task))) {
+				// Only a claimable child reaches this point. Commit cancellation
+				// and the parent wake together without issuing a ninth lease.
+				await tx`update commitment_task set state='cancelled',reason='attempts exhausted',
+ execution=null,fence=null,lease_end=null,wake_at=null where id=${task}`;
+				await signalParent(tx, g, t.parent, task);
+				await tx`select pg_notify('commitment_stop',${g.id})`;
+				return null;
+			}
 			// Capture a stable batch. A replacement receives every uncheckpointed event.
 			const events = await tx`with observed as (
  update commitment_event set observed_by=${t.fence}
@@ -297,8 +342,11 @@ export class Goals {
 				leaseEndsAt: t.lease_end as Date,
 				resource: g.resource,
 				checkpoint: t.checkpoint as Checkpoint | null,
+				...(t.legacy_agent_id
+					? { legacyAgentId: t.legacy_agent_id as string }
+					: {}),
 				reason: t.reason as string,
-				remaining: await remaining(tx, g, t),
+				remaining: await availableTo(tx, e, g, t),
 			};
 		});
 	}
@@ -315,8 +363,9 @@ export class Goals {
  where goal=${g.id} and id=${l.task} and execution=${e.executionId} and fence=${l.fence} and lease_end>clock_timestamp() and ${g.deadline}>clock_timestamp()`;
 			if (!t || g.status !== "active" || g.revision !== l.revision)
 				throw Error("Stale lease");
+			await pinTask(tx, e, g.id, t.id);
 			const result = await fn(tx, g, t);
-			await pin(tx, e);
+			await pinTask(tx, e, g.id, t.id);
 			const [valid] =
 				await tx`select 1 where clock_timestamp()<${t.lease_end} and clock_timestamp()<${g.deadline}`;
 			if (!valid) throw Error("Stale lease");
@@ -325,28 +374,52 @@ export class Goals {
 	}
 	// Use the same task share, child allocations and unsettled holds as start().
 	async available(e: Execution, lease: Lease) {
-		return this.run(e, lease, remaining);
+		const actor = structuredClone(e);
+		return this.run(actor, lease, (tx, g, t) => availableTo(tx, actor, g, t));
 	}
 	async delegate(
 		e: Execution,
 		l: Lease,
 		assignment: Assignment,
 		share: number,
+		target?: Execution,
 	) {
-		const a = structuredClone(assignment);
-		validateAssignment(a);
-		return this.run(e, l, async (tx, g, t) => {
+		const [actor, draft, receiver] = structuredClone([
+			e,
+			assignment,
+			target,
+		] as const);
+		validateAssignment(draft);
+		const { outcome, stop, inputs, capabilities } = draft;
+		const a = { outcome, stop, inputs, capabilities };
+		return this.run(actor, l, async (tx, g, t) => {
 			if (
 				t.parent ||
 				a.capabilities.some((c) => !t.assignment.capabilities.includes(c)) ||
 				Object.entries(a.inputs).some(([k, v]) => t.assignment.inputs[k] !== v)
 			)
 				throw Error("Delegation exceeds scope");
+			const [count] =
+				await tx`select count(*)::int as total from commitment_task where parent=${t.id}`;
+			if (count.total >= 8) throw Error("Delegation limit reached");
 			if (units(share) > (await remaining(tx, g, t)))
 				throw Error("Share unavailable");
 			const [child] =
 				await tx`insert into commitment_task(goal,parent,revision,assignment,share,reason) values(${g.id},${t.id},${g.revision},${a},${share},'delegation') returning id`;
+			await bindChild(tx, actor, child.id, receiver);
 			return child.id as string;
+		});
+	}
+	// A parent may withdraw one branch. A receiver can decline its own lease.
+	async cancelBranch(e: Execution, l: Lease, child: string) {
+		await this.run(e, l, async (tx, g, t) => {
+			const [cancelled] =
+				await tx`update commitment_task set state='cancelled',execution=null,fence=null,lease_end=null,wake_at=null,reason='cancelled'
+ where id=${child} and goal=${g.id} and parent is not null and (parent=${t.id} or id=${t.id})
+ and state in ('ready','waiting') returning id`;
+			if (!cancelled) throw Error("Branch unavailable");
+			if (t.parent) await signalParent(tx, g, t.parent, t.id);
+			await tx`select pg_notify('commitment_stop',${g.id})`;
 		});
 	}
 	async checkpoint(
@@ -386,9 +459,7 @@ export class Goals {
 				const [pending] =
 					await tx`select from commitment_effect where task=${t.id} and evidence is null limit 1`;
 				if (pending) throw Error("Unfinished work");
-				const eventId = `child/${t.id}`;
-				await tx`insert into commitment_event(task,revision,event_id) values(${t.parent},${g.revision},${eventId})`;
-				await tx`update commitment_task set state='ready',reason=${eventId},wake_at=null where id=${t.parent} and state='waiting'`;
+				await signalParent(tx, g, t.parent, t.id);
 			}
 			if (step === "complete" && !t.parent) {
 				const [pending] =
@@ -428,7 +499,7 @@ export class Goals {
 		if (eventId.startsWith("child/")) throw Error("Reserved event ID");
 		return this.db.begin(async (tx) => {
 			const g = await lock(tx, e);
-			await pin(tx, e);
+			await pinTask(tx, e, g.id, task);
 			if (g.revision !== revision || g.status !== "active") return false;
 			const [eligible] =
 				await tx`select from commitment_task where goal=${g.id} and id=${task} and state in ('ready','waiting') and clock_timestamp()<${g.deadline}`;
@@ -480,6 +551,10 @@ export class Goals {
 			)
 				throw Error("Operation unavailable");
 			await tx`insert into commitment_effect(operation_id,task,revision,capability) values(${operationId},${t.id},${g.revision},${capability})`;
+			// Billing still holds the person/workspace locks. A rejected
+			// ancestor limit rolls back the dispatch and journal together.
+			if (e.agentId && (await agentRemaining(tx, t.id, g.resource)) < 0)
+				throw Error("Budget unavailable");
 			return true;
 		});
 	}

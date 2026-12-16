@@ -18,3 +18,7 @@ Each reservation covers one resource. Configure both ceilings in the same intege
 Run `bun test packages/billing` with the private disposable PostgreSQL socket described in the identity package. Tests use the synthetic cluster role to create and drop a unique database. Without `MIRLA_TEST_SOCKET` the suite skips.
 
 A7 covers worker loss, retries, concurrent ceilings and invalid usage. A21 covers competing children. A26 covers inspection, cancellation and restored capacity. Goal recovery, delivery, lease enforcement, connector revocation and autonomous scheduling require separate runtime tests.
+
+## Agent limits
+
+After [014](../agents/migrations/014_agent_limits.sql), administrators can call `setAgentLimit(personId, agentId, resource, ceiling)`. An unset agent ceiling adds no restriction to the mandatory person and workspace limits. Use `Goals.start` for all agent dispatch. It journals the effect and checks every configured ancestor and receiver limit while the ledger holds both account locks. Direct ledger reservations have no task attribution. A worker counts once against its sender. A distinct teammate consumes its own allowance as well. The shared accounts always count one charge. Recovery updates the same receipt even after retirement.

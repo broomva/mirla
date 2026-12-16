@@ -13,3 +13,5 @@ Effect adapters must honor cancellation, call the dispatch guard immediately bef
 The broker adapter charges its configured fixed cost on completion and zero for an explicit denial. A failed, expired or revoked receipt requires trusted lookup because a request may already have reached the destination. A cancelled independent check can run again against the settled receipt without invoking the tool again.
 
 The colocated tests exercise PA-02, PA-13, PA-16 and PA-21 through PA-23 with synthetic adapters and the CI PostgreSQL socket. They cover scoped A11–A13, A27, A31, A32 and A38. Live SDK wiring, channel delivery, event admission and destination guarantees belong to the host.
+
+With the roster installed, pass the complete server admission to Goals and the runtime. Bind source executions to the same agent and revision. The dispatch checkpoint rechecks the task and sender before an adapter can commit. After a roster change obtain a fresh root admission. A cancelled child cannot resume. Use trusted goal recovery for outstanding child receipts and never dispatch a replacement while a receipt is uncertain.

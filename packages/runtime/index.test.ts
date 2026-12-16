@@ -155,11 +155,17 @@ test("A12 broker forwards operation identity and in-flight cancellation independ
 	expect(cancelled).toBe(true);
 });
 
-async function fixture(choose: (c: Context) => Decision, limit = 30) {
+async function fixture(
+	choose: (c: Context) => Decision,
+	limit = 30,
+	connection = db,
+) {
+	const goals = new Goals(connection),
+		billing = new Billing(connection);
 	const goal = crypto.randomUUID();
-	await db`insert into identity_goal(person_id,workspace_id,goal_id,work,notify,initiative,expires_at) values('owner','space',${goal},true,true,true,now()+interval '1 day')`;
+	await connection`insert into identity_goal(person_id,workspace_id,goal_id,work,notify,initiative,expires_at) values('owner','space',${goal},true,true,true,now()+interval '1 day')`;
 	const [row] =
-		await db`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id)
+		await connection`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id)
  select person_id,workspace_id,goal_id,revision,'session' from identity_authority where goal_id=${goal}
  returning execution_id as "executionId",person_id as "personId",workspace_id as "workspaceId",goal_id as "goalId",grant_revision as "grantRevision",source_id as "sourceId"`;
 	const execution: Execution = row;
@@ -242,6 +248,33 @@ async function fixture(choose: (c: Context) => Decision, limit = 30) {
 		grant,
 	};
 }
+async function setup(db: SQL) {
+	const billing = new Billing(db);
+	for (const file of [
+		"identity/migrations/001_identity.sql",
+		"billing/migrations/002_billing.sql",
+		...Array.from(
+			new Bun.Glob("commitments/goals/migrations/*.sql").scanSync({
+				cwd: `${import.meta.dir}/..`,
+			}),
+		).sort(),
+	])
+		await db.file(`${import.meta.dir}/../${file}`);
+	await db
+		.unsafe(`insert into "user"(id,name,email,"emailVerified") values('owner','Owner','owner@example.test',true);
+ insert into "session"(id,"expiresAt",token,"updatedAt","userId") values('session',now()+interval '1 day','synthetic',now(),'owner');
+ insert into identity_person(person_id,work,notify,initiative) values('owner',true,true,true);
+ insert into identity_workspace(workspace_id,work,notify,initiative) values('space',true,true,true);
+ insert into identity_member(person_id,workspace_id,role) values('owner','space','owner');`)
+		.simple();
+	for (const kind of ["person", "workspace"] as const)
+		await billing.setLimit(
+			kind,
+			kind === "person" ? "owner" : "space",
+			"tokens",
+			1000,
+		);
+}
 describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 	beforeAll(async () => {
 		admin = new SQL({ ...options, database: "postgres" });
@@ -249,30 +282,7 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		db = new SQL(options);
 		goals = new Goals(db);
 		billing = new Billing(db);
-		for (const file of [
-			"identity/migrations/001_identity.sql",
-			"billing/migrations/002_billing.sql",
-			...Array.from(
-				new Bun.Glob("commitments/goals/migrations/*.sql").scanSync({
-					cwd: `${import.meta.dir}/..`,
-				}),
-			).sort(),
-		])
-			await db.file(`${import.meta.dir}/../${file}`);
-		await db
-			.unsafe(`insert into "user"(id,name,email,"emailVerified") values('owner','Owner','owner@example.test',true);
- insert into "session"(id,"expiresAt",token,"updatedAt","userId") values('session',now()+interval '1 day','synthetic',now(),'owner');
- insert into identity_person(person_id,work,notify,initiative) values('owner',true,true,true);
- insert into identity_workspace(workspace_id,work,notify,initiative) values('space',true,true,true);
- insert into identity_member(person_id,workspace_id,role) values('owner','space','owner');`)
-			.simple();
-		for (const kind of ["person", "workspace"] as const)
-			await billing.setLimit(
-				kind,
-				kind === "person" ? "owner" : "space",
-				"tokens",
-				1000,
-			);
+		await setup(db);
 	});
 	afterAll(async () => {
 		await db.close();
@@ -280,6 +290,102 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		await admin.close();
 	});
 
+	for (const upgrade of [true, false])
+		test(`A47 ${upgrade ? "upgrade" : "pause and resume"} reconciles the original agent's pending delivery once`, async () => {
+			const name = database + "_upgrade";
+			await admin`create database ${admin(name)}`.simple();
+			const store = new SQL({ ...options, database: name });
+			try {
+				await setup(store);
+				const f = await fixture(() => answer("ready"), 30, store);
+				async function migrate() {
+					await store.begin(async (tx) => {
+						for (const file of [
+							"011_agents",
+							"014_agent_limits",
+							"014_agent_limits",
+						])
+							await tx.file(
+								`${import.meta.dir}/../agents/migrations/${file}.sql`,
+							);
+					});
+				}
+				async function bind() {
+					const [binding] =
+						await store`insert into agent_assignment(execution_id,person_id,agent_id,agent_revision)
+select ${f.execution.executionId},person_id,agent_id,revision from agent_identity where person_id='owner'
+returning agent_id as "agentId",agent_revision as "agentRevision"`;
+					Object.assign(f.execution, binding);
+					return binding;
+				}
+
+				if (!upgrade) {
+					await migrate();
+					await bind();
+				}
+				let operation = "";
+				f.runtime.delivery.run = async (text, d) => {
+					await d.guard();
+					operation = d.id;
+					f.sent.push(text);
+					throw Error("Lost reply");
+				};
+				expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+				const goals = new Goals(store);
+				await goals.wake(f.execution, f.task, 1, "resume");
+				if (upgrade) await migrate();
+				else {
+					await store`update agent_identity set state='paused' where agent_id=${f.execution.agentId}`;
+					await store`update agent_identity set state='active' where agent_id=${f.execution.agentId}`;
+					const [fresh] =
+						await store`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id)
+select person_id,workspace_id,goal_id,grant_revision,session_id from identity_execution where execution_id=${f.execution.executionId} returning execution_id as "executionId"`;
+					Object.assign(f.execution, fresh);
+				}
+				const binding = await bind();
+				const [inspected] = (await goals.inspect(f.execution)).tasks;
+				const turn = await f.turn();
+				expect(inspected.checkpoint).toEqual(turn.claim.checkpoint);
+				expect(Object.keys(inspected.checkpoint).sort()).toEqual([
+					"artifacts",
+					"evidence",
+					"progress",
+					"questions",
+				]);
+				if (upgrade)
+					expect(
+						await run(f.runtime, {
+							...turn,
+							claim: { ...turn.claim, legacyAgentId: undefined },
+						}),
+					).toBe("incompatible");
+				expect(
+					await run(f.runtime, {
+						...turn,
+						execution: { ...f.execution, agentId: crypto.randomUUID() },
+					}),
+				).toBe("incompatible");
+				const lookedUp: string[] = [];
+				f.runtime.lookup = async (id) => {
+					lookedUp.push(id);
+					return { actual: 1, result: { evidence: "Accepted before upgrade" } };
+				};
+				expect(await run(f.runtime, turn)).toBe("complete");
+				expect(lookedUp).toEqual([operation]);
+				expect(f.sent).toEqual(["ready"]);
+				expect(f.contexts).toHaveLength(1);
+				const [row] =
+					await store`select checkpoint from commitment_task where id=${f.task}`;
+				expect(row.checkpoint.legacyAgentId).toBeUndefined();
+				expect(row.checkpoint.evidence).toContain("Accepted before upgrade");
+				expect(JSON.parse(row.checkpoint.progress).agentRevision).toBe(
+					binding.agentRevision,
+				);
+			} finally {
+				await store.close();
+				await admin`drop database ${admin(name)}`.simple();
+			}
+		});
 	test("A13/A32 direct answer finishes early and still requires funded delivery", async () => {
 		for (const limit of [1, 30]) {
 			const f = await fixture(() => answer("Four"), limit);
@@ -1188,28 +1294,39 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 			(await billing.inspect(f.execution)).receipts.map((r) => r.spent).sort(),
 		).toEqual([0, 1, 1, 1]);
 	});
-	test("A12 cross-goal broker guard releases the reservation before source access", async () => {
-		const f = await fixture(() => call("plugin"));
-		let attempts = 0;
-		f.tools.set("plugin", () =>
-			brokerTool(
-				{
-					use: async () => {
-						attempts++;
-						throw Error("Unexpected access");
+	for (const mismatch of [
+		{ goalId: "another" },
+		{ agentId: "another" },
+		{ agentRevision: "stale" },
+	])
+		test(`A12/A44 broker guard rejects a different ${Object.keys(mismatch)[0]} before source access`, async () => {
+			const f = await fixture(() => call("plugin"));
+			let attempts = 0;
+			f.tools.set("plugin", () =>
+				brokerTool(
+					{
+						use: async () => {
+							attempts++;
+							throw Error("Unexpected access");
+						},
 					},
-				},
-				{ ...f.execution, goalId: "another", sourceId: "files" },
-				{ operation: "connector.read", destination: "file", handle: "unused" },
-				1,
-			),
-		);
-		expect(await run(f.runtime, await f.turn())).toBe("denied");
-		expect(attempts).toBe(0);
-		expect(
-			(await billing.inspect(f.execution)).receipts.map((r) => r.spent).sort(),
-		).toEqual([0, 1]);
-	});
+					{ ...f.execution, ...mismatch },
+					{
+						operation: "connector.read",
+						destination: "file",
+						handle: "unused",
+					},
+					1,
+				),
+			);
+			expect(await run(f.runtime, await f.turn())).toBe("denied");
+			expect(attempts).toBe(0);
+			expect(
+				(await billing.inspect(f.execution)).receipts
+					.map((r) => r.spent)
+					.sort(),
+			).toEqual([0, 1]);
+		});
 	for (const [sourceId, suffix] of [
 		["files", ""],
 		["files", "revoked"],

@@ -136,6 +136,7 @@ describe.skipIf(!host)("PA-01/02/05/10/18/21–23 authenticated controls", () =>
 		await db.begin(async (tx) => {
 			await tx.file(`${root}/agents/migrations/011_agents.sql`);
 			await tx.file(`${root}/workspace/migrations/013_agent_isolation.sql`);
+			await tx.file(`${root}/agents/migrations/014_agent_limits.sql`);
 		});
 		auth = createAuth(pool, origin, crypto.randomUUID() + crypto.randomUUID());
 		identity = createIdentity(pool, auth, channels);
@@ -436,6 +437,10 @@ describe.skipIf(!host)("PA-01/02/05/10/18/21–23 authenticated controls", () =>
 		await request(query, alice, 403);
 	});
 	test("A22 web steering and chat cancellation fence a leased child and preserve another goal", async () => {
+		await db`update identity_person set initiative=true where person_id=${alice.id}`;
+		await db`update agent_identity set initiative=true where person_id=${alice.id}`;
+		await db`update identity_workspace set initiative=true where workspace_id='one'`;
+		await db`update identity_goal set initiative=true where person_id=${alice.id} and goal_id='report'`;
 		const e = await admit("report"),
 			linked = await admit("report", chat);
 		const root = await goals.create(e, mandate, future(40), "tokens", 10);
@@ -462,13 +467,16 @@ describe.skipIf(!host)("PA-01/02/05/10/18/21–23 authenticated controls", () =>
 		const fresh = (await goals.claim(linked, root, 2, 60000))?.lease;
 		if (!fresh) throw Error();
 		const child = await goals.delegate(linked, fresh, mandate, 3);
-		const worker = await goals.claim(e, child, 2, 60000);
+		await expect(goals.claim(e, child, 2, 60000)).rejects.toThrow(
+			"Task access denied",
+		);
+		const worker = await goals.claim(linked, child, 2, 60000);
 		if (!worker) throw Error();
 		expect((await request({ op: "goal", ...scope })).remaining).toBe(7);
 		await goals.steer(linked, 2, "cancel");
 		expect((await request({ op: "goal", ...scope })).status).toBe("cancelled");
 		await expect(
-			goals.checkpoint(e, worker.lease, {
+			goals.checkpoint(linked, worker.lease, {
 				progress: "late",
 				evidence: [],
 				questions: [],
