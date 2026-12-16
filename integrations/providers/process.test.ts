@@ -199,6 +199,7 @@ async function spawnProvider(profile: Profile, withSouth = false) {
 			if (child !== p) return;
 			child = null;
 			self.pid = null;
+			self.reqs = 0;
 			const e = new Error("Provider process unavailable");
 			for (const [, f] of pending.values()) f(e);
 			pending.clear();
@@ -515,6 +516,7 @@ test("A30 allowed reads, cross-tenant denials with south control, scoped handles
 		expect(await call("2.0", 1)).toBe(200);
 		expect(await call(undefined, 1)).toBe(400);
 		expect(await call("1.0", 1)).toBe(400);
+		expect(await call("2.0", undefined)).toBe(400);
 		expect(await call("2.0", null)).toBe(400);
 		expect(proc.pid).toBe(pid);
 		const start = proc.trace.length;
@@ -647,6 +649,7 @@ test("A30 outage and restart recover cleanly without disrupting sibling provider
 
 		const pid2 = await pA.restart("2");
 		expect(pid2).not.toBe(pid1);
+		expect(pA.reqs).toBe(0);
 		const recT = await readOk(a.client, cA, toolA);
 		expect(recT.text).toBe("atlas-north-r2");
 		expect(await readOk(a.client, cA, httpA)).toEqual(recT);
