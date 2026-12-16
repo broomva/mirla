@@ -50,7 +50,16 @@ test("A12 revoking a broker handle prevents further source reads", async () => {
 	};
 	const controller = new AbortController();
 	let reads = 0;
-	const broker = createBroker({ recheck: async () => authority() }, () => {});
+	let revokeDuringCheck = false;
+	const broker = createBroker(
+		{
+			async recheck() {
+				if (revokeDuringCheck) controller.abort();
+				return authority();
+			},
+		},
+		() => {},
+	);
 	const route = { operation: "connector.read", destination: "file" } as const;
 	const handle = await broker.issue(source, {
 		...route,
@@ -68,7 +77,10 @@ test("A12 revoking a broker handle prevents further source reads", async () => {
 		guard: async () => {},
 	};
 	expect((await plugin.run("", dispatch)).evidence).toContain("completed");
-	controller.abort();
+	revokeDuringCheck = true;
+	const denied = await plugin.run("", { ...dispatch, id: "revoking" });
+	expect(denied.actual).toBe(0);
+	expect(denied.evidence).toContain("denied");
 	expect((await plugin.run("", dispatch)).evidence).toContain("denied");
 	expect(reads).toBe(1);
 });
@@ -1520,6 +1532,7 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 			expect(f.sent).toEqual([]);
 			await goals.wake(f.execution, f.task, 1, "retry");
 			expect(await run(f.runtime, await f.turn())).toBe("complete");
+			expect(f.contexts.at(-1)?.recent).toContain("Denied effort: deep");
 			expect(f.contexts.map((c) => c.level)).toEqual(["default", "default"]);
 		}
 	});

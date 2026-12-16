@@ -301,6 +301,10 @@ export async function run(runtime: Runtime, turn: Turn) {
 	function note(message: string) {
 		state.recent = [...state.recent.slice(-7), message];
 	}
+	function denyEffort() {
+		if (state.level !== "default") note(`Denied effort: ${state.level}`);
+		state.level = "default";
+	}
 	function save(reason: string, release = false) {
 		// A delayed receipt changes the wait status, not the original guard decision.
 		const deferred = reason === "uncertain" || reason === "interrupted";
@@ -481,8 +485,9 @@ export async function run(runtime: Runtime, turn: Turn) {
 				return await stop(signal.aborted ? "interrupted" : "uncertain");
 			if (proof === undispatched) {
 				// Retry only under the same mandate and through the full permission gate.
-				if (revised || (proposal.kind === "model" && state.reason === "denied"))
-					state.level = "default";
+				if (revised) state.level = "default";
+				else if (proposal.kind === "model" && state.reason === "denied")
+					denyEffort();
 				else if (proposal.kind === "call" && state.reason === "denied")
 					note(`Denied: ${proposal.name}`);
 				else if (proposal.kind !== "model") state.decision = proposal;
@@ -555,7 +560,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 					return await stop("approval");
 				}
 				if (proposal.kind === "model") {
-					state.level = "default";
+					denyEffort();
 					return await stop("denied");
 				}
 				note(`Denied: ${capability}`);

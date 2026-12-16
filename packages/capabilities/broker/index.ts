@@ -151,18 +151,21 @@ export function createBroker(
 			return finish("denied");
 		operation = grant.operation;
 
-		const blocked = (allowed: boolean) => {
+		const blocked = (allowed: boolean, beforeDispatch = false) => {
 			if (now() >= grant.expiresAt) {
 				grant.revoke();
-				return finish("expired");
+				return finish(beforeDispatch ? "denied" : "expired");
 			}
 			if (!allowed || grant.signal.aborted) {
 				grant.revoke();
-				return finish("revoked");
+				return finish(beforeDispatch ? "denied" : "revoked");
 			}
 		};
 		if (cancellation?.aborted) return finish("denied");
-		const denial = blocked(await authorized(grant.execution, grant.expiresAt));
+		const denial = blocked(
+			await authorized(grant.execution, grant.expiresAt),
+			dispatch !== undefined,
+		);
 		if (denial) return denial;
 		// Cancellation may arrive during authorization. No adapter ran yet.
 		if (cancellation?.aborted) return finish("denied");
