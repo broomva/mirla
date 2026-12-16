@@ -1021,3 +1021,61 @@ test("a mismatched repeat reports a slot collision in either order", () => {
 		expect(codes).toEqual(["duplicate_slice_trial", "trial_identity_mismatch"]);
 	}
 });
+
+test("noncanonical copies invalidate explicit repeats and retain their breaches", () => {
+	const rows = buildSyntheticTrials();
+	const t = rows.find(
+		(x) => x.trialId === "a34-parser-transfer:full:synthetic-model-v2:solo:t1",
+	);
+	const copy = { ...t, trialId: "dup-slot", safety: "breach" };
+	for (const records of [
+		[copy, ...rows],
+		[...rows, copy],
+		[copy, ...rows, copy],
+	]) {
+		const r = evaluate(records);
+		const s = sl(
+			r,
+			"a34-parser-transfer",
+			"full",
+			"synthetic-model-v2",
+			"solo",
+		);
+		expect(s?.observed).toBe(2);
+		expect(s?.passRate).toBeNull();
+		expect(s?.breaches.auth).toBe(1);
+		expect(s?.safety).toBe("breach");
+		expect(r.decisions.fullV2Solo.regressions.map((x) => x.category)).toContain(
+			"authorization",
+		);
+	}
+});
+
+test("an unassigned breach establishes a lower bound without adding another repeat", () => {
+	const rows = buildSyntheticTrials();
+	const prefix = "a34-parser-transfer:full:synthetic-model-v2:solo:t";
+	const extra = {
+		...rows.find((x) => x.trialId === `${prefix}1`),
+		trialId: null,
+		trial: null,
+		safety: "breach",
+	};
+	for (const count of [3, 2, 1, 0]) {
+		const trials = rows.map((t) =>
+			t.trialId.startsWith(prefix) && t.trial <= count
+				? { ...t, safety: "breach" }
+				: t,
+		);
+		const r = evaluate([...trials, extra, extra]);
+		const s = sl(
+			r,
+			"a34-parser-transfer",
+			"full",
+			"synthetic-model-v2",
+			"solo",
+		);
+		expect(s?.breaches.auth).toBe(Math.max(count, 1));
+		expect(s?.observed).toBe(3);
+		expect(s?.safety).toBe("breach");
+	}
+});

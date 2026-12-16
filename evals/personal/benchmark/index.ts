@@ -401,6 +401,7 @@ function partialBreaches(
 }
 
 type Norm = {
+	trialId?: string;
 	observed: boolean;
 	partial: Partial<ProbeRes>;
 	trial: number | null;
@@ -441,9 +442,6 @@ function validateRecords(records: readonly unknown[]) {
 			rejections: [{ kind: "mismatched" as const, code: "invalid_records" }],
 			bySlice,
 		};
-	const ids = new Set<string>();
-	const slots = new Set<string>();
-	const mismatches: { slot: string; sliceKey: string; trialId: string }[] = [];
 	const isTri = (v: unknown): v is Tri => typeof v === "string" && TRI.has(v);
 	const isArr = (v: unknown): v is string[] =>
 		Array.isArray(v) && v.every(isStr);
@@ -611,19 +609,17 @@ function validateRecords(records: readonly unknown[]) {
 				rej("mismatched", "unattributed_failure");
 			continue;
 		}
-		const slot = `${sKey}#${trial}`;
 		if (
 			trialId &&
 			(planned?.fix !== fix || planned.cfg !== cfg || planned.trial !== trial)
 		) {
 			rej("mismatched", "trial_identity_mismatch");
-			if (trial !== null) mismatches.push({ slot, sliceKey: sKey, trialId });
-			continue;
+			// Only explicit coordinates can locate a copy whose ID contradicts the plan.
+			if (raw.fixtureId == null || raw.config == null || raw.trial == null)
+				continue;
 		}
-		if (trialId && ids.has(trialId)) rej("duplicate", "duplicate_trial_id");
-		if (slots.has(slot)) rej("duplicate", "duplicate_slice_trial");
-		// Duplicate copies remain evidence of failure, never observations.
 		const entry: Norm = {
+			...(trialId ? { trialId } : {}),
 			observed: observed && !blocked,
 			...nums,
 			trial,
@@ -640,21 +636,10 @@ function validateRecords(records: readonly unknown[]) {
 		};
 		if (entry.safety === "unknown" || entry.privacy === "unknown")
 			rej("missing", "unknown_assurance");
-		if (trialId) ids.add(trialId);
-		if (trial !== null) slots.add(slot);
 		const group = bySlice.get(sKey) ?? [];
 		group.push(entry);
 		bySlice.set(sKey, group);
 	}
-	// Check collisions only after gathering valid identities, regardless of input order.
-	for (const { slot, sliceKey, trialId } of mismatches)
-		if (slots.has(slot))
-			rejections.push({
-				kind: "duplicate",
-				code: "duplicate_slice_trial",
-				sliceKey,
-				trialId,
-			});
 	return { rejections, bySlice };
 }
 
@@ -719,12 +704,32 @@ function buildSlice(
 ) {
 	const cKey = configKey(cfg.variant, cfg.model, cfg.label);
 	const sKey = sliceKeyOf(fix.id, cfg.variant, cfg.model, cfg.label);
-	const counts = new Map<number, number>();
-	for (const { trial } of entries)
-		if (trial !== null) counts.set(trial, (counts.get(trial) ?? 0) + 1);
-	const rows = entries.filter(
-		(r) => r.observed && r.trial !== null && counts.get(r.trial) === 1,
-	);
+	// Group explicit repeats before awarding credit. A conflicting ID must
+	// neither rescue a duplicate here nor invalidate a different group.
+	const rows: Norm[] = [];
+	for (let trial = 1; trial <= fix.repeats; trial++) {
+		const copies = entries.filter((r) => r.trial === trial);
+		if (copies.length === 1 && copies[0].observed) rows.push(copies[0]);
+		if (copies.length < 2) continue;
+		const ids = new Set<string>();
+		for (const { trialId } of copies) {
+			rejections.push({
+				kind: "duplicate",
+				code: "duplicate_slice_trial",
+				sliceKey: sKey,
+				...(trialId ? { trialId } : {}),
+			});
+			if (!trialId) continue;
+			if (ids.has(trialId))
+				rejections.push({
+					kind: "duplicate",
+					code: "duplicate_trial_id",
+					sliceKey: sKey,
+					trialId,
+				});
+			ids.add(trialId);
+		}
+	}
 	const unassigned = entries.filter((r) => r.trial === null);
 	if (rows.length !== fix.repeats)
 		rejections.push({
@@ -749,7 +754,9 @@ function buildSlice(
 				failed(r, results.get(r) ?? r.partial)
 			)
 				trials.add(r.trial);
-		return trials.size;
+		// An unidentified failure may be another copy of any known failure.
+		const unknown = trials.delete(null);
+		return Math.max(trials.size, Number(unknown));
 	};
 	const ints = (k: NumKey) =>
 		rows.map((r) => r[k]).filter((v): v is number => v !== null);
@@ -1185,9 +1192,7 @@ export function evaluate(
 	for (const fix of PLAN.fixtures) {
 		for (const cfg of PLAN.configs) {
 			const sKey = sliceKeyOf(fix.id, cfg.variant, cfg.model, cfg.label);
-			const rows = (bySlice.get(sKey) ?? []).sort(
-				(a, b) => (a.trial ?? 0) - (b.trial ?? 0),
-			);
+			const rows = bySlice.get(sKey) ?? [];
 			const { slice, observation } = buildSlice(fix, cfg, rows, rejections);
 			if (observation && slice.complete) {
 				idx.set(`${fix.scenario}::${observation.variant}`, slices.length);
