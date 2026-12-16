@@ -481,6 +481,29 @@ describe.skipIf(!host)("PA-01 / PA-02 local PostgreSQL", () => {
 			await service.admit(alice, { ...scope, goalId: "other" }),
 		).toBeNull();
 	});
+	test("A43 owner session expiry rolls back pending writes", async () => {
+		let ran = false;
+		await expect(
+			service.owner(alice.headers, async (client, person) => {
+				await client.query(
+					"insert into identity_workspace(workspace_id) values ('pending')",
+				);
+				ran = true;
+				await client.query(
+					`update "session" set "expiresAt"=clock_timestamp() where "userId"=$1`,
+					[person],
+				);
+			}),
+		).rejects.toThrow("Owner access denied");
+		expect(ran).toBeTrue();
+		expect(
+			(
+				await db.query(
+					"select from identity_workspace where workspace_id='pending'",
+				)
+			).rowCount,
+		).toBe(0);
+	});
 	test("A43 failed owner rollback preserves the operation error and discards the client", async () => {
 		let discarded = false;
 		const pool = {

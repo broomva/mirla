@@ -296,12 +296,16 @@ export function createIdentity(
 			let discard = false;
 			try {
 				await client.query("begin");
-				const result = await client.query(`${verifiedSession} for share`, [
-					actor.personId,
-					actor.sessionId,
-				]);
-				if (!result.rowCount) throw Error("Owner access denied");
+				const requireSession = async () => {
+					const result = await client.query(`${verifiedSession} for share`, [
+						actor.personId,
+						actor.sessionId,
+					]);
+					if (!result.rowCount) throw Error("Owner access denied");
+				};
+				await requireSession();
 				const value = await operation(client, actor.personId);
+				await requireSession();
 				await client.query("commit");
 				return value;
 			} catch (error) {

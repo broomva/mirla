@@ -13,3 +13,5 @@ For A40 stop storage traffic before upgrading. Apply 011 and 013 before starting
 Keep the exact share IDs for the final expiry check after assignment locks. Run `bun run check packages/memory` for A43. Hold the reader assignment across expiry and verify that neither file bytes nor shared annotations are returned.
 
 Pass a finite Date to shareWithAgent. In the A43 memory test, verify that strings such as `infinity` leave the sibling without access before granting a dated share.
+
+Replay 013 with an empty schema ahead of storage, then drop that schema alone. Verify implicit source assignment and renewal of expired shares still work.

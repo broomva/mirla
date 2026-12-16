@@ -484,6 +484,25 @@ test.skipIf(!host)(
 				"select revoked_at='2025-01-01T00:00:00Z' and reader_id is null as preserved from workspace_share where recipient='removed'",
 			);
 			expect(history.rows[0].preserved).toBeTrue();
+			await db.query(`drop schema ${schema}_prefix cascade`);
+			const source = await db.query(`
+ insert into identity_source(person_id,workspace_id,goal_id,source_id)
+ values ('legacy','one','report','fresh') returning agent_id=(select original_id from agent_roster where person_id='legacy') as assigned`);
+			expect(source.rows[0].assigned).toBeTrue();
+			await db.query(
+				`update workspace_share set expires_at=clock_timestamp() where recipient='reader'`,
+			);
+			const replacement = await db.query(`
+ insert into workspace_share(revision_id,recipient,reader_id,expires_at)
+ select revision_id,recipient,reader_id,clock_timestamp()+interval '1 hour' from workspace_share where recipient='reader'`);
+			expect(replacement.rowCount).toBe(1);
+			expect(
+				(
+					await db.query(
+						"select from workspace_share where recipient='reader' and revoked_at is not null",
+					)
+				).rowCount,
+			).toBe(1);
 		} finally {
 			await db.query(
 				`drop schema if exists ${schema}_prefix, ${schema} cascade`,

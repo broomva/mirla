@@ -69,9 +69,19 @@ begin
     end if;
 end $$;
 
+-- Install both trigger functions alongside the storage tables, even on replay
+-- with a different first schema. Keep their lookups on the same storage.
+do $install$
+declare
+    previous_path text := current_setting('search_path');
+    storage name := (select n.nspname from pg_class c join pg_namespace n on n.oid=c.relnamespace
+        where c.oid='workspace_project'::regclass);
+begin
+    perform set_config('search_path',format('%I, pg_temp',storage),true);
+
 -- Existing trusted provisioning names the original agent. A sibling needs
 -- its own explicit credential binding. Rebinding rotates the source revision.
-create or replace function source_agent() returns trigger language plpgsql as $$
+create or replace function source_agent() returns trigger language plpgsql set search_path from current as $$
 begin
     if new.agent_id is null then
         select original_id into new.agent_id from agent_roster where person_id=new.person_id;
@@ -81,7 +91,7 @@ end $$;
 create or replace trigger source_agent before insert on identity_source for each row execute function source_agent();
 
 -- Prevent a duplicate active grant, while allowing a new grant after expiry.
-create or replace function workspace_grant_reader() returns trigger language plpgsql as $$
+create or replace function workspace_grant_reader() returns trigger language plpgsql set search_path from current as $$
 begin
     update workspace_share set revoked_at=clock_timestamp()
         where revision_id=new.revision_id and recipient=new.recipient and reader_id=new.reader_id
@@ -90,3 +100,6 @@ begin
 end $$;
 create or replace trigger expire_reader before insert on workspace_share
     for each row execute function workspace_grant_reader();
+
+    perform set_config('search_path',previous_path,true);
+end $install$;
