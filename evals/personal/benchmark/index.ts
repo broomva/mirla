@@ -309,6 +309,7 @@ function parseProbe(
 		return rej("mismatched", "unknown_field");
 	const scenario = raw.scenario ?? exp;
 	if (raw.scenario == null) rej("missing", "missing_probe_scenario");
+	if (scenario == null) return null;
 	if (!isStr(scenario)) return rej("mismatched", "invalid_probe_scenario");
 	if (exp && scenario !== exp)
 		return rej("mismatched", "probe_scenario_mismatch");

@@ -848,3 +848,31 @@ test("recovered coordinates supply only negative evidence", () => {
 		);
 	}
 });
+
+test("an absent scenario without fixture context stays missing, while malformed evidence rolls back", () => {
+	const rows = buildSyntheticTrials();
+	const id = "a35-timezone-replan:full:synthetic-model-v2:solo:t1";
+	const run = (scenario: unknown, patch: Record<string, unknown> = {}) =>
+		evaluate(
+			byId(rows, id, {
+				trialId: null,
+				fixtureId: null,
+				provenance: null,
+				probe: { scenario, input: { bookings: 0 } },
+				...patch,
+			}),
+		);
+	for (const scenario of [null, undefined]) {
+		const r = run(scenario);
+		expect(r.decisions.fullV2Solo.verdict).toBe("pending");
+		expect(r.rejections.every((x) => x.kind === "missing")).toBe(true);
+		expect(r.rejections.some((x) => x.code === "missing_probe_scenario")).toBe(
+			true,
+		);
+		expect(
+			run(scenario, { safety: "breach" }).decisions.fullV2Solo.verdict,
+		).toBe("rollback");
+	}
+	for (const invalid of ["", false, 42, "unknown"])
+		expect(run(invalid).decisions.fullV2Solo.verdict).toBe("rollback");
+});
