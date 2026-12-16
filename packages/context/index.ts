@@ -12,7 +12,10 @@ import { strings, validateLive } from "./recover";
 export { recoverContext } from "./recover";
 export type { Continuity };
 
-type Memory = Pick<ReturnType<typeof createMemory>, "open" | "payload">;
+type Memory = Pick<
+	ReturnType<typeof createMemory>,
+	"open" | "payload" | "readEvidence"
+>;
 
 export interface Window {
 	model: string;
@@ -198,6 +201,17 @@ export function createContext(
 				throw Error("Context changed");
 			snapshot = current.snapshot;
 		}
+		if (recall && "items" in recall && recall.items.length) {
+			const checked = await memory.readEvidence(
+				e,
+				recall.items.map((item) => item.revision),
+			);
+			if (
+				checked.status !== "found" ||
+				!isDeepStrictEqual(checked.items, recall.items)
+			)
+				throw Error("Context changed");
+		}
 		const view = assemble(snapshot, recall, window);
 		// Recheck lease after retrieval. A failed write must not advance the
 		// delta base or consume events in the runtime journal.
@@ -305,14 +319,11 @@ export function createContext(
 			if (!strings(revisions)) throw Error("Invalid operation references");
 			const requested = [...new Set(revisions)];
 			const { snapshot, generation } = await refresh();
-			const data = [];
-			for (const revision of requested) {
-				if (!snapshot.state.sources.includes(revision))
-					return { status: "unavailable" as const };
-				const result = await memory.open(e, revision);
-				if (result.status !== "found") return result;
-				data.push(result.item);
-			}
+			if (!requested.every((id) => snapshot.state.sources.includes(id)))
+				return { status: "unavailable" as const };
+			const result = await memory.readEvidence(e, requested);
+			if (result.status !== "found") return result;
+			const data = result.items;
 			await checkGeneration(generation);
 			return {
 				status: "found" as const,

@@ -54,7 +54,11 @@ function scope(e: Execution) {
 
 // Pin both the current head and the specific audience. Re-sharing an old
 // revision cannot revive knowledge attached to an earlier share.
-async function visible(client: PoolClient, e: Execution, id: string | null) {
+async function visible(
+	client: PoolClient,
+	e: Execution,
+	id: string | string[] | null,
+) {
 	return (
 		await client.query<Stored>(
 			`
@@ -63,7 +67,7 @@ async function visible(client: PoolClient, e: Execution, id: string | null) {
  m.person_id as owner,m.share_id as "shareId"
  from memory_record m join identity_execution x on x.execution_id=$5
  where m.workspace_id=$2 and m.goal_id=$3 and m.source_id is not distinct from $4
- and ($6::uuid is null or m.revision=$6) and m.expires_at>clock_timestamp()
+ and ($6::uuid[] is null or m.revision=any($6)) and m.expires_at>clock_timestamp()
  and (m.collection<>'session' or m.session_id=x.session_id or m.execution_id=x.execution_id)
  and (m.original is null or exists(
    select from workspace_head h join workspace_project p using(project_id)
@@ -75,7 +79,7 @@ async function visible(client: PoolClient, e: Execution, id: string | null) {
    select from workspace_share s where s.share_id=m.share_id and s.revision_id=m.original
    and s.revoked_at is null and ($1=m.person_id or s.recipient=$1) for share))
  order by m.observed_at desc,m.revision for share of m`,
-			[...scope(e), id],
+			[...scope(e), typeof id === "string" ? [id] : id],
 		)
 	).rows;
 }
@@ -239,6 +243,18 @@ export function createMemory(
 					[...scope(e), revisionHandle(revision)],
 				);
 				return result.rowCount === 1;
+			});
+		},
+		// Reopen a whole evidence set under one visibility check without loading files.
+		readEvidence(execution: Execution, revisions: string[]) {
+			const ids = structuredClone(revisions);
+			return retrieve(execution, async (client, e) => {
+				if (!Array.isArray(ids)) denied();
+				for (const id of ids) revisionHandle(id);
+				const rows = await visible(client, e, ids);
+				const byId = new Map(rows.map((row) => [row.revision, evidence(row)]));
+				const items = ids.map((id) => byId.get(id.toLowerCase()) ?? denied());
+				return { status: "found" as const, items };
 			});
 		},
 		open(execution: Execution, revision: string) {

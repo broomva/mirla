@@ -953,7 +953,30 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 		expect(
 			JSON.parse((await outage.beforeModel(wide)).request).data.status,
 		).toBe("failed");
-		await workspace.revoke(a.origin, scope, shareId);
+		expect(
+			await memory.readEvidence(b.e, [shared.revision, privateFact.revision]),
+		).toEqual({ status: "unavailable" });
+		expect(await memory.readEvidence(b.e, ["invalid"])).toEqual({
+			status: "unavailable",
+		});
+		const captured = await memory.payload(b.e, sb.query);
+		const staleReader = createContext(
+			db,
+			{
+				...memory,
+				async payload() {
+					await workspace.revoke(a.origin, scope, shareId);
+					return captured;
+				},
+			},
+			b.e,
+			bc.lease,
+			async () => sb,
+		);
+		await expect(staleReader.beforeModel(wide)).rejects.toThrow(
+			"Context changed",
+		);
+		await expect(staleReader.compact(wide)).rejects.toThrow("Context changed");
 		const revoked = await reader.beforeModel(wide);
 		expect(revoked.reset).toBeTrue();
 		expect(revoked.request).not.toContain("shared count");
@@ -996,7 +1019,19 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 		const revised = await author.beforeModel(wide);
 		expect(revised.request).toContain("corrected count");
 		expect(revised.request).not.toContain("private count");
+		const cached = await memory.payload(a.e, sa.query);
 		await memory.forget(a.e, corrected.revision);
+		const staleAuthor = createContext(
+			db,
+			{ ...memory, payload: async () => cached },
+			a.e,
+			ac.lease,
+			async () => sa,
+		);
+		await expect(staleAuthor.beforeModel(wide)).rejects.toThrow(
+			"Context changed",
+		);
+		await expect(staleAuthor.compact(wide)).rejects.toThrow("Context changed");
 		const erased = await author.beforeModel(wide);
 		expect(erased.request).not.toContain("corrected count");
 		expect(erased.request).not.toContain("inferred count");
