@@ -705,7 +705,14 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 		assert.deepEqual((await control("state")).data, expected);
 	});
 	test("control rejects tampering, replay and the tool credential on admin routes", async () => {
-		assert.throws(() => assertLoopbackUrl("https://example.test"));
+		assert.throws(
+			() => assertLoopbackUrl("https://127.0.0.1"),
+			/Expected loopback http URL/,
+		);
+		assert.throws(
+			() => assertLoopbackUrl("http://example.test"),
+			/Refusing non-loopback control URL host/,
+		);
 		const path = "/control/v1/state";
 		const request = (secret, body = "{}") =>
 			signControlRequest({

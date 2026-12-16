@@ -153,7 +153,9 @@ await syntheticTeam(
 				},
 				{ reason: "rollback", at: null },
 			);
-			await assert.rejects(goals.available(root, lease));
+			await assert.rejects(goals.available(root, lease), {
+				message: "Stale lease",
+			});
 			assert(
 				await goals.wake(root, task, lease.revision, `resume/${operation}`),
 			);
