@@ -114,6 +114,18 @@ class GovernanceTest(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(SystemExit, "setup-bun"):
                 workspace["check_action"](step, "bun@1.4.6")
 
+    def test_action_input_names(self):
+        checkout = workspace["check_checkout"]
+        mixed = {"Persist-Credentials": False, "Repository": "example/tools"}
+        with self.assertRaisesRegex(SystemExit, "commit SHA"):
+            checkout({"persist-credentials": False, "Repository": "example/tools", "ref": "main"})
+        checkout({**mixed, "REF": "a" * 40})
+        for key in ("repository", "persist-credentials", "ref"):
+            with self.subTest(key=key), self.assertRaisesRegex(SystemExit, "duplicate"):
+                checkout({**mixed, "REF": "a" * 40, key: "other"})
+        bun = {"uses": "oven-sh/setup-bun@" + "a" * 40, "with": {"Bun-Version": "1.4.5"}}
+        workspace["check_action"](bun, "bun@1.4.5")
+
     def test_external_checkout_requires_commit(self):
         checkout = workspace["check_checkout"]
         local = {"persist-credentials": False}
@@ -143,7 +155,11 @@ class GovernanceTest(unittest.TestCase):
         jobs = {name: {"steps": [step]} for name in gate["required_checks"]}
         check_governance(gate, jobs)
         for name, job in jobs.items():
-            for invalid in (None, {}, {"steps": []}, {"steps": [None]}):
+            reusable = {"uses": "./.github/workflows/reusable.yml"}
+            check_governance(gate, {**jobs, name: reusable})
+            for invalid in (None, {}, {"steps": []}, {"steps": [None]}, {"uses": " "},
+                            {**reusable, "steps": []}, {**reusable, "steps": [step]},
+                            {**reusable, "runs-on": "ubuntu-latest"}):
                 with self.subTest(name=name, job=invalid), self.assertRaisesRegex(SystemExit, name):
                     check_governance(gate, {**jobs, name: invalid})
             for broken in ({}, {"run": ""}, {"run": 1}, {"uses": None}, {"uses": " "},

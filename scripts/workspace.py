@@ -16,11 +16,27 @@ def check_pin(ref):
         raise SystemExit(f"{ref}: mutable action reference. Pin a reviewed release by full commit SHA.")
 
 
+def action_inputs(options):
+    if not isinstance(options, dict):
+        raise SystemExit("Expected a mapping of action inputs.")
+    inputs = {}
+    for name, value in options.items():
+        if not isinstance(name, str) or not name.strip():
+            raise SystemExit("Expected a nonempty action input name.")
+        # The runner maps action inputs to uppercase INPUT_ environment keys.
+        key = name.replace(" ", "_").upper()
+        if key in inputs:
+            raise SystemExit(f"Remove duplicate action input {name}.")
+        inputs[key] = value
+    return inputs
+
+
 def check_checkout(options):
-    if options.get("persist-credentials") is not False:
+    options = action_inputs(options)
+    if options.get("PERSIST-CREDENTIALS") is not False:
         raise SystemExit("Set actions/checkout persist-credentials to false.")
-    if "repository" in options:
-        ref = options.get("ref")
+    if "REPOSITORY" in options:
+        ref = options.get("REF")
         if not isinstance(ref, str) or not re.fullmatch(r"[a-fA-F0-9]{40}", ref):
             raise SystemExit("Pin external checkout ref to a full commit SHA.")
 
@@ -100,7 +116,11 @@ def check_governance(gate, jobs):
         if not isinstance(job, dict):
             raise SystemExit(f"Restore the required CI job {name}.")
         steps = job.get("steps", [])
-        if not isinstance(steps, list) or (not steps and not job.get("uses")):
+        if "uses" in job:
+            if ("steps" in job or "runs-on" in job or not isinstance(job["uses"], str)
+                    or not job["uses"].strip()):
+                raise SystemExit(f"{name}: use a reusable workflow without steps or runs-on.")
+        elif not isinstance(steps, list) or not steps:
             raise SystemExit(f"{name}: restore the required steps or reusable workflow.")
         for step in steps:
             commands = [step[k] for k in ("run", "uses") if isinstance(step, dict) and k in step]
@@ -152,7 +172,7 @@ def check_action(step, manager):
     options = step.get("with", {})
     if ref.lower().startswith("actions/checkout@"):
         check_checkout(options)
-    if ref.lower().startswith("oven-sh/setup-bun@") and "bun@" + str(options.get("bun-version")) != manager:
+    if ref.lower().startswith("oven-sh/setup-bun@") and "bun@" + str(action_inputs(options).get("BUN-VERSION")) != manager:
         raise SystemExit(f"Match setup-bun to {manager}.")
 
 
