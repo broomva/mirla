@@ -167,6 +167,34 @@ describe.skipIf(!socket)("PA-08/09/17/21–23 personal events", () => {
 			if (!file) expect(evidence.at).toEqual(now);
 		}
 	});
+	test("A4 weekly edits replace a fired but unclaimed occurrence", async () => {
+		const { direct: e, task } = await assigned("weekly-replace");
+		const weekly = { zone: "UTC", isoDay: 1, time: "09:00" };
+		const id = await events.book(e, {
+			kind: "weekly",
+			key: "digest",
+			weekly,
+			revision: 1,
+			reason: "Digest",
+			expiresAt: after(60),
+		});
+		now = new Date("2032-03-08T09:00:00Z");
+		const [old] = (await events.due(e)).wakes;
+		expect(old).toBeDefined();
+		now = new Date("2032-03-08T09:01:00Z");
+		await events.edit(e, id, weekly);
+		expect((await events.evidence(e, old)).at).toEqual(
+			new Date("2032-03-08T09:00:00Z"),
+		);
+		await events.edit(e, id, { ...weekly, time: "10:30" });
+		expect(await goals.claim(e, task, 1, 60000)).toBeNull();
+		now = new Date("2032-03-08T10:30:00Z");
+		const { wakes } = await restart().due(e);
+		expect(wakes).toHaveLength(1);
+		expect(wakes[0]).not.toBe(old);
+		expect((await events.evidence(e, wakes[0])).at).toEqual(now);
+		expect((await goals.claim(e, task, 1, 60000))?.events).toEqual(wakes);
+	});
 	test("A4 weekly local edits span daylight saving, pause, resume, cancel", async () => {
 		const { direct: e, task } = await assigned("weekly");
 		const weekly = { zone: "America/New_York", isoDay: 1, time: "09:00" };

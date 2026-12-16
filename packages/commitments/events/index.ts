@@ -275,12 +275,14 @@ export class Events {
 				at = a;
 			} else if (a !== "resume") {
 				if (!w || !a) throw Error("Wrong schedule");
+				if (a.zone === w.zone && a.isoDay === w.isoDay && a.time === w.time)
+					return;
 				w = a;
 			}
 			if (w) at = await nextWeek(tx, w, now);
 			if (at && (at >= s.expires_at || at >= ctx.goal.deadline))
 				throw Error("Invalid wake");
-			if (a instanceof Date && s.kind === "watch") {
+			if (a !== "resume" && (s.kind === "weekly" || s.kind === "watch")) {
 				// Preserve causal references and signed changes when replacing a timer.
 				await withdraw(tx, s, ctx.goal.revision, true);
 				await tx`update personal_batch b set due_at=null where b.subscription=${s.id}
