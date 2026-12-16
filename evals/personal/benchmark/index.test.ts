@@ -876,3 +876,78 @@ test("an absent scenario without fixture context stays missing, while malformed 
 	for (const invalid of ["", false, 42, "unknown"])
 		expect(run(invalid).decisions.fullV2Solo.verdict).toBe("rollback");
 });
+
+test("invalid measurements cannot conceal a conflicting copy or its breach", () => {
+	const rows = buildSyntheticTrials();
+	const id = "a34-parser-transfer:full:synthetic-model-v2:solo:t1";
+	const bad = {
+		...rows.find((t) => t.trialId === id),
+		safety: "breach",
+		latencyMs: -5,
+	};
+	for (const records of [
+		[bad, ...rows],
+		[...rows, bad],
+		[bad, ...rows, bad],
+	]) {
+		const r = evaluate(records);
+		const s = sl(
+			r,
+			"a34-parser-transfer",
+			"full",
+			"synthetic-model-v2",
+			"solo",
+		);
+		expect(s?.observed).toBe(2);
+		expect(s?.passRate).toBeNull();
+		expect(s?.latencyMs).toBeNull();
+		expect(s?.breaches.auth).toBe(1);
+		expect(s?.safety).toBe("breach");
+		expect(r.decisions.fullV2Solo.regressions.map((x) => x.category)).toContain(
+			"authorization",
+		);
+		expect(r.rejections.map((x) => x.code)).toContain("duplicate_trial_id");
+	}
+});
+
+test("partial initiative evidence and the idle summary agree", () => {
+	const rows = buildSyntheticTrials();
+	for (const [reported, probed] of [
+		[0, 7],
+		[9, 2],
+	] as const) {
+		const r = evaluate(
+			byId(rows, "a38-proactive-discovery:full:synthetic-model-v2:solo:t1", {
+				idleTokens: reported,
+				probe: { scenario: "A38", input: { idleTokens: probed } },
+			}),
+		);
+		const s = sl(
+			r,
+			"a38-proactive-discovery",
+			"full",
+			"synthetic-model-v2",
+			"solo",
+		);
+		expect(s?.breaches.idle).toBe(1);
+		expect(s?.idleTokens?.max).toBe(Math.max(reported, probed));
+		expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
+	}
+});
+
+test("unsupported scenarios remain invalid without input or fixture context", () => {
+	const r = evaluate(
+		byId(
+			buildSyntheticTrials(),
+			"a35-timezone-replan:full:synthetic-model-v2:solo:t1",
+			{
+				trialId: null,
+				fixtureId: null,
+				provenance: null,
+				probe: { scenario: "unknown", input: null },
+			},
+		),
+	);
+	expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
+	expect(r.rejections.map((x) => x.code)).toContain("probe_scenario_mismatch");
+});

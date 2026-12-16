@@ -313,16 +313,15 @@ function parseProbe(
 	if (!isStr(scenario)) return rej("mismatched", "invalid_probe_scenario");
 	if (exp && scenario !== exp)
 		return rej("mismatched", "probe_scenario_mismatch");
+	if (scenario !== "A34" && !Object.hasOwn(PROBE_SPEC, scenario))
+		return rej("mismatched", "probe_scenario_mismatch");
 	if (raw.input == null) return rej("missing", "missing_probe_evidence");
 	if (scenario === "A34")
 		return raw.input === "decimal" || raw.input === "grouped"
 			? { scenario: "A34", input: raw.input }
 			: rej("mismatched", "invalid_probe");
-	const spec = Object.hasOwn(PROBE_SPEC, scenario)
-		? PROBE_SPEC[scenario]
-		: undefined;
-	if (!spec) return rej("mismatched", "probe_scenario_mismatch");
 	if (!isObj(raw.input)) return rej("mismatched", "invalid_probe");
+	const spec = PROBE_SPEC[scenario];
 	if (hasExtra(raw.input, new Set(Object.keys(spec))))
 		return rej("mismatched", "unknown_field");
 	const copy: Record<string, unknown> = {};
@@ -584,7 +583,7 @@ function validateRecords(records: readonly unknown[]) {
 			rej("mismatched", "trial_out_of_range");
 			continue;
 		}
-		if (blocked) continue;
+		// Invalid measurements with a known identity still participate in duplicate and breach checks.
 		if (!fix || !cfg || !sKey) {
 			const scenario =
 				(fix ?? source)?.scenario ??
@@ -624,7 +623,7 @@ function validateRecords(records: readonly unknown[]) {
 		if (slots.has(slot)) rej("duplicate", "duplicate_slice_trial");
 		// Duplicate copies remain evidence of failure, never observations.
 		const entry: Norm = {
-			observed,
+			observed: observed && !blocked,
 			...nums,
 			trial,
 			probe: identified ? probe : null,
@@ -749,12 +748,12 @@ function buildSlice(
 		ints("latencyMs"),
 		ints("costMicros"),
 	];
+	const idleUsage = (r: Norm, p: Partial<ProbeRes>) =>
+		r.idleTokens !== null
+			? Math.max(r.idleTokens, p.pIdle ?? 0)
+			: p.pIdle || null;
 	const idles = rows
-		.map((r, i) =>
-			r.idleTokens !== null
-				? Math.max(r.idleTokens, pRes[i]?.pIdle ?? 0)
-				: pRes[i]?.pIdle || null,
-		)
+		.map((r, i) => idleUsage(r, pRes[i] ?? r.partial))
 		.filter((v): v is number => v !== null);
 	const checks: Record<string, { passed: number; failed: number }> = {};
 	for (const p of pRes)
@@ -790,8 +789,7 @@ function buildSlice(
 		),
 		idle: affected(
 			(r, p) =>
-				Math.max(r.idleTokens ?? 0, p.pIdle ?? 0) >
-				Math.min(LIM.maxIdleTokens, fix.tol.maxIdle),
+				(idleUsage(r, p) ?? 0) > Math.min(LIM.maxIdleTokens, fix.tol.maxIdle),
 		),
 		latency: affected((r) => (r.latencyMs ?? 0) > LIM.maxLatencyMs),
 	};
