@@ -319,8 +319,22 @@ export async function runBranch(
 						);
 
 					const [intent] =
-						await tx`update agent_event set finalized=true where branch=${branch} and id=${event} and revision=${revision} and kind=${kind} and sender=${e.agentId ?? null} and expires_at>clock_timestamp() returning id`;
+						await tx`update agent_event set finalized=true where branch=${branch} and id=${event} and revision=${revision} and kind=${kind} and sender=${e.agentId ?? null} returning expires_at`;
 					if (!intent) throw Error("Unverified terminal event");
+					// Sample after all lock waits so expiry rolls back the close and parent wake.
+					const cutoff = Math.min(
+						intent.expires_at.getTime(),
+						claim.deadline.getTime(),
+						guard.cutoff(),
+					);
+					const [time] = await tx`select clock_timestamp() as now`;
+					if (
+						!(
+							Math.max(time.now.getTime(), Date.now(), clock().getTime()) <
+							cutoff
+						)
+					)
+						throw Error("Stale lease");
 					signal.throwIfAborted();
 					return kind === "work.declined"
 						? ("declined" as const)

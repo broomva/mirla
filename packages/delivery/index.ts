@@ -163,7 +163,7 @@ export class Delivery {
 						await tx`select p.link,p.channel,to_jsonb(p)->>'reply_execution' as reply,
  to_jsonb(p)->>'reply_fence' as reply_fence,to_jsonb(p)->>'proactive_agent' as proactive
  from delivery_policy p
- where p.goal=${g.id} for share`;
+ where p.goal=${g.id} for update`;
 					const [link] =
 						await tx`select link_id from identity_link where link_id=${p?.link ?? null}
  and channel=${p?.channel ?? null} and person_id=${e.personId} and revoked_at is null for share`;
@@ -180,7 +180,7 @@ export class Delivery {
  or at_time>=least(g.deadline,t.lease_end,p.fresh_until,${authority.mandateExpiresAt})
  or exists(select from identity_execution x join "session" s on s.id=x.session_id
  where x.execution_id=${e.executionId} and s."expiresAt"<=at_time)
- or exists(select from commitment_task child where child.parent=t.id and child.state in ('ready','waiting'))
+ or exists(select from commitment_task child where child.parent=t.id and child.revision=g.revision and child.state in ('ready','waiting'))
  or exists(select from commitment_event where task=t.id and not processed and revision=g.revision and observed_by is distinct from t.fence)
  then 'stale'
  when not ${authority.notify && eligible && !!link} or not p.allowed then 'denied'
