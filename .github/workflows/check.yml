@@ -65,7 +65,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: python3 -m pip install PyYAML==6.0.5 mistune==3.4.0
+      - name: Install verified governance wheels for CPython 3.12 on Linux x64
+        run: |
+          python3 -m pip install --force-reinstall --only-binary=:all: --require-hashes -r /dev/stdin <<'WHEELS'
+          PyYAML==6.0.5 --hash=sha256:16aa9de7f6e3f71936a4bd131b00fe968a35c5964ae7a2af6395c69686860426
+          mistune==3.4.0 --hash=sha256:d03cec4c8620f21517a996d82d14f3b59c30d79bda2cc6c56bd32b839f18ce6b
+          WHEELS
       - run: bash scripts/governance.sh
         env:
           BSTACK_ROOT: ${{ github.workspace }}/.tools/bstack
