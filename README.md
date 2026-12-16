@@ -19,6 +19,8 @@ Start with Mirla alone. When a responsibility needs its own history, you can [cr
 
 Use Bun 1.4.5. No provider account or live credentials are required for the baseline checks.
 
+For optional local verification, start from [the environment example](.env.example). Keep local values in an ignored, owner-readable `.env` with mode `0600`. Use a short-lived development token from the intended Vercel project for AI Gateway. Keep provider credentials in BYOK. Refresh expired tokens before a live run. Configuration alone never authorizes spend, messaging or deployment.
+
 ```sh
 bun install --frozen-lockfile
 bun run check:fast
