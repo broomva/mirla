@@ -108,6 +108,7 @@
         font-weight: 500;
       }
       .scene {
+        overflow-wrap: anywhere;
         position: relative;
         isolation: isolate;
         overflow: hidden;
@@ -284,7 +285,8 @@
         list-style: none;
       }
       .keys li {
-        width: 50%;
+        flex: 1 0 8rem;
+        min-width: 50%;
         font-size: 0.875rem;
         display: flex;
         align-items: center;
