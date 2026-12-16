@@ -6,4 +6,4 @@ In the [tests](index.test.ts), replay a rejected suggestion and a malicious inst
 
 From the [repository root](../../AGENTS.md), run `bun test packages/skills` with the disposable PostgreSQL socket configured. Check that the suite ran without skips.
 
-Apply [013](../workspace/migrations/013_agent_isolation.sql) after skills and the roster. Run `bun run check packages/skills` from the root. A43 checks sibling discovery and withdrawal against an authorized load, then exercises owner erasure while work is disabled.
+Apply [013](../workspace/migrations/013_agent_isolation.sql) after skills and the roster. Run `bun run check packages/skills` from the root. A43 checks sibling discovery and withdrawal against an authorized load, then exercises owner erasure while work is disabled. For owner erasure, pass a hyphenated UUID from inspection. A malformed ID must leave the advice intact.

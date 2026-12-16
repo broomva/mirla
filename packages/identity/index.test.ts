@@ -481,6 +481,32 @@ describe.skipIf(!host)("PA-01 / PA-02 local PostgreSQL", () => {
 			await service.admit(alice, { ...scope, goalId: "other" }),
 		).toBeNull();
 	});
+	test("A43 failed owner rollback preserves the operation error and discards the client", async () => {
+		let discarded = false;
+		const pool = {
+			async connect() {
+				return {
+					async query(sql: string) {
+						if (sql === "rollback") throw Error("Rollback failed");
+						return { rowCount: 1 };
+					},
+					release(discard: boolean) {
+						discarded = discard;
+					},
+				};
+			},
+		} as unknown as Pool;
+		const failure = Error("Operation failed");
+		await expect(
+			createIdentity(pool, auth, verifier).owner(alice.headers, async () => {
+				throw failure;
+			}),
+		).rejects.toBe(failure);
+		expect(discarded).toBeTrue();
+		expect(
+			await service.owner(alice.headers, async (_, person) => person),
+		).toBe(alice.id);
+	});
 	test("A43 A47 assignments cannot be omitted, substituted or resurrected", async () => {
 		const legacy = await admit();
 		await db.query(

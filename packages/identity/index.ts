@@ -293,6 +293,7 @@ export function createIdentity(
 			const actor = await web(headers);
 			if (!actor) throw Error("Owner access denied");
 			const client = await db.connect();
+			let discard = false;
 			try {
 				await client.query("begin");
 				const result = await client.query(`${verifiedSession} for share`, [
@@ -304,10 +305,14 @@ export function createIdentity(
 				await client.query("commit");
 				return value;
 			} catch (error) {
-				await client.query("rollback");
+				try {
+					await client.query("rollback");
+				} catch {
+					discard = true;
+				}
 				throw error;
 			} finally {
-				client.release();
+				client.release(discard);
 			}
 		},
 		async admit(

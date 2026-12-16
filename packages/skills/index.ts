@@ -430,17 +430,22 @@ export function ownerSkills(identity: ReturnType<typeof createIdentity>) {
 			);
 		},
 		forget(headers: Headers, { workspaceId, goalId }: Scope, id: string) {
-			return identity.owner(
-				headers,
-				async (client, person) =>
+			return identity.owner(headers, async (client, person) => {
+				if (
+					typeof id !== "string" ||
+					!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)
+				)
+					throw Error("Invalid skill id");
+				return (
 					(
 						await client.query(
 							`delete from skill_version v using commitment_goal g where g.id=v.goal
  and g.person_id=$1 and g.workspace_id=$2 and g.goal_id=$3 and v.id=$4`,
 							[person, workspaceId, goalId, id],
 						)
-					).rowCount === 1,
-			);
+					).rowCount === 1
+				);
+			});
 		},
 	};
 }

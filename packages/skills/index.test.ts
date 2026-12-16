@@ -597,6 +597,12 @@ values('owner','space',${e.goalId},${e.executionId},${e.agentId},'private',${sub
 		expect(await controls.inspect(headers, e)).toMatchObject([
 			{ id, agentId: e.agentId, body: "trim" },
 		]);
+		await expect(controls.forget(headers, e, "bad")).rejects.toThrow(
+			"Invalid skill id",
+		);
+		await expect(
+			controls.forget(headers, e, id.replaceAll("-", "")),
+		).rejects.toThrow("Invalid skill id");
 		expect(await controls.forget(headers, e, id)).toBeTrue();
 		expect(await controls.inspect(headers, e)).toEqual([]);
 	});
