@@ -79,11 +79,27 @@ class GovernanceTest(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "evals/AGENTS.md"):
                 check_workspace_guides(root, ["evals/*"], (root / "evals",))
 
+    def test_external_checkout_requires_commit(self):
+        checkout = workspace["check_checkout"]
+        local = {"persist-credentials": False}
+        checkout(local)
+        external = {**local, "repository": "example/tools"}
+        checkout({**external, "ref": "a" * 40})
+        for ref in (None, "", "main", "v1", "a" * 39, "g" * 40, 42):
+            options = external if ref is None else {**external, "ref": ref}
+            with self.subTest(ref=ref), self.assertRaisesRegex(SystemExit, "commit SHA"):
+                checkout(options)
+        for options in ({}, {**local, "persist-credentials": True}):
+            with self.assertRaisesRegex(SystemExit, "persist-credentials"):
+                checkout(options)
+
     def test_required_gates(self):
         gate = {
             "paths": [
                 "AGENTS.md", "CLAUDE.md", "METALAYER.md", ".control/policy.yaml",
                 ".control/rules.yaml", ".control/rcs-parameters.toml", ".github/workflows/check.yml",
+                "scripts/check.sh", "scripts/governance.sh", "scripts/test-root.ts",
+                "scripts/workspace.py", "scripts/test_workspace.py",
             ],
             "required_checks": ["check", "security", "stability-check"],
             "required_strata": ["A", "B", "C"],

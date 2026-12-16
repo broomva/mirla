@@ -15,6 +15,15 @@ def check_pin(ref):
         raise SystemExit(f"{ref}: mutable action reference. Pin a reviewed release by full commit SHA.")
 
 
+def check_checkout(options):
+    if options.get("persist-credentials") is not False:
+        raise SystemExit("Set actions/checkout persist-credentials to false.")
+    if "repository" in options:
+        ref = options.get("ref")
+        if not isinstance(ref, str) or not re.fullmatch(r"[a-fA-F0-9]{40}", ref):
+            raise SystemExit("Pin external checkout ref to a full commit SHA.")
+
+
 parse_markdown = mistune.create_markdown(renderer="ast", plugins=["table"])
 
 
@@ -49,6 +58,8 @@ def check_governance(gate, jobs):
         ("paths", {
             "AGENTS.md", "CLAUDE.md", "METALAYER.md", ".control/policy.yaml",
             ".control/rules.yaml", ".control/rcs-parameters.toml", ".github/workflows/check.yml",
+            "scripts/check.sh", "scripts/governance.sh", "scripts/test-root.ts",
+            "scripts/workspace.py", "scripts/test_workspace.py",
         }),
         ("required_checks", {"check", "security", "stability-check"}),
         ("required_strata", {"A", "B", "C"}),
@@ -106,8 +117,8 @@ def check_workspace():
                 ref = step["uses"]
                 check_pin(ref)
                 options = step.get("with", {})
-                if ref.startswith("actions/checkout@") and options.get("persist-credentials") is not False:
-                    raise SystemExit(f"{workflow}: set persist-credentials to false.")
+                if ref.lower().startswith("actions/checkout@"):
+                    check_checkout(options)
                 if ref.startswith("oven-sh/setup-bun@") and "bun@" + str(options.get("bun-version")) != manager:
                     raise SystemExit(f"{workflow}: match setup-bun to {manager}.")
     policy = yaml.safe_load((ROOT / ".control/policy.yaml").read_text())

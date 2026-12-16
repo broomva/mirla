@@ -41,6 +41,11 @@ auto_merge:
         - .control/rules.yaml
         - .control/rcs-parameters.toml
         - .github/workflows/check.yml
+        - scripts/check.sh
+        - scripts/governance.sh
+        - scripts/test-root.ts
+        - scripts/workspace.py
+        - scripts/test_workspace.py
       required_strata: [A, B, C]
       required_checks: [check, security, stability-check]
 # No editor-specific hard gates. The registered checks run in CI.
