@@ -2,7 +2,10 @@
 	"name": "@mirla/workspace",
 	"private": true,
 	"type": "module",
-	"exports": "./index.ts",
+	"exports": {
+		".": "./index.ts",
+		"./access": "./access.ts"
+	},
 	"dependencies": {
 		"@mirla/identity": "workspace:*",
 		"pg": "^8.23.1"
