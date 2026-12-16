@@ -7,6 +7,7 @@ create table personal_commitment (
     source text not null,
     grant_revision text not null,
     booking text not null,
+    original_booking jsonb not null,
     unique(person_id,workspace_id,goal_id,source,booking),
     task uuid references commitment_task,
     revision int,
@@ -47,8 +48,8 @@ create table personal_change (
     version int not null check(version > 0),
     occurred_at timestamptz not null,
     parent uuid references personal_batch,
-    primary key(person_id,workspace_id,goal_id,source,event_id),
-    unique(person_id,workspace_id,goal_id,source,resource,version)
+    primary key(person_id,workspace_id,goal_id,source,grant_revision,event_id),
+    unique(person_id,workspace_id,goal_id,source,grant_revision,resource,version)
 );
 create table personal_evidence (
     subscription uuid references personal_commitment,

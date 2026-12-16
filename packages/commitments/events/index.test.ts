@@ -269,6 +269,66 @@ describe.skipIf(!socket)("PA-08/09/17/21–23 personal events", () => {
 		await expect(send(second.e, 1)).rejects.toThrow();
 		expect(await goals.claim(second.direct, second.task, 1, 60000)).toBeNull();
 	});
+	test("A23 renewed grant needs its own authenticated replay", async () => {
+		const { e } = await assigned("renewed");
+		const old = await events.book(e, watch());
+		await send(e, 1);
+		await events.edit(e, old, "cancel");
+		await db`update identity_source set active=true where goal_id='renewed'`;
+		const [fresh] =
+			await db`insert into identity_execution(person_id,workspace_id,goal_id,source_id,grant_revision,session_id)
+ select a.person_id,a.workspace_id,a.goal_id,s.source_id,concat_ws('/',a.revision,s.revision),a.person_id from identity_authority a join identity_source s using(person_id,workspace_id,goal_id) where a.goal_id='renewed' returning execution_id as "executionId",grant_revision as "grantRevision"`;
+		const renewed = { ...e, ...fresh };
+		const id = await events.book(renewed, { ...watch(), key: "new" });
+		expect((await send(renewed, 2)).gaps).toEqual([
+			{ subscription: id, missing: 1 },
+		]);
+		const { wakes } = await send(renewed, 1);
+		expect(wakes).toHaveLength(1);
+		expect(
+			(await events.evidence(renewed, wakes[0])).changes.map(
+				(c: Change) => c.version,
+			),
+		).toEqual([1, 2]);
+	});
+	test("A23 same-root changes coalesce without consuming more fan-out", async () => {
+		const { e } = await assigned("same-root");
+		for (const name of ["folder", "a", "b", "c"])
+			await events.book(e, watch(name));
+		const [root] = (await send(e, 1)).wakes;
+		const [batch] = (await send(e, 1, "a", root)).wakes;
+		for (const name of ["b", "c"]) await send(e, 1, name, root);
+		expect((await send(e, 2, "a", root)).wakes).toEqual([]);
+		expect((await events.evidence(e, batch)).changes).toHaveLength(2);
+	});
+	test("A3 expired unobserved wake restores the wait", async () => {
+		const { e, task } = await assigned("expired-wake");
+		await events.book(e, watch());
+		expect((await send(e, 1)).wakes).toHaveLength(1);
+		now = after(60);
+		await restart().due(e);
+		expect(await goals.claim(e, task, 1, 60000)).toBeNull();
+	});
+	test("A3 causal change joins the pending fallback", async () => {
+		const { e, task } = await assigned("causal-fallback");
+		await events.book(e, watch());
+		await events.book(e, watch("a"));
+		const [root] = (await send(e, 1)).wakes;
+		now = after(1);
+		const [fallback] = (await events.due(e)).wakes;
+		expect((await send(e, 1, "a", root)).wakes).toEqual([]);
+		expect((await events.evidence(e, fallback)).changes).toHaveLength(1);
+		expect((await goals.claim(e, task, 1, 60000))?.events.sort()).toEqual(
+			[root, fallback].sort(),
+		);
+	});
+	test("A3 reject a conflicting booking retry", async () => {
+		const { e } = await assigned("changed-booking");
+		await events.book(e, watch());
+		await expect(
+			events.book(e, { ...watch(), resource: "other" }),
+		).rejects.toThrow();
+	});
 	test("A23 independent resources and bounded causal fan-out", async () => {
 		const { e } = await assigned("fanout");
 		for (const name of ["folder", "a", "b", "c", "d"])

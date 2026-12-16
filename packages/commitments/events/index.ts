@@ -169,11 +169,21 @@ export class Events {
 				(at && (at >= b.expiresAt || at >= goal.deadline))
 			)
 				throw Error("Invalid wake");
+			// Compare immutable booking inputs, never the advanced cursor or next occurrence.
+			const original = JSON.stringify([
+				b.kind,
+				b.revision,
+				b.reason,
+				b.expiresAt,
+				resource,
+				"cursor" in b ? b.cursor : null,
+				weekly ? [weekly.zone, weekly.isoDay, weekly.time] : at,
+			]);
 			const [row] =
-				await tx`insert into personal_commitment(person_id,workspace_id,goal_id,source,grant_revision,booking,task,revision,reason,kind,resource,cursor,next_at,weekly,expires_at)
- values(${e.personId},${e.workspaceId},${e.goalId},${e.sourceId ?? ""},${e.grantRevision},${b.key},${b.kind === "discovery" ? null : goal.task},${b.revision},${b.reason},${b.kind},${resource},${"cursor" in b ? b.cursor : 0},${at},${weekly},${b.expiresAt})
- on conflict(person_id,workspace_id,goal_id,source,booking) do update set booking=excluded.booking where personal_commitment.grant_revision=excluded.grant_revision returning id`;
-			if (!row) throw Error("Stale booking");
+				await tx`insert into personal_commitment(person_id,workspace_id,goal_id,source,grant_revision,booking,original_booking,task,revision,reason,kind,resource,cursor,next_at,weekly,expires_at)
+ values(${e.personId},${e.workspaceId},${e.goalId},${e.sourceId ?? ""},${e.grantRevision},${b.key},${original}::jsonb,${b.kind === "discovery" ? null : goal.task},${b.revision},${b.reason},${b.kind},${resource},${"cursor" in b ? b.cursor : 0},${at},${weekly},${b.expiresAt})
+ on conflict(person_id,workspace_id,goal_id,source,booking) do update set booking=excluded.booking where personal_commitment.grant_revision=excluded.grant_revision and personal_commitment.original_booking=excluded.original_booking returning id`;
+			if (!row) throw Error("Stale booking or conflicting parameters");
 			return row.id as string;
 		});
 	}
@@ -189,6 +199,7 @@ export class Events {
 				cursor: s.cursor,
 				resource: s.resource,
 				weekly: s.weekly,
+				expiresAt: s.expires_at,
 				state: s.expires_at <= now ? "expired" : s.state,
 				next: eligible(s, ctx, now) ? s.next_at : null,
 			}));
@@ -260,7 +271,8 @@ export class Events {
 			throw Error("Invalid signature");
 		return this.dispatch(e, c);
 	}
-	// A dispatcher can call this on startup or at the earliest listed instant.
+	// Sweep each source on startup, before claiming work and at the next due or
+	// expiry instant. Withdrawal only applies to work no lease has observed.
 	async due(execution: Execution) {
 		return this.dispatch(structuredClone(execution));
 	}
@@ -269,6 +281,10 @@ export class Events {
 			const ctx = await scope(tx, e);
 			const all = await records(tx, e);
 			const now = this.clock();
+			for (const s of all) {
+				if (s.task && s.revision === ctx.goal?.revision && s.expires_at <= now)
+					await withdraw(tx, s);
+			}
 			const active = all.filter(
 				(s) => eligible(s, ctx, now) && (!c || s.resource === c.resource),
 			);
@@ -298,7 +314,7 @@ export class Events {
 				const [accepted] =
 					await tx`insert into personal_change(person_id,workspace_id,goal_id,source,grant_revision,event_id,resource,version,occurred_at,parent)
  values(${e.personId},${e.workspaceId},${e.goalId},${e.sourceId},${e.grantRevision},${c.id},${c.resource},${c.version},${c.occurredAt},${c.parent})
- on conflict(person_id,workspace_id,goal_id,source,event_id) do nothing returning event_id`;
+ on conflict(person_id,workspace_id,goal_id,source,grant_revision,event_id) do nothing returning event_id`;
 				if (!accepted) return { wakes, gaps };
 			}
 			for (const s of active) {
@@ -320,13 +336,8 @@ export class Events {
 								await tx`select subscription,coalesce(root,id) as root from personal_batch where id=${change.parent}`;
 							if (cause.subscription === s.id) continue;
 							root = cause.root;
-							// All descendants share the goal lock, root allowance and goal ledger.
-							const [limit] =
-								await tx`select count(*)>=4 or bool_or(subscription=${s.id}) as blocked from personal_batch where id=${root} or root=${root}`;
-							if (limit.blocked) continue;
 						}
-						await enqueue(tx, s, root, s.cursor, wakes);
-						s.next_at = null;
+						if (await enqueue(tx, s, root, s.cursor, wakes)) s.next_at = null;
 					}
 					if (previous !== s.cursor)
 						await tx`update personal_commitment set cursor=${s.cursor},next_at=${s.next_at} where id=${s.id}`;
@@ -389,7 +400,7 @@ export class Events {
 				throw Error("Evidence denied");
 			const changes =
 				await tx`select c.event_id,c.version,c.occurred_at,c.parent from personal_evidence ev join personal_change c on c.version=ev.version
- where ev.batch=${batch} and c.person_id=${e.personId} and c.workspace_id=${e.workspaceId} and c.goal_id=${e.goalId} and c.source=${e.sourceId} and c.resource=${s.resource} order by c.version`;
+ where ev.batch=${batch} and c.person_id=${e.personId} and c.workspace_id=${e.workspaceId} and c.goal_id=${e.goalId} and c.source=${e.sourceId} and c.grant_revision=${e.grantRevision} and c.resource=${s.resource} order by c.version`;
 			return { reason: s.reason, resource: s.resource, at: b.due_at, changes };
 		});
 	}
@@ -405,9 +416,20 @@ async function enqueue(
 	wakes: string[],
 ) {
 	const [pending] =
-		await tx`select b.id from personal_batch b left join commitment_event ev on ev.task=${s.task} and ev.revision=${s.revision} and ev.event_id=b.id::text
- where b.subscription=${s.id} and b.root is not distinct from ${root} and not b.claimed and
+		await tx`select b.id,b.root from personal_batch b left join commitment_event ev on ev.task=${s.task} and ev.revision=${s.revision} and ev.event_id=b.id::text
+ where b.subscription=${s.id} and (b.root is not distinct from ${root} or
+ (b.root is null and b.due_at is not null and not exists(select from personal_evidence where batch=b.id)))
+ and not b.claimed and
  ( ${s.task === null} or (ev.event_id is not null and ev.observed_by is null and not ev.processed)) limit 1`;
+	// Attach more evidence to an existing descendant even at the fan-out limit.
+	// A timer-only fallback adopts the first change's root and counts as a descendant.
+	if (root && pending?.root !== root) {
+		const [limit] =
+			await tx`select count(*)>=4 or bool_or(subscription=${s.id}) as blocked from personal_batch where id=${root} or root=${root}`;
+		if (limit.blocked) return false;
+		if (pending)
+			await tx`update personal_batch set root=${root} where id=${pending.id}`;
+	}
 	let id = pending?.id;
 	if (!id) {
 		const [batch] =
@@ -418,6 +440,7 @@ async function enqueue(
 	}
 	if (version !== null)
 		await tx`insert into personal_evidence(subscription,version,batch) values(${s.id},${version},${id})`;
+	return true;
 }
 
 // Only retract unobserved work. A running lease is fenced by Goals.steer.
