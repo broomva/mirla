@@ -17,9 +17,12 @@ create table if not exists agent_event (
     request_id text not null,
     request jsonb not null,
     expires_at timestamptz not null,
-    unique (correlation,sender,request_id),
     check ((kind='delegation.requested')=(cause is null))
 );
+-- The requesting task owns the replay key. Siblings may share an agent.
+alter table agent_event drop constraint if exists agent_event_correlation_sender_request_id_key;
+create unique index if not exists agent_event_request_key on agent_event
+    ((case when cause is null then correlation else branch end),sender,request_id);
 -- Only a verified receiver close can publish a terminal message.
 alter table agent_event add column if not exists finalized boolean not null default false;
 create unique index if not exists agent_terminal on agent_event(branch)

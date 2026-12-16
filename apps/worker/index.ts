@@ -276,6 +276,12 @@ export async function runBranch(
 			goals,
 			billing: new Billing(db),
 			tools: new Map(),
+			delivery: {
+				maximum: 1,
+				async run() {
+					throw Error("Receiver delivery denied");
+				},
+			},
 			model: {
 				profile: adapters.model.profile,
 				levels: adapters.model.levels,

@@ -74,22 +74,46 @@ export async function coordinate(
 	requireInput(!!t.parent === (name === "agents.message"));
 	const goals = new Goals(client);
 	const roster = forAgent(client, e);
+	async function currentTargets(recipient?: string) {
+		const current = new Map<string, Execution>();
+		for (const target of targets) {
+			if (
+				!target.agentId ||
+				current.has(target.agentId) ||
+				(recipient !== undefined && target.agentId !== recipient) ||
+				target.personId !== e.personId ||
+				target.workspaceId !== e.workspaceId ||
+				target.goalId !== e.goalId ||
+				target.grantRevision !== e.grantRevision ||
+				target.sourceId !== null ||
+				target.agentId === e.agentId
+			)
+				continue;
+			try {
+				if ((await pin(tx, target, true)).initiative)
+					current.set(target.agentId, target);
+			} catch (error) {
+				// A host snapshot may outlive an individual peer's grant.
+				if (
+					!(error instanceof Error) ||
+					![
+						"Goal access denied",
+						"Credential expired",
+						"Stale agent assignment",
+						"Missing agent assignment",
+					].includes(error.message)
+				)
+					throw error;
+			}
+		}
+		return current;
+	}
 	switch (name) {
 		case "agents.discover": {
 			fields(p, []);
 			const self = await roster.discover();
 			const peers = [];
-			for (const target of targets) {
-				if (
-					target.personId !== e.personId ||
-					target.workspaceId !== e.workspaceId ||
-					target.goalId !== e.goalId ||
-					target.grantRevision !== e.grantRevision ||
-					target.sourceId !== null ||
-					target.agentId === e.agentId
-				)
-					continue;
-				if (!(await pin(tx, target, true)).initiative) continue;
+			for (const target of (await currentTargets()).values()) {
 				const [peer] =
 					await tx`select agent_id as "agentId",name,responsibility from agent_identity where person_id=${e.personId} and agent_id=${target.agentId ?? null} and revision=${target.agentRevision ?? null} and state='active' and initiative`;
 				if (peer) peers.push(peer);
@@ -127,7 +151,8 @@ export async function coordinate(
 	const [prior] =
 		await tx`select ev.id,ev.branch,ev.kind,ev.revision,ev.request=${p}::jsonb as same,
  case when ev.cause is null then a.sender else a.receiver end as origin
- from agent_event ev join agent_task a on a.task=ev.branch where ev.correlation=${root} and ev.sender=${e.agentId} and ev.request_id=${p.requestId}`;
+ from agent_event ev join agent_task a on a.task=ev.branch where (case when ev.cause is null then ev.correlation else ev.branch end)=${l.task}
+ and ev.correlation=${root} and ev.sender=${e.agentId} and ev.request_id=${p.requestId}`;
 	if (prior) {
 		requireInput(
 			prior.same &&
@@ -161,11 +186,12 @@ export async function coordinate(
 					Object.hasOwn(t.assignment.inputs, k) &&
 					t.assignment.inputs[k] === v,
 			);
-		const target = targets.find((x) => x.agentId === p.recipient);
-		requireInput(
-			p.recipient === null ||
-				(label(p.recipient) && target && target.agentId !== e.agentId),
-		);
+		requireInput(p.recipient === null || label(p.recipient));
+		const target =
+			p.recipient === null
+				? undefined
+				: (await currentTargets(p.recipient)).get(p.recipient);
+		requireInput(p.recipient === null || target);
 		recipient = p.recipient ?? e.agentId;
 		kind = "delegation.requested";
 		branch = await goals.delegate(

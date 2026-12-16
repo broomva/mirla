@@ -379,6 +379,78 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				).toEqual([{ state: "cancelled" }]);
 			});
 		});
+		test("A45 sibling workers may reuse a message key", async () => {
+			await scenario(async ({ root, host, db }, steps) => {
+				steps.push(
+					call("agents.delegate", draft),
+					call("agents.delegate", { ...draft, requestId: "second" }),
+				);
+				await createWorker(host, root).dispatch(signal, "request");
+				const requests =
+					await db`select id,branch from agent_event where cause is null`;
+				expect(requests).toHaveLength(2);
+				for (const request of requests) {
+					steps.push(
+						call("agents.message", {
+							kind: "work.completed",
+							cause: request.id,
+							requestId: "done",
+							gap: "No citation",
+						}),
+					);
+					expect(await runBranch(host, root, request.branch, 1, signal)).toBe(
+						"complete",
+					);
+				}
+				expect(
+					await db`select from agent_event where finalized and request_id='done'`,
+				).toHaveLength(2);
+			});
+		});
+		test("A46 receiver answers cannot reach host delivery", async () => {
+			await scenario(async ({ root, host, peer, db }, steps, seen) => {
+				host.targets = [
+					{ ...peer, agentRevision: crypto.randomUUID() },
+					peer,
+					peer,
+				];
+				steps.push(
+					call("agents.discover", {}),
+					call("agents.delegate", { ...draft, recipient: peer.agentId }),
+				);
+				await createWorker(host, root).dispatch(signal, "request");
+				const discovered = JSON.parse(seen[seen.length - 1].evidence[0]);
+				expect(discovered.peers).toHaveLength(1);
+				expect(discovered.peers[0].agentId).toBe(peer.agentId);
+				const [request] = await db`select id,branch from agent_event`;
+				let deliveries = 0;
+				const start = host.start;
+				host.start = (turn) => ({
+					...start(turn),
+					delivery: {
+						maximum: 1,
+						async run() {
+							deliveries++;
+							return { actual: 0, evidence: "sent" };
+						},
+					},
+				});
+				steps.push(
+					{ kind: "answer", text: "Do not send" },
+					call("agents.message", {
+						kind: "work.declined",
+						cause: request.id,
+						requestId: "done",
+						gap: "No citation",
+					}),
+				);
+				expect(await runBranch(host, peer, request.branch, 1, signal)).toBe(
+					"declined",
+				);
+				expect(deliveries).toBe(0);
+				expect(seen.at(-1)?.recent.join(" ")).toContain("Denied: notify");
+			});
+		});
 		test("A47 discovery waits for retirement before locking the goal", async () => {
 			await scenario(async ({ db, host, root, peer }, steps, seen) => {
 				steps.push(
@@ -407,7 +479,13 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				} finally {
 					await pending;
 				}
-				expect(seen.at(-1)?.evidence.at(-1)).toContain("unauthorized");
+				const result = JSON.parse(
+					seen[seen.length - 1].evidence.at(-1) ?? "{}",
+				);
+				const [current] = await db`select revision from agent_roster`;
+				expect(result.revision).toBe(current.revision);
+				expect(result.agents[0].agentId).toBe(root.agentId);
+				expect(result.peers).toEqual([]);
 			});
 		});
 		test("A47 withdrawal and decline fence temporary workers without adding identities", async () => {
