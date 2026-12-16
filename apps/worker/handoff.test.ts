@@ -118,6 +118,30 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				expect(await db`select from agent_event`).toHaveLength(0);
 			});
 		});
+		test("A45 literal Unicode examples survive replay while malformed text is rejected", async () => {
+			await scenario(async ({ root, host, db }, steps, seen) => {
+				const outcome = "Explain \\u0000 and \\uD800";
+				const valid = call("agents.delegate", { ...draft, outcome });
+				steps.push(
+					call("agents.delegate", { ...draft, outcome: "Bad\0text" }),
+					call("agents.delegate", {
+						...draft,
+						inputs: { "bad\uD800": "version" },
+					}),
+					valid,
+					valid,
+				);
+				await createWorker(host, root).dispatch(signal, "request");
+				const evidence = seen[seen.length - 1].evidence;
+				expect(evidence[0]).toContain("unauthorized");
+				expect(evidence[1]).toContain("unauthorized");
+				expect(evidence[2]).toContain("delegation.requested");
+				expect(evidence[3]).toBe(evidence[2]);
+				expect(
+					await db`select request->>'outcome' as outcome from agent_event`,
+				).toEqual([{ outcome }]);
+			});
+		});
 		test("A44 a receiver cannot start another inference after the host deadline", async () => {
 			await scenario(async ({ root, peer, host, db }, steps) => {
 				steps.push(

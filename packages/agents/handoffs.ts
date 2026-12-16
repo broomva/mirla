@@ -19,13 +19,15 @@ export const operations = [
 function requireInput(ok: unknown): asserts ok {
 	if (!ok) throw new InvalidCommitment("Invalid handoff");
 }
+function validText(text: string) {
+	return !text.includes("\0") && !/[\uD800-\uDFFF]/u.test(text);
+}
 function label(value: unknown): value is string {
 	return (
 		typeof value === "string" &&
 		!!value.trim() &&
 		value.length <= 2048 &&
-		!value.includes("\0") &&
-		!/[\uD800-\uDFFF]/u.test(value)
+		validText(value)
 	);
 }
 function fields(value: object, allowed: string[]) {
@@ -50,7 +52,13 @@ export async function coordinate(
 ) {
 	let p = null;
 	try {
-		p = JSON.parse(input);
+		// Check decoded keys and values before jsonb comparison, including replay.
+		p = JSON.parse(input, (key, value) => {
+			requireInput(
+				validText(key) && (typeof value !== "string" || validText(value)),
+			);
+			return value;
+		});
 	} catch {
 		throw new InvalidCommitment("Invalid JSON");
 	}
@@ -115,8 +123,6 @@ export async function coordinate(
 		}
 	}
 	requireInput(validRequestId(p.requestId) && label(p.kind ?? name));
-	// PostgreSQL jsonb rejects unpaired surrogates and NUL even on replay.
-	requireInput(!/\\u(?:0000|d[89a-f][0-9a-f]{2})/i.test(JSON.stringify(p)));
 	const root = t.parent ?? l.task;
 	const [prior] =
 		await tx`select ev.id,ev.branch,ev.kind,ev.revision,ev.request=${p}::jsonb as same,
