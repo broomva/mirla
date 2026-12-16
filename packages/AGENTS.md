@@ -2,6 +2,7 @@
 
 Use the [root commands](../AGENTS.md). Follow imports from a changed contract to callers, migrations and colocated tests. Declare direct workspace edges in the consuming manifest. Keep domain adapters outside the runtime.
 
+- [Persistent teammates](agents/AGENTS.md)
 - [Budget ledger](billing/AGENTS.md)
 - [Capability broker](capabilities/AGENTS.md)
 - [Goals and events](commitments/AGENTS.md)
