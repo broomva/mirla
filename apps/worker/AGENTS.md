@@ -48,3 +48,5 @@ Forward the root turn’s earliest cutoff and host clock through the runtime to 
 For A46 bind a separate file session and expire it while delivery waits on the roster. Forward the complete dispatch to the adapter. Verify a stale receipt and an intact reply.
 
 For A45/A46 propose a root answer while a child is open. Run `bun run check apps/worker/handoff.test.ts packages/runtime packages/delivery`. Expect a released lease and no notification attempt. Close the child, resume on its event and verify a fresh decision. A new lease cannot inherit the prior reply fence.
+
+Use the [identity scope check](../../packages/identity/AGENTS.md) on file bindings before admission. Run `bun run check apps/worker packages/delivery` with an unrelated goal or agent assignment. Reject the binding before any model or tool call.

@@ -16,3 +16,5 @@ For A46 hold the roster lock across session renewal until the original session e
 For A46 use a distinct file session on a source-bound turn. Shorten only that session while the roster is locked. Run `bun run check packages/delivery` and verify a stale receipt preserves the direct reply. Restore authority and verify exactly one fresh acceptance.
 
 For A46 a stale local receipt carries `deferred: true` on dispatch and lookup. Run `bun run check packages/delivery packages/runtime`. Lose the response and recover the same evidence. A fresh lease needs its own verified reply binding or separately authorized contact. A child event cannot renew the old permission.
+
+Use the same file scope check as worker admission. Run `bun run check packages/delivery` with a direct execution substituted for a source and with a file execution from another goal. Both attempts must return denied and leave the reply available.

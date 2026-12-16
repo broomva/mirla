@@ -71,6 +71,17 @@ async function assigned(e: Execution, agentId?: string): Promise<Execution> {
 	if (!binding) throw Error("No assignment");
 	return { ...e, ...binding };
 }
+async function fileSource(e: Execution, sourceSession: string) {
+	await db`insert into identity_source(person_id,workspace_id,goal_id,source_id) values(${e.personId},${e.workspaceId},${e.goalId},'files')`;
+	const [sourceRow] =
+		await db`insert into identity_execution(person_id,workspace_id,goal_id,source_id,grant_revision,session_id)
+ select a.person_id,a.workspace_id,a.goal_id,s.source_id,concat_ws('/',a.revision,s.revision),${sourceSession}
+ from identity_authority a join identity_source s using(person_id,workspace_id,goal_id)
+ where a.goal_id=${e.goalId} and s.source_id='files'
+ returning execution_id as "executionId",person_id as "personId",workspace_id as "workspaceId",goal_id as "goalId",grant_revision as "grantRevision",source_id as "sourceId"`;
+	return assigned(sourceRow, e.agentId);
+}
+
 async function fixture(agentId?: string) {
 	const goal = crypto.randomUUID();
 	await db`insert into identity_goal(person_id,workspace_id,goal_id,work,notify,initiative,expires_at) values('owner','space',${goal},true,true,true,now()+interval '1 day')`;
@@ -594,20 +605,33 @@ select person_id,workspace_id,goal_id,grant_revision,session_id from identity_ex
 		}
 	});
 
+	for (const foreign of [false, true]) {
+		test(`A46 direct delivery rejects a substituted source, foreign goal=${foreign}`, async () => {
+			const f = await fixture();
+			await db`update delivery_policy set reply_execution=${f.e.executionId},reply_fence=${f.l.fence} where goal=${f.key}`;
+			const source = foreign
+				? await fileSource((await fixture()).e, "session")
+				: f.e;
+			const result = await f.save();
+			const d = await f.reserve();
+			const receipt = await delivery
+				.tool(f.e, f.l, result)
+				.run(artifact, { ...d, deliverySource: source });
+			expect(await f.recover(d.id)).toBe(receipt.evidence);
+			expect(JSON.parse(receipt.evidence).outcome).toBe("denied");
+			expect(await f.accepted()).toBe(0);
+			expect(await f.attempt()).toBe("accepted");
+			expect(await f.accepted()).toBe(1);
+		});
+	}
+
 	test("A6/A46 shortened source session during roster wait cannot deliver a reply", async () => {
 		const f = await fixture();
 		await db`update delivery_policy set reply_execution=${f.e.executionId},reply_fence=${f.l.fence} where goal=${f.key}`;
 		const sourceSession = `source-${crypto.randomUUID()}`;
 		try {
 			await db`insert into "session"(id,"expiresAt",token,"updatedAt","userId") values(${sourceSession},clock_timestamp()+interval '1 day',${sourceSession},now(),${f.e.personId})`;
-			await db`insert into identity_source(person_id,workspace_id,goal_id,source_id) values(${f.e.personId},${f.e.workspaceId},${f.e.goalId},'files')`;
-			const [sourceRow] =
-				await db`insert into identity_execution(person_id,workspace_id,goal_id,source_id,grant_revision,session_id)
- select a.person_id,a.workspace_id,a.goal_id,s.source_id,concat_ws('/',a.revision,s.revision),${sourceSession}
- from identity_authority a join identity_source s using(person_id,workspace_id,goal_id)
- where a.goal_id=${f.e.goalId} and s.source_id='files'
- returning execution_id as "executionId",person_id as "personId",workspace_id as "workspaceId",goal_id as "goalId",grant_revision as "grantRevision",source_id as "sourceId"`;
-			const source = await assigned(sourceRow, f.e.agentId);
+			const source = await fileSource(f.e, sourceSession);
 			expect(source.executionId).not.toBe(f.e.executionId);
 			expect(source.sourceId).toBe("files");
 			expect(source.agentId).toBe(f.e.agentId);

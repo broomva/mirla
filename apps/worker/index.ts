@@ -7,7 +7,7 @@ import {
 	CredentialExpired,
 	pin,
 } from "../../packages/commitments/goals/authority";
-import type { Execution } from "../../packages/identity";
+import { type Execution, matchesFileSource } from "../../packages/identity";
 import { type Runtime, run, type Turn } from "../../packages/runtime";
 import { joined, withCommitments } from "./tools";
 
@@ -97,14 +97,7 @@ export function createWorker(
 	const [direct, source] = structuredClone([execution, files] as const);
 	if (
 		direct.sourceId !== null ||
-		(source &&
-			(!source.sourceId ||
-				source.personId !== direct.personId ||
-				source.agentId !== direct.agentId ||
-				source.agentRevision !== direct.agentRevision ||
-				source.workspaceId !== direct.workspaceId ||
-				source.goalId !== direct.goalId ||
-				!source.grantRevision.startsWith(`${direct.grantRevision}/`)))
+		(source !== null && !matchesFileSource(direct, source))
 	)
 		throw Error("Invalid worker scope");
 	const { db, clock, key } = host;

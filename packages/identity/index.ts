@@ -20,6 +20,21 @@ export interface Execution extends Principal {
 	sourceId: string | null;
 }
 
+// Scope equality does not replace checking both live executions at commit.
+export function matchesFileSource(direct: Execution, source: Execution) {
+	return (
+		direct.sourceId === null &&
+		!!source?.sourceId &&
+		source.personId === direct.personId &&
+		source.workspaceId === direct.workspaceId &&
+		source.goalId === direct.goalId &&
+		source.agentId === direct.agentId &&
+		source.agentRevision === direct.agentRevision &&
+		source.grantRevision.startsWith(`${direct.grantRevision}/`) &&
+		source.grantRevision.length > direct.grantRevision.length + 1
+	);
+}
+
 export interface Consent {
 	work: boolean;
 	notify: boolean;

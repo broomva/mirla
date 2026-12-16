@@ -2,7 +2,11 @@ import type { SQL, TransactionSQL } from "bun";
 import type { Lease } from "../commitments/goals";
 import { pinTask } from "../commitments/goals/agents";
 import { pin } from "../commitments/goals/authority";
-import { type Execution, ExecutionDenied } from "../identity";
+import {
+	type Execution,
+	ExecutionDenied,
+	matchesFileSource,
+} from "../identity";
 import type { EveTool, Proof } from "../runtime";
 
 export interface Review {
@@ -137,7 +141,10 @@ export class Delivery {
 			maximum: 1,
 			run: async (text, d) => {
 				const id = d.id;
-				const source = structuredClone(d.deliverySource);
+				const supplied = structuredClone(d.deliverySource);
+				const validScope =
+					supplied === undefined || matchesFileSource(e, supplied);
+				const source = validScope ? supplied : undefined;
 				await d.guard();
 				const receipt = await this.db.begin(async (tx) => {
 					// Observe the original session without locking ahead of retirement.
@@ -187,6 +194,7 @@ export class Delivery {
 						await tx`select link_id from identity_link where link_id=${p?.link ?? null}
  and channel=${p?.channel ?? null} and person_id=${e.personId} and revoked_at is null for share`;
 					const eligible =
+						validScope &&
 						!!e.agentId &&
 						!!roster &&
 						(p?.reply != null || p?.reply_fence != null
