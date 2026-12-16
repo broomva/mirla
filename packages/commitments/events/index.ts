@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { SQL, TransactionSQL } from "bun";
 import type { Execution } from "../../identity";
+import { pinTask } from "../goals/agents";
 import { pin } from "../goals/authority";
 
 export interface Change {
@@ -103,7 +104,7 @@ async function scope(
 		await tx`select g.id,g.revision,g.status,g.deadline,g.mandate,t.id as task,t.state
  from commitment_goal g join commitment_task t on t.goal=g.id and t.parent is null
  where g.person_id=${e.personId} and g.workspace_id=${e.workspaceId} and g.goal_id=${e.goalId} ${mode === "lock" ? tx`for update of g` : tx``}`;
-	const grant = await pin(tx, e);
+	const grant = goal ? await pinTask(tx, e, goal.id) : await pin(tx, e);
 	return { goal, grant };
 }
 async function records(

@@ -5,7 +5,8 @@ import {
 	type Goals,
 	UnknownGoalOperation,
 } from "../commitments/goals";
-import type { createIdentity, Execution } from "../identity";
+import type { AssignedExecution as Execution } from "../commitments/goals/authority";
+import type { createIdentity } from "../identity";
 
 type Claim = NonNullable<Awaited<ReturnType<Goals["claim"]>>>;
 export type Decision =
@@ -126,6 +127,8 @@ interface State {
 	version: 1;
 	profile: string;
 	grant: string;
+	agentId?: string;
+	agentRevision?: string;
 	task: string;
 	revision: number;
 	started: number;
@@ -271,6 +274,8 @@ export async function run(runtime: Runtime, turn: Turn) {
 		version: 1,
 		profile: runtime.profile,
 		grant: e.grantRevision,
+		agentId: e.agentId,
+		agentRevision: e.agentRevision,
 		task: lease.task,
 		revision: lease.revision,
 		started: Date.now(),
@@ -286,12 +291,20 @@ export async function run(runtime: Runtime, turn: Turn) {
 		state.profile !== runtime.profile ||
 		model.profile !== state.profile ||
 		!model.levels.has("default") ||
+		state.agentId !== e.agentId ||
+		!!e.agentId !== !!e.agentRevision ||
 		state.grant !== e.grantRevision
 	)
 		return "incompatible";
 	const { evidence = [], artifacts = [], questions = [] } = checkpoint ?? {};
 	// Keep the old operation bound to its original revision while new events accumulate.
 	if (state.pending) state.pending.revision ??= state.revision;
+	if (state.agentRevision !== e.agentRevision) {
+		// A pending charge still needs lookup. Its old decision cannot be reused.
+		if (state.pending) state.pending.revision = 0;
+		state.agentRevision = e.agentRevision;
+		state.revision = 0;
+	}
 	if (state.revision !== lease.revision) {
 		state.revision = lease.revision;
 		if (!state.pending) state.level = "default";
@@ -636,6 +649,8 @@ export async function run(runtime: Runtime, turn: Turn) {
 					(!source ||
 						(source.sourceId !== null && !reference(source.sourceId)) ||
 						!reference(source.grantRevision) ||
+						source.agentId !== e.agentId ||
+						source.agentRevision !== e.agentRevision ||
 						source.personId !== e.personId ||
 						source.workspaceId !== e.workspaceId ||
 						source.goalId !== e.goalId ||

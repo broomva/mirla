@@ -175,6 +175,25 @@ export class Billing {
 		});
 	}
 
+	// Trusted administrator only. Share the person lock with every dispatch.
+	async setAgentLimit(
+		personId: string,
+		agentId: string,
+		resource: Resource,
+		ceiling: number,
+	) {
+		if (!units(ceiling) || !isResource(resource)) throw Error("Invalid limit");
+		await this.db.begin("ISOLATION LEVEL READ COMMITTED", async (tx) => {
+			await account(tx, "person", identifier(personId));
+			const [row] = await tx`insert into agent_limit(agent_id,resource,ceiling)
+ select agent_id,${resource},${ceiling} from agent_identity where person_id=${personId} and agent_id=${agentId}
+ on conflict(agent_id,resource) do update set ceiling=excluded.ceiling returning agent_id`;
+			if (!row) throw Error("Unknown agent");
+			const [balance] =
+				await tx`select available from agent_balance where agent_id=${agentId} and resource=${resource}`;
+			if (balance.available < 0) throw Error("Limit below commitments");
+		});
+	}
 	async reserve(
 		principal: Principal,
 		{ operationId, resource, maximum, parentId, pool = false }: Reservation,

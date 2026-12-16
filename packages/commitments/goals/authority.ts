@@ -21,7 +21,7 @@ export function ledger(tx: TransactionSQL) {
 }
 
 // Pin the same grant contributors as identity.recheck through commit.
-export async function pin(tx: TransactionSQL, e: Execution, direct = false) {
+async function pinIdentity(tx: TransactionSQL, e: Execution, direct = false) {
 	const [row] =
 		await tx`select x.session_id,x.link_id,a.expires_at,a.notify,a.initiative
  from identity_execution x join identity_authority a using(person_id,workspace_id,goal_id)
@@ -44,5 +44,36 @@ export async function pin(tx: TransactionSQL, e: Execution, direct = false) {
 		mandateExpiresAt: row.expires_at as Date,
 		notify: row.notify as boolean,
 		initiative: row.initiative as boolean,
+	};
+}
+
+// Structural until all consumers use roster-aware identity admissions.
+export type AssignedExecution = Execution & {
+	agentId?: string;
+	agentRevision?: string;
+};
+
+export async function pin(
+	tx: TransactionSQL,
+	e: AssignedExecution,
+	direct = false,
+) {
+	const authority = await pinIdentity(tx, e, direct);
+	const [schema] =
+		await tx`select to_regclass('agent_assignment') is not null as installed`;
+	if (!schema.installed) {
+		if (e.agentId !== undefined || e.agentRevision !== undefined)
+			throw Error("Agent access denied");
+		return authority;
+	}
+	if (!e.agentId || !e.agentRevision) throw Error("Agent access denied");
+	const [actor] =
+		await tx`select a.initiative from agent_assignment b join agent_identity a using(person_id,agent_id)
+ where b.execution_id=${e.executionId} and b.person_id=${e.personId} and a.agent_id::text=${e.agentId}
+ and a.state='active' and a.revision=b.agent_revision and a.revision::text=${e.agentRevision} for share`;
+	if (!actor) throw Error("Agent access denied");
+	return {
+		...authority,
+		initiative: authority.initiative && actor.initiative === true,
 	};
 }

@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { SQL } from "bun";
+import { Goals } from "../commitments/goals";
+import { ledger } from "../commitments/goals/authority";
 import type { Execution } from "../identity";
-import { type Agent, agents, type Proposal } from "./index";
+import { type Agent, agents, type Proposal, pinAgent } from "./index";
 
 const socket = process.env.MIRLA_TEST_SOCKET;
 if (socket && !socket.startsWith("/")) throw Error("Local socket required");
@@ -40,13 +42,12 @@ async function fixture() {
 	const list = () => service.discover(h);
 	const revision = async () => (await list()).revision;
 	const primary = (await list()).agents[0];
-	async function execution(agent: Agent = primary) {
+	async function execution(agent: Agent = primary, goal = "goal") {
 		const [e] =
 			await db`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id)
- select person_id,workspace_id,goal_id,revision,person_id from identity_authority where person_id=${person}
+ select person_id,workspace_id,goal_id,revision,person_id from identity_authority where person_id=${person} and goal_id=${goal}
  returning execution_id as "executionId",person_id as "personId",workspace_id as "workspaceId",goal_id as "goalId",grant_revision as "grantRevision",source_id as "sourceId"`;
-		await service.assign(e, agent.agentId, agent.revision);
-		return e as Execution;
+		return service.assign(e, agent.agentId, agent.revision);
 	}
 	const input = async () => ({
 		revision: await revision(),
@@ -82,15 +83,61 @@ async function fixture() {
 	};
 }
 
-describe.skipIf(!socket)("PA-24 / PA-25 durable teammates", () => {
+const work = {
+	outcome: "Review",
+	success: "Citations",
+	stop: "After review",
+	inputs: { report: "v1" },
+	capabilities: ["compute"],
+	audience: "owner",
+};
+async function team() {
+	const f = await fixture();
+	const id = await f.service.create(f.h, await f.input());
+	await f.service.configure(f.h, id, await f.revision(), "Scout", true);
+	const teammate = (await f.list()).agents[1];
+	const goals = new Goals(db);
+	const limit = (agent: Agent, n: number) =>
+		db.begin((tx) =>
+			ledger(tx).setAgentLimit(f.person, agent.agentId, "tokens", n),
+		);
+	await db.begin(async (tx) => {
+		await ledger(tx).setLimit("workspace", "space", "tokens", 100);
+		await ledger(tx).setLimit("person", f.person, "tokens", 20);
+	});
+	async function root(goal = "goal", agent = f.primary) {
+		if (goal !== "goal")
+			await db`insert into identity_goal(person_id,workspace_id,goal_id,work,initiative,expires_at) values(${f.person},'space',${goal},true,true,now()+interval '1 day')`;
+		const e = await f.execution(agent, goal);
+		const task = await goals.create(
+			e,
+			work,
+			new Date(Date.now() + 60000),
+			"tokens",
+			20,
+		);
+		const claim = await goals.claim(e, task, 1, 60000);
+		if (!claim) throw Error("No root");
+		return { e, l: claim.lease };
+	}
+	return { ...f, teammate, goals, root, limit };
+}
+describe.skipIf(!socket)("PA-24 / PA-25 / PA-27 durable teammates", () => {
 	beforeAll(async () => {
 		admin = new SQL({ ...options, database: "postgres" });
 		await admin`create database ${admin(database)}`.simple();
 		db = new SQL(options);
 		await db.file(`${import.meta.dir}/../identity/migrations/001_identity.sql`);
 		await enroll("existing");
+		for (const file of [
+			"billing/migrations/002_billing.sql",
+			"commitments/goals/migrations/005_goals.sql",
+			"commitments/goals/migrations/008_event_order.sql",
+		])
+			await db.file(`${import.meta.dir}/../${file}`);
 		await db.begin(async (tx) => {
 			await tx.file(`${import.meta.dir}/migrations/011_agents.sql`);
+			await tx.file(`${import.meta.dir}/migrations/014_agent_limits.sql`);
 		});
 		await db`insert into identity_workspace(workspace_id,work,initiative) values('space',true,true)`;
 	});
@@ -100,6 +147,280 @@ describe.skipIf(!socket)("PA-24 / PA-25 durable teammates", () => {
 		await admin.close();
 	});
 
+	test("A42 pinAgent requires a live autonomous assignment in the caller transaction", async () => {
+		const f = await fixture(),
+			e = await f.execution();
+		const check = (actor: Execution) => db.begin((tx) => pinAgent(tx, actor));
+		expect(await check(e)).toEqual({
+			agentId: f.primary.agentId,
+			executionId: e.executionId,
+		});
+		for (const actor of [
+			{ ...e, agentRevision: uuid() },
+			{ ...e, agentId: undefined },
+			{ ...e, agentId: uuid() },
+		])
+			await expect(check(actor)).rejects.toThrow();
+		await f.service.create(f.h, await f.input());
+		const passive = await f.execution((await f.list()).agents[1]);
+		await expect(check(passive)).rejects.toThrow();
+		await f.service.configure(
+			f.h,
+			e.agentId,
+			await f.revision(),
+			"Renamed",
+			true,
+		);
+		await expect(check(e)).rejects.toThrow();
+	});
+
+	test("A42 a cancelled commitment fences creation with an unspent grant", async () => {
+		const f = await team(),
+			{ e } = await f.root();
+		await f.grant(e);
+		await f.goals.steer(e, 1, "cancel");
+		await expect(
+			f.service.forAgent(e).create(await f.input()),
+		).rejects.toThrow();
+		expect((await f.list()).agents).toHaveLength(2);
+	});
+
+	test("A44 a revoked sender blocks the receiver even with a separate live credential", async () => {
+		const f = await team(),
+			{ e, l } = await f.root(),
+			session = uuid();
+		await db`insert into "session"(id,"userId",token,"expiresAt","updatedAt") values(${session},${f.person},${uuid()},now()+interval '1 day',now())`;
+		const receiver = await f.execution(f.teammate);
+		await db`update identity_execution set session_id=${session} where execution_id=${receiver.executionId}`;
+		const id = await f.goals.delegate(e, l, work, 2, receiver);
+		const claim = await f.goals.claim(receiver, id, 1, 60000);
+		if (!claim) throw Error();
+		await db`delete from "session" where id=${f.person}`;
+		expect((await db.begin((tx) => pinAgent(tx, receiver))).agentId).toBe(
+			f.teammate.agentId,
+		);
+		await expect(
+			f.goals.start(receiver, claim.lease, uuid(), "compute", 1),
+		).rejects.toThrow("revoked");
+		expect(
+			await db`select from billing_usage where person_id=${f.person}`,
+		).toHaveLength(0);
+	});
+
+	test("A44 parent, teammate and worker race for the last shared units across goals", async () => {
+		const f = await team(),
+			g = f.goals;
+		await f.limit(f.primary, 5);
+		await f.limit(f.teammate, 4);
+		const first = await f.root(),
+			second = await f.root("second"),
+			third = await f.root("third");
+		const receiver = await f.execution(f.teammate);
+		const branch = await g.delegate(first.e, first.l, work, 8, receiver);
+		await expect(g.claim(first.e, branch, 1, 60000)).rejects.toThrow(
+			"Task access",
+		);
+		await expect(g.inspect(receiver)).rejects.toThrow("Task access");
+		await expect(
+			g.delegate(first.e, first.l, work, 1, first.e),
+		).rejects.toThrow("Delegation denied");
+		const child = await g.claim(receiver, branch, 1, 60000);
+		const worker = await g.claim(
+			second.e,
+			await g.delegate(second.e, second.l, work, 8),
+			1,
+			60000,
+		);
+		if (!child || !worker) throw Error("Missing worker");
+		await expect(g.delegate(receiver, child.lease, work, 1)).rejects.toThrow(
+			"scope",
+		);
+		await expect(
+			g.start(receiver, child.lease, uuid(), "compute", 5),
+		).rejects.toThrow("Budget");
+		const racers = [
+			{ e: receiver, l: child.lease },
+			{ e: second.e, l: worker.lease },
+			third,
+		];
+		const outcomes = await Promise.allSettled(
+			racers.map(({ e, l }) => g.start(e, l, uuid(), "compute", 4)),
+		);
+		expect(outcomes.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+		const [held] =
+			await db`select count(*)::int as total,sum(held)::int as held from billing_usage where person_id=${f.person}`;
+		expect(held).toEqual({ total: 1, held: 4 });
+		expect(await g.available(receiver, child.lease)).toBe(
+			outcomes[0].status === "fulfilled" ? 0 : 1,
+		);
+		await expect(f.limit(f.primary, 3)).rejects.toThrow("below commitments");
+	});
+
+	for (const kind of ["person", "workspace"] as const)
+		test(`A44 teammate and worker share the final ${kind} allowance`, async () => {
+			const f = await team(),
+				g = f.goals,
+				first = await f.root(),
+				second = await f.root("second");
+			const receiver = await f.execution(f.teammate);
+			const child = await g.claim(
+				receiver,
+				await g.delegate(first.e, first.l, work, 4, receiver),
+				1,
+				60000,
+			);
+			const worker = await g.claim(
+				second.e,
+				await g.delegate(second.e, second.l, work, 4),
+				1,
+				60000,
+			);
+			if (!child || !worker) throw Error();
+			const inspect = () =>
+				db.begin(async (tx) =>
+					(await ledger(tx).inspect(first.e)).balances.find(
+						(b) => b.kind === kind,
+					),
+				);
+			const before = await inspect();
+			if (!before) throw Error();
+			await db.begin((tx) =>
+				ledger(tx).setLimit(
+					kind,
+					kind === "person" ? f.person : "space",
+					"tokens",
+					before.spent + before.reserved + 4,
+				),
+			);
+			const attempts = await Promise.allSettled([
+				g.start(receiver, child.lease, uuid(), "compute", 4),
+				g.start(second.e, worker.lease, uuid(), "compute", 4),
+			]);
+			expect(attempts.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+			expect(await inspect()).toMatchObject({
+				available: 0,
+				reserved: before.reserved + 4,
+				spent: before.spent,
+			});
+		});
+
+	test("A44 cancellation retains an uncertain charge and recovery never redelivers", async () => {
+		const f = await team(),
+			g = f.goals,
+			{ e, l } = await f.root(),
+			receiver = await f.execution(f.teammate);
+		await f.limit(f.primary, 10);
+		await f.limit(f.teammate, 8);
+		const task = await g.delegate(e, l, work, 8, receiver);
+		const child = await g.claim(receiver, task, 1, 60000);
+		if (!child) throw Error();
+		const op = "submit";
+		await db`create table synthetic_destination(operation_id text,actual int)`.simple();
+		const worker = Bun.spawn(
+			[
+				process.execPath,
+				`${import.meta.dir}/../commitments/goals/crash-worker.ts`,
+				JSON.stringify({ database, e: receiver, l: child.lease }),
+			],
+			{ stdout: "pipe", stderr: "inherit" },
+		);
+		try {
+			const { value } = await worker.stdout.getReader().read();
+			expect(new TextDecoder().decode(value).trim()).toBe("submitted");
+		} finally {
+			worker.kill("SIGKILL");
+			await worker.exited;
+		}
+		expect(worker.signalCode).toBe("SIGKILL");
+		const results = await Promise.allSettled([
+			g.cancelBranch(e, l, task),
+			g.start(receiver, child.lease, op, "compute", 8),
+		]);
+		expect(results[0].status).toBe("fulfilled");
+		expect(results[1]).not.toEqual({ status: "fulfilled", value: true });
+		await expect(g.available(receiver, child.lease)).rejects.toThrow("Stale");
+		const restarted = new Goals(db);
+		expect(await restarted.recover(op, async () => null)).toBeNull();
+		expect(await restarted.available(e, l)).toBe(2);
+		expect(await restarted.start(e, l, uuid(), "compute", 1)).toBe(false);
+		const proof = async (id: string) => {
+			const rows =
+				await db`select actual from synthetic_destination where operation_id=${id}`;
+			expect(rows).toHaveLength(1);
+			return { actual: rows[0].actual, evidence: "destination receipt" };
+		};
+		expect(
+			await Promise.all([g.recover(op, proof), restarted.recover(op, proof)]),
+		).toEqual(["destination receipt", "destination receipt"]);
+		expect(await restarted.available(e, l)).toBe(7);
+		expect(await restarted.start(e, l, op, "compute", 1)).toBe(false);
+		const [receipt] =
+			await db`select spent::int,held::int from billing_usage where operation_id=${op}`;
+		expect(receipt).toEqual({ spent: 3, held: 0 });
+		await f.limit(f.teammate, 3);
+		await expect(f.limit(f.teammate, 2)).rejects.toThrow();
+	});
+
+	test("A47 pause fences the sender and every descendant through resume and retirement", async () => {
+		const f = await team(),
+			g = f.goals,
+			{ e, l } = await f.root("goal", f.teammate),
+			receiver = await f.execution();
+		const task = await g.delegate(e, l, work, 5, receiver);
+		const child = await g.claim(receiver, task, 1, 60000);
+		if (!child) throw Error();
+		const race = await Promise.allSettled([
+			f.change(f.teammate, "pause"),
+			g.delegate(e, l, work, 1),
+		]);
+		expect(race[0].status).toBe("fulfilled");
+		await expect(
+			g.start(receiver, child.lease, uuid(), "compute", 1),
+		).rejects.toThrow();
+		await f.change(f.teammate, "resume");
+		await f.service.configure(
+			f.h,
+			f.teammate.agentId,
+			await f.revision(),
+			"Scout",
+			false,
+		);
+		const current = await f.execution((await f.list()).agents[1]);
+		const resumed = await g.claim(current, l.task, 1, 60000);
+		if (!resumed) throw Error();
+		await expect(g.delegate(current, resumed.lease, work, 1)).rejects.toThrow(
+			"denied",
+		);
+		await expect(g.wake(receiver, task, 1, "late")).rejects.toThrow();
+		expect(
+			(await g.inspect(current)).tasks.filter(
+				(t: { parent: string | null; state: string }) =>
+					t.parent && t.state !== "cancelled",
+			),
+		).toHaveLength(0);
+		await f.change(f.teammate, "retire");
+		await expect(g.available(current, resumed.lease)).rejects.toThrow();
+	});
+
+	test("A44 declined handoffs and expired claims cannot reset lineage bounds", async () => {
+		const f = await team(),
+			g = f.goals,
+			{ e, l } = await f.root();
+		const task = await g.delegate(e, l, work, 1);
+		for (let n = 0; n < 8; n++) {
+			expect(await g.claim(e, task, 1, 60000)).toBeTruthy();
+			await db`update commitment_task set lease_end=now() where id=${task}`;
+		}
+		await expect(g.claim(e, task, 1, 60000)).rejects.toThrow("attempts");
+		await g.cancelBranch(e, l, task);
+		for (let n = 1; n < 8; n++) {
+			const id = await g.delegate(e, l, work, 1);
+			const claim = await g.claim(e, id, 1, 60000);
+			if (!claim) throw Error();
+			await g.cancelBranch(e, claim.lease, id);
+		}
+		await expect(g.delegate(e, l, work, 1)).rejects.toThrow("limit");
+	});
 	test("A40 deterministic backfill, new enrollment and independent connections", async () => {
 		const h = headers("existing");
 		const first = await agents(db, auth).discover(h);
@@ -119,6 +440,7 @@ describe.skipIf(!socket)("PA-24 / PA-25 durable teammates", () => {
 		expect(fresh.primary.agentId).not.toBe(fresh.person);
 		await db.begin(async (tx) => {
 			await tx.file(`${import.meta.dir}/migrations/011_agents.sql`);
+			await tx.file(`${import.meta.dir}/migrations/014_agent_limits.sql`);
 		});
 		const reopened = new SQL(options);
 		try {
@@ -377,6 +699,7 @@ describe.skipIf(!socket)("PA-24 / PA-25 durable teammates", () => {
 		const winner = results.findIndex((r) => r.status === "fulfilled");
 		await db.begin(async (tx) => {
 			await tx.file(`${import.meta.dir}/migrations/011_agents.sql`);
+			await tx.file(`${import.meta.dir}/migrations/014_agent_limits.sql`);
 		});
 		const [mapping] =
 			await db`select original_id from agent_roster where person_id=${f.person}`;

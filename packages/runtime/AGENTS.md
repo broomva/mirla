@@ -5,3 +5,5 @@ Follow a [fresh claim](../commitments/goals/index.ts) through the [runtime loop]
 In the [runtime tests](index.test.ts), interrupt after acceptance but before receipt persistence. Resume under a new lease and check delivery count, usage reconciliation and stale-worker rejection. Preserve corrected instructions across recovery.
 
 From the [repository root](../../AGENTS.md) run `bun run check packages/runtime`.
+
+For PA-27 keep the admitted agent ID and revision on the execution and broker sources. A changed agent revision discards old decisions while retaining pending receipt lookup. Run `bun run check packages/runtime packages/agents` and verify a mismatched source cannot reach the adapter.

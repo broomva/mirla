@@ -1188,28 +1188,39 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 			(await billing.inspect(f.execution)).receipts.map((r) => r.spent).sort(),
 		).toEqual([0, 1, 1, 1]);
 	});
-	test("A12 cross-goal broker guard releases the reservation before source access", async () => {
-		const f = await fixture(() => call("plugin"));
-		let attempts = 0;
-		f.tools.set("plugin", () =>
-			brokerTool(
-				{
-					use: async () => {
-						attempts++;
-						throw Error("Unexpected access");
+	for (const mismatch of [
+		{ goalId: "another" },
+		{ agentId: "another" },
+		{ agentRevision: "stale" },
+	])
+		test(`A12/A44 broker guard rejects a different ${Object.keys(mismatch)[0]} before source access`, async () => {
+			const f = await fixture(() => call("plugin"));
+			let attempts = 0;
+			f.tools.set("plugin", () =>
+				brokerTool(
+					{
+						use: async () => {
+							attempts++;
+							throw Error("Unexpected access");
+						},
 					},
-				},
-				{ ...f.execution, goalId: "another", sourceId: "files" },
-				{ operation: "connector.read", destination: "file", handle: "unused" },
-				1,
-			),
-		);
-		expect(await run(f.runtime, await f.turn())).toBe("denied");
-		expect(attempts).toBe(0);
-		expect(
-			(await billing.inspect(f.execution)).receipts.map((r) => r.spent).sort(),
-		).toEqual([0, 1]);
-	});
+					{ ...f.execution, ...mismatch },
+					{
+						operation: "connector.read",
+						destination: "file",
+						handle: "unused",
+					},
+					1,
+				),
+			);
+			expect(await run(f.runtime, await f.turn())).toBe("denied");
+			expect(attempts).toBe(0);
+			expect(
+				(await billing.inspect(f.execution)).receipts
+					.map((r) => r.spent)
+					.sort(),
+			).toEqual([0, 1]);
+		});
 	for (const [sourceId, suffix] of [
 		["files", ""],
 		["files", "revoked"],

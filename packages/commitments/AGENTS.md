@@ -5,3 +5,7 @@ Follow [event scheduling](events/index.ts) into [goal claims](goals/index.ts). K
 Use controlled clocks in the [event tests](events/index.test.ts). Replace a lease in the [goal tests](goals/index.test.ts), retry the previous worker and verify it cannot commit or duplicate a delivery.
 
 From the [repository root](../../AGENTS.md) run `bun run check packages/commitments`.
+
+For PA-27 install [014](../agents/migrations/014_agent_limits.sql) with the roster. Pass a trusted recipient execution as the fifth argument of `Goals.delegate` for a persistent teammate. Omitting it assigns a temporary worker under the sender. Both use the parent deadline and a subset of its versioned inputs and capabilities. Only a root delegates, with eight lifetime branches and eight claims per branch. The [task fence](goals/agents.ts) rechecks both credentials independently of the sender's lease.
+
+A receiver can decline with `cancelBranch` on its own lease. The root can withdraw an open child. Call `recover` for unsettled operations even after cancellation. Run `bun run check packages/agents packages/commitments packages/billing` and confirm a revoked sender prevents a receiver with a live credential from spending.
