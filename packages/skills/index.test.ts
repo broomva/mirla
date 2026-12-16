@@ -219,6 +219,45 @@ describe.skipIf(!socket)("PA-07, PA-13, PA-19 private learning", () => {
 		expect(await restored.reflect(turn, draft("trim"), uuid())).toBeNull();
 		expect(await restored.load(e, subject, uuid())).toBeNull();
 	});
+	test("A5 forgetting a counterexample erases promoted advice and pinned reads", async () => {
+		const { e, skills, observe, propose } = await fixture();
+		await observe("trim");
+		await observe("trim");
+		const contrary = await observe("fold");
+		const id = await propose();
+		expect(await skills.promote(e, id, true)).toBeTrue();
+		const runId = uuid();
+		expect((await skills.load(e, subject, runId))?.version).toBe(id);
+		expect(await memory.forget(e, contrary)).toBeTrue();
+		expect(await skills.inspect(e, id)).toBeNull();
+		expect(await skills.load(e, subject, runId)).toBeNull();
+		expect(await skills.discover(e)).toEqual([]);
+	});
+	test("A37 reflection defers when a correction replaces evidence during selection", async () => {
+		const { e, skills, observe, propose, origins, turn } = await fixture();
+		await observe("fold");
+		await observe("fold");
+		const old = await observe("fold");
+		let attempt: Promise<string | null> | undefined;
+		await db.begin(async (tx) => {
+			await tx`delete from memory_record where revision=${old}`;
+			const [replacement] =
+				await tx`insert into memory_record(person_id,workspace_id,goal_id,execution_id,collection,subject,assertion,expires_at,supersedes)
+values('owner','space',${e.goalId},${e.executionId},'private',${subject},'trim',${deadline},${old}) returning revision`;
+			origins.set(replacement.revision, "experience");
+			attempt = skills.reflect(turn, { ...instruction, required: [] }, uuid());
+			const until = Date.now() + 2000;
+			while (Date.now() < until) {
+				const [blocked] =
+					await tx`select from pg_stat_activity where datname=current_database() and pg_backend_pid()=any(pg_blocking_pids(pid))`;
+				if (blocked) return;
+				await Bun.sleep(10);
+			}
+			throw Error("Reflection did not reach the locked observation");
+		});
+		expect(await attempt).toBeNull();
+		expect((await skills.inspect(e, await propose()))?.pattern).toBe("trim");
+	});
 	test("A37 conflicting corrections at the same instant require clarification", async () => {
 		const { turn, skills, observe, e } = await fixture();
 		await observe("trim", "experience", uuid());

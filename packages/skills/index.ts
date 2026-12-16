@@ -233,7 +233,7 @@ export function privateSkills(
 						await tx`select revision,subject
  from memory_record where person_id=${e.personId} and workspace_id=${e.workspaceId} and goal_id=${e.goalId}
  and source_id is null and collection='private' and confidence is null and parent is null
- and expires_at>clock_timestamp() order by observed_at desc,revision for share`;
+ and expires_at>clock_timestamp()`;
 					const allowed = handles
 						.filter(
 							(r) =>
@@ -245,7 +245,10 @@ export function privateSkills(
 					const rows: Sample[] =
 						await tx`select revision,assertion,supersedes is not null as correction,observed_at::text as observed,expires_at
  from memory_record where revision in (select value::uuid from jsonb_array_elements_text(${tx.json(allowed)}))
- and expires_at>clock_timestamp() order by observed_at desc,revision`;
+ and expires_at>clock_timestamp() order by observed_at desc,revision for share`;
+					// A concurrent correction can replace a row while the lock is pending.
+					// Never infer from the partial set left by a deleted or expired revision.
+					if (rows.length !== allowed.length) return null;
 					const pattern = infer(rows);
 					if (!pattern) return null;
 					const body = d.kind === "instruction" ? pattern.pattern : d.procedure;
