@@ -83,7 +83,7 @@ export interface Proof {
 	actual: number;
 }
 export interface Runtime {
-	goals: Pick<Goals, "checkpoint" | "start" | "recover">;
+	goals: Pick<Goals, "available" | "checkpoint" | "start" | "recover">;
 	billing: Pick<Billing, "inspect">;
 	identity: Pick<ReturnType<typeof createIdentity>, "recheck">;
 	model: EveModel;
@@ -323,14 +323,13 @@ export async function run(runtime: Runtime, turn: Turn) {
 			held,
 			unknown,
 			remaining: Math.min(
-				remaining,
+				await goals.available(e, lease),
 				...balances
 					.filter((b) => b.resource === c.resource)
 					.map((b) => b.available),
 			),
 		});
 	}
-	let remaining = c.remaining;
 	async function accept(proposal: Proposal, result: Result, stale = false) {
 		if (proposal.kind === "model") state.level = "default";
 		if ("failure" in result) {
@@ -495,6 +494,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 				if (proposal.kind === "model") state.level = "default";
 				return await stop("budget");
 			}
+			const denied = new Error("Dispatch denied");
 			async function guard(source?: Execution) {
 				signal.throwIfAborted();
 				if (
@@ -509,8 +509,8 @@ export async function run(runtime: Runtime, turn: Turn) {
 								? source.grantRevision !== e.grantRevision
 								: !source.grantRevision.startsWith(e.grantRevision + "/")))
 				)
-					throw Error("Source outside goal");
-				if ((await permission()) !== "allow") throw Error("Permission changed");
+					throw denied;
+				if ((await permission()) !== "allow") throw denied;
 				await save("dispatch");
 				signal.throwIfAborted();
 			}
@@ -518,6 +518,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 			// A later failure after a successful guard still requires reconciliation.
 			let authorizedCommit = false;
 			const rejected = new Error("Commit guard rejected");
+			let cause: unknown;
 			const dispatch: Dispatch = {
 				id,
 				signal,
@@ -527,7 +528,10 @@ export async function run(runtime: Runtime, turn: Turn) {
 						await guard(source);
 						authorizedCommit = true;
 					} catch (error) {
-						if (!authorizedCommit) throw rejected;
+						if (!authorizedCommit) {
+							cause = error;
+							throw rejected;
+						}
 						throw error;
 					}
 				},
@@ -576,12 +580,9 @@ export async function run(runtime: Runtime, turn: Turn) {
 					}));
 					if (outcome !== undispatched) return await stop("uncertain");
 					if (signal.aborted) return await stop("interrupted");
-					if (
-						error === rejected ||
-						(error instanceof Error && error.message === "Permission changed")
-					)
-						return await stop("denied");
-					throw error;
+					const failure = error === rejected ? cause : error;
+					if (failure === denied) return await stop("denied");
+					throw failure;
 				}
 				await reconcile(id, async () => null);
 				return await stop(signal.aborted ? "interrupted" : "uncertain");
@@ -590,7 +591,6 @@ export async function run(runtime: Runtime, turn: Turn) {
 				encode(proof, proposal),
 			);
 			if (!committed) return await stop("uncertain");
-			remaining -= proof.actual;
 			if (await accept(proposal, JSON.parse(committed)))
 				return await stop("complete");
 			await save("observed");

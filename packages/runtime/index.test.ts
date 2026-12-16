@@ -307,6 +307,7 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 	test("A31 a crash before reservation preserves a funded answer", async () => {
 		const f = await fixture(() => answer("original"), 2);
 		f.runtime.goals = {
+			available: goals.available.bind(goals),
 			checkpoint: goals.checkpoint.bind(goals),
 			recover: goals.recover.bind(goals),
 			async start(...args) {
@@ -415,12 +416,30 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		}));
 		expect(await run(f.runtime, await f.turn())).toBe("uncertain");
 		f.runtime.lookup = async () => ({
-			actual: 10,
+			actual: 3,
 			result: { decision: call("plugin") },
 		});
 		await goals.wake(f.execution, f.task, 1, "replacement");
 		expect(await run(f.runtime, await f.turn())).toBe("complete");
+		expect(f.contexts.at(-1)?.remaining).toBe(8);
 		expect(f.contexts.map((c) => c.level)).toEqual(["default", "default"]);
+	});
+	test("A27 first guard policy outages propagate after releasing the hold", async () => {
+		const f = await fixture(() => answer("original"), 2);
+		const unavailable = new Error("Policy unavailable");
+		f.runtime.delivery.run = async (_, d) => {
+			f.runtime.policy = async () => {
+				throw unavailable;
+			};
+			await d.guard();
+			throw Error("Unexpected delivery");
+		};
+		await expect(run(f.runtime, await f.turn())).rejects.toThrow(
+			"Policy unavailable",
+		);
+		expect(
+			(await billing.inspect(f.execution)).receipts.map((r) => r.spent).sort(),
+		).toEqual([0, 1]);
 	});
 	test("A31 malformed direct and recovered delivery evidence retains the hold", async () => {
 		const f = await fixture(() => answer("private"));
@@ -669,6 +688,7 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 	test("A13 abort after reservation retries the answer only after fresh approval", async () => {
 		const f = await fixture(() => answer("original"), 2);
 		f.runtime.goals = {
+			available: goals.available.bind(goals),
 			checkpoint: goals.checkpoint.bind(goals),
 			recover: goals.recover.bind(goals),
 			async start(...args) {
@@ -706,6 +726,7 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 			},
 		};
 		f.runtime.goals = {
+			available: goals.available.bind(goals),
 			start: goals.start.bind(goals),
 			checkpoint: goals.checkpoint.bind(goals),
 			async recover(...args) {
@@ -807,6 +828,7 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		);
 		expect(await run(f.runtime, await f.turn())).toBe("complete");
 		expect(f.contexts.at(-1)?.held).toBe(10);
+		expect(f.contexts.at(-1)?.remaining).toBe(19);
 		expect(
 			(await billing.inspect(f.execution)).receipts.map((r) => r.spent),
 		).toEqual([1, 1, 1]);

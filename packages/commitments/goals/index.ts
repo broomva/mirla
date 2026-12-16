@@ -319,6 +319,10 @@ export class Goals {
 			return result;
 		});
 	}
+	// Use the same task share, child allocations and unsettled holds as start().
+	async available(e: Execution, lease: Lease) {
+		return this.run(e, lease, remaining);
+	}
 	async delegate(
 		e: Execution,
 		l: Lease,
