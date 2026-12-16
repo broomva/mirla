@@ -5,7 +5,6 @@ import {
 	mkdtempSync,
 	readFileSync,
 	rmSync,
-	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,7 +33,9 @@ for (const [mode, phase] of [
 				const bin = join(cwd, "node_modules/.bin");
 				mkdirSync(bin, { recursive: true });
 				for (const tool of ["turbo", "biome", "tsc"])
-					symlinkSync("/usr/bin/true", join(bin, tool));
+					writeFileSync(join(bin, tool), "#!/bin/sh\nexit 0\n", {
+						mode: 0o700,
+					});
 				writeFileSync(join(cwd, "fixture.test.ts"), fixture);
 				const result = Bun.spawnSync(
 					[
