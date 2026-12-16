@@ -303,6 +303,35 @@ describe("apps/agent/reads", () => {
 		expect((largeOut.text as string).includes("\uFFFD")).toBe(false);
 	});
 
+	test("workspace.read preserves a leading UTF-8 byte-order mark in the verified text", async () => {
+		const content = Buffer.from("\uFEFFitinerary");
+		const { services } = makeServices({
+			workspace: {
+				async export(_e, revisionId) {
+					return {
+						revisionId,
+						path: "plan.txt",
+						digest: digest(content),
+						size: content.length,
+						content,
+					};
+				},
+			},
+		});
+		const read = getReader(
+			readers(services, makeExecution()),
+			"workspace.read",
+		);
+		expect(
+			await read(JSON.stringify({ revisionId: REVISION }), OP),
+		).toMatchObject({
+			text: content.toString(),
+			size: content.length,
+			digest: digest(content),
+			truncated: false,
+		});
+	});
+
 	test("workspace.read rejects non-UTF-8, NUL-containing, or torn-UTF-8 content", async () => {
 		const cases = [
 			Buffer.from([0xff, 0xfe, 0x00, 0x01]),
@@ -379,6 +408,24 @@ describe("apps/agent/reads", () => {
 			],
 		});
 		expect(JSON.parse(JSON.stringify(found))).toEqual(found);
+
+		const missing = makeServices({
+			memory: {
+				async payload() {
+					return { status: "missing", kind: "data", more: false, items: [] };
+				},
+			},
+		});
+		const emptySearch = getReader(
+			readers(missing.services, makeExecution()),
+			"memory.search",
+		);
+		expect(await emptySearch(JSON.stringify({ text: "absent" }), OP)).toEqual({
+			status: "missing",
+			kind: "data",
+			more: false,
+			items: [],
+		});
 
 		for (const status of ["unavailable", "failed"] as const) {
 			const nonData = makeServices({

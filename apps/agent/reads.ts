@@ -24,7 +24,7 @@ const MAX_READ_BYTES = 32_768;
 export const MAX_RESULT_BYTES = 64 * 1024;
 
 const UUID_RE = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-const UTF8 = new TextDecoder("utf-8", { fatal: true });
+const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 class InvalidRead extends Error {}
 
