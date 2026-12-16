@@ -6,7 +6,7 @@ import { Goals } from "../commitments/goals";
 import { createAuth, createIdentity, type Execution } from "../identity";
 import { createMemory } from "../memory";
 import { run, type Turn } from "../runtime";
-import { privateSkills } from "./index";
+import { ownerSkills, privateSkills } from "./index";
 
 const socket = process.env.MIRLA_TEST_SOCKET;
 if (socket && !socket.startsWith("/")) throw Error("Local socket required");
@@ -55,7 +55,11 @@ async function fixture(limit = 20, initiative = true, audience = "owner") {
 		await db`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id)
  select person_id,workspace_id,goal_id,revision,'session' from identity_authority where goal_id=${goal}
  returning execution_id as "executionId",person_id as "personId",workspace_id as "workspaceId",goal_id as "goalId",grant_revision as "grantRevision",source_id as "sourceId"`;
-	const e: Execution = row;
+	const [actor] =
+		await db`insert into agent_assignment(execution_id,person_id,agent_id,agent_revision)
+ select ${row.executionId},person_id,agent_id,revision from agent_identity where person_id='owner' and name='Mirla'
+ returning agent_id as "agentId",agent_revision as "agentRevision"`;
+	const e: Execution = { ...row, ...actor };
 	const task = await goals.create(
 		e,
 		{
@@ -88,8 +92,8 @@ async function fixture(limit = 20, initiative = true, audience = "owner") {
 		spelling = subject,
 	) {
 		const [r] =
-			await db`insert into memory_record(person_id,workspace_id,goal_id,execution_id,collection,subject,assertion,expires_at,supersedes)
- values('owner','space',${goal},${e.executionId},'private',${spelling},${assertion},${deadline},${supersedes}) returning revision`;
+			await db`insert into memory_record(person_id,workspace_id,goal_id,execution_id,agent_id,collection,subject,assertion,expires_at,supersedes)
+ values('owner','space',${goal},${e.executionId},${e.agentId},'private',${spelling},${assertion},${deadline},${supersedes}) returning revision`;
 		origins.set(r.revision, source);
 		return r.revision as string;
 	}
@@ -127,10 +131,13 @@ describe.skipIf(!socket)("PA-07, PA-13, PA-19 private learning", () => {
 			"identity/migrations/001_identity.sql",
 			"billing/migrations/002_billing.sql",
 			"workspace/migrations/003_workspace.sql",
-			"memory/migrations/004_memory.sql",
 			"commitments/goals/migrations/005_goals.sql",
 			"commitments/goals/migrations/008_event_order.sql",
+			"agents/migrations/011_agents.sql",
+			"workspace/migrations/013_agent_isolation.sql",
+			"memory/migrations/004_memory.sql",
 			"skills/migrations/010_skills.sql",
+			"workspace/migrations/013_agent_isolation.sql",
 		])
 			await db.file(`${import.meta.dir}/../${file}`);
 		await db
@@ -157,6 +164,20 @@ describe.skipIf(!socket)("PA-07, PA-13, PA-19 private learning", () => {
 		expect(await goals.wake(e, task, revision, uuid())).toBeTrue();
 		expect(await skills.reflect(turn, draft("trim"), uuid())).toBeNull();
 		expect((await billing.inspect(e)).receipts).toHaveLength(0);
+	});
+	test("A43 a goal grant cannot override disabled agent initiative", async () => {
+		await db`update agent_identity set initiative=false where person_id='owner' and name='Mirla'`;
+		try {
+			const off = await fixture();
+			await off.observe("trim");
+			await off.observe("trim");
+			expect(
+				await off.skills.reflect(off.turn, draft("trim"), uuid()),
+			).toBeNull();
+			expect((await billing.inspect(off.e)).receipts).toHaveLength(0);
+		} finally {
+			await db`update agent_identity set initiative=true where person_id='owner' and name='Mirla'`;
+		}
 	});
 	test("Only idle, authorized work spends a bounded tool call, once", async () => {
 		const off = await fixture(2, false);
@@ -301,8 +322,8 @@ describe.skipIf(!socket)("PA-07, PA-13, PA-19 private learning", () => {
 		await db.begin(async (tx) => {
 			await tx`delete from memory_record where revision=${old}`;
 			const [replacement] =
-				await tx`insert into memory_record(person_id,workspace_id,goal_id,execution_id,collection,subject,assertion,expires_at,supersedes)
-values('owner','space',${e.goalId},${e.executionId},'private',${subject},'trim',${deadline},${old}) returning revision`;
+				await tx`insert into memory_record(person_id,workspace_id,goal_id,execution_id,agent_id,collection,subject,assertion,expires_at,supersedes)
+values('owner','space',${e.goalId},${e.executionId},${e.agentId},'private',${subject},'trim',${deadline},${old}) returning revision`;
 			origins.set(replacement.revision, "experience");
 			attempt = skills.reflect(turn, { ...instruction, required: [] }, uuid());
 			const until = Date.now() + 2000;
@@ -535,4 +556,68 @@ values('owner','space',${e.goalId},${e.executionId},'private',${subject},'trim',
 			expect(result).toBe("approval");
 			expect(calls).toBe(0);
 		});
+	test("A43 a sibling cannot discover, load or change promoted advice", async () => {
+		const { e, skills, observe, propose } = await fixture();
+		await observe("trim");
+		await observe("trim");
+		const id = await propose("trim");
+		expect(await skills.promote(e, id)).toBeTrue();
+		const [actor] =
+			await db`insert into agent_identity(person_id,name,responsibility) values('owner','Other','Review') returning agent_id,revision`;
+		const [sibling] =
+			await db`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id)
+ select person_id,workspace_id,goal_id,grant_revision,session_id from identity_execution where execution_id=${e.executionId} returning execution_id`;
+		await db`insert into agent_assignment(execution_id,person_id,agent_id,agent_revision) values(${sibling.execution_id},'owner',${actor.agent_id},${actor.revision})`;
+		const other = {
+			...e,
+			executionId: sibling.execution_id,
+			agentId: actor.agent_id,
+			agentRevision: actor.revision,
+		};
+		expect(await skills.discover(other)).toEqual([]);
+		expect(await skills.inspect(other, id)).toBeNull();
+		expect(await skills.load(other, subject, uuid())).toBeNull();
+		expect(await skills.withdraw(other, id)).toBeNull();
+		expect(await skills.load(e, subject, uuid())).toMatchObject({
+			version: id,
+		});
+	});
+	test("A43 the authenticated owner can inspect and erase advice while work is paused", async () => {
+		const { e, observe, propose } = await fixture();
+		await observe("trim");
+		await observe("trim");
+		const id = await propose("trim");
+		const auth = createAuth(pool, "http://localhost:3000", uuid() + uuid());
+		const headers = new Headers();
+		const resolver = {
+			api: {
+				getSession: async (input: { headers: Headers }) =>
+					input.headers === headers
+						? {
+								user: { id: "owner", emailVerified: true },
+								session: { id: "session" },
+							}
+						: null,
+			},
+		} as unknown as typeof auth;
+		const controls = ownerSkills(
+			createIdentity(pool, resolver, {
+				message: async () => null,
+				link: async () => null,
+			}),
+		);
+		await db`update identity_goal set work=false where goal_id=${e.goalId}`;
+		await expect(controls.inspect(new Headers(), e)).rejects.toThrow();
+		expect(await controls.inspect(headers, e)).toMatchObject([
+			{ id, agentId: e.agentId, body: "trim" },
+		]);
+		await expect(controls.forget(headers, e, "bad")).rejects.toThrow(
+			"Invalid skill id",
+		);
+		await expect(
+			controls.forget(headers, e, id.replaceAll("-", "")),
+		).rejects.toThrow("Invalid skill id");
+		expect(await controls.forget(headers, e, id)).toBeTrue();
+		expect(await controls.inspect(headers, e)).toEqual([]);
+	});
 });
