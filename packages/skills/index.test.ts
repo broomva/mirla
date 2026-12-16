@@ -303,6 +303,20 @@ values('owner','space',${e.goalId},${e.executionId},'private',${subject},'trim',
 		expect(await attempt).toBeNull();
 		expect((await skills.inspect(e, await propose()))?.pattern).toBe("trim");
 	});
+	test("A37 classification must still be available at evidence selection", async () => {
+		const { turn, origin, observe } = await fixture();
+		await observe("fold");
+		await observe("fold");
+		const correction = await observe("trim", "experience", uuid());
+		let checks = 0;
+		const skills = privateSkills(
+			db,
+			(id) => (id === correction && ++checks > 2 ? undefined : origin(id)),
+			evaluator,
+		);
+		expect(await skills.reflect(turn, draft("fold"), uuid())).toBeNull();
+		expect(checks).toBe(3);
+	});
 	test("A37 conflicting corrections at the same instant require clarification", async () => {
 		const { turn, skills, observe, e } = await fixture();
 		await observe("trim", "experience", uuid());

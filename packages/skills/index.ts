@@ -250,18 +250,28 @@ export function privateSkills(
 						const [blocked] =
 							await tx`select from skill_rejection where goal=${goal} and topic=${topic}`;
 						if (blocked || signal.aborted) return null;
-						const handles: { revision: string; subject: string }[] =
-							await tx`select revision,subject
+						const handles: {
+							revision: string;
+							subject: string;
+							correction: boolean;
+						}[] =
+							await tx`select revision,subject,supersedes is not null as correction
  from memory_record where person_id=${e.personId} and workspace_id=${e.workspaceId} and goal_id=${e.goalId}
  and source_id is null and collection='private' and confidence is null and parent is null
  and expires_at>clock_timestamp()`;
-						const allowed = handles
-							.filter(
-								(r) =>
-									origin(r.revision) === "experience" &&
-									topicFor(r.subject) === topic,
+						// A correction may have committed since the admission scan.
+						const allowed: string[] = [];
+						for (const row of handles) {
+							if (topicFor(row.subject) !== topic) continue;
+							const source = origin(row.revision);
+							if (source === "experience") allowed.push(row.revision);
+							else if (
+								row.correction &&
+								source !== "sealed" &&
+								source !== "grader"
 							)
-							.map((r) => r.revision);
+								return null;
+						}
 						if (!allowed.length) return null;
 						const rows: Sample[] =
 							await tx`select revision,assertion,supersedes is not null as correction,observed_at::text as observed,expires_at
