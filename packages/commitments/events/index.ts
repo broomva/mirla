@@ -465,16 +465,21 @@ async function enqueue(
 ) {
 	const [pending] =
 		await tx`select b.id,b.root from personal_batch b left join commitment_event ev on ev.task=${s.task} and ev.revision=${s.revision} and ev.event_id=b.id::text
- where b.subscription=${s.id} and (b.root is not distinct from ${root} or
- (b.root is null and b.due_at is not null and not exists(select from personal_evidence where batch=b.id)))
- and not b.claimed and
- ((${s.task === null} and exists(select from personal_evidence prev where prev.batch=b.id and prev.version=${version}::int-1)) or (ev.event_id is not null and ev.observed_by is null and not ev.processed))
+ where b.subscription=${s.id} and not b.claimed
+ and (${s.task === null} or (ev.event_id is not null and ev.observed_by is null and not ev.processed))
+ and ((b.root is not distinct from ${root} and
+       (${version === null} or exists(select from personal_evidence prev where prev.batch=b.id and prev.version=${version}::int-1)))
+   or (b.root is null and b.due_at is not null and not exists(select from personal_evidence where batch=b.id)
+       and (${root === null} or not exists(select from personal_batch child where child.root=b.id))))
  order by (b.root is not distinct from ${root}) desc, b.id limit 1`;
 	// Attach more evidence to an existing descendant even at the fan-out limit.
 	// A timer-only fallback adopts the first change's root and counts as a descendant.
 	if (root && pending?.root !== root) {
 		const [limit] =
-			await tx`select count(*)>=4 or bool_or(subscription=${s.id} and (${s.task !== null} or claimed)) as blocked from personal_batch where id=${root} or root=${root}`;
+			await tx`select count(*)>=4 or bool_or(b.subscription=${s.id} and
+ (b.id=${root} or b.claimed or ev.observed_by is not null or ev.processed)) as blocked
+ from personal_batch b left join commitment_event ev on ev.task=${s.task} and ev.revision=${s.revision} and ev.event_id=b.id::text
+ where b.id=${root} or b.root=${root}`;
 		if (limit.blocked) return false;
 		if (pending)
 			await tx`update personal_batch set root=${root} where id=${pending.id}`;

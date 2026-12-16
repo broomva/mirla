@@ -515,6 +515,37 @@ describe.skipIf(!socket)("PA-08/09/17/21–23 personal events", () => {
 		now = after(61);
 		expect((await events.list(e))[0].state).toBe("cancelled");
 	});
+	test("A23 alternating causes keep task batches contiguous", async () => {
+		const { e, task } = await assigned("task-order");
+		for (const name of ["folder", "a", "b"]) await events.book(e, watch(name));
+		const [a] = (await send(e, 1, "a")).wakes;
+		const [b] = (await send(e, 1, "b")).wakes;
+		const ids: string[] = [];
+		for (const [i, parent] of [a, b, a, a].entries())
+			ids.push(...(await send(e, i + 1, "folder", parent)).wakes);
+		const claim = await goals.claim(e, task, 1, 60000);
+		const batches = await Promise.all(
+			ids.map(async (id) => {
+				expect(claim?.events).toContain(id);
+				return (await events.evidence(e, id)).changes.map((c) => c.version);
+			}),
+		);
+		expect(batches).toEqual([[1], [2], [3, 4]]);
+	});
+	test("A23 a timer with descendants remains a separate causal root", async () => {
+		const { e } = await assigned("root-limit");
+		await events.book(e, watch());
+		for (const name of ["a", "b", "c", "d", "other"])
+			await events.book(e, { ...watch(name), at: null });
+		now = after(1);
+		const [timer] = (await events.due(e)).wakes;
+		for (const name of ["a", "b", "c"])
+			expect((await send(e, 1, name, timer)).wakes).toHaveLength(1);
+		const [other] = (await send(e, 1, "other")).wakes;
+		expect((await send(e, 1, "folder", other)).wakes).toHaveLength(1);
+		expect((await send(e, 1, "d", timer)).wakes).toEqual([]);
+		expect((await events.evidence(e, timer)).changes).toHaveLength(0);
+	});
 	test("A23 independent resources and bounded causal fan-out", async () => {
 		const { e } = await assigned("fanout");
 		for (const name of ["folder", "a", "b", "c", "d"])
