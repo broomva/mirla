@@ -685,6 +685,33 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		expect(f.sent).toEqual(["ready"]);
 		expect(f.contexts).toHaveLength(1);
 	});
+	test("A13 cancellation inside the first delivery guard releases the undelivered hold", async () => {
+		const f = await fixture(() => answer("original"), 2);
+		const deliver = f.runtime.delivery.run;
+		f.runtime.delivery.run = async (text, d) => {
+			f.runtime.identity.recheck = async () => {
+				f.controller.abort();
+				return f.grant;
+			};
+			return deliver(text, d);
+		};
+		expect(await run(f.runtime, await f.turn())).toBe("interrupted");
+		expect(f.sent).toEqual([]);
+		expect(
+			(await billing.inspect(f.execution)).receipts.map((r) => r.spent).sort(),
+		).toEqual([0, 1]);
+		f.runtime.identity.recheck = async () => f.grant;
+		f.runtime.delivery.run = deliver;
+		await goals.wake(f.execution, f.task, 1, "resume");
+		expect(
+			await run(f.runtime, {
+				...(await f.turn()),
+				signal: new AbortController().signal,
+			}),
+		).toBe("complete");
+		expect(f.sent).toEqual(["original"]);
+		expect(f.contexts).toHaveLength(1);
+	});
 	test("A13 abort after reservation retries the answer only after fresh approval", async () => {
 		const f = await fixture(() => answer("original"), 2);
 		f.runtime.goals = {

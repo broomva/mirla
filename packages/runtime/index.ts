@@ -511,11 +511,13 @@ export async function run(runtime: Runtime, turn: Turn) {
 				)
 					throw denied;
 				if ((await permission()) !== "allow") throw denied;
+				signal.throwIfAborted();
 				await save("dispatch");
 				signal.throwIfAborted();
 			}
 			// Only the first adapter guard can prove a commit was never authorized.
 			// A later failure after a successful guard still requires reconciliation.
+			let enteredGuard = false;
 			let authorizedCommit = false;
 			const rejected = new Error("Commit guard rejected");
 			let cause: unknown;
@@ -525,7 +527,11 @@ export async function run(runtime: Runtime, turn: Turn) {
 				maximum,
 				async guard(source) {
 					try {
+						enteredGuard = true;
 						await guard(source);
+						// Abort can win the race with the adapter promise. Never
+						// authorize a commit after cancellation released its hold.
+						signal.throwIfAborted();
 						authorizedCommit = true;
 					} catch (error) {
 						if (!authorizedCommit) {
@@ -570,7 +576,9 @@ export async function run(runtime: Runtime, turn: Turn) {
 			} catch (error) {
 				if (
 					!invoked ||
-					(proposal.kind !== "model" && error === rejected && !authorizedCommit)
+					(proposal.kind !== "model" &&
+						!authorizedCommit &&
+						(error === rejected || (enteredGuard && signal.aborted)))
 				) {
 					// Keep the proposal checkpointed until the next lease reads the
 					// durable outcome, including a crash between settlement and stop.
