@@ -7,7 +7,7 @@ import type { createMemory, Query } from "../memory";
 import type { Context } from "../runtime";
 import { type Continuity, journal, validate } from "./checkpoint";
 
-import { validateLive } from "./recover";
+import { strings, validateLive } from "./recover";
 
 export { recoverContext } from "./recover";
 export type { Continuity };
@@ -209,8 +209,16 @@ export function createContext(
 				([k]) => reset || previous.get(k) !== hashes.get(k),
 			),
 		);
-		previous = hashes;
+		// Until acknowledged, delivery is uncertain. A retry must send the full
+		// view, and a late acknowledgement cannot supersede a newer request.
+		const pending = new Map<string, string>();
+		previous = pending;
 		return {
+			acknowledge() {
+				if (previous !== pending) return false;
+				previous = hashes;
+				return true;
+			},
 			request: view.request,
 			reset,
 			delta,
@@ -271,10 +279,11 @@ export function createContext(
 		async settle() {
 			const { generation, snapshot } = await refresh();
 			await store.save(generation, snapshot.state);
-			previous.clear();
+			previous = new Map();
 		},
 		open,
 		async beforeOperation(revisions: string[]) {
+			if (!strings(revisions)) throw Error("Invalid operation references");
 			const requested = [...new Set(revisions)];
 			const { snapshot, generation } = await refresh();
 			const data = [];

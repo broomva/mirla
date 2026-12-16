@@ -416,12 +416,21 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 			async () => s,
 		);
 		const cold = await ctx.beforeModel(wide);
+		expect(cold.acknowledge()).toBeTrue();
 		s.state.cursor++;
 		s.state.pendingCalls.push("waiting");
 		s.state.wake = "event";
 		const update = await ctx.beforeModel(wide);
 		expect(update.reset).toBeFalse();
 		expect(Object.keys(update.delta)).toEqual(["required"]);
+		const retry = await ctx.beforeModel(wide);
+		expect(retry.reset).toBeTrue();
+		expect(retry.delta).toEqual(JSON.parse(retry.request));
+		expect(update.acknowledge()).toBeFalse();
+		expect(retry.acknowledge()).toBeTrue();
+		const accepted = await ctx.beforeModel(wide);
+		expect(accepted.delta).toEqual({});
+		expect(accepted.acknowledge()).toBeTrue();
 		s.state.steering.push("Recheck results");
 		expect((await ctx.beforeModel(wide)).reset).toBeTrue();
 		for (const view of [
@@ -677,6 +686,15 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 			await expect(ctx.beforeModel(wide)).rejects.toThrow("Invalid continuity");
 		}
 		current.state = snapshot(c).state;
+		for (const invalid of [undefined, null, new Array(1), "value", [42]]) {
+			await expect(
+				ctx.beforeOperation(invalid as unknown as string[]),
+			).rejects.toThrow("Invalid operation references");
+			current.live = Object.assign(snapshot(c).live, { recent: invalid });
+			await expect(ctx.beforeModel(wide)).rejects.toThrow(
+				"Invalid context references",
+			);
+		}
 		for (const resource of [undefined, null, "invalid", {}, 42]) {
 			current.live = Object.assign(snapshot(c).live, { resource });
 			await expect(ctx.beforeModel(wide)).rejects.toThrow(
@@ -728,9 +746,9 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 			if (!prior) throw Error("Missing state");
 			return { ...live, state: prior };
 		});
-		expect((await restored.beforeModel(wide)).request).toContain(
-			"Use revision three",
-		);
+		const recovered = await restored.beforeModel(wide);
+		expect(recovered.request).toContain("Use revision three");
+		recovered.acknowledge();
 		Object.assign(newer.state, { summary: "Derived observation" });
 		await expect(current.settle()).rejects.toThrow("Invalid continuity");
 		expect((await restored.beforeModel(wide)).delta).toEqual({});
@@ -789,7 +807,10 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 		expect(other.request).not.toContain("private count");
 		expect(JSON.parse(cold.request).data.status).toBe("contradictory");
 		expect(calls).toBe(4);
+		cold.acknowledge();
+		other.acknowledge();
 		const warm = await author.beforeModel(wide);
+		warm.acknowledge();
 		expect(warm.delta).toEqual({});
 		sa.live.elapsedMs++;
 		expect(Object.keys((await author.beforeModel(wide)).delta)).toEqual([

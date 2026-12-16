@@ -13,7 +13,7 @@ function text(value: unknown) {
 	return typeof value === "string" && value.trim().length > 0;
 }
 
-function strings(value: unknown) {
+export function strings(value: unknown) {
 	if (!Array.isArray(value)) return false;
 	for (const item of value) if (!text(item)) return false;
 	return true;
@@ -39,7 +39,13 @@ export function validateLive(live: Context) {
 		!live.capabilities.every((name) =>
 			live.assignment.capabilities.includes(name),
 		) ||
-		![live.events, live.artifacts, live.evidence, live.questions].every(strings)
+		![
+			live.events,
+			live.artifacts,
+			live.evidence,
+			live.questions,
+			live.recent,
+		].every(strings)
 	)
 		throw Error("Invalid context references");
 	const {
