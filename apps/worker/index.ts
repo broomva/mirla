@@ -251,6 +251,10 @@ export function createWorker(
 				{
 					...adapters,
 					identity: guard.identity,
+					commitWindow: () => ({
+						now: clock().getTime(),
+						cutoff: guard.cutoff(),
+					}),
 					model: {
 						profile: adapters.model.profile,
 						levels: adapters.model.levels,

@@ -40,6 +40,8 @@ export interface Dispatch {
 	maximum: number;
 	// Adapters must fence again at commit and deduplicate by id.
 	guard(source?: Execution): Promise<void>;
+	// Sample synchronously after lock waits. Both values are epoch milliseconds.
+	commitWindow?(): { now: number; cutoff: number };
 }
 export interface EveModel {
 	profile: string;
@@ -108,6 +110,7 @@ export interface Runtime {
 	profile: string;
 	tools: ReadonlyMap<string, () => EveTool>;
 	delivery: EveTool;
+	commitWindow?: Dispatch["commitWindow"];
 	policy(
 		proposal: Proposal,
 		context: Context,
@@ -705,6 +708,17 @@ export async function run(runtime: Runtime, turn: Turn) {
 			const rejected = new Error("Commit guard rejected");
 			let cause: unknown;
 			const dispatch: Dispatch = {
+				commitWindow() {
+					const live = runtime.commitWindow?.();
+					return {
+						now: Math.max(Date.now(), live?.now ?? -Infinity),
+						cutoff: Math.min(
+							c.deadline.getTime(),
+							c.mandateExpiresAt.getTime(),
+							live?.cutoff ?? Infinity,
+						),
+					};
+				},
 				id,
 				signal,
 				maximum,

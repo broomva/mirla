@@ -11,3 +11,5 @@ For PA-27 keep the admitted agent ID and revision on the execution and broker so
 For A47, migration 014 marks existing root checkpoints with the original agent ID. Only a matching claim may adopt a fieldless runtime state. Reconcile a dispatched answer before continuing. A confirmed answer on the same mandate must finish without another dispatch, including after pause and resume. The next checkpoint replaces the migration marker.
 
 For A45 run `bun run check packages/runtime apps/worker/handoff.test.ts`. Interrupt the receiver after settlement and resume under a new lease. The [worker](../../apps/worker/index.ts) must close once without another model call. A stale result cannot close the new revision.
+
+For A46 run `bun run check packages/runtime packages/delivery`. Advance the host clock after the adapter guard and check that dispatch exposes the new time without extending the original claim.

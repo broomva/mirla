@@ -135,6 +135,12 @@ export class Delivery {
 				const id = d.id;
 				await d.guard();
 				const receipt = await this.db.begin(async (tx) => {
+					// Observe the original session without locking ahead of retirement.
+					// Standalone callers may have no enclosing worker turn.
+					const [initial] =
+						await tx`select s."expiresAt" as expiry from identity_execution x
+ join "session" s on s.id=x.session_id and s."userId"=x.person_id
+ where x.execution_id=${e.executionId} and x.person_id=${e.personId}`;
 					// Match retirement order and keep the primary stable through acceptance.
 					const [roster] =
 						await tx`select primary_id from agent_roster where person_id=${e.personId} for share`;
@@ -176,14 +182,22 @@ export class Delivery {
 								(roster.primary_id === e.agentId ||
 									p?.proactive === e.agentId));
 					d.signal.throwIfAborted();
+					const window = d.commitWindow?.();
+					const now = new Date(Math.max(Date.now(), window?.now ?? -Infinity));
+					const cutoff = new Date(
+						Math.min(
+							authority.mandateExpiresAt.getTime(),
+							authority.sessionExpiresAt?.getTime() ?? Infinity,
+							initial?.expiry.getTime() ?? Infinity,
+							window?.cutoff ?? Infinity,
+						),
+					);
 					const [row] =
 						await tx`with instant as materialized (select clock_timestamp() as at_time)
  insert into delivery_receipt(operation_id,result,goal,evidence,link,channel,outcome)
  select ${id},r.id,g.id,r.evidence,p.link,p.channel,
  case when g.status<>'active' or g.revision<>r.goal_revision or p.revision is distinct from r.policy
- or at_time>=least(g.deadline,t.lease_end,p.fresh_until,${authority.mandateExpiresAt})
- or exists(select from identity_execution x join "session" s on s.id=x.session_id
- where x.execution_id=${e.executionId} and s."expiresAt"<=at_time)
+ or greatest(at_time,${now}::timestamptz)>=least(g.deadline,t.lease_end,p.fresh_until,${cutoff}::timestamptz)
  or exists(select from commitment_task child where child.parent=t.id and child.revision=g.revision and child.state in ('ready','waiting'))
  or exists(select from commitment_event where task=t.id and not processed and revision=g.revision and observed_by is distinct from t.fence)
  then 'stale'

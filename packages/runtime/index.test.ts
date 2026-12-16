@@ -386,6 +386,32 @@ select person_id,workspace_id,goal_id,grant_revision,session_id from identity_ex
 				await admin`drop database ${admin(name)}`.simple();
 			}
 		});
+	test("A46 delivery samples the current host clock and cannot extend a claim", async () => {
+		const f = await fixture(() => answer("Ready"));
+		const turn = await f.turn();
+		const pinned = Math.min(
+			turn.claim.deadline.getTime(),
+			turn.claim.mandateExpiresAt.getTime(),
+		);
+		let now = Date.now();
+		let cutoff = pinned + 1000;
+		f.runtime.commitWindow = () => ({ now, cutoff });
+		const samples: Array<{ now: number; cutoff: number } | undefined> = [];
+		f.runtime.delivery.run = async (_, d) => {
+			await d.guard();
+			now = pinned - 2000;
+			samples.push(d.commitWindow?.());
+			cutoff = now + 1000;
+			now = cutoff;
+			samples.push(d.commitWindow?.());
+			return { actual: 0, evidence: "stale" };
+		};
+		expect(await run(f.runtime, turn)).toBe("complete");
+		expect(samples).toEqual([
+			{ now: pinned - 2000, cutoff: pinned },
+			{ now: cutoff, cutoff },
+		]);
+	});
 	test("A13/A32 direct answer finishes early and still requires funded delivery", async () => {
 		for (const limit of [1, 30]) {
 			const f = await fixture(() => answer("Four"), limit);
