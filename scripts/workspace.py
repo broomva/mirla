@@ -251,6 +251,26 @@ def check_action(step, manager):
         raise SystemExit(f"Match setup-bun to {manager}.")
 
 
+def check_workflows(workflows, manager):
+    try:
+        entries = sorted(workflows.iterdir())
+    except OSError as exc:
+        raise SystemExit(f"Cannot enumerate workflows. Check directory permissions: {exc}") from exc
+    required = None
+    for workflow in entries:
+        if workflow.suffix.lower() not in {".yml", ".yaml"}:
+            continue
+        jobs = load_yaml(workflow.read_text())["jobs"]
+        for job in jobs.values():
+            for step in [job, *job.get("steps", [])]:
+                check_action(step, manager)
+        if workflow.name == "check.yml":
+            required = jobs
+    if required is None:
+        raise SystemExit("Restore .github/workflows/check.yml.")
+    return required
+
+
 def check_workspace():
     manifest = load_json((ROOT / "package.json").read_text())
     check_workspace_guides(ROOT, manifest.get("workspaces"), (ROOT / "apps", ROOT / "packages"))
@@ -259,14 +279,8 @@ def check_workspace():
         if tasks.get(name, {}).get("cache") is not False:
             raise SystemExit(f"turbo.json: set cache to false for {name} so skipped suites cannot be replayed.")
     workflows = ROOT / ".github/workflows"
-    manager = manifest["packageManager"]
-    for workflow in workflows.glob("*.y*ml"):
-        jobs = load_yaml(workflow.read_text())["jobs"]
-        for job in jobs.values():
-            for step in [job, *job.get("steps", [])]:
-                check_action(step, manager)
+    jobs = check_workflows(workflows, manifest["packageManager"])
     policy = load_yaml((ROOT / ".control/policy.yaml").read_text())
-    jobs = load_yaml((workflows / "check.yml").read_text())["jobs"]
     check_governance(policy["auto_merge"]["gates"].get("governance"), jobs)
 
 

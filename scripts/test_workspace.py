@@ -57,6 +57,24 @@ class GovernanceTest(unittest.TestCase):
             with self.subTest(patterns=patterns), self.assertRaisesRegex(SystemExit, "workspaces"):
                 check_workspace_guides(workspace["ROOT"], patterns)
 
+    def test_workflow_discovery_requires_readable_directory_and_checked_jobs(self):
+        with TemporaryDirectory() as tmp:
+            workflows = Path(tmp)
+            check = workspace["check_workflows"]
+            with self.assertRaisesRegex(SystemExit, "Restore .*check.yml"):
+                check(workflows, "bun@1.4.5")
+            required = workflows / "check.yml"
+            required.write_text("jobs: {check: {steps: [{uses: actions/checkout@v4}]}}")
+            with patch.object(Path, "iterdir", side_effect=PermissionError("access denied")):
+                with self.assertRaisesRegex(SystemExit, "Cannot enumerate workflows"):
+                    check(workflows, "bun@1.4.5")
+            with self.assertRaisesRegex(SystemExit, "mutable action"):
+                check(workflows, "bun@1.4.5")
+            (workflows / "other.yaml").write_text(required.read_text())
+            required.write_text("jobs: {check: {steps: [{run: echo ok}]}}")
+            with self.assertRaisesRegex(SystemExit, "mutable action"):
+                check(workflows, "bun@1.4.5")
+
     def test_unreadable_workspace_directory(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
