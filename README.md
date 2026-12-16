@@ -15,7 +15,7 @@ Imagine you're planning a trip. A venue moves, so Mirla checks the new route, up
 
 ## Development
 
-Use Bun 1.4.2. No provider account or live credentials are required for the baseline checks.
+Use Bun 1.4.5. No provider account or live credentials are required for the baseline checks.
 
 ```sh
 bun install --frozen-lockfile

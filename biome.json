@@ -1,0 +1,8 @@
+{
+	"overrides": [
+		{
+			"includes": ["docs/specs/personal-agent.md"],
+			"formatter": { "enabled": false }
+		}
+	]
+}
