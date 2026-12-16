@@ -12,6 +12,11 @@ check_workspace_guides = workspace["check_workspace_guides"]
 
 
 class GovernanceTest(unittest.TestCase):
+    def test_workspace_declarations(self):
+        for patterns in (None, [], "apps/*", {"packages": ["apps/*"]}, [None], [" "], ["../*"], ["/tmp/*"]):
+            with self.subTest(patterns=patterns), self.assertRaisesRegex(SystemExit, "workspaces"):
+                check_workspace_guides(workspace["ROOT"], patterns)
+
     def test_new_workspace_requires_local_guidance(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -128,6 +133,10 @@ class GovernanceTest(unittest.TestCase):
             for invalid in (None, {}, {"steps": []}, {"steps": [None]}):
                 with self.subTest(name=name, job=invalid), self.assertRaisesRegex(SystemExit, name):
                     check_governance(gate, {**jobs, name: invalid})
+            for value in (False, "false", "${{ false }}", None):
+                for invalid in ({**job, "if": value}, {"steps": [step, {**step, "if": value}]}):
+                    with self.subTest(name=name, job=invalid), self.assertRaisesRegex(SystemExit, name):
+                        check_governance(gate, {**jobs, name: invalid})
             for value in (True, "false", None, "${{ always() }}"):
                 flag = {"continue-on-error": value}
                 for invalid in ({**job, **flag}, {"steps": [step, {**step, **flag}]}):

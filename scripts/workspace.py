@@ -79,9 +79,16 @@ def check_governance(gate, jobs):
         for item in [job, *steps]:
             if not isinstance(item, dict) or item.get("continue-on-error", False) is not False:
                 raise SystemExit(f"{name}: require failures to propagate from the job and each step.")
+            if item.get("if", True) is not True:
+                raise SystemExit(f"{name}: keep required jobs and steps unconditional.")
 
 
 def check_workspace_guides(root, patterns, required_indexes=()):
+    if not isinstance(patterns, list) or not patterns or any(
+        not isinstance(pattern, str) or not pattern.strip() or Path(pattern).is_absolute()
+        or ".." in Path(pattern).parts for pattern in patterns
+    ):
+        raise SystemExit("Declare workspaces as a nonempty list of repository-relative patterns.")
     indexes = {root: check_guide(root, root)}
 
     def require_link(index, directory):
@@ -121,7 +128,7 @@ def check_action(step, manager):
 
 def check_workspace():
     manifest = json.loads((ROOT / "package.json").read_text())
-    check_workspace_guides(ROOT, manifest["workspaces"], (ROOT / "apps", ROOT / "packages"))
+    check_workspace_guides(ROOT, manifest.get("workspaces"), (ROOT / "apps", ROOT / "packages"))
     tasks = json.loads((ROOT / "turbo.json").read_text())["tasks"]
     for name in {"test", "//#test", *(key for key in tasks if key.endswith("#test"))}:
         if tasks.get(name, {}).get("cache") is not False:
