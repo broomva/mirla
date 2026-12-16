@@ -47,7 +47,13 @@ export async function connect(
 	)
 		return null;
 	const verified = await verify()
-		.then((value) => structuredClone(value))
+		.then((value) => {
+			const copy = structuredClone(value);
+			// A cloned view of shared memory still aliases the verifier's key.
+			if (copy?.webhookKey instanceof Uint8Array)
+				copy.webhookKey = new Uint8Array(copy.webhookKey);
+			return copy;
+		})
 		.catch(() => null);
 	if (
 		!verified ||

@@ -75,18 +75,28 @@ test("PA-20 recheck authority after receipt persistence before releasing staged 
 	]) {
 		expect(await connectWith({ ...proof, token })).toBeNull();
 	}
-	const connection = await connectWith(proof);
+	const shared = new Uint8Array(new SharedArrayBuffer(32));
+	shared.set(proof.webhookKey);
+	const connection = await connectWith({ ...proof, webhookKey: shared });
 	if (!connection) throw Error();
 	expect(JSON.stringify(connection)).not.toContain(proof.token);
+	shared.fill(7);
+	let owned: Uint8Array | undefined;
 	const result = await connection.read(
 		execution,
 		"files",
-		async () => "private evidence",
+		async ({ webhookKey }) => {
+			owned = webhookKey;
+			return "private evidence";
+		},
 	);
 	expect(result).toEqual({ status: "revoked" });
 	expect(
 		(await connection.read(execution, "files", async () => "private evidence"))
 			.status,
 	).toBe("denied");
+	expect(owned).toEqual(new Uint8Array(proof.webhookKey));
 	connection.disconnect();
+	expect(owned).toEqual(new Uint8Array(32));
+	expect(shared.every((byte) => byte === 7)).toBeTrue();
 });
