@@ -249,7 +249,6 @@ export async function run(runtime: Runtime, turn: Turn) {
 		state.recent = [];
 		state.events = [];
 		delete state.decision;
-		state.level = "default";
 	}
 	state.events = [...new Set([...state.events, ...c.events])];
 	function note(message: string) {
@@ -378,6 +377,8 @@ export async function run(runtime: Runtime, turn: Turn) {
 				delete state.pending;
 			}
 		}
+		// An unresolved proposal keeps its original effort until reconciliation.
+		if (revised) state.level = "default";
 		state.revision = lease.revision;
 		if (!model.levels.has(state.level)) {
 			state.level = "default";
@@ -437,7 +438,10 @@ export async function run(runtime: Runtime, turn: Turn) {
 					: proposal.kind === "answer"
 						? runtime.delivery
 						: undefined;
-			const maximum = tool?.maximum ?? model.levels.get(state.level);
+			const maximum =
+				proposal.kind === "model"
+					? model.levels.get(state.level)
+					: tool?.maximum;
 			if (!maximum || !Number.isSafeInteger(maximum) || maximum < 1)
 				throw Error("Invalid bound");
 			const id = crypto.randomUUID();

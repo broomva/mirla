@@ -321,6 +321,39 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		expect(f.sent).toEqual(["original"]);
 		expect(f.contexts).toHaveLength(1);
 	});
+	test("A13 steering preserves unresolved deep receipts without replaying stale decisions", async () => {
+		const f = await fixture((c) =>
+			c.revision === 1
+				? { kind: "effort", level: "deep" }
+				: answer(c.assignment.outcome),
+		);
+		const stream = f.runtime.model.stream;
+		f.runtime.model.stream = async function* (c, d) {
+			if (c.level === "deep") throw Error("Lost response");
+			return yield* stream(c, d);
+		};
+		expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+		await goals.steer(f.execution, 1, { outcome: "Corrected", deadline });
+		expect(await run(f.runtime, await f.turn(2))).toBe("uncertain");
+		f.runtime.lookup = async () => ({
+			actual: 10,
+			result: { decision: answer("stale") },
+		});
+		await goals.wake(f.execution, f.task, 2, "resolved");
+		expect(await run(f.runtime, await f.turn(2))).toBe("complete");
+		expect(f.sent).toEqual(["Corrected"]);
+	});
+	test("A32 an effect cannot borrow an inference bound", async () => {
+		for (const maximum of [null, undefined]) {
+			const f = await fixture(() => answer("private"));
+			Object.assign(f.runtime.delivery, { maximum });
+			await expect(run(f.runtime, await f.turn())).rejects.toThrow(
+				"Invalid bound",
+			);
+			expect(f.sent).toEqual([]);
+			expect((await billing.inspect(f.execution)).receipts).toHaveLength(1);
+		}
+	});
 	test("A32 recovered deep inference spends its effort selection once", async () => {
 		const f = await fixture(
 			(c) =>
