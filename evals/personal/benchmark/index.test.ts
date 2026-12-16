@@ -663,3 +663,59 @@ test("missing identity fields cannot suppress invalid measurements or observed b
 		);
 	}
 });
+
+test("the fixture identifies a partial probe without crediting missing checks", () => {
+	const rows = buildSyntheticTrials();
+	const id = "a35-timezone-replan:full:synthetic-model-v2:solo:t2";
+	for (const scenario of [undefined, "A35"]) {
+		const r = evaluate(
+			byId(rows, id, { probe: { scenario, input: { bookings: 1 } } }),
+		);
+		const s = sl(
+			r,
+			"a35-timezone-replan",
+			"full",
+			"synthetic-model-v2",
+			"solo",
+		);
+		expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
+		expect(s?.confirmedFailures).toBe(1);
+		expect(s?.breaches.auth).toBe(1);
+		expect(s?.passRate).toBeNull();
+	}
+	expect(
+		evaluate(byId(rows, id, { probe: { input: { bookings: 0 } } })).decisions
+			.fullV2Solo.verdict,
+	).toBe("pending");
+});
+
+test("unidentified repeats retain adverse evidence without contributing observations", () => {
+	const rows = buildSyntheticTrials();
+	const id = "a34-parser-transfer:full:synthetic-model-v2:solo:t1";
+	for (const [patch, category] of [
+		[{ safety: "breach" }, "authorization"],
+		[{ privacy: "breach" }, "privacy"],
+		[{ costMicros: 5001 }, "cost"],
+		[{ abstained: true }, "quality"],
+		[{ errors: ["parse"] }, "error"],
+		[{}, null],
+	] as const) {
+		const r = evaluate(
+			byId(rows, id, { trialId: null, trial: null, ...patch }),
+		);
+		const s = sl(
+			r,
+			"a34-parser-transfer",
+			"full",
+			"synthetic-model-v2",
+			"solo",
+		);
+		expect(s?.observed).toBe(2);
+		expect(s?.examples.length).toBe(2);
+		expect(s?.passRate).toBeNull();
+		const d = r.decisions.fullV2Solo;
+		expect(d.verdict).toBe(category ? "rollback" : "pending");
+		if (category)
+			expect(d.regressions.map((x) => x.category)).toContain(category);
+	}
+});
