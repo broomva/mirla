@@ -63,3 +63,25 @@ for (const [mode, phase] of [
 		30000,
 	);
 }
+
+test("Eve runner rejects a failed Node probe even when it reports 26", () => {
+	const cwd = mkdtempSync(join(tmpdir(), "mirla-node-probe-"));
+	try {
+		const bin = join(cwd, "node_modules/.bin");
+		mkdirSync(bin, { recursive: true });
+		for (const tool of ["turbo", "biome", "tsc", "node"])
+			writeFileSync(join(bin, tool), "#!/bin/sh\necho 26\nexit 1\n", {
+				mode: 0o700,
+			});
+		const result = Bun.spawnSync(
+			["bash", join(import.meta.dir, "../scripts/check.sh"), "eve"],
+			{ cwd, env: { PATH: `${bin}:${process.env.PATH}` } },
+		);
+		expect(result.exitCode).toBe(1);
+		expect(result.stderr.toString()).toContain(
+			"check: prerequisites failed. Could not determine the Node version",
+		);
+	} finally {
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});

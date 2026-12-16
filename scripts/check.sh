@@ -16,7 +16,8 @@ done
 
 if [[ $mode == eve ]]; then
   [[ $# == 0 ]] || fail "The Eve comparison takes no arguments."
-  [[ $(node -p 'process.versions.node.split(".")[0]') == 26 ]] || fail "Use Node 26 for the Eve comparison."
+  node_major=$(node -p 'process.versions.node.split(".")[0]') || fail "Could not determine the Node version. Use Node 26 for the Eve comparison."
+  [[ $node_major == 26 ]] || fail "Use Node 26 for the Eve comparison."
   [[ -x scripts/eve-compat/node_modules/.bin/eve ]] || fail "Run npm ci in scripts/eve-compat."
 fi
 
