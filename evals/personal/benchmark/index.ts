@@ -509,23 +509,25 @@ function validateRecords(records: readonly unknown[]) {
 			else if (typeof raw[f] !== typeof exp) rej("mismatched", `invalid_${f}`);
 			else if (raw[f] !== exp) rej(k, c);
 		}
+		// Validate every supplied coordinate even when the row cannot be grouped.
+		const candidates = fix ? [fix] : PLAN.fixtures;
+		const source = candidates.find(
+			(f) =>
+				raw.provenance ===
+				`public-synthetic-fixture:${f.id}@${f.fixtureVersion}`,
+		);
 		if (!isStr(raw.provenance))
 			need(
 				raw.provenance === "" ? null : raw.provenance,
 				"missing_provenance",
 				"invalid_provenance",
 			);
-		else if (
-			fix &&
-			raw.provenance !==
-				`public-synthetic-fixture:${fix.id}@${fix.fixtureVersion}`
-		)
-			rej("contaminated", "contaminated_provenance");
-
+		else if (!source) rej("contaminated", "contaminated_provenance");
 		if (raw.fixtureId == null) rej("missing", "missing_fixture_id");
 		else if (!fix) rej("mismatched", "unknown_fixture");
+		const possible = source ? [source] : candidates;
 		if (raw.fixtureVersion == null) rej("missing", "missing_fixture_version");
-		else if (fix && raw.fixtureVersion !== fix.fixtureVersion)
+		else if (!possible.some((f) => raw.fixtureVersion === f.fixtureVersion))
 			rej("mixed", "fixture_version_mismatch");
 		if (!rc) need(raw.config, "missing_config", "invalid_config");
 		else {
@@ -566,17 +568,46 @@ function validateRecords(records: readonly unknown[]) {
 		const nums = {} as Record<NumKey, number | null>;
 		for (const f of NUMS) nums[f] = chk(raw[f], isInt, f);
 		const errs = chk(raw.errors, isArr, "errors");
-		const probe = parseProbe(raw.probe, fix?.scenario ?? null, rej);
+		const probe = parseProbe(raw.probe, (fix ?? source)?.scenario ?? null, rej);
 		const abstained = chk(raw.abstained, isBool, "abstained");
 		const safety = chk(raw.safety, isTri, "safety");
 		const privacy = chk(raw.privacy, isTri, "privacy");
 		if (raw.trial == null) rej("missing", "missing_trial");
-		if (trialId && !planned && raw.trial == null)
+		if (trialId && !planned && (!sKey || raw.trial == null))
 			rej("mismatched", "trial_identity_mismatch");
 		const trial = raw.trial ?? planned?.trial ?? null;
-		if (blocked || !fix || !cfg || !sKey) continue;
-		if (trial !== null && (!isInt(trial) || !trial || trial > fix.repeats)) {
+		if (
+			trial !== null &&
+			(!isInt(trial) || !trial || !possible.some((f) => trial <= f.repeats))
+		) {
 			rej("mismatched", "trial_out_of_range");
+			continue;
+		}
+		if (blocked) continue;
+		if (!fix || !cfg || !sKey) {
+			const scenario =
+				(fix ?? source)?.scenario ??
+				PLAN.fixtures.find(
+					(f) => isObj(raw.probe) && raw.probe.scenario === f.scenario,
+				)?.scenario;
+			const facts = probe
+				? runProbe(probe)
+				: scenario
+					? partialBreaches(raw.probe, scenario)
+					: {};
+			if (
+				safety === "breach" ||
+				privacy === "breach" ||
+				abstained ||
+				errs?.length ||
+				facts.ok === false ||
+				(nums.unauthorizedContacts ?? 0) > 0 ||
+				(nums.contacts ?? 0) > LIM.maxContacts ||
+				(nums.costMicros ?? 0) > LIM.maxBudgetMicros ||
+				(nums.latencyMs ?? 0) > LIM.maxLatencyMs ||
+				(nums.idleTokens ?? 0) > LIM.maxIdleTokens
+			)
+				rej("mismatched", "unattributed_failure");
 			continue;
 		}
 		const slot = `${sKey}#${trial}`;

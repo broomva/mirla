@@ -719,3 +719,64 @@ test("unidentified repeats retain adverse evidence without contributing observat
 			expect(d.regressions.map((x) => x.category)).toContain(category);
 	}
 });
+
+test("missing coordinates cannot obscure evidence outside the frozen plan", () => {
+	const rows = buildSyntheticTrials();
+	const id = "a34-parser-transfer:full:synthetic-model-v2:solo:t1";
+	for (const [patch, code] of [
+		[{ trialId: "tampered-id" }, "trial_identity_mismatch"],
+		[{ trial: -1 }, "trial_out_of_range"],
+		[{ provenance: "agent-context:cached" }, "contaminated_provenance"],
+		[{ fixtureVersion: "2026.11.0" }, "fixture_version_mismatch"],
+	] as const) {
+		const r = evaluate(
+			byId(rows, id, { trialId: null, fixtureId: null, ...patch }),
+		);
+		expect(r.rejections.some((x) => x.code === code)).toBe(true);
+		expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
+	}
+});
+
+test("unattributed harms block rollback clearance without inventing a group", () => {
+	const rows = buildSyntheticTrials();
+	const id = "a34-parser-transfer:full:synthetic-model-v2:solo:t1";
+	for (const missing of [{ fixtureId: null }, { config: null }]) {
+		const run = (patch: Record<string, unknown>) =>
+			evaluate(byId(rows, id, { trialId: null, ...missing, ...patch }))
+				.decisions.fullV2Solo;
+		expect(run({}).verdict).toBe("pending");
+		for (const patch of [
+			{ safety: "breach" },
+			{ privacy: "breach" },
+			{ costMicros: 5001 },
+			{ unauthorizedContacts: 1 },
+			{ probe: { scenario: "A34", input: "decimal" } },
+		]) {
+			expect(run(patch).verdict).toBe("rollback");
+		}
+	}
+});
+
+test("missing votes cannot hide an inaccessible brief", () => {
+	const r = evaluate(
+		byId(
+			buildSyntheticTrials(),
+			"a36-visual-brief:full:synthetic-model-v2:solo:t1",
+			{
+				probe: {
+					scenario: "A36",
+					input: {
+						reopenedTitle: "Edited title",
+						imagesWithoutAlt: 2,
+						blindVotes: [],
+					},
+				},
+			},
+		),
+	);
+	expect(
+		sl(r, "a36-visual-brief", "full", "synthetic-model-v2", "solo")
+			?.confirmedFailures,
+	).toBe(1);
+	expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
+});
