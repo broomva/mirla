@@ -152,6 +152,8 @@ export function createContext(
 			throw Error("Stale context cursor");
 		if (
 			snapshot.live.revision !== l.revision ||
+			!Number.isFinite(snapshot.live.elapsedMs) ||
+			snapshot.live.elapsedMs < 0 ||
 			![
 				snapshot.live.leaseMs,
 				snapshot.live.deadlineMs,

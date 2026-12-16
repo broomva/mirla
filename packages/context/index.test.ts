@@ -407,8 +407,14 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 			c.lease,
 			async () => current,
 		);
-		for (const clock of ["leaseMs", "mandateMs", "deadlineMs"] as const) {
+		for (const clock of [
+			"leaseMs",
+			"mandateMs",
+			"deadlineMs",
+			"elapsedMs",
+		] as const) {
 			for (const value of [NaN, Infinity, undefined, "1", 0, -1]) {
+				if (clock === "elapsedMs" && value === 0) continue;
 				current.live = { ...snapshot(c).live, [clock]: value };
 				await expect(ctx.beforeModel(wide)).rejects.toThrow("Expired context");
 				await expect(ctx.settle()).rejects.toThrow("Expired context");
