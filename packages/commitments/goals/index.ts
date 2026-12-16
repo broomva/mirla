@@ -5,8 +5,8 @@ import {
 	agentRemaining,
 	bindChild,
 	bindRoot,
-	countClaim,
 	pinTask,
+	takeAttempt,
 } from "./agents";
 import { billingIsolation, ledger, pin } from "./authority";
 
@@ -304,7 +304,15 @@ export class Goals {
  returning id,parent,assignment,checkpoint-'legacyAgentId' as checkpoint,
  checkpoint->>'legacyAgentId' as legacy_agent_id,share::float8,fence,reason,lease_end`;
 			if (!t) return null;
-			if (t.parent) await countClaim(tx, e, task);
+			if (t.parent && !(await takeAttempt(tx, e, task))) {
+				// Only a claimable child reaches this point. Commit cancellation
+				// and the parent wake together without issuing a ninth lease.
+				await tx`update commitment_task set state='cancelled',reason='attempts exhausted',
+ execution=null,fence=null,lease_end=null,wake_at=null where id=${task}`;
+				await signalParent(tx, g, t.parent, task);
+				await tx`select pg_notify('commitment_stop',${g.id})`;
+				return null;
+			}
 			// Capture a stable batch. A replacement receives every uncheckpointed event.
 			const events = await tx`with observed as (
  update commitment_event set observed_by=${t.fence}

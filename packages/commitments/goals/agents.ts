@@ -65,15 +65,15 @@ export async function bindChild(
  values(${task},${receiver.agentId},${e.agentId},${e.executionId},${receiver.executionId})`;
 }
 
-export async function countClaim(
+export async function takeAttempt(
 	tx: TransactionSQL,
 	e: Execution,
 	task: string,
 ) {
-	if (!e.agentId) return;
+	if (!e.agentId) return true;
 	const [updated] =
 		await tx`update agent_task set attempts=attempts+1 where task=${task} and attempts<8 returning task`;
-	if (!updated) throw Error("Delegation attempts exhausted");
+	return !!updated;
 }
 
 export async function agentRemaining(

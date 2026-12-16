@@ -597,6 +597,45 @@ values(${f.person},'space','goal','direct',${e.grantRevision},'sample','{}',${l.
 		await expect(g.available(current, resumed.lease)).rejects.toThrow();
 	});
 
+	test("A44 exhausted receiver wakes a waiting parent exactly once", async () => {
+		const f = await team(),
+			g = f.goals,
+			{ e, l } = await f.root(),
+			receiver = await f.execution(f.teammate);
+		const child = await g.delegate(e, l, work, 5, receiver);
+		await g.checkpoint(e, l, waiting, { reason: "child", at: null });
+		for (let n = 0; n < 8; n++) {
+			const c = await g.claim(receiver, child, 1, 60000);
+			if (!c) throw Error("Missing claim");
+			if (n === 7) {
+				await g.start(receiver, c.lease, "last-attempt", "compute", 4);
+				expect(await g.claim(receiver, child, 1, 60000)).toBeNull();
+				expect(await g.claim(e, l.task, 1, 60000)).toBeNull();
+			}
+			await db`update commitment_task set lease_end=now() where id=${child}`;
+		}
+		expect(
+			await Promise.all([
+				g.claim(receiver, child, 1, 60000),
+				g.claim(receiver, child, 1, 60000),
+			]),
+		).toEqual([null, null]);
+		const resumed = await g.claim(e, l.task, 1, 60000);
+		if (!resumed) throw Error("Parent stranded");
+		expect(resumed.events).toEqual(["child/" + child]);
+		expect(resumed.results).toEqual([]);
+		expect(resumed.remaining).toBe(16);
+		expect(
+			await g.recover("last-attempt", async () => ({
+				actual: 2,
+				evidence: "late",
+			})),
+		).toBe("late");
+		expect(await g.available(e, resumed.lease)).toBe(18);
+		await g.checkpoint(e, resumed.lease, waiting, { reason: "idle", at: null });
+		expect(await g.claim(receiver, child, 1, 60000)).toBeNull();
+		expect(await g.claim(e, l.task, 1, 60000)).toBeNull();
+	});
 	test("A44 declined handoffs and expired claims cannot reset lineage bounds", async () => {
 		const f = await team(),
 			g = f.goals,
@@ -606,8 +645,10 @@ values(${f.person},'space','goal','direct',${e.grantRevision},'sample','{}',${l.
 			expect(await g.claim(e, task, 1, 60000)).toBeTruthy();
 			await db`update commitment_task set lease_end=now() where id=${task}`;
 		}
-		await expect(g.claim(e, task, 1, 60000)).rejects.toThrow("attempts");
-		await g.cancelBranch(e, l, task);
+		expect(await g.claim(e, task, 1, 60000)).toBeNull();
+		await expect(g.cancelBranch(e, l, task)).rejects.toThrow(
+			"Branch unavailable",
+		);
 		for (let n = 1; n < 8; n++) {
 			const id = await g.delegate(e, l, work, 1);
 			const claim = await g.claim(e, id, 1, 60000);
