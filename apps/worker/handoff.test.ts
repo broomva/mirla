@@ -570,6 +570,77 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				).toBe(1);
 			});
 		});
+		for (const decline of [true, false])
+			test(`A45 published evidence survives only a verified decline, decline=${decline}`, async () => {
+				await scenario(
+					async ({ db, host, root, peer, task, version }, steps, seen) => {
+						steps.push(
+							call("agents.delegate", {
+								...draft,
+								recipient: peer.agentId,
+								inputs: { report: version },
+							}),
+						);
+						await createWorker(host, root).dispatch(signal, "request");
+						const [{ id: cause, branch }] =
+							await db`select id,branch from agent_event`;
+						steps.push(
+							call("agents.message", {
+								kind: "evidence.published",
+								requestId: "citation",
+								cause,
+								resource: "report",
+								version,
+							}),
+						);
+						if (decline)
+							steps.push(
+								call("agents.message", {
+									kind: "work.declined",
+									requestId: "decline",
+									cause,
+									gap: "Remaining analysis unavailable",
+								}),
+							);
+						expect(await runBranch(host, peer, branch, 1, signal)).toBe(
+							decline ? "declined" : "waiting",
+						);
+						const goals = new Goals(db);
+						if (!decline) {
+							const parent = await goals.claim(root, task, 1, 60000);
+							if (!parent) throw Error("Missing parent lease");
+							await goals.cancelBranch(root, parent.lease, branch);
+							expect(await inbox(db, root, parent.lease)).toEqual([]);
+							return;
+						}
+						const resume = () => createWorker(host, root).dispatch(signal);
+						await resume();
+						expect(messages(seen[seen.length - 1])).toEqual([
+							expect.objectContaining({
+								kind: "evidence.published",
+								cause,
+								sender: peer.agentId,
+								artifact: "Synthetic citation",
+								version,
+							}),
+							expect.objectContaining({
+								kind: "work.declined",
+								cause,
+								sender: peer.agentId,
+								gap: "Remaining analysis unavailable",
+							}),
+						]);
+						await goals.edit(root, "report", version, "Newer");
+						await goals.wake(root, task, 1, "change");
+						await resume();
+						expect(messages(seen[seen.length - 1])[0]).toMatchObject({
+							kind: "evidence.published",
+							artifact: null,
+							gap: "Evidence unavailable",
+						});
+					},
+				);
+			});
 		test("A45 a parent withdrawal cannot finalize an interrupted decline", async () => {
 			await scenario(async ({ db, host, root, peer, task }, steps) => {
 				steps.push(

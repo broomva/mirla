@@ -293,7 +293,11 @@ export async function inbox(
  and i.state='active' and i.revision=s.agent_revision and b.goal=${t.goal}
  and ((ev.cause is null and ev.branch=${l.task}) or (ev.cause is not null and ev.correlation=${l.task}
  and ((ev.kind='work.completed' and ev.finalized and b.state='complete') or (ev.kind='work.declined' and ev.finalized and b.state='cancelled')
- or (ev.kind not in ('work.completed','work.declined') and b.state<>'cancelled'))))
+ or (ev.kind not in ('work.completed','work.declined') and (
+ b.state<>'cancelled' or exists (
+ select from agent_event decline where decline.branch=ev.branch and decline.cause=ev.cause
+ and decline.revision=ev.revision and decline.kind='work.declined' and decline.finalized
+ and decline.sequence>ev.sequence))))))
  order by ev.sequence`;
 	});
 }
