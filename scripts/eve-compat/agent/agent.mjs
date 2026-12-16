@@ -47,10 +47,13 @@ function delay(ms, signal) {
 			reject(signal.reason ?? new Error("Aborted"));
 			return;
 		}
-		const timer = setTimeout(() => {
-			signal?.removeEventListener("abort", onAbort);
-			resolve();
-		}, ms);
+		// The post-receipt barrier has no timer. Only abort or process exit releases it.
+		let timer;
+		if (ms !== undefined)
+			timer = setTimeout(() => {
+				signal?.removeEventListener("abort", onAbort);
+				resolve();
+			}, ms);
 		function onAbort() {
 			clearTimeout(timer);
 			reject(signal.reason ?? new Error("Aborted"));
@@ -244,16 +247,6 @@ function createCompatModelDouble() {
 								id: textId,
 								delta: plan.initialChunk,
 							});
-							if (plan.holdMs === undefined) {
-								// Only the first process stops here. No timer can complete this turn.
-								await new Promise((_, reject) =>
-									signal?.addEventListener(
-										"abort",
-										() => reject(signal.reason),
-										{ once: true },
-									),
-								);
-							}
 							await delay(plan.holdMs, signal);
 							controller.enqueue({
 								type: "text-delta",

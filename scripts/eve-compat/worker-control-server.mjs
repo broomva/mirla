@@ -6,6 +6,7 @@ import { Goals } from "../../packages/commitments/goals/index.ts";
 import {
 	createReplayGuard,
 	MAX_BODY_BYTES,
+	MAX_RETRY_ATTEMPTS,
 	verifyControlRequest,
 } from "./protocol.mjs";
 
@@ -74,7 +75,7 @@ await syntheticTeam(
 			if (path === "/control/v1/state") return answer(200, await ledger());
 			if (path === "/control/v1/admit") {
 				if (
-					body.attempts !== 1 ||
+					body.attempts !== MAX_RETRY_ATTEMPTS ||
 					body.wake !== "commitments" ||
 					typeof body.session !== "string" ||
 					!body.session
