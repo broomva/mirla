@@ -107,6 +107,7 @@ export interface Runtime {
 	policy(
 		proposal: Proposal,
 		context: Context,
+		signal: AbortSignal,
 	): Promise<"allow" | "approval" | "deny">;
 	lookup(id: string, signal: AbortSignal): Promise<Proof | null>;
 	// Private diagnostics only. Deltas are provisional and never sent to a channel.
@@ -492,7 +493,17 @@ export async function run(runtime: Runtime, turn: Turn) {
 					(proposal.kind === "call" && !callable(proposal.name))
 				)
 					return "deny";
-				return runtime.policy(structuredClone(proposal), await context());
+				const input = await context();
+				if (signal.aborted) return "deny";
+				try {
+					return await interruptible(
+						runtime.policy(structuredClone(proposal), input, signal),
+						signal,
+					);
+				} catch (error) {
+					if (signal.aborted) return "deny";
+					throw error;
+				}
 			}
 			const permissionResult = await permission();
 			if (signal.aborted) {
@@ -615,6 +626,8 @@ export async function run(runtime: Runtime, turn: Turn) {
 					let chunk = await interruptible(stream.next(), signal);
 					while (!chunk.done) {
 						signal.throwIfAborted();
+						// A stream that has emitted output may already incur charges.
+						authorizedCommit = true;
 						runtime.delta?.(chunk.value);
 						chunk = await interruptible(stream.next(), signal);
 					}
@@ -635,8 +648,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 			} catch (error) {
 				if (
 					!invoked ||
-					(proposal.kind !== "model" &&
-						!authorizedCommit &&
+					(!authorizedCommit &&
 						(error === rejected || (enteredGuard && signal.aborted)))
 				) {
 					// Keep the proposal checkpointed until the next lease reads the

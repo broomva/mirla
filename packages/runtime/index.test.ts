@@ -831,6 +831,40 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		expect(f.sent).toEqual([]);
 	});
 
+	for (const phase of [1, 2])
+		test(`A13 interrupt stalled policy at check ${phase}`, async () => {
+			const f = await fixture(() => answer("ignored"));
+			let checks = 0;
+			f.runtime.policy = async (_, __, signal) => {
+				if (++checks !== phase) return "allow";
+				f.controller.abort();
+				expect(signal.aborted).toBe(true);
+				return new Promise<never>(() => {});
+			};
+			expect(
+				await Promise.race([
+					run(f.runtime, await f.turn()),
+					Bun.sleep(1000).then(() => "stalled"),
+				]),
+			).toBe("interrupted");
+			expect(
+				(await billing.inspect(f.execution)).receipts.map((r) => r.spent),
+			).toEqual(phase === 1 ? [] : [0]);
+		});
+	test("A27 first model guard requests approval before provider contact", async () => {
+		const f = await fixture(() => answer("ready"));
+		const stream = f.runtime.model.stream;
+		f.runtime.model.stream = async function* (c, d) {
+			f.runtime.policy = async () => "approval";
+			await d.guard();
+			return yield* stream(c, d);
+		};
+		expect(await run(f.runtime, await f.turn())).toBe("approval");
+		expect(f.contexts).toHaveLength(0);
+		expect(
+			(await billing.inspect(f.execution)).receipts.map((r) => r.spent),
+		).toEqual([0]);
+	});
 	test("A13 cancellation interrupts a stalled stream without sending provisional text", async () => {
 		const f = await fixture(() => answer("ignored"));
 		f.runtime.model.stream = async function* () {
