@@ -14,7 +14,13 @@ const SCRIPT = resolve(import.meta.dir, "synthetic-provider.ts");
 const ENV = { TZ: "UTC", LC_ALL: "C", MIRLA_SYNTHETIC: "1" };
 const ENV_KEYS = Object.keys(ENV).sort();
 const KEY = randomBytes(32);
-const KEY_HEX = KEY.toString("hex");
+const keyEncodings = [
+	KEY.toString("hex"),
+	KEY.toString("base64"),
+	KEY.toString("base64url"),
+	JSON.stringify([...KEY]), // Includes the data array in Buffer.toJSON().
+	JSON.stringify(new Uint8Array(KEY)),
+];
 type Route = Parameters<typeof providers>[2][number];
 type Client = ReturnType<typeof providers>;
 type Slot<T> = [(v: T) => void, (e: unknown) => void];
@@ -182,7 +188,7 @@ async function spawnProvider(profile: Profile, withSouth = false) {
 		profile,
 		origin,
 		tokens: { north, south },
-		secrets: [north, ...(south ? [south] : []), KEY_HEX],
+		secrets: [north, ...(south ? [south] : [])],
 		pid: null as number | null,
 		env: [] as string[],
 		dispatches: 0,
@@ -325,8 +331,25 @@ async function solveWithProvider(c: Client, e: Execution, label: string) {
 
 const clean = (val: unknown, secrets: readonly string[]) => {
 	const text = JSON.stringify(val);
-	for (const s of secrets) expect(text).not.toContain(s);
+	// Never print the offending payload or key on assertion failure.
+	if ([...secrets, ...keyEncodings].some((secret) => text.includes(secret)))
+		throw Error("Private test material in public evidence");
 };
+
+test("A30 reject serialized webhook keys in synthetic evidence", () => {
+	for (const value of [
+		KEY,
+		new Uint8Array(KEY),
+		[...KEY],
+		KEY.toString("hex"),
+		KEY.toString("base64"),
+		KEY.toString("base64url"),
+	]) {
+		expect(() => clean({ nested: [value] }, [])).toThrow(
+			"Private test material",
+		);
+	}
+});
 
 test("A29 disjoint subprocesses, minimal env, cleanup and same-caller substitution", async () => {
 	const draft = { notes: ["Owner-only draft"], summary: "" };
