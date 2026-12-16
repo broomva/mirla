@@ -66,7 +66,8 @@ function integrationReference(
 	source: string,
 	names: Set<string>,
 ) {
-	if (!names.size) return;
+	const configFile = /(^|\/)tsconfig(?:\..+)?\.json$/.test(path);
+	if (!names.size && !configFile) return;
 	const references = new Set<string>();
 	function addTypeReference(value: unknown) {
 		if (typeof value !== "string") return;
@@ -93,14 +94,25 @@ function integrationReference(
 			for (const token of command.split(/[\s"'\x60=;&|()]+/))
 				references.add(token);
 		}
-	} else if (/(^|\/)tsconfig(?:\..+)?\.json$/.test(path)) {
-		const config = Bun.JSONC.parse(source) as {
-			extends?: unknown;
-			compilerOptions?: { types?: unknown };
-		};
-		for (const base of [config.extends].flat()) addTypeReference(base);
-		if (Array.isArray(config.compilerOptions?.types)) {
-			for (const type of config.compilerOptions.types) addTypeReference(type);
+	} else if (configFile) {
+		const config = Bun.JSONC.parse(source);
+		const object = (v: unknown): v is Record<string, unknown> =>
+			v !== null && typeof v === "object" && !Array.isArray(v);
+		if (
+			!object(config) ||
+			(config.compilerOptions !== undefined && !object(config.compilerOptions))
+		)
+			throw Error(`Invalid configuration in ${path}`);
+		const bases =
+			typeof config.extends === "string" ? [config.extends] : config.extends;
+		for (const list of [bases, config.compilerOptions?.types]) {
+			if (list === undefined) continue;
+			if (
+				!Array.isArray(list) ||
+				!list.every((v) => typeof v === "string" && v.trim())
+			)
+				throw Error(`Invalid type references in ${path}`);
+			for (const ref of list) addTypeReference(ref);
 		}
 	} else if (!path.endsWith(".json")) {
 		const parsed = parseSync(path, source);
@@ -267,6 +279,22 @@ test("reject provider type dependencies in TypeScript configs and directives", (
 	}
 });
 
+test("require root TypeScript config and reject malformed type references without adapters", () => {
+	expect([...corePaths()]).toContain("tsconfig.json");
+	for (const config of [
+		null,
+		[],
+		{ extends: 123 },
+		{ extends: ["base", null] },
+		{ compilerOptions: [] },
+		{ compilerOptions: { types: "archive" } },
+		{ compilerOptions: { types: [""] } },
+	]) {
+		expect(() =>
+			integrationReference("tsconfig.json", JSON.stringify(config), new Set()),
+		).toThrow("Invalid");
+	}
+});
 test("allow unrelated types, local declarations and directive examples", () => {
 	const names = new Set(["archive"]);
 	const config = {
@@ -288,7 +316,8 @@ test("allow unrelated types, local declarations and directive examples", () => {
 
 function* corePaths() {
 	yield "package.json";
-	yield* new Bun.Glob("tsconfig{,.*}.json").scanSync({ cwd: root });
+	yield "tsconfig.json";
+	yield* new Bun.Glob("tsconfig.*.json").scanSync({ cwd: root });
 	yield* coreFiles.scanSync({ cwd: root });
 }
 
