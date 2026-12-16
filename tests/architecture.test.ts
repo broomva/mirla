@@ -32,7 +32,7 @@ function scenarioRows(markdown: string) {
 
 test("reject an additional malformed scenario instead of skipping it", () => {
 	expect(() =>
-		scenarioRows(`${spec}\n| A40 | A new scenario. | PA-03-05 |`),
+		scenarioRows(`${spec}\n| A49 | A new scenario. | PA-03-05 |`),
 	).toThrow("Malformed scenario");
 });
 
@@ -41,17 +41,33 @@ test("each requirement has a scenario and each scenario references valid require
 		Number(row[1]),
 	);
 	const cases = scenarioRows(spec);
-	expect(requirements).toEqual(sequence(23));
-	expect(cases.map((row) => Number(row[1]))).toEqual(sequence(39));
+	expect(requirements).toEqual(sequence(28));
+	expect(cases.map((row) => Number(row[1]))).toEqual(sequence(48));
 	const covered = new Set<number>();
+	const teamCases = new Map<number, Set<number>>();
+
 	for (const row of cases) {
+		const ids = new Set<number>();
+		if (Number(row[1]) >= 40) teamCases.set(Number(row[1]), ids);
 		for (const item of row[2].split(",")) {
 			expect(item.trim()).toMatch(requirementRange);
 			const [start, end = start] = item.trim().split("–").map(Number);
 			expect(end).toBeGreaterThanOrEqual(start);
 			expect(end).toBeLessThanOrEqual(requirements.length);
-			for (let id = start; id <= end; id++) covered.add(id);
+			for (let id = start; id <= end; id++) {
+				covered.add(id);
+				ids.add(id);
+			}
 		}
+	}
+	for (const [scenario, ids] of teamCases) {
+		expect(
+			[...ids].some((id) => id >= 24),
+			`A${scenario} needs a team requirement`,
+		).toBe(true);
+	}
+	for (const id of [24, 25, 26, 27, 28]) {
+		expect(teamCases.get(48)?.has(id), `A48 must exercise PA-${id}`).toBe(true);
 	}
 	expect([...covered].sort((a, b) => a - b)).toEqual(requirements);
 });

@@ -8,7 +8,7 @@ test("the portfolio covers the v0.6 extension", () => {
 		"utf8",
 	);
 	expect(
-		[...spec.matchAll(/^\| (A\d+) \|/gm)].slice(30).map((m) => m[1]),
+		[...spec.matchAll(/^\| (A\d+) \|/gm)].slice(30, 39).map((m) => m[1]),
 	).toEqual([...Object.keys(probes), "A39"]);
 });
 test("A31–A32 recovered content alone cannot prove correct accounting", () => {
