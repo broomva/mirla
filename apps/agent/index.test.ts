@@ -166,16 +166,15 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(JSON.parse(seen[4].recent.at(-1) ?? "{}").untrusted.text).toBe(
 				original.content.toString(),
 			);
-			const preview = JSON.parse(seen[5].recent.at(-1) ?? "{}").untrusted;
+			const feedback = seen[5].recent.at(-1) ?? "{}";
+			const preview = JSON.parse(feedback).untrusted;
 			expect(preview.truncated).toBe(true);
 			expect(preview.digest).toBe(digest(content));
 			expect(preview.text.length).toBeGreaterThan(0);
 			expect(preview.text).toBe(
 				content.toString().slice(0, preview.text.length),
 			);
-			expect(Buffer.byteLength(JSON.stringify(preview))).toBeLessThanOrEqual(
-				65536,
-			);
+			expect(Buffer.byteLength(feedback)).toBeLessThanOrEqual(65536);
 		});
 	},
 	30000,

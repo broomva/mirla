@@ -115,7 +115,18 @@ export function verifyRevision(
 		throw new InvalidRead("Invalid workspace revision");
 }
 
-function preview(file: ExportedFile) {
+export function serializeFeedback(
+	name: string,
+	id: string,
+	untrusted: unknown,
+) {
+	if (untrusted === undefined) throw new InvalidRead("Result unavailable");
+	return JSON.stringify({ name, id, untrusted });
+}
+
+function preview(file: ExportedFile, operationId: string) {
+	const bytes = (value: unknown) =>
+		Buffer.byteLength(serializeFeedback("workspace.read", operationId, value));
 	const { content, revisionId, path, digest, size } = file;
 	if (!isUtf8(content) || content.includes(0))
 		throw new InvalidRead("Workspace revision is not valid UTF-8 text");
@@ -129,12 +140,10 @@ function preview(file: ExportedFile) {
 		text: UTF8.decode(content.subarray(0, cut)),
 		truncated: cut < size,
 	};
-	if (Buffer.byteLength(JSON.stringify(result)) <= MAX_RESULT_BYTES)
-		return result;
+	if (bytes(result) <= MAX_RESULT_BYTES) return result;
 	// Account for metadata and JSON escapes without splitting a Unicode character.
 	let remaining =
-		MAX_RESULT_BYTES -
-		Buffer.byteLength(JSON.stringify({ ...result, text: "", truncated: true }));
+		MAX_RESULT_BYTES - bytes({ ...result, text: "", truncated: true });
 	let end = 0;
 	for (const character of result.text) {
 		remaining -= Buffer.byteLength(JSON.stringify(character)) - 2;
@@ -207,7 +216,7 @@ export function readers(
 				const revisionId = requireUuid(parsed.revisionId, "Invalid revisionId");
 				const file = await services.workspace.export(scope(), revisionId);
 				verifyRevision(file, revisionId.toLowerCase());
-				return preview(file);
+				return preview(file, operationId);
 			},
 		],
 		[

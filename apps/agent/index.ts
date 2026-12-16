@@ -12,6 +12,7 @@ import {
 	MAX_RESULT_BYTES,
 	type ReadServices,
 	readers,
+	serializeFeedback,
 	verifyRevision,
 } from "./reads";
 
@@ -25,9 +26,9 @@ export interface AgentHost
 }
 type Services = ReadServices & { computer?: Computer };
 
-function bounded(value: unknown) {
-	const json = JSON.stringify(value);
-	if (!json || Buffer.byteLength(json) > MAX_RESULT_BYTES)
+function bounded(name: string, id: string, value: unknown) {
+	const json = serializeFeedback(name, id, value);
+	if (Buffer.byteLength(json) > MAX_RESULT_BYTES)
 		throw Error("Result unavailable");
 	return json;
 }
@@ -89,7 +90,7 @@ function local(
 							const value = await refresh();
 							if (!(await permitted())) return unavailable;
 							live(next);
-							return JSON.stringify({ name, id, untrusted: JSON.parse(value) });
+							return value;
 						} catch {
 							return unavailable;
 						}
@@ -106,18 +107,20 @@ function local(
 	}
 	for (const [name, read] of reads) {
 		register(name, async (input, id) => {
-			const fingerprint = digest(bounded(await read(input, id)));
+			const fingerprint = digest(bounded(name, id, await read(input, id)));
 			return async () => {
 				// Rebuild for this request, including erasures and skill withdrawals.
-				const current = bounded(await read(input, id));
+				const current = bounded(name, id, await read(input, id));
 				if (digest(current) !== fingerprint) throw Error("Result changed");
 				return current;
 			};
 		});
 	}
 	if (computer)
-		register("computer.run", async (input, _id, check) => {
+		register("computer.run", async (input, id, check) => {
 			const value = bounded(
+				"computer.run",
+				id,
 				await compute(computer, services.workspace, execution, input, check),
 			);
 			// Only validated inputs reach this point. Never rerun the program.
