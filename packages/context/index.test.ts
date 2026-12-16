@@ -547,20 +547,25 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 		).toBeTrue();
 		const view = await billing.inspect(e);
 		const receipt = view.receipts[0];
-		const recover = (changes: Record<string, unknown>) =>
+		const recoverView = (input: typeof view) =>
 			recoverContext(
 				goals,
 				{
-					inspect: async () => ({
-						...view,
-						receipts: [{ ...receipt, ...changes }],
-					}),
+					inspect: async () => input,
 				},
 				e,
 				c,
 				snapshot(c).live,
 				async () => true,
 			);
+		const recover = (changes: Record<string, unknown>) =>
+			recoverView({ ...view, receipts: [{ ...receipt, ...changes }] });
+		await expect(
+			recoverView({ ...view, receipts: new Array(1) }),
+		).rejects.toThrow("Invalid billing receipt");
+		await expect(
+			recoverView({ ...view, balances: view.balances.concat(new Array(1)) }),
+		).rejects.toThrow("Invalid resource balance");
 		for (const resource of [undefined, null, "invalid", {}, 42]) {
 			await expect(recover({ resource, state: "pending" })).rejects.toThrow(
 				"Invalid billing receipt",
@@ -597,7 +602,7 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 		])
 			await expect(recover(invalid)).rejects.toThrow("Invalid billing receipt");
 	});
-	test("A32 invalid clocks prevent model access and settlement", async () => {
+	test("A32 invalid clocks and budgets prevent model access and settlement", async () => {
 		const { e, task } = await person("clocks");
 		const c = await claim(e, task);
 		const current = snapshot(c);
@@ -620,6 +625,16 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 			await expect(ctx.beforeModel(wide)).rejects.toThrow("Invalid continuity");
 		}
 		current.state = snapshot(c).state;
+		for (const resource of [undefined, null, "invalid", {}, 42]) {
+			current.live = Object.assign(snapshot(c).live, { resource });
+			await expect(ctx.beforeModel(wide)).rejects.toThrow(
+				"Invalid resource balance",
+			);
+			await expect(ctx.settle()).rejects.toThrow("Invalid resource balance");
+		}
+		expect(
+			await db`select generation from context_checkpoint where task=${c.lease.task}`,
+		).toHaveLength(0);
 		for (const field of ["remaining", "spent", "held", "unknown"]) {
 			for (const value of [NaN, Infinity, -1, undefined, "1", 0.1]) {
 				current.live = { ...snapshot(c).live, [field]: value };

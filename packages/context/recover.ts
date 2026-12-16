@@ -11,6 +11,7 @@ function units(value: number) {
 	return value;
 }
 export function validateLive({
+	resource,
 	remaining,
 	spent,
 	held,
@@ -29,7 +30,8 @@ export function validateLive({
 	)
 		throw Error("Expired context");
 	for (const value of [remaining, spent, held, unknown]) units(value);
-	if (unknown > held) throw Error("Invalid resource balance");
+	if (!isResource(resource) || unknown > held)
+		throw Error("Invalid resource balance");
 }
 
 // Match the billing_usage view before treating any hold as known or pending.
@@ -80,10 +82,14 @@ export async function recoverContext(
 		artifacts.push(ref);
 	}
 	const { balances, receipts } = await billing.inspect(e);
-	if (!isResource(c.resource) || !balances.every((b) => isResource(b.resource)))
+	if (!isResource(c.resource) || !Array.isArray(balances))
 		throw Error("Invalid resource balance");
-	if (!receipts.every((r) => isResource(r.resource)))
-		throw Error("Invalid billing receipt");
+	// Iteration visits sparse slots before resource filtering can hide them.
+	for (const balance of balances)
+		if (!isResource(balance?.resource)) throw Error("Invalid resource balance");
+	if (!Array.isArray(receipts)) throw Error("Invalid billing receipt");
+	for (const receipt of receipts)
+		if (!isResource(receipt?.resource)) throw Error("Invalid billing receipt");
 	const limits = balances.filter((b) => b.resource === c.resource);
 	if (
 		limits.length !== 2 ||
