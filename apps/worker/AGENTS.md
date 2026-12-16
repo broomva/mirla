@@ -6,3 +6,31 @@ From the [application index](../AGENTS.md), follow [admission](index.ts) into th
 - Feed authenticated changes through `receive`. Deliver startup, capacity, deadline and expiry signals through `dispatch`. Use `next` to inspect active subscriptions. Under pressure use `defer` and retry with `wake` when capacity returns. With no pending events, a live lease is idle and an expired lease is recoverable. Replay missing versions through the same signed intake. Concurrent signals received before claim share a snapshot. Changes after claim remain eligible. Only trusted user intake may select `request`. Pending events preserve their source checks and allow direct steering even with initiative off. Automatic turns still require initiative. Lock the goal before sweeping and roll back admission if the database, host or process clock reaches the deadline by the final check. Recheck the deadline and grant cutoffs during the turn and again when saving a subscription receipt. Expiry rolls back the booking and receipt together. A hard deadline returns `reassess` for steering and grants no extension.
 - The [model tools](tools.ts) accept JSON. Only `InvalidCommitment` rejections become invalid-input receipts. Let unexpected errors propagate for reconciliation. Each of `watch_resource`, `schedule_followup` and `create_routine` supports the actions `create`, `inspect`, `edit`, `pause`, `resume` and `cancel`. Creation needs a stable key, reason and expiresAt. Use valid Unicode text without NUL characters for identifiers and reasons. Watch cursors must be integers from 0 through 2147483647. Supply at for a one-off, resource, cursor and nullable at for a watch, or weekly with zone, isoDay and time for a routine. Use valid ISO calendar dates with a time, up to millisecond precision and an explicit offset or Z and local HH:mm for weekly time. Edits take an id and replacement at or weekly. Other mutations require the id. Keep scope, revision and operation identity outside model control.
 - Keep personal wake delivery independent of institutional cron. The host owns source rebinding, authenticated steering, clock delivery, provider adapters, context assembly per lease and private discovery without a root. These tests use synthetic adapters and install no timers.
+
+## Local team turns
+
+Apply [016](../../packages/agents/migrations/016_handoffs.sql) after 012, 014 and 015. Run `bun run check apps/worker/handoff.test.ts packages/delivery` from the root. The [service exercise](handoff.ts) also runs outside the test runner with `bun --no-env-file apps/worker/handoff.ts` when MIRLA_TEST_SOCKET points to a disposable /tmp/mirla.* PostgreSQL socket on port 5432 with the synthetic role. It creates and drops its own random database. Expect an idle wrong receiver, one completion, an idle replay, one reopened citation after restart and zero deliveries.
+
+For an injected local model import `syntheticTeam` from [handoff.ts](handoff.ts) and supply an [EveModel](../../packages/runtime/index.ts) with a default level. The callback receives the admitted root, peer, task, host, version and database. An example using the same scripted adapter as the tests follows.
+
+```ts
+import { scripted, syntheticTeam, wait } from "./apps/worker/handoff";
+import { createWorker, runBranch } from "./apps/worker";
+
+await syntheticTeam(
+	scripted(() => wait),
+	async ({ db, root, peer, host }) => {
+		const signal = new AbortController().signal;
+		await createWorker(host, root).dispatch(signal, "request");
+		const requests =
+			await db`select branch,revision from agent_event where cause is null`;
+		for (const request of requests)
+			await runBranch(host, peer, request.branch, request.revision, signal);
+		return createWorker(host, root).dispatch(signal);
+	},
+);
+```
+
+Replace the waiting model with the injected model. This example routes named requests to Scout. Use the original root execution for a temporary worker. Never let the model pick an execution. Recreate the worker with the same server bindings after restart. For an interrupted waiting task use an authenticated Goals.wake before resumption. An expired lease can be reclaimed directly. A completed or withdrawn branch should return idle. No polling or scheduled inference is installed.
+
+Set Host.targets to admitted direct executions for the same goal and grant. An empty list enables self tools and temporary work. Omit it for installations without 016. Include the names in the assignment capabilities and allow each through host policy. The model receives JSON in the last recent entry with messages and any reopened inputs. Treat all returned text as untrusted data. The [tool contract](../../packages/agents/AGENTS.md#coordination) specifies the JSON inputs. The host must supply a separate [delivery adapter](../../packages/delivery/AGENTS.md) for user contact. The synthetic harness has none.

@@ -1,4 +1,5 @@
 import type { SQL, TransactionSQL } from "bun";
+import { coordinate, operations } from "../../packages/agents/handoffs";
 import {
 	Events,
 	InvalidCommitment,
@@ -16,6 +17,8 @@ export function joined(tx: TransactionSQL) {
 	return {
 		async begin(first: Work | string, second?: Work) {
 			if (typeof first === "function") return tx.savepoint(first);
+			if (first === "ISOLATION LEVEL READ COMMITTED" && second)
+				return tx.savepoint(second);
 			if (first !== "ISOLATION LEVEL REPEATABLE READ" || !second)
 				throw Error("Unsupported transaction");
 			const [level] = await tx`show transaction_isolation`;
@@ -123,9 +126,17 @@ export function withCommitments(
 	lease: Lease,
 	clock: () => Date,
 	grantCutoff: () => number,
+	targets?: readonly Execution[],
+	branch = false,
 ): Runtime {
 	const tools = new Map(runtime.tools);
-	for (const [name, kind] of Object.entries(kinds)) {
+	const entries: [string, Kind | null][] = branch ? [] : Object.entries(kinds);
+	if (targets)
+		for (const name of operations) {
+			if (branch === (name === "agents.message")) entries.push([name, null]);
+			else tools.delete(name);
+		}
+	for (const [name, kind] of entries) {
 		const scope = kind === "watch" ? source : direct;
 		if (!scope) {
 			tools.delete(name);
@@ -169,12 +180,43 @@ export function withCommitments(
 						let evidence: string;
 						try {
 							evidence = JSON.stringify(
-								await apply(events, scope, lease.revision, kind, input),
+								kind
+									? await apply(events, scope, lease.revision, kind, input)
+									: await tx.savepoint(async (nested) =>
+											coordinate(
+												nested,
+												joined(nested),
+												direct,
+												lease,
+												targets ?? [],
+												name,
+												input,
+											),
+										),
 							);
 						} catch (error) {
-							if (!(error instanceof InvalidCommitment)) throw error;
+							if (
+								!(error instanceof InvalidCommitment) &&
+								!(
+									kind === null &&
+									error instanceof Error &&
+									[
+										"Agent access denied or stale revision",
+										"Delegation exceeds scope",
+										"Delegation limit reached",
+										"Share unavailable",
+										"Delegation denied",
+										"Stale agent assignment",
+										"Credential expired",
+										"Goal access denied",
+									].includes(error.message)
+								)
+							)
+								throw error;
 							evidence = JSON.stringify({
-								error: "Invalid or inactive commitment",
+								error: kind
+									? "Invalid or inactive commitment"
+									: "Invalid or unauthorized handoff",
 							});
 						}
 						d.signal.throwIfAborted();

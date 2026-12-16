@@ -6,6 +6,7 @@
 		"test": "bun --no-env-file test"
 	},
 	"dependencies": {
+		"@mirla/agents": "workspace:*",
 		"@mirla/billing": "workspace:*",
 		"@mirla/commitments": "workspace:*",
 		"@mirla/identity": "workspace:*",

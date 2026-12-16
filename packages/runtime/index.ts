@@ -116,6 +116,11 @@ export interface Runtime {
 	lookup(id: string, signal: AbortSignal): Promise<Proof | null>;
 	// Private diagnostics only. Deltas are provisional and never sent to a channel.
 	delta?(chunk: string): void;
+	// A bounded receiver may close its lease after a settled local tool call.
+	finishCall?(
+		name: string,
+		observation: Observation,
+	): Promise<"complete" | "declined" | null>;
 	check?(
 		observation: Observation,
 		assignment: Assignment,
@@ -415,7 +420,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 		if ("failure" in result) {
 			note(result.failure);
 			delete state.pending;
-			return false;
+			return null;
 		}
 		if (proposal.kind === "model") {
 			if (!("decision" in result)) throw Error("Invalid model receipt");
@@ -444,11 +449,18 @@ export async function run(runtime: Runtime, turn: Turn) {
 					throw error;
 				}
 			}
+			if (!stale && proposal.kind === "call" && runtime.finishCall) {
+				const finished = await runtime.finishCall(
+					proposal.name,
+					structuredClone(result),
+				);
+				if (finished) return finished;
+			}
 			evidence.push(result.evidence);
 			if (result.artifact) artifacts.push(result.artifact);
 		}
 		delete state.pending;
-		return !stale && proposal.kind === "answer";
+		return !stale && proposal.kind === "answer" ? "answer" : null;
 	}
 	// Billing validates usage against the durable reservation and freezes
 	// the account on invalid reports. Preserve the operation for a corrected lookup.
@@ -538,8 +550,9 @@ export async function run(runtime: Runtime, turn: Turn) {
 			} else {
 				const result = decode(proof, proposal);
 				if (!result) return await stop("uncertain");
-				if (await accept(proposal, result, revised))
-					return await stop("complete");
+				const finished = await accept(proposal, result, revised);
+				if (finished === "answer") return await stop("complete");
+				if (finished) return finished;
 			}
 		}
 		if (!model.levels.has(state.level)) {
@@ -781,7 +794,9 @@ export async function run(runtime: Runtime, turn: Turn) {
 			const committed = await reconcile(id, async () => encoded);
 			const result = committed && decode(committed, proposal);
 			if (!result) return await stop("uncertain");
-			if (await accept(proposal, result)) return await stop("complete");
+			const finished = await accept(proposal, result);
+			if (finished === "answer") return await stop("complete");
+			if (finished) return finished;
 			await save("observed");
 		}
 	} catch (error) {

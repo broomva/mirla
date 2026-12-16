@@ -1,0 +1,279 @@
+import { describe, expect, test } from "bun:test";
+import { Goals } from "../../packages/commitments/goals";
+import type { Context, Decision } from "../../packages/runtime";
+import { call, messages, scripted, syntheticTeam, wait } from "./handoff";
+import { createWorker, runBranch } from "./index";
+
+const signal = new AbortController().signal;
+function scenario(
+	exercise: (
+		team: Parameters<Parameters<typeof syntheticTeam>[1]>[0],
+		steps: Decision[],
+		seen: Context[],
+	) => Promise<void>,
+) {
+	const steps: Decision[] = [],
+		seen: Context[] = [];
+	return syntheticTeam(
+		scripted((c) => {
+			seen.push(c);
+			return steps.shift() ?? wait;
+		}),
+		(team) => exercise(team, steps, seen),
+	);
+}
+const draft = {
+	requestId: "review",
+	outcome: "Check report",
+	stop: "One citation",
+	share: 15,
+	inputs: {},
+	recipient: null,
+};
+describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"PA-24–28 scoped service",
+	() => {
+		test("A41/A45 roster and commitments coexist, a proposal cannot create or approve", async () => {
+			await scenario(async ({ root, host, db }, steps, seen) => {
+				const [r] = await db`select revision from agent_roster`;
+				const request = {
+					name: "Reader",
+					requestId: "reader",
+					responsibility: "Read",
+					revision: r.revision,
+				};
+				steps.push(
+					call("agents.discover", {}),
+					call("agents.inspect", { agentId: root.agentId }),
+					call("agents.create", request),
+					call("agents.propose", {
+						...request,
+						terms: {
+							tools: "Read",
+							data: "Public",
+							duration: "One day",
+							costCeiling: "Zero",
+							contact: "None",
+						},
+					}),
+					call("schedule_followup", { action: "inspect" }),
+				);
+				expect(
+					(await createWorker(host, root).dispatch(signal, "request")).status,
+				).toBe("waiting");
+				const last = seen[seen.length - 1];
+				expect(last.evidence[2]).toContain("unauthorized");
+				expect(last.evidence[3]).toContain("pending");
+				expect(last.evidence[4]).toBe("[]");
+				expect((await db`select * from agent_identity`).length).toBe(2);
+				expect(
+					(await db`select * from agent_request where result_id is null`)
+						.length,
+				).toBe(1);
+			});
+		});
+		test("A41 authorized creation consumes one grant and replays the identity", async () => {
+			await scenario(async ({ root, db, host }, steps, seen) => {
+				await db`update agent_assignment set grant_id=gen_random_uuid(),responsibility='Read',remaining=1,expires_at=now()+interval '1 hour' where execution_id=${root.executionId}`;
+				const [r] = await db`select revision from agent_roster`;
+				const input = {
+					name: "Reader",
+					requestId: "reader",
+					revision: r.revision,
+					responsibility: "Read",
+				};
+				steps.push(
+					call("agents.create", input),
+					call("agents.create", input),
+					call("agents.create", { ...input, name: "Changed" }),
+				);
+				await createWorker(host, root).dispatch(signal, "request");
+				const [created, replayed, rejected] = seen[seen.length - 1].evidence;
+				expect(created).toBe(replayed);
+				expect(rejected).toContain("unauthorized");
+				const [reader] =
+					await db`select agent_id,initiative from agent_identity where name='Reader'`;
+				expect(reader.agent_id).toBe(JSON.parse(created).agentId);
+				expect(reader.initiative).toBe(false);
+				const [assignment] =
+					await db`select remaining from agent_assignment where execution_id=${root.executionId}`;
+				expect(assignment.remaining).toBe(0);
+			});
+		});
+		test("A44/A45 forged cause, cycle, escalation, conflicting replay and stale evidence", async () => {
+			await scenario(async ({ root, host, db, peer, version }, steps, seen) => {
+				const input = {
+					...draft,
+					recipient: peer.agentId,
+					inputs: { report: version },
+				};
+				steps.push(
+					...[
+						input,
+						input,
+						{ ...input, share: 10 },
+						{ ...input, requestId: "self", recipient: root.agentId },
+						{ ...input, requestId: "other", inputs: { private: "v1" } },
+					].map((p) => call("agents.delegate", p)),
+				);
+				expect(
+					(await createWorker(host, root).dispatch(signal, "request")).status,
+				).toBe("waiting");
+				const receipts = seen[seen.length - 1].evidence;
+				expect(receipts[0]).toBe(receipts[1]);
+				expect(receipts.slice(2).every((x) => x.includes("unauthorized"))).toBe(
+					true,
+				);
+				const rows = await db`select * from agent_event`;
+				expect(rows.length).toBe(1);
+				const { id: cause, branch } = rows[0];
+				expect(await runBranch(host, root, branch, 1, signal)).toBe("idle");
+				const approval = {
+					kind: "approval.requested",
+					cause,
+					requestId: "ask",
+					gap: "Needs owner decision",
+				};
+				const completion = {
+					kind: "work.completed",
+					cause,
+					requestId: "result",
+					resource: "report",
+					version,
+				};
+				steps.push(
+					...[
+						{ ...approval, cause: "forged" },
+						{ ...approval, sender: root.agentId },
+						{ ...approval, kind: "approval.granted" },
+						approval,
+						approval,
+						{ ...approval, requestId: "again" },
+						{ ...completion, version: "fake" },
+						completion,
+					].map((p) => call("agents.message", p)),
+				);
+				expect(await runBranch(host, peer, branch, 1, signal)).toBe("complete");
+				expect(seen[seen.length - 1].capabilities).toEqual(["agents.message"]);
+				expect(
+					seen[seen.length - 1].evidence.filter((x) =>
+						x.includes("unauthorized"),
+					).length,
+				).toBe(5);
+				expect(await runBranch(host, peer, branch, 1, signal)).toBe("idle");
+				expect((await db`select id from agent_event`).length).toBe(3);
+				const restart = () => createWorker(host, root).dispatch(signal);
+				expect((await restart()).status).toBe("waiting");
+				const results = messages(seen[seen.length - 1]);
+				expect(results).toContainEqual(
+					expect.objectContaining({
+						kind: "work.completed",
+						cause,
+						sender: peer.agentId,
+						artifact: "Synthetic citation",
+						gap: null,
+					}),
+				);
+				expect((await restart()).status).toBe("idle");
+				await new Goals(db).edit(root, "report", version, "Newer");
+				const [task] =
+					await db`select parent from commitment_task where id=${branch}`;
+				await new Goals(db).wake(root, task.parent, 1, "change");
+				await restart();
+				expect(messages(seen[seen.length - 1])).toContainEqual(
+					expect.objectContaining({
+						kind: "work.completed",
+						artifact: null,
+						gap: "Evidence unavailable",
+					}),
+				);
+				expect((await db`select * from delivery_receipt`).length).toBe(0);
+			});
+		});
+		test("A45 restart after settlement closes once without repeating inference", async () => {
+			await scenario(async ({ db, host, root, peer, version }, steps, seen) => {
+				steps.push(
+					call("agents.delegate", {
+						...draft,
+						recipient: peer.agentId,
+						inputs: { report: version },
+					}),
+				);
+				await createWorker(host, root).dispatch(signal, "request");
+				const [request] = await db`select id,branch from agent_event`;
+				steps.push(
+					call("agents.message", {
+						cause: request.id,
+						requestId: "done",
+						kind: "work.completed",
+						gap: "Insufficient data",
+					}),
+				);
+				const start = host.start;
+				const crash = { ...host };
+				// Abort inside the post-settlement check so the journal retains dispatch.
+				const controller = new AbortController();
+				crash.start = (turn) => ({
+					...start(turn),
+					async check() {
+						controller.abort();
+						throw Error("Interrupted after settlement");
+					},
+				});
+				expect(
+					await runBranch(crash, peer, request.branch, 1, controller.signal),
+				).toBe("interrupted");
+				const before = seen.length;
+				expect(messages(seen[before - 1])[0].inputs.report.artifact).toBe(
+					"Synthetic citation",
+				);
+				await new Goals(db).wake(peer, request.branch, 1, "resume");
+				expect(await runBranch(host, peer, request.branch, 1, signal)).toBe(
+					"complete",
+				);
+				expect(seen.length).toBe(before);
+				expect(
+					(await db`select from agent_event where kind='work.completed'`)
+						.length,
+				).toBe(1);
+				expect(
+					(await db`select from commitment_event where event_id like 'child/%'`)
+						.length,
+				).toBe(1);
+			});
+		});
+		test("A47 withdrawal and decline fence temporary workers without adding identities", async () => {
+			await scenario(async ({ root, host, db, task }, steps) => {
+				steps.push(
+					call("agents.delegate", draft),
+					call("agents.delegate", { ...draft, requestId: "second" }),
+				);
+				await createWorker(host, root).dispatch(signal, "request");
+				const [first, second] =
+					await db`select branch,id from agent_event order by request_id`;
+				await new Goals(db).wake(root, task, 1, "withdraw");
+				steps.push(call("agents.cancel", { branch: first.branch }));
+				await createWorker(host, root).dispatch(signal);
+				expect(await runBranch(host, root, first.branch, 1, signal)).toBe(
+					"idle",
+				);
+				steps.push(
+					call("agents.message", {
+						cause: second.id,
+						kind: "work.declined",
+						requestId: "decline",
+						gap: "Missing access",
+					}),
+				);
+				expect(await runBranch(host, root, second.branch, 1, signal)).toBe(
+					"declined",
+				);
+				expect(
+					(await db`select * from commitment_task where state='cancelled'`)
+						.length,
+				).toBe(2);
+				expect((await db`select * from agent_identity`).length).toBe(2);
+			});
+		});
+	},
+);

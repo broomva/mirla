@@ -1,4 +1,5 @@
 import type { SQL } from "bun";
+import { inbox } from "../../packages/agents/handoffs";
 import { Billing } from "../../packages/billing";
 import { type Change, Events } from "../../packages/commitments/events";
 import { Goals } from "../../packages/commitments/goals";
@@ -7,7 +8,8 @@ import type { Execution } from "../../packages/identity";
 import { type Runtime, run, type Turn } from "../../packages/runtime";
 import { joined, withCommitments } from "./tools";
 
-interface Host {
+export interface Host {
+	targets?: readonly Execution[];
 	db: SQL;
 	clock(): Date;
 	key(scope: Execution): Uint8Array;
@@ -36,6 +38,8 @@ export function createWorker(
 	)
 		throw Error("Invalid worker scope");
 	const { db, clock, key } = host;
+	const targets = structuredClone(host.targets);
+	if (targets && !direct.agentId) throw Error("Missing agent assignment");
 	const events = new Events(db, key, clock);
 	return {
 		async receive(change: Change, signature: Uint8Array) {
@@ -180,13 +184,16 @@ export function createWorker(
 					model: {
 						profile: adapters.model.profile,
 						levels: adapters.model.levels,
-						stream(context, dispatch) {
-							return adapters.model.stream(
+						async *stream(context, dispatch) {
+							const messages = targets
+								? await inbox(db, direct, claim.lease)
+								: undefined;
+							return yield* adapters.model.stream(
 								{
 									...context,
 									recent: [
 										...context.recent,
-										JSON.stringify({ wake: claim.reason }),
+										JSON.stringify({ wake: claim.reason, messages }),
 									],
 								},
 								dispatch,
@@ -202,6 +209,7 @@ export function createWorker(
 				claim.lease,
 				clock,
 				() => grantCutoff,
+				targets,
 			);
 			const status = await run(runtime, turn);
 			return {
@@ -211,4 +219,95 @@ export function createWorker(
 			};
 		},
 	};
+}
+
+// Explicit host dispatch only. A child can report to its parent or decline.
+// It cannot inherit the host's delivery, source tools or roster operations.
+export async function runBranch(
+	host: Host,
+	execution: Execution,
+	branch: string,
+	revision: number,
+	signal: AbortSignal,
+) {
+	signal.throwIfAborted();
+	const e = structuredClone(execution);
+	if (!e.agentId || e.sourceId !== null) throw Error("Invalid receiver");
+	const { db, clock } = host;
+	const goals = new Goals(db);
+	const claim = await db.begin(async (tx) => {
+		const [row] =
+			await tx`select from commitment_task t join agent_task a on a.task=t.id
+ join agent_event ev on ev.branch=t.id and ev.cause is null
+ where t.id=${branch} and t.parent is not null and a.receiver=${e.executionId}
+ and ev.revision=${revision} and ev.expires_at>${clock()} and ev.expires_at>clock_timestamp()`;
+		if (!row) return null;
+		return new Goals(joined(tx)).claim(e, branch, revision, host.leaseMs);
+	});
+	if (!claim) return "idle";
+	const turn: Turn = { claim, execution: e, signal, trigger: "change" };
+	const adapters = host.start({
+		...turn,
+		claim: structuredClone(claim),
+		execution: structuredClone(e),
+	});
+	const l = claim.lease;
+	const runtime = withCommitments(
+		{
+			...adapters,
+			goals,
+			billing: new Billing(db),
+			tools: new Map(),
+			model: {
+				profile: adapters.model.profile,
+				levels: adapters.model.levels,
+				async *stream(context, d) {
+					const messages = await inbox(db, e, l);
+					return yield* adapters.model.stream(
+						{
+							...context,
+							recent: [...context.recent, JSON.stringify({ messages })],
+						},
+						d,
+					);
+				},
+			},
+			async finishCall(name, observation) {
+				if (name !== "agents.message") return null;
+				const { kind, event } = JSON.parse(observation.evidence);
+				if (kind !== "work.completed" && kind !== "work.declined") return null;
+				// A lookup adapter cannot substitute an event from a different branch.
+				const [intent] =
+					await db`select from agent_event where branch=${branch} and id=${event} and revision=${revision} and kind=${kind} and sender=${e.agentId ?? null} and expires_at>clock_timestamp()`;
+				if (!intent) throw Error("Unverified terminal event");
+				signal.throwIfAborted();
+				if (kind === "work.declined") {
+					await goals.cancelBranch(e, l, branch);
+					return "declined";
+				}
+
+				await goals.checkpoint(
+					e,
+					l,
+					{
+						progress: "Reported to parent",
+						evidence: [event],
+						artifacts: [],
+						questions: [],
+					},
+					"complete",
+				);
+				return "complete";
+			},
+		},
+		db,
+		e,
+		null,
+		l,
+		clock,
+		() => claim.mandateExpiresAt.getTime(),
+		[],
+		true,
+	);
+	return run(runtime, turn);
 }

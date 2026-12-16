@@ -15,3 +15,5 @@ The broker adapter charges its configured fixed cost on completion and zero for 
 The colocated tests exercise PA-02, PA-13, PA-16 and PA-21 through PA-23 with synthetic adapters and the CI PostgreSQL socket. They cover scoped A11–A13, A27, A31, A32 and A38. Live SDK wiring, channel delivery, event admission and destination guarantees belong to the host.
 
 With the roster installed, pass the complete server admission to Goals and the runtime. Bind source executions to the same agent and revision. The dispatch checkpoint rechecks the task and sender before an adapter can commit. After a roster change obtain a fresh root admission. A cancelled child cannot resume. Use trusted goal recovery for outstanding child receipts and never dispatch a replacement while a receipt is uncertain.
+
+A host may supply finishCall for a bounded worker. It runs after settlement and independent checks on a current tool observation, including replay. Return null to continue. Return complete or declined only after durably closing the lease. Authenticate the original operation and destination event before closing. This hook never handles a model decision or a user-facing answer.

@@ -29,14 +29,14 @@ async function assigned(e: Execution, agentId?: string): Promise<Execution> {
 	if (!binding) throw Error("No assignment");
 	return { ...e, ...binding };
 }
-async function fixture() {
+async function fixture(agentId?: string) {
 	const goal = crypto.randomUUID();
 	await db`insert into identity_goal(person_id,workspace_id,goal_id,work,notify,initiative,expires_at) values('owner','space',${goal},true,true,true,now()+interval '1 day')`;
 	const [row] =
 		await db`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id)
  select person_id,workspace_id,goal_id,revision,'session' from identity_authority where goal_id=${goal}
  returning execution_id as "executionId",person_id as "personId",workspace_id as "workspaceId",goal_id as "goalId",grant_revision as "grantRevision",source_id as "sourceId"`;
-	const e = await assigned(row);
+	const e = await assigned(row, agentId);
 	const task = await goals.create(
 		e,
 		{
@@ -113,6 +113,7 @@ describe.skipIf(!socket)("PA-02/10/16 synthetic delivery", () => {
 			"agents/migrations/011_agents.sql",
 			"agents/migrations/014_agent_limits.sql",
 			"delivery/migrations/015_delivery.sql",
+			"agents/migrations/016_handoffs.sql",
 		])
 			await db.file(`${import.meta.dir}/../${file}`);
 		await db
@@ -388,5 +389,36 @@ select person_id,workspace_id,goal_id,grant_revision,session_id from identity_ex
 		expect(await goals.inspect(second)).toEqual(await goals.inspect(f.e));
 		expect(await f.accepted()).toBe(0);
 		expect(await (await fixture()).attempt()).toBe("accepted");
+	});
+
+	test("A46 direct response needs the addressed turn even with initiative disabled", async () => {
+		const [peer] =
+			await db`insert into agent_identity(person_id,name,responsibility) values('owner','Quiet','Research') returning agent_id`;
+		const f = await fixture(peer.agent_id);
+		await db`update delivery_policy set proactive_agent=${peer.agent_id} where goal=${f.key}`;
+		expect(await f.attempt()).toBe("denied");
+		await db`update delivery_policy set reply_execution=${f.e.executionId},reply_fence=gen_random_uuid() where goal=${f.key}`;
+		expect(await f.attempt()).toBe("denied");
+		await db`update delivery_policy set reply_fence=${f.l.fence} where goal=${f.key}`;
+		expect(await f.attempt()).toBe("accepted");
+		expect(await f.attempt()).toBe("denied");
+		expect(await f.accepted()).toBe(1);
+	});
+	test("A46 secondary replies require explicit address and separate proactive consent", async () => {
+		const [peer] =
+			await db`insert into agent_identity(person_id,name,responsibility,initiative) values('owner','Scout','Research',true) returning agent_id`;
+		const f = await fixture(peer.agent_id);
+		expect(await f.attempt()).toBe("denied");
+		await db`update delivery_policy set reply_execution=gen_random_uuid() where goal=${f.key}`;
+		expect(await f.attempt()).toBe("denied");
+		await db`update delivery_policy set reply_execution=${f.e.executionId},reply_fence=${f.l.fence},quiet_start='00:00',quiet_end='00:00' where goal=${f.key}`;
+		expect(await f.attempt()).toBe("quiet");
+		await db`update delivery_policy set quiet_start=null,quiet_end=null where goal=${f.key}`;
+		expect(await f.attempt()).toBe("accepted");
+		await db`update delivery_policy set allowed=true,evidence='next' where goal=${f.key}`;
+		expect(await f.attempt()).toBe("denied");
+		await db`update delivery_policy set proactive_agent=${peer.agent_id} where goal=${f.key}`;
+		expect(await f.attempt()).toBe("accepted");
+		expect(await f.attempt()).toBe("duplicate");
 	});
 });

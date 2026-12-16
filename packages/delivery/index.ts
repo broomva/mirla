@@ -157,10 +157,17 @@ export class Delivery {
  for update of b`;
 					if (!op) throw Error("Operation unavailable");
 					const [p] =
-						await tx`select link,channel from delivery_policy where goal=${g.id} for share`;
+						await tx`select p.link,p.channel,to_jsonb(p)->>'reply_execution' as reply,
+ to_jsonb(p)->>'reply_fence' as reply_fence,to_jsonb(p)->>'proactive_agent' as proactive,r.primary_id
+ from delivery_policy p join agent_roster r on r.person_id=${e.personId}
+ where p.goal=${g.id} for share`;
 					const [link] =
 						await tx`select link_id from identity_link where link_id=${p?.link ?? null}
  and channel=${p?.channel ?? null} and person_id=${e.personId} and revoked_at is null for share`;
+					const eligible = p?.reply
+						? p.reply === e.executionId && p.reply_fence === l.fence
+						: authority.initiative &&
+							(p?.primary_id === e.agentId || p?.proactive === e.agentId);
 					d.signal.throwIfAborted();
 					const [row] =
 						await tx`with instant as materialized (select clock_timestamp() as at_time)
@@ -170,9 +177,10 @@ export class Delivery {
  or at_time>=least(g.deadline,t.lease_end,p.fresh_until,${authority.mandateExpiresAt})
  or exists(select from identity_execution x join "session" s on s.id=x.session_id
  where x.execution_id=${e.executionId} and s."expiresAt"<=at_time)
+ or exists(select from commitment_task child where child.parent=t.id and child.state in ('ready','waiting'))
  or exists(select from commitment_event where task=t.id and not processed and revision=g.revision and observed_by is distinct from t.fence)
  then 'stale'
- when not ${authority.notify && authority.initiative && !!link} or not p.allowed then 'denied'
+ when not ${authority.notify && eligible && !!link} or not p.allowed then 'denied'
  when p.acknowledged or p.evidence=p.previous or not (r.judgment->>'notify')::boolean then 'silent'
  when at_time<p.opens_at or at_time>=p.closes_at then 'window'
  when delivery_quiet(p.zone,p.quiet_start,p.quiet_end,at_time) then 'quiet'
@@ -182,6 +190,8 @@ export class Delivery {
  left join delivery_policy p on p.goal=g.id cross join instant
  where r.id=${result} and t.id=${l.task} returning outcome`;
 					d.signal.throwIfAborted();
+					if (p?.reply && row.outcome === "accepted")
+						await tx`update delivery_policy set allowed=false,reply_execution=null,reply_fence=null where goal=${g.id}`;
 					return proof(id, row.outcome);
 				});
 				if (simulate === "lose-response")
