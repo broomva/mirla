@@ -149,6 +149,15 @@ describe.skipIf(!socket)("PA-07, PA-13, PA-19 private learning", () => {
 		await admin`drop database ${admin(database)}`.simple();
 		await admin.close();
 	});
+	test("A37 a pending event blocks idle reflection before billing", async () => {
+		const { e, turn, observe, skills } = await fixture();
+		await observe("trim");
+		await observe("trim");
+		const { task, revision } = turn.claim.lease;
+		expect(await goals.wake(e, task, revision, uuid())).toBeTrue();
+		expect(await skills.reflect(turn, draft("trim"), uuid())).toBeNull();
+		expect((await billing.inspect(e)).receipts).toHaveLength(0);
+	});
 	test("Only idle, authorized work spends a bounded tool call, once", async () => {
 		const off = await fixture(2, false);
 		await off.observe("trim");
@@ -383,7 +392,11 @@ values('owner','space',${e.goalId},${e.executionId},'private',${subject},'trim',
 		expect(await skills.discover(e)).toEqual([
 			{ id, subject, kind: "instruction", required: [] },
 		]);
-		expect(await skills.reflect(turn, draft("trim"), uuid())).toBeNull();
+		const before = (await billing.inspect(e)).receipts.length;
+		expect(
+			await skills.reflect(turn, { ...instruction, required: [] }, uuid()),
+		).toBeNull();
+		expect((await billing.inspect(e)).receipts).toHaveLength(before);
 		const format = async (input: string) =>
 			parse((await skills.load(e, subject, runId))?.advice ?? null, input);
 		expect(await format(" New chapter ")).toBe("New chapter");
