@@ -381,6 +381,72 @@ describe.skipIf(!socket)("PA-08/09/17/21–23 personal events", () => {
 		await events.edit(e, id, "cancel");
 		await expect(events.book(e, watch())).rejects.toThrow();
 	});
+	test("A23 discovery hands off contiguous versions across alternating causes", async () => {
+		const { e } = await assigned("discovery-order");
+		for (const root of ["a", "b"]) await events.book(e, watch(root));
+		await events.book(e, {
+			kind: "discovery",
+			reason: "Review",
+			key: "scan",
+			resource: "folder",
+			cursor: 0,
+			revision: null,
+			expiresAt: after(2),
+		});
+		const [a] = (await send(e, 1, "a")).wakes;
+		const [b] = (await send(e, 1, "b")).wakes;
+		await send(e, 1, "folder", a);
+		await send(e, 2, "folder", b);
+		await send(e, 3, "folder", a);
+		await send(e, 4, "folder", a);
+		for (const versions of [[1], [2], [3, 4]]) {
+			const result = await events.discover(e);
+			if (!result) throw Error("Missing discovery");
+			expect(result.cursor).toBe(versions.at(-1));
+			expect(
+				(await events.evidence(e, result.batch)).changes.map((c) => c.version),
+			).toEqual(versions);
+		}
+		expect(await events.discover(e)).toBeNull();
+	});
+	test("A23 conflicting signed event IDs cannot hide a new version", async () => {
+		const { e } = await assigned("conflict-event");
+		await events.book(e, watch());
+		await send(e, 1);
+		const c = {
+			id: "folder1",
+			resource: "folder",
+			version: 2,
+			parent: null,
+			occurredAt: now,
+		};
+		await expect(
+			events.ingest(
+				e,
+				c,
+				createHmac("sha256", key).update(envelope(e, c)).digest(),
+			),
+		).rejects.toThrow("Conflicting event");
+		expect((await events.list(e))[0].cursor).toBe(1);
+		await send(e, 2);
+		expect((await events.list(e))[0].cursor).toBe(2);
+	});
+	test("A4 retry preserves an overdue final weekly occurrence", async () => {
+		const { direct: e } = await assigned("weekly-retry");
+		const booking = {
+			kind: "weekly" as const,
+			weekly: { zone: "UTC", isoDay: 1, time: "09:00" },
+			key: "final",
+			reason: "Digest",
+			expiresAt: after(4),
+			revision: 1,
+		};
+		const id = await events.book(e, booking);
+		now = after(3);
+		expect(await events.book(e, booking)).toBe(id);
+		expect((await events.due(e)).wakes).toHaveLength(1);
+		expect((await events.due(e)).wakes).toEqual([]);
+	});
 	test("A23 independent resources and bounded causal fan-out", async () => {
 		const { e } = await assigned("fanout");
 		for (const name of ["folder", "a", "b", "c", "d"])

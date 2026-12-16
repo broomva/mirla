@@ -158,17 +158,8 @@ export class Events {
 			)
 				throw Error("Booking denied");
 			const weekly = b.kind === "weekly" ? b.weekly : null;
-			const at = weekly
-				? await nextWeek(tx, weekly, now)
-				: "at" in b
-					? b.at
-					: null;
-			if (at !== null) valid(at);
-			if (
-				(b.kind === "once" && !at) ||
-				(at && (at >= b.expiresAt || at >= goal.deadline))
-			)
-				throw Error("Invalid wake");
+			const requested = "at" in b ? b.at : null;
+			if (requested !== null) valid(requested);
 			// Compare immutable booking inputs, never the advanced cursor or next occurrence.
 			const original = JSON.stringify([
 				b.kind,
@@ -177,8 +168,24 @@ export class Events {
 				b.expiresAt,
 				resource,
 				"cursor" in b ? b.cursor : null,
-				weekly ? [weekly.zone, weekly.isoDay, weekly.time] : at,
+				weekly ? [weekly.zone, weekly.isoDay, weekly.time] : requested,
 			]);
+			const [existing] =
+				await tx`select id,original_booking=${original}::jsonb and grant_revision=${e.grantRevision}
+ and state in ('active','paused') as matches from personal_commitment
+ where person_id=${e.personId} and workspace_id=${e.workspaceId} and goal_id=${e.goalId}
+ and source=${e.sourceId ?? ""} and booking=${b.key} for update`;
+			if (existing) {
+				if (!existing.matches)
+					throw Error("Stale booking or conflicting parameters");
+				return existing.id as string;
+			}
+			const at = weekly ? await nextWeek(tx, weekly, now) : requested;
+			if (
+				(b.kind === "once" && !at) ||
+				(at && (at >= b.expiresAt || at >= goal.deadline))
+			)
+				throw Error("Invalid wake");
 			const [row] =
 				await tx`insert into personal_commitment(person_id,workspace_id,goal_id,source,grant_revision,booking,original_booking,task,revision,reason,kind,resource,cursor,next_at,weekly,expires_at)
  values(${e.personId},${e.workspaceId},${e.goalId},${e.sourceId ?? ""},${e.grantRevision},${b.key},${original}::jsonb,${b.kind === "discovery" ? null : goal.task},${b.revision},${b.reason},${b.kind},${resource},${"cursor" in b ? b.cursor : 0},${at},${weekly},${b.expiresAt})
@@ -327,7 +334,14 @@ export class Events {
 					await tx`insert into personal_change(person_id,workspace_id,goal_id,source,grant_revision,event_id,resource,version,occurred_at,parent)
  values(${e.personId},${e.workspaceId},${e.goalId},${e.sourceId},${e.grantRevision},${c.id},${c.resource},${c.version},${c.occurredAt},${c.parent})
  on conflict(person_id,workspace_id,goal_id,source,grant_revision,event_id) do nothing returning event_id`;
-				if (!accepted) return { wakes, gaps };
+				if (!accepted) {
+					const [same] =
+						await tx`select from personal_change where person_id=${e.personId} and workspace_id=${e.workspaceId}
+ and goal_id=${e.goalId} and source=${e.sourceId} and grant_revision=${e.grantRevision} and event_id=${c.id}
+ and resource=${c.resource} and version=${c.version} and occurred_at=${c.occurredAt} and parent is not distinct from ${c.parent}::uuid`;
+					if (!same) throw Error("Conflicting event ID");
+					return { wakes, gaps };
+				}
 			}
 			for (const s of active) {
 				if (s.resource) await drain(tx, e, s, wakes, gaps);
@@ -351,14 +365,16 @@ export class Events {
 			const ctx = await scope(tx, e);
 			for (const s of await records(tx, e)) {
 				if (s.kind !== "discovery" || !eligible(s, ctx, this.clock())) continue;
-				const [b] =
-					await tx`update personal_batch set claimed=true where id=(select id from personal_batch where subscription=${s.id} and not claimed order by id limit 1) returning id`;
+				const [b] = await tx`with earliest as (
+ select ev.batch,max(ev.version) as cursor from personal_evidence ev join personal_batch b on b.id=ev.batch
+ where ev.subscription=${s.id} and not b.claimed group by ev.batch order by min(ev.version) limit 1
+ ) update personal_batch b set claimed=true from earliest where b.id=earliest.batch returning b.id,earliest.cursor`;
 				if (b)
 					return {
 						batch: b.id as string,
 						reason: s.reason,
 						resource: s.resource,
-						cursor: s.cursor,
+						cursor: b.cursor,
 						notifyAllowed: ctx.grant.notify,
 					};
 			}
@@ -442,12 +458,12 @@ async function enqueue(
  where b.subscription=${s.id} and (b.root is not distinct from ${root} or
  (b.root is null and b.due_at is not null and not exists(select from personal_evidence where batch=b.id)))
  and not b.claimed and
- ( ${s.task === null} or (ev.event_id is not null and ev.observed_by is null and not ev.processed)) limit 1`;
+ ((${s.task === null} and exists(select from personal_evidence prev where prev.batch=b.id and prev.version=${version}::int-1)) or (ev.event_id is not null and ev.observed_by is null and not ev.processed)) limit 1`;
 	// Attach more evidence to an existing descendant even at the fan-out limit.
 	// A timer-only fallback adopts the first change's root and counts as a descendant.
 	if (root && pending?.root !== root) {
 		const [limit] =
-			await tx`select count(*)>=4 or bool_or(subscription=${s.id}) as blocked from personal_batch where id=${root} or root=${root}`;
+			await tx`select count(*)>=4 or bool_or(subscription=${s.id} and (${s.task !== null} or claimed)) as blocked from personal_batch where id=${root} or root=${root}`;
 		if (limit.blocked) return false;
 		if (pending)
 			await tx`update personal_batch set root=${root} where id=${pending.id}`;
