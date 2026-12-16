@@ -1003,6 +1003,38 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 				(await billing.inspect(f.execution)).receipts.map((r) => r.spent),
 			).toEqual(phase === 1 ? [] : [0]);
 		});
+	test("A13 interrupted tool permission resumes without a false denial", async () => {
+		const f = await fixture(
+			(c) => (c.evidence.length ? answer("done") : call("sheet")),
+			4,
+		);
+		let checks = 0,
+			writes = 0;
+		f.runtime.policy = async (p) => {
+			if (p.kind !== "call" || ++checks !== 2) return "allow";
+			f.controller.abort();
+			return new Promise<never>(() => {});
+		};
+		f.tools.set("sheet", () => ({
+			maximum: 1,
+			async run(_, d) {
+				await d.guard();
+				writes++;
+				return { actual: 1, evidence: "written" };
+			},
+		}));
+		expect(await run(f.runtime, await f.turn())).toBe("interrupted");
+		expect(writes).toBe(0);
+		await goals.wake(f.execution, f.task, 1, "resume");
+		const signal = new AbortController().signal;
+		expect(await run(f.runtime, { ...(await f.turn()), signal })).toBe(
+			"complete",
+		);
+		expect(writes).toBe(1);
+		expect(f.contexts).toHaveLength(2);
+		expect(f.contexts.at(-1)?.recent).not.toContain("Denied: sheet");
+		expect(f.sent).toEqual(["done"]);
+	});
 	test("A27 first model guard requests approval before provider contact", async () => {
 		const f = await fixture(() => answer("ready"));
 		const stream = f.runtime.model.stream;
