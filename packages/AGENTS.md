@@ -11,4 +11,5 @@ Use the [root commands](../AGENTS.md). Follow imports from a changed contract to
 - [Usage and replay](observability/AGENTS.md)
 - [Leased model loop](runtime/AGENTS.md)
 - [Disposable computers](sandbox/AGENTS.md)
+- [Private learning](skills/AGENTS.md)
 - [Workspace revisions](workspace/AGENTS.md)
