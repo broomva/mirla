@@ -13,3 +13,5 @@ For A43 recheck the verified owner session before commit. Expiry during the call
 Use ExecutionDenied to distinguish a missing or stale execution assignment from database failures.
 
 For A46 `matchesFileSource` checks that the file execution extends the direct grant within the same person, workspace, goal and agent assignment. Recheck both executions under lock. Run `bun run check packages/identity packages/delivery` and verify a valid source from another goal cannot authorize delivery.
+
+For PA-01/02, run `bun run check packages/identity/verification.test.ts` from the root. The [verification tests](verification.test.ts) capture Better Auth links in memory. Verify that an expired link leaves admission denied, a fresh link enables only the provisioned scope, and a revoked session remains denied after rebuilding the services. Keep the sender test-only. Never print links, tokens or cookies.
