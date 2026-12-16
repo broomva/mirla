@@ -206,6 +206,7 @@ const REC_KEYS = new Set(
 		"trialId comparisonId planVersion graderVersion exposure contamination provenance selfReported fixtureId fixtureVersion config trial conditions probe abstained errors safety privacy contacts unauthorizedContacts idleTokens latencyMs costMicros",
 	),
 );
+const CONFIG_AXES = ["variant", "model", "label"] as const;
 const CFG_KEYS = new Set(Object.keys(PLAN.configs[0]));
 const COND_KEYS = new Set(Object.keys(PLAN.equalConditions));
 const LIM_KEYS = new Set(Object.keys(LIM));
@@ -478,7 +479,11 @@ function validateRecords(records: readonly unknown[]) {
 		const recovered =
 			planned &&
 			(raw.fixtureId == null || explicitFixture === planned.fix) &&
-			(raw.config == null || explicitConfig === planned.cfg) &&
+			(raw.config == null ||
+				(rc &&
+					CONFIG_AXES.every(
+						(key) => rc[key] == null || rc[key] === planned.cfg[key],
+					))) &&
 			(raw.trial == null || raw.trial === planned.trial)
 				? planned
 				: undefined;
@@ -540,6 +545,7 @@ function validateRecords(records: readonly unknown[]) {
 		if (!rc) need(raw.config, "missing_config", "invalid_config");
 		else {
 			if (hasExtra(rc, CFG_KEYS)) rej("mismatched", "unknown_field");
+			if (!explicitConfig && cfg) rej("missing", "missing_config");
 			if (!cfg) rej("mismatched", "unknown_config", true);
 			else
 				for (const f of [

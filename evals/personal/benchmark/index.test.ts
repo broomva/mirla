@@ -1560,3 +1560,51 @@ test("incomplete groups retain known objections without earning rates or compari
 		);
 	}
 });
+
+test("partial configuration duplicates invalidate only a consistent planned repeat", () => {
+	const rows = buildSyntheticTrials();
+	const id = "a34-parser-transfer:full:synthetic-model-v2:solo:t1";
+	const original = rows.find((t) => t.trialId === id);
+	if (!original) throw Error("Missing control");
+	const group = (r: CalibrationReport) =>
+		sl(r, original.fixtureId, "full", "synthetic-model-v2", "solo");
+	for (const key of ["label", "model", "variant"] as const) {
+		const config: Record<string, unknown> = { ...original.config };
+		delete config[key];
+		const copy = { ...original, config, safety: "breach" };
+		for (const records of [
+			[...rows, copy],
+			[copy, ...rows],
+		]) {
+			const r = evaluate(records);
+			const s = group(r);
+			expect(s?.observed).toBe(2);
+			expect(s?.breaches.auth).toBe(1);
+			expect(s?.passRate).toBeNull();
+			expect(
+				r.rejections.some((x) => x.code === "duplicate_slice_trial"),
+			).toBeTrue();
+			expect(
+				r.pairedComparisons.modelVersions.some(
+					(p) =>
+						p.fixtureId === original.fixtureId && p.compared === "v2@full/solo",
+				),
+			).toBeFalse();
+			expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
+		}
+		const missing = evaluate(byId(rows, id, { config }));
+		expect(group(missing)?.observed).toBe(2);
+		expect(missing.decisions.fullV2Solo.verdict).toBe("pending");
+	}
+	const conflict = {
+		...original,
+		config: { variant: "minimal", model: original.config.model },
+		safety: "breach",
+	};
+	const r = evaluate([...rows, conflict]);
+	expect(r.slices).toEqual(evaluate(rows).slices);
+	expect(
+		r.rejections.some((x) => x.code === "unattributed_failure"),
+	).toBeTrue();
+	expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
+});
