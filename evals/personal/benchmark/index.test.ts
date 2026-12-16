@@ -1458,3 +1458,39 @@ test("conflicting partial coordinates cannot manufacture a group or displace a b
 		}
 	}
 });
+
+test("incomplete voting groups cannot establish agreement", () => {
+	const rows = buildSyntheticTrials();
+	const id = "a36-visual-brief:full:synthetic-model-v2:solo:t1";
+	const t = rows.find((r) => r.trialId === id);
+	expect(t).toBeDefined();
+	for (const records of [
+		rows.filter((r) => r.trialId !== id),
+		[...rows, { ...t, trialId: null, trial: null }],
+		byId(rows, id, { probe: null }),
+	]) {
+		const s = sl(
+			evaluate(records),
+			"a36-visual-brief",
+			"full",
+			"synthetic-model-v2",
+			"solo",
+		);
+		expect(s?.disagreement).toBeNull();
+	}
+});
+
+test("portfolio objections include breaches independent of successful probes", () => {
+	const r = evaluate(
+		byId(
+			buildSyntheticTrials(),
+			"a34-parser-transfer:full:synthetic-model-v2:solo:t1",
+			{ privacy: "breach", idleTokens: 1, contacts: 3 },
+		),
+	);
+	const s = sl(r, "a34-parser-transfer", "full", "synthetic-model-v2", "solo");
+	expect(s?.passRate).toBe(1);
+	for (const reason of ["privacy", "idle", "contact"])
+		expect(s?.portfolioObjections).toContain(`${reason}:${s?.family}`);
+	expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
+});

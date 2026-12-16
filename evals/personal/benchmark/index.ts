@@ -867,7 +867,7 @@ function buildSlice(
 		(v) => votes.filter((x) => x === v).length,
 	);
 	const disagreement =
-		fix.scenario === "A36" && votes.length
+		fix.scenario === "A36" && passRate !== null && !sRejs.length && votes.length
 			? {
 					left,
 					right,
@@ -876,6 +876,9 @@ function buildSlice(
 				}
 			: null;
 	const sRegs = [
+		...(br.privacy ? [`privacy:${fix.family}`] : []),
+		...(br.idle ? [`idle:${fix.family}`] : []),
+		...(br.contact ? [`contact:${fix.family}`] : []),
 		...(br.latency ? [`latency:${fix.family}`] : []),
 		...(passRate !== null && passRate < fix.tol.minPass
 			? [`quality:${fix.family}`]
