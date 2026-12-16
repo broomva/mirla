@@ -334,6 +334,7 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		};
 		expect(await run(f.runtime, await f.turn())).toBe("uncertain");
 		await goals.steer(f.execution, 1, { outcome: "Corrected", deadline });
+		await goals.wake(f.execution, f.task, 2, "corrected-input");
 		expect(await run(f.runtime, await f.turn(2))).toBe("uncertain");
 		f.runtime.lookup = async () => ({
 			actual: 10,
@@ -342,6 +343,49 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		await goals.wake(f.execution, f.task, 2, "resolved");
 		expect(await run(f.runtime, await f.turn(2))).toBe("complete");
 		expect(f.sent).toEqual(["Corrected"]);
+		expect(f.contexts.at(-1)?.events).toContain("corrected-input");
+	});
+	test("A13 interrupt during authorization preserves a funded answer", async () => {
+		const f = await fixture(() => answer("kept"), 2);
+		let checks = 0;
+		f.runtime.identity.recheck = async () => {
+			if (f.contexts.length && ++checks === 2) f.controller.abort();
+			return f.grant;
+		};
+		expect(await run(f.runtime, await f.turn())).toBe("interrupted");
+		expect(f.sent).toEqual([]);
+		await goals.wake(f.execution, f.task, 1, "resume");
+		const next = await f.turn();
+		next.signal = new AbortController().signal;
+		expect(await run(f.runtime, next)).toBe("complete");
+		expect(f.contexts).toHaveLength(1);
+		expect(f.sent).toEqual(["kept"]);
+	});
+	test("A32 out-of-bounds delivery usage freezes spending until verified recovery", async () => {
+		const f = await fixture(() => answer("sent"));
+		f.runtime.delivery.run = async (text, d) => {
+			await d.guard();
+			f.sent.push(text);
+			return { actual: 2, evidence: "submitted" };
+		};
+		expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+		expect(
+			(await billing.inspect(f.execution)).receipts.some((r) => r.invalid),
+		).toBe(true);
+		for (const actual of [Number.NaN, -1, 1]) {
+			f.runtime.lookup = async () => ({
+				actual,
+				result: { evidence: "confirmed" },
+			});
+			await goals.wake(f.execution, f.task, 1, String(actual));
+			expect(await run(f.runtime, await f.turn())).toBe(
+				actual === 1 ? "complete" : "uncertain",
+			);
+		}
+		expect(f.sent).toEqual(["sent"]);
+		expect(
+			(await billing.inspect(f.execution)).receipts.some((r) => r.invalid),
+		).toBe(false);
 	});
 	test("A32 an effect cannot borrow an inference bound", async () => {
 		for (const maximum of [null, undefined]) {

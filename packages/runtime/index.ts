@@ -113,7 +113,7 @@ interface State {
 	recent: string[];
 	events: string[];
 	level: string;
-	pending?: { id: string; proposal: Proposal };
+	pending?: { id: string; proposal: Proposal; revision?: number };
 	decision?: Decision;
 	reason: string;
 }
@@ -141,6 +141,7 @@ function validState(s: State) {
 			(p &&
 				!s.decision &&
 				reference(p.id) &&
+				(p.revision === undefined || Number.isSafeInteger(p.revision)) &&
 				(p.proposal?.kind === "model"
 					? p.proposal.level === s.level
 					: (p.proposal?.kind === "answer" || p.proposal?.kind === "call") &&
@@ -244,8 +245,11 @@ export async function run(runtime: Runtime, turn: Turn) {
 	)
 		return "incompatible";
 	const { evidence = [], artifacts = [], questions = [] } = checkpoint ?? {};
-	const revised = state.revision !== lease.revision;
-	if (revised) {
+	// Keep the old operation bound to its original revision while new events accumulate.
+	if (state.pending) state.pending.revision ??= state.revision;
+	if (state.revision !== lease.revision) {
+		state.revision = lease.revision;
+		if (!state.pending) state.level = "default";
 		state.recent = [];
 		state.events = [];
 		delete state.decision;
@@ -353,6 +357,20 @@ export async function run(runtime: Runtime, turn: Turn) {
 		delete state.pending;
 		return !stale && proposal.kind === "answer";
 	}
+	// Billing validates usage against the durable reservation and freezes
+	// the account on invalid reports. Preserve the operation for a corrected lookup.
+	async function reconcile(...args: Parameters<Goals["recover"]>) {
+		try {
+			return await goals.recover(...args);
+		} catch (error) {
+			if (
+				error instanceof Error &&
+				error.message === "Usage requires reconciliation"
+			)
+				return null;
+			throw error;
+		}
+	}
 	async function stop(reason: string) {
 		await save(reason, true);
 		return reason;
@@ -361,10 +379,11 @@ export async function run(runtime: Runtime, turn: Turn) {
 		if (!(await authorized())) return "denied";
 		if (state.pending) {
 			const { id, proposal } = state.pending;
+			const revised = state.pending.revision !== lease.revision;
 			const { receipts } = await billing.inspect(e);
 			const receipt = receipts.find((r) => r.operationId === id);
 			if (receipt) {
-				const proof = await goals.recover(id, async (key) => {
+				const proof = await reconcile(id, async (key) => {
 					const found = await runtime.lookup(key);
 					return found && encode(found, proposal);
 				});
@@ -373,13 +392,11 @@ export async function run(runtime: Runtime, turn: Turn) {
 					return await stop("complete");
 			} else {
 				// No dispatch was possible. Recheck permission before reserving again.
-				if (!revised && proposal.kind !== "model") state.decision = proposal;
+				if (revised) state.level = "default";
+				else if (proposal.kind !== "model") state.decision = proposal;
 				delete state.pending;
 			}
 		}
-		// An unresolved proposal keeps its original effort until reconciliation.
-		if (revised) state.level = "default";
-		state.revision = lease.revision;
 		if (!model.levels.has(state.level)) {
 			state.level = "default";
 			note("Unsupported effort");
@@ -423,6 +440,10 @@ export async function run(runtime: Runtime, turn: Turn) {
 				return runtime.policy(structuredClone(proposal), await context());
 			}
 			const permissionResult = await permission();
+			if (signal.aborted) {
+				state.decision = decision;
+				return await stop("interrupted");
+			}
 			if (permissionResult !== "allow") {
 				if (permissionResult === "approval") {
 					state.decision = decision;
@@ -445,7 +466,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 			if (!maximum || !Number.isSafeInteger(maximum) || maximum < 1)
 				throw Error("Invalid bound");
 			const id = crypto.randomUUID();
-			state.pending = { id, proposal };
+			state.pending = { id, proposal, revision: lease.revision };
 			await save("proposed");
 			if (signal.aborted) return await stop("interrupted");
 			try {
@@ -539,7 +560,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 					!invoked ||
 					(proposal.kind !== "model" && error === rejected && !authorizedCommit)
 				) {
-					await goals.recover(id, async () =>
+					await reconcile(id, async () =>
 						encode(
 							{ actual: 0, result: { failure: "Dispatch stopped" } },
 							proposal,
@@ -554,10 +575,10 @@ export async function run(runtime: Runtime, turn: Turn) {
 						return await stop("denied");
 					throw error;
 				}
-				await goals.recover(id, async () => null);
+				await reconcile(id, async () => null);
 				return await stop(signal.aborted ? "interrupted" : "uncertain");
 			}
-			const committed = await goals.recover(id, async () =>
+			const committed = await reconcile(id, async () =>
 				encode(proof, proposal),
 			);
 			if (!committed) return await stop("uncertain");
