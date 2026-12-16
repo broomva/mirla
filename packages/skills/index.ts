@@ -202,12 +202,17 @@ export function privateSkills(
 					const [blocked] =
 						await tx`select from skill_rejection where goal=${goal} and topic=${topic}`;
 					if (blocked || signal.aborted) return null;
-					const handles: { revision: string }[] = await tx`select revision
+					const handles: { revision: string; subject: string }[] =
+						await tx`select revision,subject
  from memory_record where person_id=${e.personId} and workspace_id=${e.workspaceId} and goal_id=${e.goalId}
  and source_id is null and collection='private' and confidence is null and parent is null
- and subject=${d.subject} and expires_at>clock_timestamp() order by observed_at desc,revision for share`;
+ and expires_at>clock_timestamp() order by observed_at desc,revision for share`;
 					const allowed = handles
-						.filter((r) => origin(r.revision) === "experience")
+						.filter(
+							(r) =>
+								origin(r.revision) === "experience" &&
+								topicFor(r.subject) === topic,
+						)
 						.map((r) => r.revision);
 					if (!allowed.length) return null;
 					const rows: Sample[] =

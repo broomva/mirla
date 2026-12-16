@@ -81,10 +81,11 @@ async function fixture(limit = 20, initiative = true, audience = "owner") {
 		assertion: string,
 		source: "experience" | "sealed" | "grader" = "experience",
 		supersedes: string | null = null,
+		spelling = subject,
 	) {
 		const [r] =
 			await db`insert into memory_record(person_id,workspace_id,goal_id,execution_id,collection,subject,assertion,expires_at,supersedes)
- values('owner','space',${goal},${e.executionId},'private',${subject},${assertion},${deadline},${supersedes}) returning revision`;
+ values('owner','space',${goal},${e.executionId},'private',${spelling},${assertion},${deadline},${supersedes}) returning revision`;
 		origins.set(r.revision, source);
 		return r.revision as string;
 	}
@@ -206,8 +207,14 @@ describe.skipIf(!socket)("PA-07, PA-13, PA-19 private learning", () => {
 		const stale = await propose();
 		await db`delete from memory_record where revision=${old}`;
 		expect(await skills.inspect(e, stale)).toBeNull();
-		const corrected = await observe("trim", "experience", old);
+		const corrected = await observe(
+			"trim",
+			"experience",
+			old,
+			"  ＮＯＲＭＡＬＩＺＥ labels  ",
+		);
 		const id = await propose();
+		expect((await skills.inspect(e, id))?.sources).toHaveLength(3);
 		expect(await skills.promote(e, id)).toBeFalse();
 		expect(await skills.promote(e, id, true)).toBeTrue();
 		const runId = await goals.delegate(
