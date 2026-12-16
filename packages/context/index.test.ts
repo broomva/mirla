@@ -332,6 +332,14 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 			async () => s,
 		);
 		const cold = await ctx.beforeModel(wide);
+		s.state.cursor++;
+		s.state.pendingCalls.push("waiting");
+		s.state.wake = "event";
+		const update = await ctx.beforeModel(wide);
+		expect(update.reset).toBeFalse();
+		expect(Object.keys(update.delta)).toEqual(["required"]);
+		s.state.steering.push("Recheck results");
+		expect((await ctx.beforeModel(wide)).reset).toBeTrue();
 		for (const view of [
 			await ctx.compact(wide),
 			await ctx.beforeModel({ ...wide, capacity: 3400 }),
@@ -375,7 +383,24 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 			cursor: 0,
 			uncertainEffects: ["unconfirmed"],
 		});
-		await ctx.settle();
+		const changed = createContext(
+			db,
+			memory,
+			e,
+			next.lease,
+			async (prior, old) => {
+				if (!prior || !old) throw Error("Missing prior");
+				old.state.uncertainEffects.length = 0;
+				prior.uncertainEffects.length = 0;
+				const live = snapshot(next);
+				live.live.recent = ["a".repeat(5000), "last", "reply"];
+				return { ...live, state: prior };
+			},
+		);
+		expect(
+			(await changed.beforeModel({ ...wide, capacity: 3400 })).metrics
+				.checkpointed,
+		).toBeTrue();
 	});
 	test("A15 malformed stored checkpoints cannot be silently replaced", async () => {
 		const { e, task } = await person("broken");
@@ -388,6 +413,22 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 			async () => snapshot(c),
 		);
 		await ctx.settle();
+		for (const state of [
+			null,
+			undefined,
+			{ ...snapshot(c).state, pairs: [null] },
+		]) {
+			const payload = JSON.stringify({ version: 1, state });
+			await db`update context_checkpoint set body=${payload}::text::jsonb where task=${task}`;
+			await expect(ctx.settle()).rejects.toThrow("Invalid continuity");
+		}
+		const extra = JSON.stringify({
+			version: 1,
+			state: snapshot(c).state,
+			extra: true,
+		});
+		await db`update context_checkpoint set body=${extra}::text::jsonb where task=${task}`;
+		await expect(ctx.settle()).rejects.toThrow("Unsupported checkpoint");
 		for (const json of ["false", "null", "0", '""']) {
 			await db`update context_checkpoint set body=${json}::text::jsonb where task=${task}`;
 			await expect(ctx.settle()).rejects.toThrow("Unsupported checkpoint");

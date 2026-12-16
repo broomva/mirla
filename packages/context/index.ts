@@ -185,13 +185,20 @@ export function createContext(
 			Object.entries(view.sections).map(([k, v]) => [k, hash(v)]),
 		);
 		hashes.set("model", window.model);
+		// Routine cursor, wake and pending-call changes replace only their section.
+		const { steering, approvals, sources, uncertainEffects } =
+			view.sections.required;
+		hashes.set(
+			"continuity",
+			hash({ steering, approvals, sources, uncertainEffects }),
+		);
 		const reset =
 			force ||
 			view.compacted ||
 			previous.get("model") !== window.model ||
 			previous.get("prefix") !== hashes.get("prefix") ||
 			previous.get("data") !== hashes.get("data") ||
-			previous.get("required") !== hashes.get("required");
+			previous.get("continuity") !== hashes.get("continuity");
 		const delta = Object.fromEntries(
 			Object.entries(view.sections).filter(
 				([k]) => reset || previous.get(k) !== hashes.get(k),

@@ -22,6 +22,9 @@ function validRef(s: unknown) {
 }
 export function validate(c: Continuity) {
 	if (
+		!c ||
+		typeof c !== "object" ||
+		Array.isArray(c) ||
 		Object.keys(c).length !== 8 ||
 		!Number.isSafeInteger(c.cursor) ||
 		c.cursor < 0 ||
@@ -36,7 +39,11 @@ export function validate(c: Continuity) {
 		!Array.isArray(c.pairs) ||
 		!c.pairs.every(
 			(p) =>
-				Object.keys(p).length === 2 && validRef(p.call) && validRef(p.result),
+				p != null &&
+				typeof p === "object" &&
+				Object.keys(p).length === 2 &&
+				validRef(p.call) &&
+				validRef(p.result),
 		) ||
 		new Set(c.pairs.map((p) => p.call)).size !== c.pairs.length
 	)
@@ -66,7 +73,11 @@ export function journal(db: SQL, execution: Execution, lease: Lease) {
 			const body: { version: number; state: Continuity } | null =
 				row?.body == null ? null : JSON.parse(row.body);
 			if (row?.body != null) {
-				if (body?.version !== 1) throw Error("Unsupported checkpoint");
+				if (
+					body?.version !== 1 ||
+					Object.keys(body).some((key) => key !== "state" && key !== "version")
+				)
+					throw Error("Unsupported checkpoint");
 				validate(body.state);
 			}
 			const superseded =
@@ -84,7 +95,7 @@ export function journal(db: SQL, execution: Execution, lease: Lease) {
 						sources: [],
 						pairs: [],
 						wake: "steered",
-						uncertainEffects: superseded.state.uncertainEffects,
+						uncertainEffects: [...superseded.state.uncertainEffects],
 					}
 				: (body?.state ?? null);
 			if (!write) return { generation, state, superseded };
