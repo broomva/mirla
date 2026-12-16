@@ -374,34 +374,67 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		expect(f.sent).toEqual(["Corrected"]);
 		expect(f.contexts.at(-1)?.recent).toHaveLength(8);
 	});
-	test("A31 a crash after reservation before dispatch releases the hold", async () => {
-		const f = await fixture(() => answer("original"), 2);
-		f.runtime.goals = {
-			available: goals.available.bind(goals),
-			checkpoint: goals.checkpoint.bind(goals),
-			recover: goals.recover.bind(goals),
-			async start(...args) {
-				const started = await goals.start(...args);
-				if (args[3] === "notify") throw Error("Worker lost");
-				return started;
-			},
-		};
-		await expect(run(f.runtime, await f.turn())).rejects.toThrow("Worker lost");
-		await db`update commitment_task set lease_end=now() where id=${f.task}`;
-		f.runtime.goals = goals;
-		let lookups = 0;
-		f.runtime.lookup = async () => {
-			lookups++;
-			return null;
-		};
-		expect(await run(f.runtime, await f.turn())).toBe("complete");
-		expect(lookups).toBe(0);
-		expect(f.sent).toEqual(["original"]);
-		expect(f.contexts).toHaveLength(1);
-		expect(
-			(await billing.inspect(f.execution)).receipts.map((r) => r.spent).sort(),
-		).toEqual([0, 1, 1]);
-	});
+	for (const partial of [true, false])
+		test(`A31 a crash after reservation releases the hold (partial billing=${partial})`, async () => {
+			const f = await fixture(() => answer("original"), 2);
+			let reserved = "";
+			f.runtime.goals = {
+				available: goals.available.bind(goals),
+				checkpoint: goals.checkpoint.bind(goals),
+				recover: goals.recover.bind(goals),
+				async start(...args) {
+					const started = await goals.start(...args);
+					if (args[3] === "notify") {
+						reserved = args[2];
+						throw Error("Worker lost");
+					}
+					return started;
+				},
+			};
+			await expect(run(f.runtime, await f.turn())).rejects.toThrow(
+				"Worker lost",
+			);
+			await db`update commitment_task set lease_end=now() where id=${f.task}`;
+			f.runtime.goals = goals;
+			if (partial)
+				f.runtime.billing = {
+					async inspect(e) {
+						const view = await billing.inspect(e);
+						return {
+							...view,
+							receipts: view.receipts.filter((r) => r.operationId !== reserved),
+						};
+					},
+				};
+			await expect(
+				goals.recover(
+					reserved,
+					async () => ({ actual: 1, evidence: "Wrong task" }),
+					crypto.randomUUID(),
+				),
+			).rejects.toThrow("Goal access denied");
+			let lookups = 0;
+			f.runtime.lookup = async () => {
+				lookups++;
+				return null;
+			};
+			expect(await run(f.runtime, await f.turn())).toBe("complete");
+			f.runtime.billing = billing;
+			const { receipts } = await billing.inspect(f.execution);
+			expect(receipts.find((r) => r.operationId === reserved)).toMatchObject({
+				spent: 0,
+				held: 0,
+			});
+			expect(receipts.every((r) => r.held === 0)).toBe(true);
+			expect(lookups).toBe(0);
+			expect(f.sent).toEqual(["original"]);
+			expect(f.contexts).toHaveLength(1);
+			expect(
+				(await billing.inspect(f.execution)).receipts
+					.map((r) => r.spent)
+					.sort(),
+			).toEqual([0, 1, 1]);
+		});
 	for (const proof of [
 		'{"failure":"Timeout","evidence":"Delivered"}',
 		"invalid JSON",

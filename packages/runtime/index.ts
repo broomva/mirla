@@ -1,6 +1,10 @@
 import type { Billing, Resource } from "../billing";
 import type { createBroker, Request } from "../capabilities/broker";
-import type { Assignment, Goals } from "../commitments/goals";
+import {
+	type Assignment,
+	type Goals,
+	UnknownGoalOperation,
+} from "../commitments/goals";
 import type { createIdentity, Execution } from "../identity";
 
 type Claim = NonNullable<Awaited<ReturnType<Goals["claim"]>>>;
@@ -412,10 +416,16 @@ export async function run(runtime: Runtime, turn: Turn) {
 	}
 	// Billing validates usage against the durable reservation and freezes
 	// the account on invalid reports. Preserve the operation for a corrected lookup.
-	async function reconcile(...args: Parameters<Goals["recover"]>) {
+	async function reconcile(
+		id: string,
+		lookup: Parameters<Goals["recover"]>[1],
+		proposed = false,
+	) {
 		try {
-			return await goals.recover(...args);
+			return await goals.recover(id, lookup, lease.task);
 		} catch (error) {
+			if (proposed && error instanceof UnknownGoalOperation)
+				return undispatched;
 			if (
 				error instanceof Error &&
 				error.message === "Usage requires reconciliation"
@@ -433,14 +443,20 @@ export async function run(runtime: Runtime, turn: Turn) {
 		if (state.pending) {
 			const { id, proposal } = state.pending;
 			const revised = state.pending.revision !== lease.revision;
-			const { receipts } = await billing.inspect(e);
-			const receipt = receipts.find((r) => r.operationId === id);
-			let proof: string | null = null;
-			if (receipt) {
+			let proof: string | null;
+			if (state.reason === "proposed") {
+				// Goals journals the reservation atomically. A replacement lease
+				// fences the old worker before it can checkpoint dispatch.
+				proof = await reconcile(
+					id,
+					async () => ({ actual: 0, evidence: undispatched }),
+					true,
+				);
+			} else {
+				const { receipts } = await billing.inspect(e);
+				if (!receipts.some((r) => r.operationId === id))
+					return await stop(signal.aborted ? "interrupted" : "uncertain");
 				proof = await reconcile(id, async (key) => {
-					// The dispatch checkpoint must commit before any adapter runs.
-					if (state.reason === "proposed")
-						return { actual: 0, evidence: undispatched };
 					if (signal.aborted) return null;
 					try {
 						const found = await interruptible(
@@ -453,14 +469,10 @@ export async function run(runtime: Runtime, turn: Turn) {
 						throw error;
 					}
 				});
-				if (!proof)
-					return await stop(signal.aborted ? "interrupted" : "uncertain");
 			}
-			// Only a proposal checkpoint precedes every possible dispatch.
-			// An incomplete billing view must never authorize a fresh operation.
-			if (!receipt && state.reason !== "proposed")
+			if (!proof)
 				return await stop(signal.aborted ? "interrupted" : "uncertain");
-			if (!receipt || proof === undispatched) {
+			if (proof === undispatched) {
 				// Retry only under the same mandate and through the full permission gate.
 				if (revised || (proposal.kind === "model" && state.reason === "denied"))
 					state.level = "default";
@@ -469,7 +481,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 				else if (proposal.kind !== "model") state.decision = proposal;
 				delete state.pending;
 			} else {
-				const result = proof && decode(proof, proposal);
+				const result = decode(proof, proposal);
 				if (!result) return await stop("uncertain");
 				if (await accept(proposal, result, revised))
 					return await stop("complete");

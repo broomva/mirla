@@ -126,6 +126,8 @@ async function publish(
 	};
 }
 
+export class UnknownGoalOperation extends Error {}
+
 // Server only. Never expose execution handles, steering, grants, destination
 // evidence or cost ceilings to a worker as caller-controlled parameters.
 export class Goals {
@@ -486,12 +488,15 @@ export class Goals {
 		lookup: (
 			id: string,
 		) => Promise<{ evidence: string | null; actual: number } | null>,
+		expectedTask?: string,
 	) {
 		const [p] = await this
 			.db`select b.person_id as "personId",b.workspace_id as "workspaceId",b.goal_id as "goalId",
- b.grant_revision as "grantRevision",b.resource,b.maximum::float8 as maximum,f.evidence from commitment_effect f join billing_receipts b using(operation_id)
+ b.grant_revision as "grantRevision",b.resource,b.maximum::float8 as maximum,f.task,f.evidence from commitment_effect f join billing_receipts b using(operation_id)
  where operation_id=${operationId}`;
-		if (!p) throw Error("Unknown operation");
+		if (!p) throw new UnknownGoalOperation("Unknown operation");
+		if (expectedTask !== undefined && p.task !== expectedTask)
+			throw Error("Goal access denied");
 		if (p.evidence) return p.evidence as string;
 		const proof = await lookup(operationId);
 		if (proof && proof.evidence !== null) required(proof.evidence);
