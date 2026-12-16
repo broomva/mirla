@@ -512,11 +512,14 @@ export async function run(runtime: Runtime, turn: Turn) {
 				return await stop("budget");
 			}
 			const denied = new Error("Dispatch denied");
+			const approval = new Error("Dispatch requires approval");
 			async function guard(source?: Execution) {
 				signal.throwIfAborted();
 				if (
-					source &&
-					(!reference(source.grantRevision) ||
+					source !== undefined &&
+					(!source ||
+						(source.sourceId !== null && !reference(source.sourceId)) ||
+						!reference(source.grantRevision) ||
 						source.personId !== e.personId ||
 						source.workspaceId !== e.workspaceId ||
 						source.goalId !== e.goalId ||
@@ -531,7 +534,9 @@ export async function run(runtime: Runtime, turn: Turn) {
 									)))
 				)
 					throw denied;
-				if ((await permission()) !== "allow") throw denied;
+				const verdict = await permission();
+				if (verdict === "approval") throw approval;
+				if (verdict !== "allow") throw denied;
 				signal.throwIfAborted();
 				await save("dispatch");
 				if (source && !(await authorized(source))) throw denied;
@@ -611,6 +616,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 					if (outcome !== undispatched) return await stop("uncertain");
 					if (signal.aborted) return await stop("interrupted");
 					const failure = error === rejected ? cause : error;
+					if (failure === approval) return await stop("approval");
 					if (failure === denied) return await stop("denied");
 					throw failure;
 				}

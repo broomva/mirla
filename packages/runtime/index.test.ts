@@ -778,20 +778,25 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 			(await billing.inspect(f.execution)).receipts.map((r) => r.spent).sort(),
 		).toEqual([0, 1]);
 	});
-	for (const suffix of ["", "revoked"]) {
-		test(`A12 reject a ${suffix || "missing"} source revision before charging`, async () => {
+	for (const [sourceId, suffix] of [
+		["files", ""],
+		["files", "revoked"],
+		[" ", "valid"],
+		["", "valid"],
+	]) {
+		test(`A12 reject invalid source ${JSON.stringify(sourceId)} with revision ${suffix} before charging`, async () => {
 			const f = await fixture((c) =>
 				c.evidence.length ? wait : call("plugin"),
 			);
 			let reads = 0;
 			f.runtime.identity.recheck = async (e) =>
-				e.sourceId && suffix ? null : authority();
+				e.sourceId && suffix === "revoked" ? null : authority();
 			f.tools.set("plugin", () => ({
 				maximum: 1,
 				async run(_, d) {
 					await d.guard({
 						...f.execution,
-						sourceId: "files",
+						sourceId,
 						grantRevision: f.execution.grantRevision + "/" + suffix,
 					});
 					reads++;
@@ -1023,6 +1028,33 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 			await billing.setLimit("workspace", "space", "tokens", 1000);
 		}
 	});
+	for (const target of ["model", "answer"]) {
+		test(`A32 late approval for ${target} preserves the proposal without holding funds`, async () => {
+			const f = await fixture((c) =>
+				c.level === "deep"
+					? answer("ready")
+					: { kind: "effort", level: "deep" },
+			);
+			let checks = 0;
+			f.runtime.policy = async (p) =>
+				p.kind === target &&
+				(p.kind !== "model" || p.level === "deep") &&
+				++checks === (target === "model" ? 2 : 3)
+					? "approval"
+					: "allow";
+			expect(await run(f.runtime, await f.turn())).toBe("approval");
+			expect(f.sent).toEqual([]);
+			expect(
+				(await billing.inspect(f.execution)).receipts.every(
+					(r) => r.held === 0,
+				),
+			).toBe(true);
+			await goals.wake(f.execution, f.task, 1, "approved");
+			expect(await run(f.runtime, await f.turn())).toBe("complete");
+			expect(f.contexts.map((c) => c.level)).toEqual(["default", "deep"]);
+			expect(f.sent).toEqual(["ready"]);
+		});
+	}
 	test("A32 denied effort falls back on a fresh wake without bypassing policy", async () => {
 		for (const denyAt of [1, 2]) {
 			let requests = 0,
