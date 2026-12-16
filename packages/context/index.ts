@@ -147,9 +147,11 @@ export function createContext(
 			throw Error("Stale context cursor");
 		if (
 			snapshot.live.revision !== l.revision ||
-			snapshot.live.leaseMs <= 0 ||
-			snapshot.live.deadlineMs <= 0 ||
-			snapshot.live.mandateMs <= 0
+			![
+				snapshot.live.leaseMs,
+				snapshot.live.deadlineMs,
+				snapshot.live.mandateMs,
+			].every((ms) => Number.isFinite(ms) && ms > 0)
 		)
 			throw Error("Expired context");
 		return { generation, snapshot, state };

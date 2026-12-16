@@ -309,6 +309,44 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 		).rejects.toThrow("Conflicting");
 		await resumed.settle();
 	});
+	test("A15 malformed stored checkpoints cannot be silently replaced", async () => {
+		const { e, task } = await person("broken");
+		const c = await claim(e, task);
+		const ctx = createContext(
+			db,
+			createMemory(pool, identity),
+			e,
+			c.lease,
+			async () => snapshot(c),
+		);
+		await ctx.settle();
+		for (const json of ["false", "null", "0", '""']) {
+			await db`update context_checkpoint set body=${json}::text::jsonb where task=${task}`;
+			await expect(ctx.settle()).rejects.toThrow("Unsupported checkpoint");
+			const [row] =
+				await db`select body::text as value from context_checkpoint where task=${task}`;
+			expect(row.value).toBe(json);
+		}
+	});
+	test("A32 invalid clocks prevent model access and settlement", async () => {
+		const { e, task } = await person("clocks");
+		const c = await claim(e, task);
+		const current = snapshot(c);
+		const ctx = createContext(
+			db,
+			createMemory(pool, identity),
+			e,
+			c.lease,
+			async () => current,
+		);
+		for (const clock of ["leaseMs", "mandateMs", "deadlineMs"] as const) {
+			for (const value of [NaN, Infinity, undefined, "1", 0, -1]) {
+				current.live = { ...snapshot(c).live, [clock]: value };
+				await expect(ctx.beforeModel(wide)).rejects.toThrow("Expired context");
+				await expect(ctx.settle()).rejects.toThrow("Expired context");
+			}
+		}
+	});
 	test("A15 concurrent compaction cannot replace newer steering or persist a summary", async () => {
 		const { e, task } = await person("reviewer");
 		const c = await claim(e, task);

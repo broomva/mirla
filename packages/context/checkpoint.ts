@@ -60,13 +60,13 @@ export function journal(db: SQL, execution: Execution, lease: Lease) {
 			if (!task) throw Error("Stale context lease");
 			const [row] =
 				await tx`select generation,case when revision=${l.revision} and grant_revision=${e.grantRevision}
- and source_id is not distinct from ${e.sourceId} then body end as body
+ and source_id is not distinct from ${e.sourceId} then body::text end as body
  from context_checkpoint where task=${l.task}`;
 			const generation: number = row?.generation ?? 0;
 			const body: { version: number; state: Continuity } | null =
-				row?.body ?? null;
-			if (body) {
-				if (body.version !== 1) throw Error("Unsupported checkpoint");
+				row?.body == null ? null : JSON.parse(row.body);
+			if (row?.body != null) {
+				if (body?.version !== 1) throw Error("Unsupported checkpoint");
 				validate(body.state);
 			}
 			if (!write) return { generation, state: body?.state ?? null };
