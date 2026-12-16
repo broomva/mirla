@@ -280,6 +280,7 @@ export class Events {
 				// Preserve causal references and signed changes when replacing a timer.
 				await withdraw(tx, s, ctx.goal.revision, true);
 				await tx`update personal_batch b set due_at=null where b.subscription=${s.id}
+ and not exists(select from personal_evidence where batch=b.id)
  and b.due_at is not null and not exists(select from commitment_event ev where ev.task=${s.task} and ev.event_id=b.id::text)`;
 			}
 			const resuming = a === "resume" && s.state === "paused";

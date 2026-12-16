@@ -541,6 +541,20 @@ describe.skipIf(!socket)("PA-08/09/17/21–23 personal events", () => {
 		});
 	});
 	for (const paused of [true, false]) {
+		test(`A3 rescheduling keeps the fired time with signed changes (paused=${paused})`, async () => {
+			const { e } = await assigned("mixed-" + paused);
+			const id = await events.book(e, watch());
+			now = after(1);
+			const [batch] = (await events.due(e)).wakes;
+			expect((await send(e, 1)).wakes).toEqual([]);
+			if (paused) await events.edit(e, id, "pause");
+			await events.edit(e, id, after(2));
+			if (paused)
+				expect((await events.edit(e, id, "resume"))?.wakes).toEqual([batch]);
+			const evidence = await events.evidence(e, batch);
+			expect(evidence.at).toEqual(now);
+			expect(evidence.changes).toHaveLength(1);
+		});
 		test(`A3 rescheduling supersedes an unclaimed fallback (paused=${paused})`, async () => {
 			const { e, task } = await assigned("replacement-" + paused);
 			const id = await events.book(e, watch());
