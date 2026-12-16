@@ -127,6 +127,7 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 			"memory/migrations/004_memory.sql",
 			"context/migrations/009_context.sql",
 			"workspace/migrations/013_agent_isolation.sql",
+			"agents/migrations/014_agent_limits.sql",
 		])
 			await db.file(`${import.meta.dir}/../${path}`);
 		await db`insert into identity_workspace(workspace_id,work) values('space',true)`;
@@ -581,6 +582,9 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 		const writer = await identity.admit(origin, scope, null, agent);
 		if (!writer) throw Error("Missing assignment");
 		await db`update commitment_task set lease_end=now() where id=${task}`;
+		await expect(claim(writer, task)).rejects.toThrow("Task access denied");
+		// Simulate a trusted reassignment to exercise checkpoint isolation separately.
+		await db`update agent_task set agent_id=${agent.agentId},root_id=${agent.agentId} where task=${task}`;
 		const second = await claim(writer, task);
 		const current = journal(db, writer, second.lease);
 		const cold = await current.read();

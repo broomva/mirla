@@ -232,6 +232,8 @@ describe.skipIf(!socket)("PA-24 / PA-25 / PA-27 durable teammates", () => {
 			60000,
 		);
 		if (!child || !worker) throw Error("Missing worker");
+		expect(child.remaining).toBe(4);
+		expect(worker.remaining).toBe(5);
 		await expect(g.delegate(receiver, child.lease, work, 1)).rejects.toThrow(
 			"scope",
 		);

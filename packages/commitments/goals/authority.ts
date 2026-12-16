@@ -1,6 +1,6 @@
 import type { TransactionSQL } from "bun";
 import { Billing } from "../../billing";
-import type { Execution } from "../../identity";
+import { type Execution, pinExecutionAgent } from "../../identity";
 
 export const billingIsolation = "ISOLATION LEVEL READ COMMITTED";
 
@@ -47,17 +47,7 @@ async function pinIdentity(tx: TransactionSQL, e: Execution, direct = false) {
 	};
 }
 
-// Structural until all consumers use roster-aware identity admissions.
-export type AssignedExecution = Execution & {
-	agentId?: string;
-	agentRevision?: string;
-};
-
-export async function pin(
-	tx: TransactionSQL,
-	e: AssignedExecution,
-	direct = false,
-) {
+export async function pin(tx: TransactionSQL, e: Execution, direct = false) {
 	const authority = await pinIdentity(tx, e, direct);
 	const [schema] =
 		await tx`select to_regclass('agent_assignment') is not null as installed`;
@@ -66,12 +56,7 @@ export async function pin(
 			throw Error("Agent access denied");
 		return authority;
 	}
-	if (!e.agentId || !e.agentRevision) throw Error("Agent access denied");
-	const [actor] =
-		await tx`select a.initiative from agent_assignment b join agent_identity a using(person_id,agent_id)
- where b.execution_id=${e.executionId} and b.person_id=${e.personId} and a.agent_id::text=${e.agentId}
- and a.state='active' and a.revision=b.agent_revision and a.revision::text=${e.agentRevision} for share`;
-	if (!actor) throw Error("Agent access denied");
+	const actor = await pinExecutionAgent(tx, e);
 	return {
 		...authority,
 		initiative: authority.initiative && actor.initiative === true,

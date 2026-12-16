@@ -138,6 +138,7 @@ describe.skipIf(!socket)("PA-07, PA-13, PA-19 private learning", () => {
 			"memory/migrations/004_memory.sql",
 			"skills/migrations/010_skills.sql",
 			"workspace/migrations/013_agent_isolation.sql",
+			"agents/migrations/014_agent_limits.sql",
 		])
 			await db.file(`${import.meta.dir}/../${file}`);
 		await db

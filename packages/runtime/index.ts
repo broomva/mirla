@@ -5,8 +5,7 @@ import {
 	type Goals,
 	UnknownGoalOperation,
 } from "../commitments/goals";
-import type { AssignedExecution as Execution } from "../commitments/goals/authority";
-import type { createIdentity } from "../identity";
+import type { createIdentity, Execution } from "../identity";
 
 type Claim = NonNullable<Awaited<ReturnType<Goals["claim"]>>>;
 export type Decision =

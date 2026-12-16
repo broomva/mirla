@@ -1,5 +1,6 @@
 import type { SQL, TransactionSQL } from "bun";
 import type { Resource } from "../../billing";
+import type { Execution } from "../../identity";
 import {
 	agentRemaining,
 	bindChild,
@@ -7,7 +8,6 @@ import {
 	countClaim,
 	pinTask,
 } from "./agents";
-import type { AssignedExecution as Execution } from "./authority";
 import { billingIsolation, ledger, pin } from "./authority";
 
 export interface Assignment {
@@ -107,6 +107,13 @@ async function remaining(tx: TransactionSQL, g: Goal, t: Task) {
  left join billing_usage b using(operation_id)
  where c.goal=${g.id} and (${t.parent === null} or c.id=${t.id}) group by c.id) amounts`;
 	return t.share - row.allocated;
+}
+
+async function availableTo(tx: TransactionSQL, e: Execution, g: Goal, t: Task) {
+	const share = await remaining(tx, g, t);
+	return e.agentId
+		? Math.min(share, await agentRemaining(tx, t.id, g.resource))
+		: share;
 }
 
 async function signalParent(
@@ -318,7 +325,7 @@ export class Goals {
 				resource: g.resource,
 				checkpoint: t.checkpoint as Checkpoint | null,
 				reason: t.reason as string,
-				remaining: await remaining(tx, g, t),
+				remaining: await availableTo(tx, e, g, t),
 			};
 		});
 	}
@@ -347,14 +354,7 @@ export class Goals {
 	// Use the same task share, child allocations and unsettled holds as start().
 	async available(e: Execution, lease: Lease) {
 		const actor = structuredClone(e);
-		return this.run(actor, lease, async (tx, g, t) =>
-			Math.min(
-				await remaining(tx, g, t),
-				actor.agentId
-					? await agentRemaining(tx, t.id, g.resource)
-					: Number.MAX_SAFE_INTEGER,
-			),
-		);
+		return this.run(actor, lease, (tx, g, t) => availableTo(tx, actor, g, t));
 	}
 	async delegate(
 		e: Execution,

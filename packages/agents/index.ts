@@ -1,9 +1,6 @@
 import type { SQL, TransactionSQL } from "bun";
-import {
-	type AssignedExecution as Execution,
-	pin,
-} from "../commitments/goals/authority";
-import type { createAuth } from "../identity";
+import { pin } from "../commitments/goals/authority";
+import type { createAuth, Execution } from "../identity";
 
 export interface Agent {
 	responsibility: string;

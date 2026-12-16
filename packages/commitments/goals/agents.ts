@@ -1,5 +1,6 @@
 import type { TransactionSQL } from "bun";
-import { type AssignedExecution, pin } from "./authority";
+import type { Execution } from "../../identity";
+import { pin } from "./authority";
 
 // The goal lock serializes handoffs. Pin both original credentials even
 // after the sender yields its lease to wait for a result.
@@ -14,7 +15,7 @@ async function sender(tx: TransactionSQL, id: string) {
 
 export async function pinTask(
 	tx: TransactionSQL,
-	e: AssignedExecution,
+	e: Execution,
 	goal: string,
 	task?: string,
 	direct = false,
@@ -34,20 +35,16 @@ export async function pinTask(
 	return authority;
 }
 
-export async function bindRoot(
-	tx: TransactionSQL,
-	e: AssignedExecution,
-	task: string,
-) {
+export async function bindRoot(tx: TransactionSQL, e: Execution, task: string) {
 	if (e.agentId)
 		await tx`insert into agent_task(task,agent_id,root_id) values(${task},${e.agentId},${e.agentId})`;
 }
 
 export async function bindChild(
 	tx: TransactionSQL,
-	e: AssignedExecution,
+	e: Execution,
 	task: string,
-	target?: AssignedExecution,
+	target?: Execution,
 ) {
 	if (!e.agentId && !target) return;
 	const receiver = target ?? e;
@@ -70,7 +67,7 @@ export async function bindChild(
 
 export async function countClaim(
 	tx: TransactionSQL,
-	e: AssignedExecution,
+	e: Execution,
 	task: string,
 ) {
 	if (!e.agentId) return;
