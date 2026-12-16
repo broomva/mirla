@@ -464,8 +464,14 @@ export async function run(runtime: Runtime, turn: Turn) {
 					true,
 				);
 			} else {
-				const { receipts } = await interruptible(billing.inspect(e), signal);
-				if (!receipts.some((r) => r.operationId === id))
+				let snapshot: Awaited<ReturnType<typeof billing.inspect>>;
+				try {
+					snapshot = await interruptible(billing.inspect(e), signal);
+				} catch (error) {
+					if (signal.aborted) return await stop("interrupted");
+					throw error;
+				}
+				if (!snapshot.receipts.some((r) => r.operationId === id))
 					return await stop(signal.aborted ? "interrupted" : "uncertain");
 				proof = await reconcile(id, async (key) => {
 					if (signal.aborted) return null;

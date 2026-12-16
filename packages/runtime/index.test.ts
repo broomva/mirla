@@ -1387,43 +1387,47 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		expect(await run(f.runtime, await f.turn())).toBe("waiting");
 		expect(f.sent).toEqual([]);
 	});
-	test("A13 interrupt stalled recovery and resume without a second delivery", async () => {
-		const f = await fixture(() => answer("ready"));
-		let operation = "";
-		f.runtime.delivery.run = async (text, d) => {
-			await d.guard();
-			operation = d.id;
-			f.sent.push(text);
-			throw Error("Lost reply");
-		};
-		expect(await run(f.runtime, await f.turn())).toBe("uncertain");
-		const cancel = new AbortController();
-		f.runtime.lookup = async () => {
-			cancel.abort();
-			return new Promise<never>(() => {});
-		};
-		await goals.wake(f.execution, f.task, 1, "retry");
-		const result = run(f.runtime, {
-			...(await f.turn()),
-			signal: cancel.signal,
+	for (const stage of ["billing", "lookup"])
+		test(`A13 interrupt stalled ${stage} recovery and resume without a second delivery`, async () => {
+			const f = await fixture(() => answer("ready"));
+			let operation = "";
+			f.runtime.delivery.run = async (text, d) => {
+				await d.guard();
+				operation = d.id;
+				f.sent.push(text);
+				throw Error("Lost reply");
+			};
+			expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+			const cancel = new AbortController();
+			const stall = async () => {
+				cancel.abort();
+				return new Promise<never>(() => {});
+			};
+			if (stage === "billing") f.runtime.billing = { inspect: stall };
+			else f.runtime.lookup = stall;
+			await goals.wake(f.execution, f.task, 1, "retry");
+			const result = run(f.runtime, {
+				...(await f.turn()),
+				signal: cancel.signal,
+			});
+			expect(
+				await Promise.race([result, Bun.sleep(1000).then(() => "stalled")]),
+			).toBe("interrupted");
+			expect(
+				(await billing.inspect(f.execution)).receipts.find(
+					(r) => r.operationId === operation,
+				)?.held,
+			).toBe(1);
+			f.runtime.billing = billing;
+			f.runtime.lookup = async (id) =>
+				id === operation
+					? { actual: 1, result: { evidence: "Delivered" } }
+					: null;
+			await goals.wake(f.execution, f.task, 1, "confirmed");
+			expect(await run(f.runtime, await f.turn())).toBe("complete");
+			expect(f.sent).toEqual(["ready"]);
+			expect(f.contexts).toHaveLength(1);
 		});
-		expect(
-			await Promise.race([result, Bun.sleep(1000).then(() => "stalled")]),
-		).toBe("interrupted");
-		expect(
-			(await billing.inspect(f.execution)).receipts.find(
-				(r) => r.operationId === operation,
-			)?.held,
-		).toBe(1);
-		f.runtime.lookup = async (id) =>
-			id === operation
-				? { actual: 1, result: { evidence: "Delivered" } }
-				: null;
-		await goals.wake(f.execution, f.task, 1, "confirmed");
-		expect(await run(f.runtime, await f.turn())).toBe("complete");
-		expect(f.sent).toEqual(["ready"]);
-		expect(f.contexts).toHaveLength(1);
-	});
 	test("A27 incomplete billing views cannot replay a settled delivery", async () => {
 		const f = await fixture(() => answer("result"));
 		let delivered = "";
