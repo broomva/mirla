@@ -77,6 +77,9 @@ function buildPlan(options) {
 	// Second step after a worker-control tool call in the current turn:
 	const lastPromptRole = options.prompt.at(-1)?.role;
 	if (lastPromptRole === "tool" && latestToolResult) {
+		if (process.env.MIRLA_PAUSE_AFTER_RECEIPT === "1") {
+			return { kind: "hold", initialChunk: "receipt-barrier" };
+		}
 		const rendered =
 			typeof latestToolResult.value === "string"
 				? latestToolResult.value
@@ -241,6 +244,16 @@ function createCompatModelDouble() {
 								id: textId,
 								delta: plan.initialChunk,
 							});
+							if (plan.holdMs === undefined) {
+								// Only the first process stops here. No timer can complete this turn.
+								await new Promise((_, reject) =>
+									signal?.addEventListener(
+										"abort",
+										() => reject(signal.reason),
+										{ once: true },
+									),
+								);
+							}
 							await delay(plan.holdMs, signal);
 							controller.enqueue({
 								type: "text-delta",

@@ -8,16 +8,17 @@ bun install --frozen-lockfile
 bash scripts/check.sh eve
 ```
 
-The last command runs eight uncached tests. The standard Bun checks and CI omit this optional comparison. A different Node major must fail before PostgreSQL starts. The runner creates temporary data, ephemeral signing keys and loopback listeners. No account, user configuration, paid inference, delivery or schedule is required.
+The last command runs ten uncached tests. The standard Bun checks and CI omit this optional comparison. A different Node major must fail before PostgreSQL starts. The runner creates temporary data, ephemeral signing keys and loopback listeners. No account, user configuration, paid inference, delivery or schedule is required.
 
 ## What to inspect
 
 - [The client tests](test/compat.mjs) build the local agent and run the generated Node server directly so the test can kill the listener and verify port release. Check a no-effect request, denial for a second principal, cursor continuity, cancellation and history after restart between turns. The pinned client lacks creation and follow-up idempotency options, so those two calls use the local HTTP API directly.
 - [The model double](agent/agent.mjs) has built-in tools disabled. Its only tool takes no arguments. The host supplies the session and authenticated principal. [The protocol](protocol.mjs) signs requests. The tool and test administrator use different ephemeral keys. Missing protocol, unsigned requests, wrong keys, changed bodies and reused nonces must fail.
 - [The Bun process](worker-control-server.mjs) runs the current worker on a separate synthetic workspace with the same request as a control. On the candidate workspace the host binds one session to one leased goal, one operation attempt and one wake source. Repeated input and a new call for the same operation must leave one settled citation receipt.
-- Stop Eve during a later streaming turn. The surviving Bun process fences the candidate, reconciles the receipt, checkpoints the evidence and wakes a fresh worker once. Check the printed ledger for one execution, one resume, two synthetic units spent and zero pending or held balances. Late calls must fail and the next dispatch must be idle.
+- For an in-flight restart, use a separate workspace. The first Node process emits a barrier after the citation settles and waits indefinitely before finishing its reply. Kill it there, confirm port release and restart on the same workflow data with the barrier disabled. Read the original delivery without sending another message. Require the same session, delivery and receipt, one settled tool call, one execution before and after restart, and no additional spend or holds.
+- For rollback to Bun, stop Eve during a later streaming turn. The surviving Bun process fences the candidate, reconciles the receipt, checkpoints the evidence and wakes a fresh worker once. Check the printed ledger for one execution, one resume, two synthetic units spent and zero pending or held balances. Late calls must fail and the next dispatch must be idle.
 
-The local host retains the session binding in memory. This exercise does not cover loss of both processes, production identity mapping, arbitrary effects, resuming a partial model stream, framework retry accounting or live model quality. Only the synthetic operation and Bun resume are metered. Keep [adoption](../../docs/specs/execution-frameworks.md) pending.
+The local host retains the session binding in memory. This exercise does not cover loss of both processes, production identity mapping, arbitrary effects, token-by-token continuation of a partial response, framework retry accounting or live model quality. Only the synthetic operation and Bun resume are metered. Keep [adoption](../../docs/specs/execution-frameworks.md) pending.
 
 ## Reproduction pins
 

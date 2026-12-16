@@ -11,8 +11,11 @@ import { Client, ClientError, SessionNotActiveError } from "eve/client";
 import {
 	assertLoopbackUrl,
 	callControlEndpoint,
+	createReplayGuard,
 	createSyntheticJwt,
+	MAX_CLOCK_SKEW_MS,
 	signControlRequest,
+	verifyControlRequest,
 } from "../protocol.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -146,7 +149,16 @@ async function startBunWorkerControl({ secret }) {
 		await stopChild(child);
 		throw error;
 	});
-	return { url: ready.url, stop: () => stopChild(child) };
+	return {
+		url: ready.url,
+		async stop() {
+			const running = child.exitCode === null && child.signalCode === null;
+			await stopChild(child);
+			assert.ok(running, "Bun stopped before teardown");
+			assert.equal(child.signalCode, null, "Bun cleanup interrupted");
+			assert.equal(child.exitCode, 0, "Bun cleanup failed");
+		},
+	};
 }
 
 async function startEveServer({
@@ -155,6 +167,7 @@ async function startEveServer({
 	authSecret,
 	controlUrl,
 	controlSecret,
+	pause = false,
 }) {
 	const baseUrl = `http://127.0.0.1:${port}`;
 	const child = spawn(
@@ -172,6 +185,7 @@ async function startEveServer({
 				NITRO_PORT: String(port),
 				EVE_TELEMETRY_DISABLED: "1",
 				EVE_SCHEDULES_DISABLED: "1",
+				MIRLA_PAUSE_AFTER_RECEIPT: pause ? "1" : "0",
 				WORKFLOW_LOCAL_DATA_DIR: workflowDataDir,
 				WORKFLOW_LOCAL_BASE_URL: baseUrl,
 				MIRLA_COMPAT_AUTH_SECRET: authSecret,
@@ -283,9 +297,15 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 	});
 
 	after(async () => {
-		if (eveServer) await eveServer.stop();
-		if (bunControl) await bunControl.stop();
-		rmSync(tempRoot, { recursive: true, force: true });
+		try {
+			if (eveServer) await eveServer.stop();
+		} finally {
+			try {
+				if (bunControl) await bunControl.stop();
+			} finally {
+				rmSync(tempRoot, { recursive: true, force: true });
+			}
+		}
 	});
 
 	test("health, defaultTools off, operator info separation, and unauthenticated denial (PA-01/02)", async () => {
@@ -345,7 +365,7 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 		});
 	}
 
-	test("second principal is denied snapshot, stream, send, and cancel on Principal A's session (PA-01/02)", async () => {
+	test("second principal is denied stream, prewarm, send, and cancel on Principal A's session (PA-01/02)", async () => {
 		const clientA = makeClient(eveServer.baseUrl, tokenA);
 		const clientB = makeClient(eveServer.baseUrl, tokenB);
 
@@ -363,7 +383,7 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 					follow: false,
 					reconnect: false,
 				})) {
-					// should never yield
+					assert.fail("Unexpected event for second principal");
 				}
 			},
 			(error) => error instanceof ClientError && error.status === 404,
@@ -505,7 +525,7 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 		assert.equal(followUpResult.reply, "no-effect-ack:after-cancel");
 	});
 
-	test("interruption and durable resume across SIGKILL + server restart (PA-13/19)", async () => {
+	test("between-turn history persists after completed turn and server restart (PA-13/19)", async () => {
 		const clientA = makeClient(eveServer.baseUrl, tokenA);
 		const { session, delivery } = await clientA.sessions.create({
 			message: "resume:turn1:venue=Redwood",
@@ -571,6 +591,8 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 		assert.equal(c2Res.status, 202);
 		const c1 = await c1Res.json();
 		const c2 = await c2Res.json();
+		assert.match(c1.sessionId, /\S/);
+		assert.match(c1.deliveryId, /\S/);
 		assert.equal(c1.sessionId, c2.sessionId);
 		assert.equal(c1.deliveryId, c2.deliveryId);
 
@@ -620,6 +642,8 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 		assert.equal(secondRes.status, 202);
 		const first = await firstRes.json();
 		const second = await secondRes.json();
+		assert.match(first.deliveryId, /\S/);
+		assert.notEqual(first.deliveryId, c1.deliveryId);
 		assert.equal(
 			first.deliveryId,
 			second.deliveryId,
@@ -702,5 +726,120 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 		assert.equal((await post(request(admin, "[]"))).status, 401);
 		assert.equal((await post(signed)).status, 200);
 		assert.equal((await post(signed)).status, 401);
+	});
+	test("nonce remains consumed through the last accepted millisecond", () => {
+		const timestamp = 100000;
+		const input = {
+			secret: admin,
+			caller: "compat-harness",
+			method: "POST",
+			path: "/control/v1/state",
+			body: "{}",
+			timestamp,
+		};
+		const headers = new Headers(signControlRequest(input));
+		const replayGuard = createReplayGuard();
+		const verify = (now) =>
+			verifyControlRequest({
+				...input,
+				headers,
+				allowedCallers: new Set([input.caller]),
+				replayGuard,
+				now,
+			});
+		assert.ok(verify(timestamp - MAX_CLOCK_SKEW_MS).ok);
+		assert.equal(verify(timestamp + MAX_CLOCK_SKEW_MS).code, "replayed_nonce");
+	});
+	test("in-flight restart after a settled citation checks the original delivery and ledger", async (t) => {
+		const worker = await startBunWorkerControl({ secret: controlSecret });
+		const port = await getFreeLoopbackPort();
+		const options = {
+			port,
+			workflowDataDir: join(tempRoot, "inflight-data"),
+			authSecret,
+			controlUrl: worker.url,
+			controlSecret,
+		};
+		let server;
+		t.after(async () => {
+			try {
+				await server?.stop();
+			} finally {
+				await worker.stop();
+			}
+		});
+		const command = (action, payload = {}) =>
+			callControlEndpoint({
+				baseUrl: worker.url,
+				secret: admin,
+				caller: "compat-harness",
+				path: `/control/v1/${action}`,
+				payload,
+			});
+		server = await startEveServer({ ...options, pause: true });
+		const { session, delivery } = await makeClient(
+			server.baseUrl,
+			tokenA,
+		).sessions.create({ message: "no-effect: setup" });
+		assert.equal((await delivery.result()).status, "completed");
+		const admission = await command("admit", {
+			session: session.id,
+			attempts: 1,
+			wake: "commitments",
+		});
+		assert.equal(admission.status, 200);
+		const active = await session.send(admission.data.input);
+		assert.match(active.deliveryId, /\S/);
+		let barrier = false;
+		for await (const e of active.stream({
+			signal: AbortSignal.timeout(5000),
+		})) {
+			if (e.type === "content.delta" && e.data.delta === "receipt-barrier") {
+				barrier = true;
+				break;
+			}
+		}
+		assert.ok(barrier);
+		const before = (await command("state")).data;
+		assert.deepEqual(before, {
+			total: 1,
+			settled: 1,
+			pending: 0,
+			spent: 1,
+			held: 0,
+			executions: 1,
+			resumes: 0,
+		});
+		await server.killHard();
+		assert.equal(await getFreeLoopbackPort(port), port);
+		server = await startEveServer(options);
+		const resumed = makeClient(server.baseUrl, tokenA).sessions.attach(
+			session.id,
+		);
+		const result = await active.result({ signal: AbortSignal.timeout(15000) });
+		assert.equal(result.deliveryId, active.deliveryId);
+		assert.equal(result.sessionId, session.id);
+		assert.equal(result.status, "completed");
+		assert.ok(result.reply?.includes("worker-result:"));
+		assert.ok(result.reply.includes(admission.data.receipt));
+		const snapshot = await resumed.snapshot({
+			signal: AbortSignal.timeout(5000),
+		});
+		const count = (type) =>
+			snapshot.events.filter((e) => e.type === type).length;
+		assert.equal(count("delivery.admitted"), 2);
+		assert.equal(count("delivery.settled"), 2);
+		assert.equal(count("call.settled"), 1);
+		const after = (await command("state")).data;
+		assert.deepEqual(after, before);
+		console.log(
+			"Original delivery completed after restart",
+			JSON.stringify({
+				before: before.executions,
+				after: after.executions,
+				spent: after.spent,
+				held: after.held,
+			}),
+		);
 	});
 });

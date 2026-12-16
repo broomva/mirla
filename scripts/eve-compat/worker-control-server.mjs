@@ -90,7 +90,10 @@ await syntheticTeam(
 					(await createWorker(host, root).dispatch(signal, "request")).status,
 					"idle",
 				);
-				return answer(200, { input: claim.assignment.outcome });
+				return answer(200, {
+					input: claim.assignment.outcome,
+					receipt: evidence,
+				});
 			}
 			if (!claim || fenced) return answer(409, { code: "fenced" });
 			const { lease } = claim;

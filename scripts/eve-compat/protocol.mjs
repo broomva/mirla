@@ -79,7 +79,7 @@ export function createReplayGuard(ttlMs = MAX_CLOCK_SKEW_MS * 2) {
 	return {
 		consume(nonce, now = Date.now()) {
 			for (const [key, expiresAt] of seen) {
-				if (expiresAt <= now) seen.delete(key);
+				if (expiresAt < now) seen.delete(key);
 			}
 			if (seen.has(nonce)) return false;
 			seen.set(nonce, now + ttlMs);
