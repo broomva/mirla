@@ -1,0 +1,73 @@
+schema_version = 1
+[[levels]]
+id             = "L0"
+name           = "plant"
+system         = "Agent loop / tool execution"
+gamma          = 2.0
+L_theta        = 0.3
+rho            = 0.5
+L_d            = 0.1
+eta            = 0.2
+beta           = 1.0
+tau_bar        = 0.01
+nu             = 1.2
+tau_a          = 0.5
+display_digits = 3
+[[levels]]
+id             = "L1"
+name           = "autonomic"
+system         = "Agent reasoning / per-session loop"
+gamma          = 0.5
+L_theta        = 0.2
+rho            = 0.1
+L_d            = 0.1
+eta            = 0.05
+beta           = 0.5
+tau_bar        = 0.1
+nu             = 1.5
+tau_a          = 30.0
+display_digits = 3
+[[levels]]
+id             = "L2"
+name           = "EGRI"
+system         = "EGRI / Crystallize (P16) / Bookkeeping (P6)"
+gamma          = 0.1
+L_theta        = 0.05
+rho            = 0.01
+L_d            = 0.02
+eta            = 0.01
+beta           = 0.0005
+tau_bar        = 60.0
+nu             = 1.1
+tau_a          = 3600.0
+display_digits = 3
+[[levels]]
+id             = "L3"
+name           = "governance"
+system         = "CLAUDE.md + AGENTS.md + .control/policy.yaml"
+gamma          = 0.01
+L_theta        = 0.001
+rho            = 0.001
+L_d            = 0.001
+eta            = 0.0005
+beta           = 0.000001
+tau_bar        = 3600.0
+nu             = 1.05
+tau_a          = 86400.0
+display_digits = 4
+[derived.lambda]
+L0 = 1.455357
+L1 = 0.411484
+L2 = 0.069274
+L3 = 0.006398
+[derived.omega]
+value = 0.006398
+level = "L3"
+[gates.l3_paths]
+patterns = [
+    "CLAUDE.md",
+    "AGENTS.md",
+    ".control/policy.yaml",
+    ".control/rcs-parameters.toml",
+    "METALAYER.md",
+]

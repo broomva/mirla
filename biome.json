@@ -1,4 +1,5 @@
 {
+	"files": { "includes": ["**", "!!**/.turbo"] },
 	"overrides": [
 		{
 			"includes": ["docs/specs/personal-agent.md"],

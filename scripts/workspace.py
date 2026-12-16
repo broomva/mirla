@@ -1,0 +1,62 @@
+"""Check the public instruction routes and CI action pins."""
+import json
+import re
+import sys
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def check_pin(ref):
+    if not ref.startswith("./") and not re.fullmatch(r"[^@]+@[a-f0-9]{40}", ref):
+        raise SystemExit(f"{ref}: mutable action reference. Pin a reviewed release by full commit SHA.")
+
+
+def check_guide(directory):
+    guide = directory / "AGENTS.md"
+    if (directory / "CLAUDE.md").read_text().strip() != "@AGENTS.md":
+        raise SystemExit(f"{directory}: use @AGENTS.md as the sole Claude import.")
+    for link in re.findall(r"\]\(([^)]+)\)", guide.read_text()):
+        if "://" in link:
+            continue
+        target = (directory / link.split("#")[0]).resolve()
+        if not target.is_relative_to(ROOT) or not target.is_file():
+            raise SystemExit(f"{guide}: broken route {link}. Link the existing file.")
+
+
+def check_workspace():
+    for directory in (ROOT, ROOT / "apps", ROOT / "packages"):
+        check_guide(directory)
+    tasks = json.loads((ROOT / "turbo.json").read_text())["tasks"]
+    for name in {"test", "//#test", *(key for key in tasks if key.endswith("#test"))}:
+        if tasks.get(name, {}).get("cache") is not False:
+            raise SystemExit(f"turbo.json: set cache to false for {name} so skipped suites cannot be replayed.")
+    workflows = ROOT / ".github/workflows"
+    manager = json.loads((ROOT / "package.json").read_text())["packageManager"]
+    for workflow in workflows.glob("*.y*ml"):
+        jobs = yaml.safe_load(workflow.read_text())["jobs"]
+        for job in jobs.values():
+            for step in [job, *job.get("steps", [])]:
+                if "uses" not in step:
+                    continue
+                ref = step["uses"]
+                check_pin(ref)
+                options = step.get("with", {})
+                if ref.startswith("actions/checkout@") and options.get("persist-credentials") is not False:
+                    raise SystemExit(f"{workflow}: set persist-credentials to false.")
+                if ref.startswith("oven-sh/setup-bun@") and "bun@" + str(options.get("bun-version")) != manager:
+                    raise SystemExit(f"{workflow}: match setup-bun to {manager}.")
+    policy = yaml.safe_load((ROOT / ".control/policy.yaml").read_text())
+    required = policy["auto_merge"]["gates"]["governance"]["required_checks"]
+    jobs = yaml.safe_load((workflows / "check.yml").read_text())["jobs"]
+    if missing := set(required) - jobs.keys():
+        raise SystemExit(f"Restore the missing required CI jobs: {sorted(missing)}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 2:
+        check_pin(sys.argv[1])
+    else:
+        check_workspace()

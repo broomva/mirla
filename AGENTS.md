@@ -1,4 +1,6 @@
-# Contributing to Mirla
+# Mirla contributor index
+
+Run from the repository root with the Bun version in [package.json](package.json).
 
 ```sh
 bun install --frozen-lockfile
@@ -6,19 +8,25 @@ bun run check:fast
 bun run check
 ```
 
-Use a clean branch and isolated worktree per change. See [setup and focused commands](README.md#development). Read the [architecture](docs/specs/personal-agent.md#architecture) and relevant [acceptance scenarios](docs/specs/personal-agent.md#acceptance-criteria) before editing.
+The fast path skips database suites. The full path starts a disposable PostgreSQL cluster. See [setup and focused checks](README.md#development) and [Docker prerequisites](packages/sandbox/README.md#local-tests). Report skips explicitly.
 
-## Where changes belong
+## Find the owner
 
-- Keep the general loop independent of providers. Let the model choose its method. Enforce permissions, budgets, isolation and effect integrity outside the model. Test outcomes and denied effects.
-- Keep Better Auth and execution identity in `packages/identity`, scoped reads in `packages/capabilities/broker`, and domain adapters in `integrations/`. Use public protocols. Never share provider databases or embed procurement logic in the loop.
-- Put package tests beside the code, synthetic evaluation fixtures in `evals/personal/fixtures` and cross-package checks in `tests/`. Keep contributor tooling in `scripts/` separate from runtime behavior.
-- Use Bun, TypeScript and Biome. Add dependencies only with consumers. Use English for code, paths, schema, tests, prompts, comments, docs and commits. Localize user-facing copy and multilingual fixtures separately.
+Read the relevant local guide before editing, including when starting at the root.
 
-## Evidence and recovery
+| Change                                              | Start here                                                                                                                                                                    |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Browser, authentication boundary, personal controls | [Apps guide](apps/AGENTS.md)                                                                                                                                                  |
+| Execution, authority, data, budgets, isolation      | [Packages guide](packages/AGENTS.md)                                                                                                                                          |
+| Product promises and acceptance scenarios           | [Architecture](docs/specs/personal-agent.md#architecture) and [scenarios](docs/specs/personal-agent.md#acceptance-criteria)                                                   |
+| Outcome grading                                     | [Evaluation portfolio](docs/specs/personal-agent.md#evaluation-portfolio), [public examples](evals/personal/portfolio.ts), [fixture guide](evals/personal/fixtures/README.md) |
+| Provider independence                               | [Contract](docs/specs/personal-agent.md#domain-providers) and [architecture tests](tests/architecture.test.ts)                                                                |
+| Task graph, CI, recurring mistakes                  | [Turbo tasks](turbo.json), [workflow](.github/workflows/check.yml), [controls and replay](METALAYER.md)                                                                       |
 
-Run the focused check during development and the full CI command before handoff. Include requirement and scenario IDs, commands, observed outcomes, skips and remaining limits in the PR. Distinguish local, simulated and live evidence.
+## Work safely
 
-After interruption, inspect `git status -sb`, `git diff` and `git diff --cached`. Preserve unrelated work, confirm the remaining scope and rerun the interrupted check from a fresh start. Verify any uncertain external effect before retrying it.
-
-Use synthetic data. Keep secrets, private logs, tracker metadata, user messages and internal paths out of public artifacts and CI output. Keep untrusted CI unprivileged. Real delivery, billed calls, raw collection and live pilots require explicit scope and permission.
+- Use an isolated worktree and a branch per change. On resumption inspect `git status -sb`, `git diff` and `git diff --cached`. Preserve unrelated edits. Reconcile uncertain effects before retrying.
+- Let the model choose methods. Enforce current authority, budgets, isolation and effect integrity outside the model. Keep domain adapters in integrations and their databases separate.
+- Keep code, paths, tests, prompts, documentation and commits in English. Localize user-facing copy and multilingual fixtures separately.
+- This repository is public. Use synthetic data. Keep secrets, private logs, user messages, tracker metadata and internal paths out of commits, PRs and CI logs. Real delivery, billed calls, raw collection and live pilots require explicit scope and permission.
+- Include affected requirements, commands, outcomes, skips and limits in the PR. Public calibration, integrated runtime evidence, sealed evaluation and consented live use each need their own receipts.
