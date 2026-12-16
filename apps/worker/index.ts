@@ -22,6 +22,7 @@ function turnGuard(
 	provider: Runtime["identity"],
 	clock: Host["clock"],
 	source: Execution | null = null,
+	liveDeadline?: () => Promise<number>,
 ) {
 	const { claim } = turn;
 	const deadline = claim.deadline.getTime();
@@ -36,6 +37,9 @@ function turnGuard(
 				? await provider.recheck(structuredClone(source))
 				: null;
 			const current = await provider.recheck(scope);
+			// Effort changes can start another inference without an intervening tool receipt.
+			if (liveDeadline)
+				grantCutoff = Math.min(grantCutoff, await liveDeadline());
 			// Neither clock can extend a grant beyond the other's cutoff.
 			const now = Math.max(Date.now(), clock().getTime());
 			if (expired || !(now < deadline)) {
@@ -255,13 +259,14 @@ export async function runBranch(
 	const { db, clock } = host;
 	const goals = new Goals(db);
 	async function branchDeadline(tx: TransactionSQL) {
-		const [live] = await tx`select least(g.deadline,ev.expires_at, (
+		const [live] =
+			await tx`select clock_timestamp() as now, least(g.deadline,ev.expires_at, (
  select min(s."expiresAt") from identity_execution x join "session" s on s.id=x.session_id
  where x.execution_id in (a.sender,a.receiver))) as cutoff
  from commitment_task t join commitment_goal g on g.id=t.goal join agent_task a on a.task=t.id
  join agent_event ev on ev.branch=t.id and ev.cause is null
  where t.id=${branch} and g.revision=${revision} and g.status='active'`;
-		return live?.cutoff.getTime() ?? 0;
+		return live && live.now < live.cutoff ? live.cutoff.getTime() : 0;
 	}
 	const expired = new Error("Expired handoff");
 	const claim = await db
@@ -305,7 +310,9 @@ export async function runBranch(
 		execution: structuredClone(e),
 	});
 	const l = claim.lease;
-	const guard = turnGuard(turn, adapters.identity, clock);
+	const guard = turnGuard(turn, adapters.identity, clock, null, () =>
+		db.begin(branchDeadline),
+	);
 	const runtime = withCommitments(
 		{
 			...adapters,
@@ -324,6 +331,12 @@ export async function runBranch(
 				levels: adapters.model.levels,
 				async *stream(context, d) {
 					const messages = await inbox(db, e, l, clock);
+					// A receiver must still have its authenticated request after waiting on the inbox lock.
+					if (!messages.length) {
+						guard.cutoff(0);
+						await d.guard();
+						throw Error("Missing delegation");
+					}
 					return yield* adapters.model.stream(
 						{
 							...context,
