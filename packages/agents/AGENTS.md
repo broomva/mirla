@@ -16,4 +16,4 @@ For A47 verify that a cancelled branch signals its parent once without fabricati
 
 Migration 014 marks open root checkpoints for one-time adoption by the original agent. Run `bun run check packages/runtime packages/agents` and confirm an interrupted delivery survives migration replay without a second send.
 
-Retirement locks affected goals before the agent identity, matching claim order. Migration 014 also cancels outstanding roots of agents retired before attribution. Replay it twice and verify a single cancellation revision and a recoverable pending charge.
+Retirement holds the roster lock while it locks affected goals before the agent identity. A concurrent root creation must wait and then recheck its assignment. Migration 014 also cancels outstanding roots of agents retired before attribution. Replay it twice and verify a single cancellation revision and a recoverable pending charge.

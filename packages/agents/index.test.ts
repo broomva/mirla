@@ -422,9 +422,21 @@ describe.skipIf(!socket)("PA-24 / PA-25 / PA-27 durable teammates", () => {
 		);
 	});
 
+	test("A47 unauthorized steering cannot distinguish current and stale revisions", async () => {
+		const f = await team();
+		await f.root();
+		const sibling = await f.execution(f.teammate);
+		for (const revision of [1, 99])
+			await expect(f.goals.steer(sibling, revision, "pause")).rejects.toThrow(
+				"Task access denied",
+			);
+	});
 	test("A47 retirement waits for the goal before fencing its identity", async () => {
 		const f = await team(),
 			{ e, l } = await f.root("goal", f.teammate);
+		await db`insert into identity_goal(person_id,workspace_id,goal_id,work,initiative,expires_at) values(${f.person},'space','late',true,true,now()+interval '1 day')`;
+		const late = await f.execution(f.teammate, "late");
+		let creation: Promise<PromiseSettledResult<string>[]> | undefined;
 		let retirement: Promise<unknown> | undefined;
 		try {
 			await db.begin(async (tx) => {
@@ -438,11 +450,36 @@ describe.skipIf(!socket)("PA-24 / PA-25 / PA-27 durable teammates", () => {
 					if (Date.now() > end) throw Error("Retirement never reached goal");
 					await Bun.sleep(5);
 				}
+				creation = Promise.allSettled([
+					f.goals.create(
+						late,
+						work,
+						new Date(Date.now() + 60000),
+						"tokens",
+						10,
+					),
+				]);
+				// Observe the full chain: goal holder, retirement, then creation.
+				while (true) {
+					const [chain] =
+						await tx`select 1 from pg_locks a join pg_locks b on a.pid=any(pg_blocking_pids(b.pid))
+where not a.granted and not b.granted and pg_backend_pid()=any(pg_blocking_pids(a.pid)) limit 1`;
+					if (chain) break;
+					if (Date.now() > end)
+						throw Error("Creation did not wait for retirement");
+					await Bun.sleep(5);
+				}
 				await tx`select agent_id from agent_identity where agent_id=${e.agentId} for share nowait`;
 			});
 		} finally {
 			await retirement;
 		}
+		expect(await creation).toMatchObject([
+			{ status: "rejected", reason: { message: "Stale agent assignment" } },
+		]);
+		expect(
+			await db`select id from commitment_goal where person_id=${f.person} and goal_id='late'`,
+		).toHaveLength(0);
 		await expect(f.goals.available(e, l)).rejects.toThrow();
 	});
 	test("A47 upgrade cancels roots of an original agent retired before attribution", async () => {

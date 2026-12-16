@@ -174,6 +174,10 @@ export class Goals {
 		required(m.success);
 		required(m.audience);
 		return this.db.begin(async (tx) => {
+			// Retirement holds the roster exclusively while enumerating roots.
+			// Join that order before inserting a goal that a claim could lock.
+			if (e.agentId)
+				await tx`select 1 from agent_roster where person_id=${e.personId} for share`;
 			const [g] =
 				await tx`insert into commitment_goal(person_id,workspace_id,goal_id,mandate,deadline,resource,ceiling)
  values(${e.personId},${e.workspaceId},${e.goalId},${m},${expires},${resource},${units(ceiling)}) returning id`;
@@ -230,13 +234,14 @@ export class Goals {
 			throw Error("Invalid steering");
 		await this.db.begin(billingIsolation, async (tx) => {
 			const g = await lock(tx, e);
+			await pinTask(tx, e, g.id, undefined, true);
 			if (
 				g.status === "cancelled" ||
 				g.status === "complete" ||
 				(input !== "cancel" && g.revision !== revision)
 			)
 				throw Error("Goal changed");
-			await pinTask(tx, e, g.id, undefined, true);
+
 			const status =
 				input === "cancel"
 					? "cancelled"
