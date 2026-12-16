@@ -434,6 +434,19 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 				lookups++;
 				return null;
 			};
+			if (partial) {
+				f.runtime.goals = {
+					available: goals.available.bind(goals),
+					start: goals.start.bind(goals),
+					checkpoint: goals.checkpoint.bind(goals),
+					async recover() {
+						throw Error("Usage requires reconciliation");
+					},
+				};
+				expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+				await goals.wake(f.execution, f.task, 1, "retry settlement");
+				f.runtime.goals = goals;
+			}
 			expect(await run(f.runtime, await f.turn())).toBe("complete");
 			f.runtime.billing = billing;
 			const { receipts } = await billing.inspect(f.execution);

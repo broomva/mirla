@@ -307,11 +307,10 @@ export async function run(runtime: Runtime, turn: Turn) {
 		if (state.level !== "default") note(`${reason} effort: ${state.level}`);
 		state.level = "default";
 	}
-	function save(reason: string, release = false, progressReason = reason) {
-		// A delayed receipt changes the wait status, not the original guard decision.
+	function save(reason: string, release = false) {
+		// A deferred wait must preserve the pending operation's journal phase.
 		const deferred = reason === "uncertain" || reason === "interrupted";
-		if (!(deferred && state.pending && state.reason === "denied"))
-			state.reason = progressReason;
+		if (!(deferred && state.pending)) state.reason = reason;
 		return goals.checkpoint(
 			e,
 			lease,
@@ -459,11 +458,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 			if (!signal.aborted) throw error;
 		}
 		// Release the lease without losing the pre-dispatch journal phase.
-		await save(
-			"interrupted",
-			true,
-			state.pending ? state.reason : "interrupted",
-		);
+		await save("interrupted", true);
 		return "interrupted";
 	}
 	try {
