@@ -4,7 +4,7 @@ import re
 import sys
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 import mistune
 import yaml
@@ -112,10 +112,10 @@ def check_guide(directory, root):
         raise SystemExit(f"{directory}: use @AGENTS.md as the sole Claude import.")
     targets = set()
     for link in guide_links(parse_markdown(guide.read_text())):
-        if "://" in link:
+        route = urlsplit(link)
+        if route.scheme or route.netloc:
             continue
-        route, _, fragment = link.partition("#")
-        name = route.partition("?")[0]
+        name, fragment = route.path, route.fragment
         target = (directory / unquote(name)).resolve() if name else guide.resolve()
         if not target.is_relative_to(root.resolve()) or not target.is_file():
             raise SystemExit(f"{guide}: broken route {link}. Link the existing file.")

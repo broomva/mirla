@@ -25,6 +25,23 @@ class GovernanceTest(unittest.TestCase):
             guide.write_text("# Work safely\n[local](#work-safely) [test](README.md?plain=1#local-tests-1)")
             workspace["check_guide"](root, root)
 
+    def test_external_urls_inside_local_routes(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            guide = root / "AGENTS.md"
+            (root / "CLAUDE.md").write_text("@AGENTS.md")
+            (root / "README.md").write_text("# Setup")
+            for link, error in (
+                ("missing.md?source=https://example.com", "broken route"),
+                ("README.md#https://example.com", "broken heading"),
+            ):
+                guide.write_text(f"[missing]({link})")
+                with self.subTest(link=link), self.assertRaisesRegex(SystemExit, error):
+                    workspace["check_guide"](root, root)
+            guide.write_text("[remote](https://example.com/missing.md) "
+                             "[local](README.md?source=https://example.com#setup)")
+            self.assertEqual(workspace["check_guide"](root, root), {root / "README.md"})
+
     def test_local_action_paths(self):
         pin = workspace["check_pin"]
         pin("./.github/actions/example")
