@@ -307,6 +307,26 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 				unexpectedIO,
 			),
 		).rejects.toThrow("Invalid resource balance");
+		for (const patch of [
+			{ events: [42] },
+			{ events: new Array(1) },
+			{ events: null },
+			{ lease: null },
+			{ lease: { ...replacement.lease, revision: 0 } },
+			{ lease: { ...replacement.lease, fence: " " } },
+			{ lease: { ...replacement.lease, task: "" } },
+		]) {
+			await expect(
+				recoverContext(
+					{ available: unexpectedIO },
+					{ inspect: unexpectedIO },
+					e,
+					Object.assign({ ...replacement }, patch),
+					fresh.live,
+					unexpectedIO,
+				),
+			).rejects.toThrow("Invalid context references");
+		}
 		for (const field of ["leaseEndsAt", "deadline", "mandateExpiresAt"]) {
 			for (const date of [new Date(0), new Date(NaN)]) {
 				await expect(

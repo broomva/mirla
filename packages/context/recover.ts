@@ -116,6 +116,14 @@ export async function recoverContext(
 ): Promise<Context> {
 	const [e, c, profile] = structuredClone([execution, claim, adapter] as const);
 	validateProfile(profile, c.assignment);
+	if (
+		!strings(c.events) ||
+		!text(c.lease?.task) ||
+		!text(c.lease.fence) ||
+		!Number.isSafeInteger(c.lease.revision) ||
+		c.lease.revision < 1
+	)
+		throw Error("Invalid context references");
 	if (!isResource(c.resource)) throw Error("Invalid resource balance");
 	const started = Date.now();
 	for (const end of [c.deadline, c.leaseEndsAt, c.mandateExpiresAt])
