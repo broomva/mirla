@@ -68,6 +68,11 @@ function integrationReference(
 ) {
 	if (!names.size) return;
 	const references = new Set<string>();
+	function addTypeReference(value: unknown) {
+		if (typeof value !== "string") return;
+		const path = value.replaceAll("\\", "/");
+		references.add(path.replace(/^(?:.*\/)?node_modules\//, ""));
+	}
 	if (/(^|\/)package\.json$/.test(path)) {
 		const manifest = JSON.parse(source);
 		for (const field of [
@@ -88,10 +93,30 @@ function integrationReference(
 			for (const token of command.split(/[\s"'\x60=;&|()]+/))
 				references.add(token);
 		}
+	} else if (/(^|\/)tsconfig(?:\..+)?\.json$/.test(path)) {
+		const config = Bun.JSONC.parse(source) as {
+			extends?: unknown;
+			compilerOptions?: { types?: unknown };
+		};
+		for (const base of [config.extends].flat()) addTypeReference(base);
+		if (Array.isArray(config.compilerOptions?.types)) {
+			for (const type of config.compilerOptions.types) addTypeReference(type);
+		}
 	} else if (!path.endsWith(".json")) {
 		const parsed = parseSync(path, source);
 		if (parsed.errors.length)
 			throw new Error(`Cannot check provider imports in ${path}`);
+		// Only leading line comments can be TypeScript reference directives.
+		const firstStatement = parsed.program.body[0]?.start ?? source.length;
+		for (const comment of parsed.comments) {
+			if (comment.start >= firstStatement) break;
+			if (comment.type !== "Line") continue;
+			const directive = /^\/\s*<reference\s+([^>]*)\/>/i.exec(comment.value);
+			if (directive)
+				addTypeReference(
+					/(?:^|\s)(?:types|path)\s*=\s*(["'])(.*?)\1/i.exec(directive[1])?.[2],
+				);
+		}
 		function unwrap(node: Argument) {
 			while (
 				node.type === "TSAsExpression" ||
@@ -208,9 +233,62 @@ test("recognize package references without treating ordinary source strings as d
 	}
 });
 
+test("reject provider type dependencies in TypeScript configs and directives", () => {
+	const names = new Set(["@mirla/records", "archive"]);
+	for (const config of [
+		{ extends: "@mirla/records" },
+		{ extends: ["./base.json", "@mirla/records/config.json"] },
+		{ compilerOptions: { types: ["bun", "@mirla/records/globals"] } },
+	]) {
+		expect(
+			integrationReference("tsconfig.json", JSON.stringify(config), names),
+		).toBe("@mirla/records");
+	}
+	expect(
+		integrationReference(
+			"packages/runtime/tsconfig.build.json",
+			'{ /* build */ "compilerOptions": { "types": ["archive"], }, }',
+			names,
+		),
+	).toBe("archive");
+	for (const directive of [
+		'/// <reference types="@mirla/records" />',
+		"/// <reference types='@mirla/records/globals' />",
+		'/// <reference path="@mirla/records/index.d.ts" />',
+		'/// <reference path="../../node_modules/@mirla/records/index.d.ts" />',
+	]) {
+		expect(
+			integrationReference(
+				"index.d.ts",
+				`/* header */\n${directive}\nexport {};`,
+				names,
+			),
+		).toBe("@mirla/records");
+	}
+});
+
+test("allow unrelated types, local declarations and directive examples", () => {
+	const names = new Set(["archive"]);
+	const config = {
+		extends: "./archive/base.json",
+		compilerOptions: { types: ["bun", "archive-extra"] },
+	};
+	expect(
+		integrationReference("tsconfig.json", JSON.stringify(config), names),
+	).toBeUndefined();
+	for (const source of [
+		'/// <reference types="archive-extra" />',
+		'/// <reference path="./archive/local.d.ts" />',
+		'const example = `/// <reference types="archive" />`',
+		'export {};\n/// <reference types="archive" />',
+	]) {
+		expect(integrationReference("index.ts", source, names)).toBeUndefined();
+	}
+});
+
 function* corePaths() {
 	yield "package.json";
-	yield "tsconfig.json";
+	yield* new Bun.Glob("tsconfig{,.*}.json").scanSync({ cwd: root });
 	yield* coreFiles.scanSync({ cwd: root });
 }
 
