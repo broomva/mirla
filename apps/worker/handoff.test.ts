@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { inbox } from "../../packages/agents/handoffs";
 import { Billing } from "../../packages/billing";
 import { Goals } from "../../packages/commitments/goals";
@@ -256,6 +256,56 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 					).toHaveLength(0);
 				});
 			});
+		for (const receiver of [false, true])
+			test(`A45 session renewal cannot extend a pinned database cutoff, receiver=${receiver}`, async () => {
+				await scenario(async ({ root, peer, host, db }, steps, seen) => {
+					if (receiver) {
+						steps.push(
+							call("agents.delegate", { ...draft, recipient: peer.agentId }),
+						);
+						await createWorker(host, root).dispatch(signal, "request");
+					}
+					const [request] =
+						await db`select branch,revision from agent_event where cause is null`;
+					const before = seen.length;
+					const start = host.start;
+					steps.push({ kind: "effort", level: "default" });
+					const [session] =
+						await db`update "session" set "expiresAt"=clock_timestamp()+interval '1 second' returning "expiresAt"`;
+					host.start = (turn) => {
+						const adapters = start(turn);
+						return {
+							...adapters,
+							model: {
+								...adapters.model,
+								async *stream(c, d) {
+									const result = yield* adapters.model.stream(c, d);
+									await db`update "session" set "expiresAt"=now()+interval '1 day'`;
+									await db`select pg_sleep_until(${session.expiresAt})`;
+									return result;
+								},
+							},
+						};
+					};
+					// Only PostgreSQL advances past the original session deadline.
+					setSystemTime(new Date());
+					try {
+						if (receiver)
+							await runBranch(
+								host,
+								peer,
+								request.branch,
+								request.revision,
+								signal,
+							);
+						else await createWorker(host, root).dispatch(signal, "request");
+						expect(seen.length - before).toBe(1);
+					} finally {
+						setSystemTime();
+					}
+				});
+			});
+
 		for (const decision of ["approval", "effort"])
 			for (const expired of [false, true]) {
 				test(`A45 shortened sender session during ${decision}, expired=${expired}`, async () => {

@@ -24,8 +24,8 @@ function turnGuard(
 	turn: Turn,
 	provider: Runtime["identity"],
 	clock: Host["clock"],
-	source: Execution | null = null,
-	liveDeadline?: () => Promise<number>,
+	source: Execution | null,
+	liveDeadline: () => Promise<{ now: Date; cutoff: Date } | undefined>,
 ) {
 	const { claim } = turn;
 	const deadline = claim.deadline.getTime();
@@ -41,10 +41,10 @@ function turnGuard(
 				: null;
 			const current = await provider.recheck(scope);
 			// Effort changes can start another inference without an intervening tool receipt.
-			if (liveDeadline)
-				grantCutoff = Math.min(grantCutoff, await liveDeadline());
-			// Neither clock can extend a grant beyond the other's cutoff.
-			const now = Math.max(Date.now(), clock().getTime());
+			const live = await liveDeadline();
+			if (!live) return null;
+			// Renewal cannot move a pinned cutoff past any of the three clocks.
+			const now = Math.max(live.now.getTime(), Date.now(), clock().getTime());
 			if (expired || !(now < deadline)) {
 				expired = true;
 				return null;
@@ -65,6 +65,7 @@ function turnGuard(
 			// A later read cannot extend authority already used by this turn.
 			grantCutoff = Math.min(
 				grantCutoff,
+				live.cutoff.getTime(),
 				current.expiresAt.getTime(),
 				grant?.expiresAt.getTime() ?? Infinity,
 			);
@@ -233,7 +234,7 @@ export function createWorker(
  and x.execution_id in (${direct.executionId},${source?.executionId ?? null})
  and (s.id is not null or (link.link_id is not null and link.revoked_at is null))
  group by g.deadline having count(*)=${source ? 2 : 1}`;
-				return live && live.now < live.cutoff ? live.cutoff.getTime() : 0;
+				return live;
 			}
 			const guard = turnGuard(
 				turn,
@@ -313,7 +314,7 @@ export async function runBranch(
  where t.id=${branch} and g.revision=${revision} and g.status='active'
  and (s.id is not null or (link.link_id is not null and link.revoked_at is null))
  group by g.deadline,ev.expires_at having count(*)=2`;
-		return live && live.now < live.cutoff ? live.cutoff.getTime() : 0;
+		return live;
 	}
 
 	const claim = await db
@@ -333,7 +334,7 @@ export async function runBranch(
 
 			// Both credentials are now pinned. Roll back even the attempt if a lock wait crossed expiry.
 			const limit = Math.min(
-				await branchDeadline(tx),
+				(await branchDeadline(tx))?.cutoff.getTime() ?? 0,
 				acquired?.mandateExpiresAt.getTime() ?? Infinity,
 			);
 			const [time] = await tx`select clock_timestamp() as now`;
@@ -423,7 +424,7 @@ export async function runBranch(
 					// Goals pinned both assignments and their credentials during close.
 					const live = await branchDeadline(tx);
 					const cutoff = Math.min(
-						live,
+						live?.cutoff.getTime() ?? 0,
 						authority.mandateExpiresAt.getTime(),
 						intent.expires_at.getTime(),
 						claim.deadline.getTime(),

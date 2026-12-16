@@ -170,7 +170,7 @@ export class Delivery {
 					const eligible =
 						!!e.agentId &&
 						!!roster &&
-						(p?.reply
+						(p?.reply != null || p?.reply_fence != null
 							? p.reply === e.executionId && p.reply_fence === l.fence
 							: authority.initiative &&
 								(roster.primary_id === e.agentId ||
