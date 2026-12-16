@@ -451,8 +451,11 @@ test("A30 allowed reads, cross-tenant denials with south control, scoped handles
 			expect(await n.client.read(cN, n.handle(l))).toEqual({
 				status: "denied",
 			});
-		for (const l of ["LeakTool", "LeakHttp"])
-			expect((await n.client.read(cN, n.handle(l))).status).toBe("failed");
+		for (const label of ["LeakTool", "LeakHttp"]) {
+			const result = await n.client.read(cN, n.handle(label));
+			clean(result, proc.secrets);
+			expect(Bun.deepEquals(result, { status: "failed" }, true)).toBeTrue();
+		}
 
 		// A transport error also gives "failed". Verify both successful
 		// responses actually carried the synthetic token without logging it.
