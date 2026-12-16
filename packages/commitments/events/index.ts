@@ -249,6 +249,21 @@ export class Events {
 			const ctx = await scope(tx, e);
 			const s = (await records(tx, e)).find((r) => r.id === id);
 			const now = this.clock();
+			// A final weekly wake is still editable until a lease observes it.
+			// The goal lock serializes this check and withdrawal with claim.
+			if (
+				s?.state === "spent" &&
+				s.kind === "weekly" &&
+				typeof a === "object" &&
+				a &&
+				!(a instanceof Date)
+			) {
+				const [pending] =
+					await tx`select from personal_batch b join commitment_event ev on ev.event_id=b.id::text
+ where b.subscription=${s.id} and ev.task=${s.task} and ev.revision=${s.revision}
+ and not ev.processed and ev.observed_by is null limit 1`;
+				if (pending) s.state = "active";
+			}
 			if (
 				!s ||
 				s.expires_at <= now ||
@@ -272,6 +287,12 @@ export class Events {
 			if (a instanceof Date) {
 				valid(a);
 				if (w || s.kind === "discovery") throw Error("Wrong schedule");
+				if (s.kind === "watch") {
+					if (s.next_at?.getTime() === a.getTime()) return;
+					const [fired] =
+						await tx`select from personal_batch where subscription=${s.id} and due_at=${a} limit 1`;
+					if (fired) return;
+				}
 				at = a;
 			} else if (a !== "resume") {
 				if (!w || !a) throw Error("Wrong schedule");
