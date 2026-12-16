@@ -228,6 +228,28 @@ describe.skipIf(!socket)("PA-07, PA-13, PA-19 private learning", () => {
 			await skills.reflect(turn, { ...instruction, required: [] }, uuid()),
 		).toBeNull();
 	});
+	test("A37 corrections to later observations retire pending and promoted advice", async () => {
+		const { e, skills, observe, propose, origins } = await fixture();
+		await observe("fold");
+		await observe("fold");
+		const active = await propose();
+		expect(await skills.promote(e, active, true)).toBeTrue();
+		const pending = await propose();
+		const later = await observe("fold");
+		const { revision } = await memory.correct(e, later, {
+			subject: "Normalize LABELS",
+			assertion: "trim",
+			expiresAt: deadline,
+		});
+		origins.set(revision, "experience");
+		expect(await skills.promote(e, pending, true)).toBeFalse();
+		expect(await skills.inspect(e, pending)).toBeNull();
+		expect(await skills.load(e, subject, uuid())).toBeNull();
+		expect(await skills.discover(e)).toEqual([]);
+		const updated = await propose();
+		expect(await skills.promote(e, updated, true)).toBeTrue();
+		expect((await skills.load(e, subject, uuid()))?.advice).toBe("trim");
+	});
 	test("A37 correction transfers to another task and forgetting invalidates pinned reads", async () => {
 		const { e, turn, skills, observe, propose, origins } = await fixture();
 		await observe("fold");

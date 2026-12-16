@@ -146,6 +146,20 @@ export function privateSkills(
 				g.mandate.audience !== "owner"
 			)
 				throw Error("Private learning denied");
+			// A correction can supersede an observation recorded after reflection.
+			// Retire versions that never considered it, including rollback candidates.
+			const corrections: { revision: string; subject: string }[] =
+				await tx`select revision,subject from memory_record
+ where person_id=${e.personId} and workspace_id=${e.workspaceId} and goal_id=${e.goalId}
+ and source_id is null and collection='private' and confidence is null and parent is null
+ and supersedes is not null and expires_at>clock_timestamp() for share`;
+			const applicable = corrections
+				.filter((r) => origin(r.revision) === "experience")
+				.map((r) => ({ revision: r.revision, topic: topicFor(r.subject) }));
+			if (applicable.length)
+				await tx`delete from skill_version v using jsonb_to_recordset(${tx.json(applicable)}) as c(revision uuid,topic text)
+ where v.goal=${g.id} and v.topic=c.topic and not exists
+ (select from skill_support s where s.version=v.id and s.revision=c.revision)`;
 			return fn(tx, g.id, g.mandate.capabilities, authority.initiative);
 		});
 	}
