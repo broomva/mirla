@@ -69,8 +69,16 @@ def check_governance(gate, jobs):
                 or not all(isinstance(value, str) and value.strip() for value in values)
                 or not minimum.issubset(values)):
             raise SystemExit(f"Restore {field} as a list containing {sorted(minimum)}.")
-    if missing := set(gate["required_checks"]) - jobs.keys():
-        raise SystemExit(f"Restore the missing required CI jobs: {sorted(missing)}")
+    for name in gate["required_checks"]:
+        job = jobs.get(name)
+        if not isinstance(job, dict):
+            raise SystemExit(f"Restore the required CI job {name}.")
+        steps = job.get("steps", [])
+        if not isinstance(steps, list) or (not steps and not job.get("uses")):
+            raise SystemExit(f"{name}: restore the required steps or reusable workflow.")
+        for item in [job, *steps]:
+            if not isinstance(item, dict) or item.get("continue-on-error", False) is not False:
+                raise SystemExit(f"{name}: require failures to propagate from the job and each step.")
 
 
 def check_workspace_guides(root, patterns, required_indexes=()):

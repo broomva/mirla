@@ -104,7 +104,19 @@ class GovernanceTest(unittest.TestCase):
             "required_checks": ["check", "security", "stability-check"],
             "required_strata": ["A", "B", "C"],
         }
-        jobs = dict.fromkeys(gate["required_checks"])
+        step = {"run": "echo check"}
+        jobs = {name: {"steps": [step]} for name in gate["required_checks"]}
+        check_governance(gate, jobs)
+        for name, job in jobs.items():
+            for invalid in (None, {}, {"steps": []}, {"steps": [None]}):
+                with self.subTest(name=name, job=invalid), self.assertRaisesRegex(SystemExit, name):
+                    check_governance(gate, {**jobs, name: invalid})
+            for value in (True, "false", None, "${{ always() }}"):
+                flag = {"continue-on-error": value}
+                for invalid in ({**job, **flag}, {"steps": [step, {**step, **flag}]}):
+                    with self.subTest(name=name, job=invalid), self.assertRaisesRegex(SystemExit, name):
+                        check_governance(gate, {**jobs, name: invalid})
+        jobs["security"] = {"continue-on-error": False, "steps": [{**step, "continue-on-error": False}]}
         check_governance(gate, jobs)
         for field, values in gate.items():
             with self.subTest(missing=field), self.assertRaisesRegex(SystemExit, field):
