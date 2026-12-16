@@ -490,6 +490,25 @@ describe.skipIf(!socket)("Personal commitment worker", () => {
 		);
 		expect(await f.restart().next()).toHaveLength(1);
 	});
+	for (const source of [false, true])
+		test(`A45 a shortened root session stops effort changes, source=${source}`, async () => {
+			const f = await fixture();
+			const id = crypto.randomUUID();
+			const scope = source ? f.source : f.direct;
+			await db`insert into "session"(id,"expiresAt",token,"updatedAt","userId") values(${id},'2099-01-01',${id},now(),${scope.personId})`;
+			await db`update identity_execution set session_id=${id} where execution_id=${scope.executionId}`;
+			const cutoff = "2032-03-05T12:01:00Z";
+			f.during(async () => {
+				await db`update "session" set "expiresAt"=${new Date(cutoff)} where id=${id}`;
+				f.at(cutoff);
+			});
+			const result = await f.request({ kind: "effort", level: "default" });
+			expect(f.contexts).toHaveLength(1);
+			expect(result.status).toBe("denied");
+			expect((await f.goals.inspect(f.direct)).remaining).toBe(59);
+			expect((await f.request()).status).toBe("denied");
+			expect(f.starts).toHaveLength(1);
+		});
 	test("A3 revoked source cannot start a pending change", async () => {
 		const f = await fixture();
 		await f.request(watch);

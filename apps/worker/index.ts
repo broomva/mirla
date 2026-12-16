@@ -126,6 +126,7 @@ export function createWorker(
 		) {
 			signal.throwIfAborted();
 			const elapsed = Error("Goal deadline reached");
+			const expired = Error("Worker credential expired");
 			const admission = await db
 				.begin(async (tx) => {
 					// Serialize the sweep, source binding check and claim with event intake.
@@ -134,11 +135,22 @@ export function createWorker(
  and goal_id=${direct.goalId} and status='active' for update`;
 					const authority = await pin(tx, direct, true);
 					if (!goal) return { status: "idle", gaps: [] };
+					const bound = source ? await pin(tx, source) : null;
+					const credentialLimit = Math.min(
+						authority.mandateExpiresAt.getTime(),
+						authority.sessionExpiresAt?.getTime() ?? Infinity,
+						bound?.sessionExpiresAt?.getTime() ?? Infinity,
+						bound?.mandateExpiresAt.getTime() ?? Infinity,
+					);
 					async function checkDeadline() {
-						const [row] =
-							await tx`select clock_timestamp() < ${goal.deadline}::timestamptz as current`;
-						const now = Math.max(Date.now(), clock().getTime());
-						if (!row.current || !(now < goal.deadline.getTime())) throw elapsed;
+						const [row] = await tx`select clock_timestamp() as now`;
+						const now = Math.max(
+							row.now.getTime(),
+							Date.now(),
+							clock().getTime(),
+						);
+						if (!(now < goal.deadline.getTime())) throw elapsed;
+						if (!(now < credentialLimit)) throw expired;
 					}
 					await checkDeadline();
 					async function admit() {
@@ -176,13 +188,18 @@ export function createWorker(
 							host.leaseMs,
 						);
 						if (!claim) return { status: "idle", gaps };
-						return { claim, gaps };
+						return {
+							claim: { ...claim, mandateExpiresAt: new Date(credentialLimit) },
+							gaps,
+						};
 					}
 					const result = await admit();
 					await checkDeadline();
 					return result;
 				})
 				.catch((error) => {
+					if (error === expired)
+						return { status: "denied", gaps: [], claim: undefined };
 					if (error !== elapsed) throw error;
 					return { status: "reassess", gaps: [], claim: undefined };
 				});
@@ -199,7 +216,29 @@ export function createWorker(
 				execution: structuredClone(direct),
 				claim: structuredClone(claim),
 			});
-			const guard = turnGuard(turn, adapters.identity, clock, source);
+			// Provider grants can outlive the direct or file session. Refresh both
+			// independently of tool use and retain the earliest cutoff seen this turn.
+			async function rootDeadline() {
+				const [live] =
+					await db`select clock_timestamp() as now, least(g.deadline,min(a.expires_at),min(s."expiresAt")) as cutoff
+ from commitment_task t join commitment_goal g on g.id=t.goal
+ join identity_execution x on x.person_id=g.person_id and x.workspace_id=g.workspace_id and x.goal_id=g.goal_id
+ join identity_authority a on a.person_id=x.person_id and a.workspace_id=x.workspace_id and a.goal_id=x.goal_id
+ left join "session" s on s.id=x.session_id
+ left join identity_link link on link.link_id=x.link_id
+ where t.id=${claim.lease.task} and g.status='active' and g.revision=${claim.lease.revision}
+ and x.execution_id in (${direct.executionId},${source?.executionId ?? null})
+ and (s.id is not null or (link.link_id is not null and link.revoked_at is null))
+ group by g.deadline having count(*)=${source ? 2 : 1}`;
+				return live && live.now < live.cutoff ? live.cutoff.getTime() : 0;
+			}
+			const guard = turnGuard(
+				turn,
+				adapters.identity,
+				clock,
+				source,
+				rootDeadline,
+			);
 			const runtime = withCommitments(
 				{
 					...adapters,
