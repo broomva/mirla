@@ -131,7 +131,7 @@ async function spawnProvider(profile: Profile, withSouth = false) {
 					const m = raw as ChildMsg;
 					if (m.op === "res") {
 						self.reqs = m.reqs;
-						self.denied = m.denied;
+						self.trace.push([m.method, m.status]);
 						const w = pending.get(m.id);
 						if (w) {
 							pending.delete(m.id);
@@ -187,7 +187,7 @@ async function spawnProvider(profile: Profile, withSouth = false) {
 		env: [] as string[],
 		dispatches: 0,
 		reqs: 0,
-		denied: 0,
+		trace: [] as [string, number][],
 		lateDiscarded: 0,
 		hold: (ignoreCancel = false) => post({ op: "hold", ignoreCancel }),
 		waitFor,
@@ -410,6 +410,7 @@ test("A30 allowed reads, cross-tenant denials with south control, scoped handles
 		const n = await mount(proc, cN, NORTH, "north");
 		const s = await mount(proc, cS, SOUTH, "south");
 
+		const start = proc.trace.length;
 		const nT = await readOk(n.client, cN, n.handle("Tool"));
 		expect(nT.text).toBe("atlas-north-r1");
 		expect(await readOk(n.client, cN, n.handle("Http"))).toEqual(nT);
@@ -417,12 +418,19 @@ test("A30 allowed reads, cross-tenant denials with south control, scoped handles
 		expect(sT.tenant).toBe("south");
 		expect(await readOk(s.client, cS, s.handle("SouthHttp"))).toEqual(sT);
 
-		const denied0 = proc.denied;
 		for (const l of ["CrossTool", "CrossHttp"])
 			expect(await n.client.read(cN, n.handle(l))).toEqual({
 				status: "denied",
 			});
-		expect(proc.denied).toBe(denied0 + 2);
+		// Confirm the child actually received both transports for every pair.
+		expect(proc.trace.slice(start)).toEqual([
+			["POST", 200],
+			["GET", 200],
+			["POST", 200],
+			["GET", 200],
+			["POST", 403],
+			["GET", 403],
+		]);
 		for (const l of ["LeakTool", "LeakHttp"])
 			expect(await n.client.read(cN, n.handle(l))).toEqual({
 				status: "failed",

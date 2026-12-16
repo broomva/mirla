@@ -18,7 +18,7 @@ export type ChildMsg =
 			status: number;
 			body: string;
 			reqs: number;
-			denied: number;
+			method: string;
 	  };
 
 type Spec = readonly [string, string, "north" | "south", string, boolean?];
@@ -43,7 +43,6 @@ function runServer() {
 	let north = "";
 	let south: string | undefined;
 	let reqs = 0;
-	let denied = 0;
 	let holdNext: boolean | null = null;
 	const held = new Map<number, [boolean, () => void]>();
 
@@ -61,7 +60,6 @@ function runServer() {
 		id?: unknown,
 	): [number, string, boolean] {
 		if (r[2] !== t) {
-			denied++;
 			return [403, '{"error":"forbidden"}', true];
 		}
 		const text = JSON.stringify({
@@ -161,7 +159,7 @@ function runServer() {
 		} else if (m.op === "req") {
 			const [status, body, isRead] = evaluate(m.req);
 			const send = () =>
-				emit({ op: "res", id: m.id, status, body, reqs, denied });
+				emit({ op: "res", id: m.id, status, body, reqs, method: m.req[0] });
 			if (isRead && holdNext !== null) {
 				held.set(m.id, [holdNext, send]);
 				holdNext = null;
