@@ -6,4 +6,5 @@ correct=${BSTACK_CORRECT:-"$HOME/.agents/skills/correct/scripts/correct.py"}
 test -s .control/rcs-parameters.toml || { echo "Restore .control/rcs-parameters.toml" >&2; exit 1; }
 bash "$bstack/scripts/compute-lambda.sh" --strict --human --config=.control/rcs-parameters.toml
 python3 -I scripts/workspace.py
+python3 -I scripts/test_workspace.py
 python3 -I -B "$correct" check

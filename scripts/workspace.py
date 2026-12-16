@@ -26,6 +26,20 @@ def check_guide(directory):
             raise SystemExit(f"{guide}: broken route {link}. Link the existing file.")
 
 
+def check_governance(gate, jobs):
+    for field, minimum in (
+        ("required_checks", {"check", "security", "stability-check"}),
+        ("required_strata", {"A", "B", "C"}),
+    ):
+        values = gate.get(field) if isinstance(gate, dict) else None
+        if (not isinstance(values, list)
+                or not all(isinstance(value, str) and value.strip() for value in values)
+                or not minimum.issubset(values)):
+            raise SystemExit(f"Restore {field} as a list containing {sorted(minimum)}.")
+    if missing := set(gate["required_checks"]) - jobs.keys():
+        raise SystemExit(f"Restore the missing required CI jobs: {sorted(missing)}")
+
+
 def check_workspace():
     for directory in (ROOT, ROOT / "apps", ROOT / "packages"):
         check_guide(directory)
@@ -49,10 +63,8 @@ def check_workspace():
                 if ref.startswith("oven-sh/setup-bun@") and "bun@" + str(options.get("bun-version")) != manager:
                     raise SystemExit(f"{workflow}: match setup-bun to {manager}.")
     policy = yaml.safe_load((ROOT / ".control/policy.yaml").read_text())
-    required = policy["auto_merge"]["gates"]["governance"]["required_checks"]
     jobs = yaml.safe_load((workflows / "check.yml").read_text())["jobs"]
-    if missing := set(required) - jobs.keys():
-        raise SystemExit(f"Restore the missing required CI jobs: {sorted(missing)}")
+    check_governance(policy["auto_merge"]["gates"].get("governance"), jobs)
 
 
 if __name__ == "__main__":
