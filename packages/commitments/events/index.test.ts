@@ -123,6 +123,27 @@ describe.skipIf(!socket)("PA-08/09/17/21–23 personal events", () => {
 		await admin`drop database ${admin(database)}`.simple();
 		await admin.close();
 	});
+	test("A3 listing reads committed state while the goal and subscription are being edited", async () => {
+		const { e } = await assigned("concurrent-list");
+		const id = await events.book(e, watch());
+		const reader = new SQL({ ...options, max: 1 });
+		try {
+			await reader`set lock_timeout='500ms'`;
+			const view = new Events(
+				reader,
+				() => key,
+				() => now,
+			);
+			await db.begin(async (tx) => {
+				await tx`select from commitment_goal where goal_id=${e.goalId} for update`;
+				await tx`update personal_commitment set state='paused' where id=${id}`;
+				expect((await view.list(e))[0].state).toBe("active");
+			});
+			expect((await view.list(e))[0].state).toBe("paused");
+		} finally {
+			await reader.close();
+		}
+	});
 	test("A3 restart, race file with fallback, replay both and resume by timer alone", async () => {
 		for (const file of [true, false]) {
 			const { e, task } = await assigned(`race${file}`);

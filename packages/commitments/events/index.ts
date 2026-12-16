@@ -90,19 +90,24 @@ async function nextWeek(
 	return row.at;
 }
 
-async function scope(tx: TransactionSQL, e: Execution) {
+async function scope(
+	tx: TransactionSQL,
+	e: Execution,
+	mode: "lock" | "snapshot" = "lock",
+) {
 	const [goal] =
 		await tx`select g.id,g.revision,g.status,g.deadline,g.mandate,t.id as task,t.state
  from commitment_goal g join commitment_task t on t.goal=g.id and t.parent is null
- where g.person_id=${e.personId} and g.workspace_id=${e.workspaceId} and g.goal_id=${e.goalId} for update of g`;
+ where g.person_id=${e.personId} and g.workspace_id=${e.workspaceId} and g.goal_id=${e.goalId} ${mode === "lock" ? tx`for update of g` : tx``}`;
 	const grant = await pin(tx, e);
 	return { goal, grant };
 }
 async function records(
 	tx: TransactionSQL,
 	e: Execution,
+	mode: "lock" | "snapshot" = "lock",
 ): Promise<Subscription[]> {
-	return tx`select * from personal_commitment where person_id=${e.personId} and workspace_id=${e.workspaceId} and goal_id=${e.goalId} and source=${e.sourceId ?? ""} and grant_revision=${e.grantRevision} order by id for update`;
+	return tx`select * from personal_commitment where person_id=${e.personId} and workspace_id=${e.workspaceId} and goal_id=${e.goalId} and source=${e.sourceId ?? ""} and grant_revision=${e.grantRevision} order by id ${mode === "lock" ? tx`for update` : tx``}`;
 }
 function eligible(
 	s: Subscription,
@@ -211,10 +216,10 @@ export class Events {
 	}
 	async list(execution: Execution) {
 		const e = structuredClone(execution);
-		return this.db.begin(async (tx) => {
-			const ctx = await scope(tx, e);
+		return this.db.begin("ISOLATION LEVEL REPEATABLE READ", async (tx) => {
+			const ctx = await scope(tx, e, "snapshot");
 			const now = this.clock();
-			return (await records(tx, e)).map((s) => ({
+			return (await records(tx, e, "snapshot")).map((s) => ({
 				id: s.id,
 				kind: s.kind,
 				reason: s.reason,

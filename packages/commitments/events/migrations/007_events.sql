@@ -57,3 +57,4 @@ create table personal_evidence (
     batch uuid not null references personal_batch,
     primary key(subscription,version)
 );
+create index personal_evidence_batch on personal_evidence(batch, version);
