@@ -521,8 +521,14 @@ async function withdraw(tx: TransactionSQL, s: Subscription, revision: number) {
 		if (row.prior_reason === null) continue;
 		await tx`update personal_batch set prior_reason=null,prior_wake=null where id=${row.id}`;
 		const [other] =
-			await tx`select event_id from commitment_event where task=${s.task} and revision=${s.revision} and not processed limit 1`;
+			await tx`select ev.event_id,c.reason from commitment_event ev
+ left join personal_batch b on b.id::text=ev.event_id
+ left join personal_commitment c on c.id=b.subscription and c.task=ev.task
+ where ev.task=${s.task} and ev.revision=${revision} and not ev.processed
+ order by c.reason is null,ev.event_id limit 1`;
 		if (other) {
+			await tx`update commitment_task set reason=${other.reason ?? "Pending event"} where id=${s.task} and state='ready' and fence is null`;
+			if (other.reason === null) continue;
 			await tx`update personal_batch set prior_reason=${row.prior_reason},prior_wake=${row.prior_wake} where id::text=${other.event_id}`;
 		} else {
 			await tx`update commitment_task set state='waiting',reason=${row.prior_reason},wake_at=${row.prior_wake}

@@ -323,6 +323,20 @@ describe.skipIf(!socket)("PA-08/09/17/21–23 personal events", () => {
 			expect((await goals.claim(direct, task, 2, 60000))?.events).toEqual([]);
 		});
 	}
+	test("A3 withdrawal transfers the wake reason to the surviving subscription", async () => {
+		const { e, task } = await assigned("remaining-watch");
+		const first = await events.book(e, watch());
+		await events.book(e, {
+			...watch("second"),
+			reason: "Review surviving change",
+		});
+		await send(e, 1);
+		const { wakes } = await send(e, 1, "second");
+		await events.edit(e, first, "cancel");
+		const next = await goals.claim(e, task, 1, 60000);
+		expect(next?.events).toEqual(wakes);
+		expect(next?.reason).toBe("Review surviving change");
+	});
 	test("A3 expired subscriptions reject pause and cancel", async () => {
 		const { e } = await assigned("expired-edit");
 		const id = await events.book(e, watch());
