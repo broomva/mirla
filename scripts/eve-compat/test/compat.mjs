@@ -686,11 +686,36 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 		assert.equal(admit.status, 200);
 		assert.equal((await command("admit", admission)).status, 409);
 		const workerDirective = admit.data.input;
+		const owner = {
+			principal: "mirla-compat:user:principal-a",
+			session: session.id,
+		};
+		const operation = (payload) =>
+			callControlEndpoint({
+				baseUrl: controlUrl,
+				secret: toolKey,
+				caller: "eve-host",
+				path: "/control/v1/operation",
+				payload,
+			});
+		const initial = (await command("state")).data;
+		assert.equal(initial.executions, 0);
 		const other = await makeClient(baseUrl, tokenB).sessions.create({
 			message: workerDirective,
 		});
 		assert.match((await other.delivery.result()).reply, /"code":"denied"/);
-		assert.equal((await command("state")).data.executions, 0);
+		assert.notEqual(other.session.id, owner.session);
+		assert.deepEqual((await command("state")).data, initial);
+		// Vary one binding at a time at the worker boundary.
+		for (const mismatch of [
+			{ ...owner, principal: "mirla-compat:user:principal-b" },
+			{ ...owner, session: other.session.id },
+		]) {
+			const denied = await operation(mismatch);
+			assert.equal(denied.status, 403);
+			assert.deepEqual(denied.data, { code: "denied" });
+			assert.deepEqual((await command("state")).data, initial);
+		}
 		// 3) Send the exact same follow-up input twice with identical idempotencyKey
 		const idempotencyKey = `idem-${randomUUID().slice(0, 8)}`;
 		const sendFollowUp = () =>
@@ -801,16 +826,7 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 		assert.equal(rollback.status, 200);
 		const expected = { ...firstLedger, total: 2, spent: 2, resumes: 1 };
 		assert.deepEqual(rollback.data, expected);
-		const late = await callControlEndpoint({
-			baseUrl: controlUrl,
-			secret: toolKey,
-			caller: "eve-host",
-			path: "/control/v1/operation",
-			payload: {
-				principal: "mirla-compat:user:principal-a",
-				session: session.id,
-			},
-		});
+		const late = await operation(owner);
 		assert.equal(late.status, 409);
 		assert.equal(late.data.code, "fenced");
 		console.log("Synthetic rollback ledger", JSON.stringify(rollback.data));
