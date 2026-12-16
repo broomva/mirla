@@ -443,6 +443,8 @@ export async function run(runtime: Runtime, turn: Turn) {
 				// Retry only under the same mandate and through the full permission gate.
 				if (revised || (proposal.kind === "model" && state.reason === "denied"))
 					state.level = "default";
+				else if (proposal.kind === "call" && state.reason === "denied")
+					note(`Denied: ${proposal.name}`);
 				else if (proposal.kind !== "model") state.decision = proposal;
 				delete state.pending;
 			} else if (

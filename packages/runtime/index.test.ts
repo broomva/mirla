@@ -845,6 +845,35 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 			"pending",
 		);
 	});
+	test("A12 denied source returns control to the model on the next wake", async () => {
+		const f = await fixture((c) =>
+			c.recent.includes("Denied: plugin")
+				? answer("alternate")
+				: call("plugin"),
+		);
+		let attempts = 0;
+		f.runtime.identity.recheck = async (e) => (e.sourceId ? null : authority());
+		f.tools.set("plugin", () => ({
+			maximum: 1,
+			async run(_, dispatch) {
+				attempts++;
+				await dispatch.guard({
+					...f.execution,
+					sourceId: "files",
+					grantRevision: f.execution.grantRevision + "/revoked",
+				});
+				throw Error("Unexpected access");
+			},
+		}));
+		expect(await run(f.runtime, await f.turn())).toBe("denied");
+		await goals.wake(f.execution, f.task, 1, "retry");
+		expect(await run(f.runtime, await f.turn())).toBe("complete");
+		expect(attempts).toBe(1);
+		expect(f.sent).toEqual(["alternate"]);
+		expect(
+			(await billing.inspect(f.execution)).receipts.map((r) => r.spent).sort(),
+		).toEqual([0, 1, 1, 1]);
+	});
 	test("A12 cross-goal broker guard releases the reservation before source access", async () => {
 		const f = await fixture(() => call("plugin"));
 		let attempts = 0;
