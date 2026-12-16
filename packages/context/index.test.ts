@@ -438,6 +438,34 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 				.checkpointed,
 		).toBeTrue();
 	});
+	test("A31 unrelated grant and source checkpoints stay private and newer revisions cannot be overwritten", async () => {
+		const { e, task } = await person("grant");
+		const c = await claim(e, task);
+		const ctx = createContext(
+			db,
+			createMemory(pool, identity),
+			e,
+			c.lease,
+			async (prior, superseded) => {
+				expect(prior).toBeNull();
+				expect(superseded).toBeNull();
+				return snapshot(c);
+			},
+		);
+		await ctx.settle();
+		await db`update context_checkpoint set grant_revision='other' where task=${task}`;
+		await ctx.settle();
+		await db`update context_checkpoint set source_id='other' where task=${task}`;
+		await ctx.settle();
+		const [saved] =
+			await db`update context_checkpoint set revision=revision+1 where task=${task} returning *`;
+		expect(saved.grant_revision).toBe(e.grantRevision);
+		expect(saved.source_id).toBe(e.sourceId);
+		await expect(ctx.settle()).rejects.toThrow("Invalid checkpoint revision");
+		expect(
+			(await db`select * from context_checkpoint where task=${task}`)[0],
+		).toEqual(saved);
+	});
 	test("A15 malformed stored checkpoints cannot be silently replaced", async () => {
 		const { e, task } = await person("broken");
 		const c = await claim(e, task);

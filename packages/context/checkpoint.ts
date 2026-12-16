@@ -71,9 +71,16 @@ export function journal(db: SQL, execution: Execution, lease: Lease) {
  and lease_end>clock_timestamp() and ${goal.deadline}>clock_timestamp() and state='ready'`;
 			if (!task) throw Error("Stale context lease");
 			const [row] =
-				await tx`select generation,revision,case when revision<=${l.revision} and grant_revision=${e.grantRevision}
+				await tx`select generation,revision,case when grant_revision=${e.grantRevision}
  and source_id is not distinct from ${e.sourceId} then body::text end as body
  from context_checkpoint where task=${l.task}`;
+			if (
+				row &&
+				(!Number.isSafeInteger(row.revision) ||
+					row.revision < 1 ||
+					row.revision > l.revision)
+			)
+				throw Error("Invalid checkpoint revision");
 			const generation: number = row?.generation ?? 0;
 			const body: { version: number; state: Continuity } | null =
 				row?.body == null ? null : JSON.parse(row.body);
