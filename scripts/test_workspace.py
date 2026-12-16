@@ -51,7 +51,8 @@ class GovernanceTest(unittest.TestCase):
                 pin(ref)
 
     def test_workspace_declarations(self):
-        for patterns in (None, [], "apps/*", {"packages": ["apps/*"]}, [None], [" "], ["../*"], ["/tmp/*"]):
+        for patterns in (None, [], "apps/*", {"packages": ["apps/*"]}, [None], [" "], ["../*"], ["/tmp/*"],
+                         ["packages/{billing,identity}"], ["!apps/*"], ["packages/**"], ["apps/[ab]"]):
             with self.subTest(patterns=patterns), self.assertRaisesRegex(SystemExit, "workspaces"):
                 check_workspace_guides(workspace["ROOT"], patterns)
 
@@ -116,6 +117,27 @@ class GovernanceTest(unittest.TestCase):
                 check_workspace_guides(root, patterns)
             (parent / "AGENTS.md").write_text("[client](client/AGENTS.md)")
             check_workspace_guides(root, patterns)
+
+    def test_distinct_workspaces_cannot_share_guide_symlinks(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            web, new = root / "web", root / "new"
+            for leaf in (web, new):
+                leaf.mkdir()
+                (leaf / "package.json").write_text("{}")
+            (root / "AGENTS.md").write_text("[web](web/AGENTS.md)")
+            (root / "CLAUDE.md").write_text("@AGENTS.md")
+            (web / "AGENTS.md").write_text("Web guide")
+            (web / "CLAUDE.md").write_text("@AGENTS.md")
+            for name in ("AGENTS.md", "CLAUDE.md"):
+                (new / name).symlink_to(web / name)
+            with self.assertRaisesRegex(SystemExit, "AGENTS.md"):
+                check_workspace_guides(root, ["*"])
+            (new / "AGENTS.md").unlink()
+            (new / "AGENTS.md").write_text("New guide")
+            (root / "AGENTS.md").write_text("[web](web/AGENTS.md) [new](new/AGENTS.md)")
+            with self.assertRaisesRegex(SystemExit, "CLAUDE.md"):
+                check_workspace_guides(root, ["*"])
 
     def test_direct_link_without_parent_index(self):
         with TemporaryDirectory() as tmp:

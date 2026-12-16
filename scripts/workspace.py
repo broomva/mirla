@@ -105,11 +105,11 @@ def heading_ids(path):
 
 def check_guide(directory, root):
     guide = directory / "AGENTS.md"
-    if not guide.is_file() or not guide.read_text().strip():
+    if guide.is_symlink() or not guide.is_file() or not guide.read_text().strip():
         raise SystemExit(f"{guide}: add a local AGENTS.md with entry points and a focused check.")
     bridge = directory / "CLAUDE.md"
-    if not bridge.is_file() or bridge.read_text().strip() != "@AGENTS.md":
-        raise SystemExit(f"{directory}: use @AGENTS.md as the sole Claude import.")
+    if bridge.is_symlink() or not bridge.is_file() or bridge.read_text().strip() != "@AGENTS.md":
+        raise SystemExit(f"{bridge}: use @AGENTS.md as the sole Claude import.")
     targets = set()
     for link in guide_links(parse_markdown(guide.read_text())):
         route = urlsplit(link)
@@ -178,10 +178,12 @@ def check_governance(gate, jobs):
 
 def check_workspace_guides(root, patterns, required_indexes=()):
     if not isinstance(patterns, list) or not patterns or any(
-        not isinstance(pattern, str) or not pattern.strip() or Path(pattern).is_absolute()
-        or ".." in Path(pattern).parts for pattern in patterns
+        not isinstance(pattern, str)
+        or any(part != "*" and not re.fullmatch(r"[A-Za-z0-9_@-][A-Za-z0-9_@.-]*", part)
+               for part in pattern.split("/"))
+        for pattern in patterns
     ):
-        raise SystemExit("Declare workspaces as a nonempty list of repository-relative patterns.")
+        raise SystemExit("Declare workspaces as a nonempty list of relative paths with literal names or single * segments.")
     indexes = {root: check_guide(root, root)}
 
     def require_link(index, directory):
