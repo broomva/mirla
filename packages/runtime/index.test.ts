@@ -362,6 +362,66 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		expect(f.contexts).toHaveLength(1);
 		expect(f.sent).toEqual(["kept"]);
 	});
+	for (const source of ["direct", "lookup"]) {
+		test(`A32 invalid ${source} usage freezes spending even with blank evidence`, async () => {
+			const f = await fixture(() => answer("ready"));
+			f.runtime.delivery.run = async (_, d) => {
+				await d.guard();
+				return { actual: source === "direct" ? 2 : 1, evidence: " " };
+			};
+			expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+			if (source === "lookup") {
+				f.runtime.lookup = async () => ({
+					actual: 2,
+					result: { evidence: " " },
+				});
+				await goals.wake(f.execution, f.task, 1, "lookup");
+				expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+			}
+			expect(
+				(await billing.inspect(f.execution)).receipts.some(
+					(r) => r.invalid && r.held === 1,
+				),
+			).toBe(true);
+			f.runtime.lookup = async () => ({
+				actual: 1,
+				result: { evidence: "confirmed" },
+			});
+			await goals.wake(f.execution, f.task, 1, "verified");
+			expect(await run(f.runtime, await f.turn())).toBe("complete");
+			expect(
+				(await billing.inspect(f.execution)).receipts.some((r) => r.invalid),
+			).toBe(false);
+		});
+	}
+	test("A31 conflicting lookup cannot resubmit a delivered answer", async () => {
+		const f = await fixture(() => answer("ready"));
+		let operation = "";
+		f.runtime.delivery.run = async (text, d) => {
+			await d.guard();
+			operation = d.id;
+			f.sent.push(text);
+			throw Error("Lost reply");
+		};
+		expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+		for (const conflict of [true, false]) {
+			f.runtime.lookup = async (id) => {
+				expect(id).toBe(operation);
+				return {
+					actual: 1,
+					result: conflict
+						? { failure: "Timeout", evidence: "Delivered" }
+						: { evidence: "Delivered" },
+				};
+			};
+			await goals.wake(f.execution, f.task, 1, String(conflict));
+			expect(await run(f.runtime, await f.turn())).toBe(
+				conflict ? "uncertain" : "complete",
+			);
+			expect(f.contexts).toHaveLength(1);
+			expect(f.sent).toEqual(["ready"]);
+		}
+	});
 	test("A32 out-of-bounds delivery usage freezes spending until verified recovery", async () => {
 		const f = await fixture(() => answer("sent"));
 		f.runtime.delivery.run = async (text, d) => {

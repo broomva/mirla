@@ -174,20 +174,26 @@ function observation(result: Result): result is Observation {
 // must encode a decision, observation or failure, even at zero cost.
 const undispatched = JSON.stringify({ undispatched: true });
 function encode(proof: Proof, proposal: Proposal) {
-	const evidence = JSON.stringify(proof.result);
-	if (!evidence) return null;
-	const result: Result = JSON.parse(evidence);
-	if (!result || typeof result !== "object" || Array.isArray(result))
-		return null;
-	if (
-		"failure" in result
-			? !reference(result.failure)
-			: proposal.kind === "model"
-				? !("decision" in result)
-				: !observation(result)
-	)
-		return null;
-	return { actual: proof.actual, evidence };
+	const actual = proof.actual;
+	const unresolved = { actual, evidence: null };
+	try {
+		const evidence = JSON.stringify(proof.result);
+		if (!evidence) return unresolved;
+		const result: Result = JSON.parse(evidence);
+		if (!result || typeof result !== "object" || Array.isArray(result))
+			return unresolved;
+		const keys = Object.keys(result);
+		const valid =
+			"failure" in result
+				? keys.length === 1 && reference(result.failure)
+				: proposal.kind === "model"
+					? keys.length === 1 && "decision" in result
+					: keys.every((k) => k === "evidence" || k === "artifact") &&
+						observation(result);
+		return valid ? { actual, evidence } : unresolved;
+	} catch {
+		return unresolved;
+	}
 }
 
 // A stalled provider may ignore cancellation. Leave its charge unresolved
@@ -570,14 +576,14 @@ export async function run(runtime: Runtime, turn: Turn) {
 				} else {
 					if (!tool) throw Error("Unavailable tool");
 					invoked = true;
-					const { actual, evidence, artifact } = await interruptible(
+					const { actual, ...result } = await interruptible(
 						tool.run(
 							proposal.kind === "answer" ? proposal.text : proposal.input,
 							dispatch,
 						),
 						signal,
 					);
-					proof = { actual, result: { evidence, artifact } };
+					proof = { actual, result };
 				}
 			} catch (error) {
 				if (

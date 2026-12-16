@@ -485,16 +485,24 @@ export class Goals {
 		operationId: string,
 		lookup: (
 			id: string,
-		) => Promise<{ evidence: string; actual: number } | null>,
+		) => Promise<{ evidence: string | null; actual: number } | null>,
 	) {
 		const [p] = await this
 			.db`select b.person_id as "personId",b.workspace_id as "workspaceId",b.goal_id as "goalId",
- b.grant_revision as "grantRevision",b.resource,f.evidence from commitment_effect f join billing_receipts b using(operation_id)
+ b.grant_revision as "grantRevision",b.resource,b.maximum::float8 as maximum,f.evidence from commitment_effect f join billing_receipts b using(operation_id)
  where operation_id=${operationId}`;
 		if (!p) throw Error("Unknown operation");
 		if (p.evidence) return p.evidence as string;
 		const proof = await lookup(operationId);
-		if (proof) required(proof.evidence);
+		if (proof && proof.evidence !== null) required(proof.evidence);
+		// Missing evidence keeps a valid charge pending. Invalid usage still
+		// reaches Billing so it can freeze spending against the durable bound.
+		const pending =
+			proof &&
+			proof.evidence === null &&
+			Number.isSafeInteger(proof.actual) &&
+			proof.actual >= 0 &&
+			proof.actual <= p.maximum;
 		const result = await this.db.begin(billingIsolation, async (tx) => {
 			// Serialize settlement with inspection and dispatch, always goal before effect.
 			await lock(tx, p);
@@ -503,7 +511,7 @@ export class Goals {
 			if (current.evidence) return current.evidence as string;
 			const billing = ledger(tx);
 			try {
-				if (!proof) {
+				if (!proof || pending) {
 					await billing.settle(p, operationId, {
 						resource: p.resource,
 						actual: null,
@@ -523,6 +531,7 @@ export class Goals {
 					return false;
 				throw error;
 			}
+			if (proof.evidence === null) throw Error("Missing settlement evidence");
 			await tx`update commitment_effect set evidence=${proof.evidence} where operation_id=${operationId}`;
 			return proof.evidence;
 		});
