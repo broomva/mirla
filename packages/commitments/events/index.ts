@@ -3,6 +3,8 @@ import type { SQL, TransactionSQL } from "bun";
 import type { Execution } from "../../identity";
 import { pin } from "../goals/authority";
 
+export class InvalidCommitment extends Error {}
+
 export interface Change {
 	id: string;
 	resource: string;
@@ -42,12 +44,18 @@ interface Subscription {
 	expires_at: Date;
 }
 function required(s: string) {
-	if (typeof s !== "string" || !s.trim() || s.length > 256)
-		throw Error("Invalid identifier");
+	if (
+		typeof s !== "string" ||
+		!s.trim() ||
+		s.length > 256 ||
+		s.includes("\0") ||
+		/\p{Surrogate}/u.test(s)
+	)
+		throw new InvalidCommitment("Invalid identifier");
 }
 function valid(d: Date) {
 	if (!(d instanceof Date) || !Number.isFinite(d.getTime()))
-		throw Error("Invalid instant");
+		throw new InvalidCommitment("Invalid instant");
 }
 export function envelope(e: Execution, c: Change) {
 	return JSON.stringify([
@@ -80,12 +88,18 @@ async function nextWeek(
 		w.isoDay > 7 ||
 		!/^([01]\d|2[0-3]):[0-5]\d$/.test(w.time)
 	)
-		throw Error("Invalid routine");
+		throw new InvalidCommitment("Invalid routine");
 	// Numeric offsets can have opposite signs in Intl and PostgreSQL.
-	const zone = new Intl.DateTimeFormat("en", {
-		timeZone: w.zone,
-	}).resolvedOptions().timeZone;
-	if (/^[+-]/.test(zone)) throw Error("Invalid routine");
+	let zone: string;
+	try {
+		zone = new Intl.DateTimeFormat("en", {
+			timeZone: w.zone,
+		}).resolvedOptions().timeZone;
+	} catch (error) {
+		if (!(error instanceof RangeError)) throw error;
+		throw new InvalidCommitment("Invalid routine");
+	}
+	if (/^[+-]/.test(zone)) throw new InvalidCommitment("Invalid routine");
 	const [row] =
 		await tx`with local_day as (select (${now}::timestamptz at time zone ${w.zone})::date as d),
  candidates as (select ((d+i)+${w.time}::time) at time zone ${w.zone} as instant from local_day,generate_series(0,7) i where extract(isodow from d+i)=${w.isoDay})
@@ -151,21 +165,26 @@ export class Events {
 			"cursor" in b !== watches ||
 			"resource" in b !== watches
 		)
-			throw Error("Invalid trigger");
+			throw new InvalidCommitment("Invalid trigger");
 		const resource = "resource" in b ? b.resource : null;
 		if (b.kind === "discovery" || b.kind === "watch") {
 			required(b.resource);
-			if (!e.sourceId || !Number.isInteger(b.cursor) || b.cursor < 0)
-				throw Error("Invalid watch");
+			if (
+				!e.sourceId ||
+				!Number.isInteger(b.cursor) ||
+				b.cursor < 0 ||
+				b.cursor > 2_147_483_647
+			)
+				throw new InvalidCommitment("Invalid watch");
 		}
 		return this.db.begin(async (tx) => {
 			const { goal, grant } = await scope(tx, e);
 			const now = this.clock();
 			if (b.expiresAt <= now || b.expiresAt > grant.mandateExpiresAt)
-				throw Error("Invalid expiry");
+				throw new InvalidCommitment("Invalid expiry");
 			if (b.kind === "discovery") {
 				if (!grant.initiative || b.revision !== null)
-					throw Error("Discovery denied");
+					throw new InvalidCommitment("Discovery denied");
 			} else if (
 				goal?.status !== "active" ||
 				goal.revision !== b.revision ||
@@ -178,9 +197,16 @@ export class Events {
 							: "schedule_followup",
 				)
 			)
-				throw Error("Booking denied");
+				throw new InvalidCommitment("Booking denied");
 			const weekly = b.kind === "weekly" ? b.weekly : null;
-			if (b.kind === "weekly" && !weekly) throw Error("Invalid routine");
+			if (b.kind === "weekly" && !weekly)
+				throw new InvalidCommitment("Invalid routine");
+			if (weekly) {
+				required(weekly.zone);
+				required(weekly.time);
+				if (!Number.isInteger(weekly.isoDay))
+					throw new InvalidCommitment("Invalid routine");
+			}
 			const requested = "at" in b ? b.at : null;
 			if (requested !== null) valid(requested);
 			// Compare immutable booking inputs, never the advanced cursor or next occurrence.
@@ -200,7 +226,9 @@ export class Events {
  and source=${e.sourceId ?? ""} and booking=${b.key} for update`;
 			if (existing) {
 				if (!existing.matches)
-					throw Error("Stale booking or conflicting parameters");
+					throw new InvalidCommitment(
+						"Stale booking or conflicting parameters",
+					);
 				return existing.id as string;
 			}
 			const at = weekly ? await nextWeek(tx, weekly, now) : requested;
@@ -208,13 +236,14 @@ export class Events {
 				(b.kind === "once" && !at) ||
 				(at && (at >= b.expiresAt || at >= goal.deadline))
 			)
-				throw Error("Invalid wake");
+				throw new InvalidCommitment("Invalid wake");
 			const [row] =
 				await tx`insert into personal_commitment(person_id,workspace_id,goal_id,source,grant_revision,booking,original_booking,task,revision,reason,kind,resource,cursor,next_at,weekly,expires_at)
  values(${e.personId},${e.workspaceId},${e.goalId},${e.sourceId ?? ""},${e.grantRevision},${b.key},${original}::jsonb,${b.kind === "discovery" ? null : goal.task},${b.revision},${b.reason},${b.kind},${resource},${"cursor" in b ? b.cursor : 0},${at},${weekly},${b.expiresAt})
  on conflict(person_id,workspace_id,goal_id,source,booking) do update set booking=excluded.booking where personal_commitment.grant_revision=excluded.grant_revision and personal_commitment.original_booking=excluded.original_booking
  and personal_commitment.state in ('active','paused') returning id`;
-			if (!row) throw Error("Stale booking or conflicting parameters");
+			if (!row)
+				throw new InvalidCommitment("Stale booking or conflicting parameters");
 			return row.id as string;
 		});
 	}
@@ -272,7 +301,7 @@ export class Events {
 					(s.state === "spent" && a === "cancel")
 				)
 			)
-				throw Error("Inactive commitment");
+				throw new InvalidCommitment("Inactive commitment");
 			if (a === "cancel" || a === "pause") {
 				if (s.task && s.task === ctx.goal?.task)
 					await withdraw(tx, s, ctx.goal.revision);
@@ -280,13 +309,14 @@ export class Events {
 				return;
 			}
 			if (!eligible({ ...s, state: "active" }, ctx, now))
-				throw Error("Inactive commitment");
+				throw new InvalidCommitment("Inactive commitment");
 			if (a === "resume" && s.state === "active") return;
 			let at = s.next_at,
 				w = s.weekly;
 			if (a instanceof Date) {
 				valid(a);
-				if (w || s.kind === "discovery") throw Error("Wrong schedule");
+				if (w || s.kind === "discovery")
+					throw new InvalidCommitment("Wrong schedule");
 				if (s.kind === "watch") {
 					if (s.next_at?.getTime() === a.getTime()) return;
 					const [fired] =
@@ -295,14 +325,14 @@ export class Events {
 				}
 				at = a;
 			} else if (a !== "resume") {
-				if (!w || !a) throw Error("Wrong schedule");
+				if (!w || !a) throw new InvalidCommitment("Wrong schedule");
 				if (a.zone === w.zone && a.isoDay === w.isoDay && a.time === w.time)
 					return;
 				w = a;
 			}
 			if (w) at = await nextWeek(tx, w, now);
 			if (at && (at >= s.expires_at || at >= ctx.goal.deadline))
-				throw Error("Invalid wake");
+				throw new InvalidCommitment("Invalid wake");
 			if (a !== "resume" && (s.kind === "weekly" || s.kind === "watch")) {
 				// Preserve causal references and signed changes when replacing a timer.
 				await withdraw(tx, s, ctx.goal.revision, true);
