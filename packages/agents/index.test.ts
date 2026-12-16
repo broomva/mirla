@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { SQL } from "bun";
 import type { Execution } from "../identity";
-import { type Agent, agents } from "./index";
+import { type Agent, agents, type Proposal } from "./index";
 
 const socket = process.env.MIRLA_TEST_SOCKET;
 if (socket && !socket.startsWith("/")) throw Error("Local socket required");
@@ -23,6 +23,13 @@ async function enroll(id: string) {
 	await db`insert into "session"(id,"userId",token,"expiresAt","updatedAt") values(${id},${id},${uuid()},now()+interval '1 day',now())`;
 	await db`insert into identity_person(person_id,work,initiative) values(${id},true,true)`;
 }
+const terms = {
+	tools: "Search",
+	data: "Public sources",
+	contact: "None",
+	duration: "One day",
+	costCeiling: "Zero",
+};
 async function fixture() {
 	const person = uuid(),
 		h = headers(person),
@@ -166,13 +173,17 @@ describe.skipIf(!socket)("PA-24 / PA-25 durable teammates", () => {
 		const f = await fixture(),
 			e = await f.execution(),
 			input = await f.input();
-		const terms = {
-			tools: "Search",
-			data: "Public sources",
-			contact: "None",
-			duration: "One day",
-			costCeiling: "Zero",
-		};
+		const start = await f.list();
+		for (const invalid of [
+			input,
+			{ ...input, terms: { tools: "Search" } },
+			{ ...input, terms: { ...terms, duration: " " } },
+		]) {
+			await expect(
+				f.service.forAgent(e).propose(invalid as Proposal),
+			).rejects.toThrow();
+		}
+		expect(await f.list()).toEqual(start);
 		const draft = { ...input, terms };
 		await f.service.forAgent(e).propose(draft);
 		await agents(db, auth).forAgent(e).propose(draft);
@@ -219,6 +230,12 @@ describe.skipIf(!socket)("PA-24 / PA-25 durable teammates", () => {
 		await expect(
 			f.service.forAgent(e).create(await f.input()),
 		).rejects.toThrow();
+		const other = await f.execution();
+		await expect(
+			f.service
+				.forAgent(other)
+				.create({ ...input, requestId: receipt.request_id }),
+		).rejects.toThrow();
 		const child = (await f.list()).agents[1];
 		expect(child.initiative).toBe(false);
 		const tools = f.service.forAgent(e);
@@ -233,7 +250,7 @@ describe.skipIf(!socket)("PA-24 / PA-25 durable teammates", () => {
 			true,
 		);
 		const next = await f.execution((await f.list()).agents[1]);
-		await f.service.forAgent(next).propose(await f.input());
+		await f.service.forAgent(next).propose({ ...(await f.input()), terms });
 		await expect(
 			f.service.forAgent(next).create(await f.input()),
 		).rejects.toThrow();
@@ -332,9 +349,13 @@ describe.skipIf(!socket)("PA-24 / PA-25 durable teammates", () => {
 			contenders[winner].agentId,
 		]);
 		await expect(
-			f.service.forAgent(assignments[winner]).propose(await f.input()),
+			f.service
+				.forAgent(assignments[winner])
+				.propose({ ...(await f.input()), terms }),
 		).rejects.toThrow();
-		await f.service.forAgent(assignments[1 - winner]).propose(await f.input());
+		await f.service
+			.forAgent(assignments[1 - winner])
+			.propose({ ...(await f.input()), terms });
 	});
 
 	test("A41 mandate and home survive rename and restart", async () => {
@@ -390,14 +411,14 @@ describe.skipIf(!socket)("PA-24 / PA-25 durable teammates", () => {
 		const child = (await f.list()).agents[1];
 		await f.change(child, "setPrimary");
 		await expect(
-			f.service.forAgent(original).propose(await f.input()),
+			f.service.forAgent(original).propose({ ...(await f.input()), terms }),
 		).rejects.toThrow();
 		const previous = (await f.list()).agents[1];
 		const e = await f.execution(previous);
 		await f.grant(e);
 		await f.change(previous, "pause");
 		await expect(
-			f.service.forAgent(e).propose(await f.input()),
+			f.service.forAgent(e).propose({ ...(await f.input()), terms }),
 		).rejects.toThrow();
 		await expect(f.change(previous, "setPrimary")).rejects.toThrow();
 		await f.change(previous, "resume");
@@ -412,7 +433,7 @@ describe.skipIf(!socket)("PA-24 / PA-25 durable teammates", () => {
 		).rejects.toThrow();
 		await f.change(resumed, "retire");
 		await expect(
-			f.service.forAgent(current).propose(await f.input()),
+			f.service.forAgent(current).propose({ ...(await f.input()), terms }),
 		).rejects.toThrow();
 		await expect(f.change(resumed, "resume")).rejects.toThrow();
 		const reopened = new SQL(options);

@@ -13,7 +13,7 @@ export interface Agent {
 	primary: boolean;
 }
 export interface Proposal extends Request {
-	terms?: {
+	terms: {
 		tools: string;
 		data: string;
 		contact: string;
@@ -81,11 +81,11 @@ function label(value: unknown): value is string {
 async function request(
 	tx: TransactionSQL,
 	r: Roster,
-	input: Proposal,
+	input: Request | Proposal,
 	actor: Actor | null,
 	create: boolean,
 ) {
-	const { requestId, name, revision, responsibility, terms } = input;
+	const { requestId, name, revision, responsibility } = input;
 	requireCurrent(
 		label(name) &&
 			name.length <= 100 &&
@@ -98,23 +98,30 @@ async function request(
 	requireCurrent(Object.keys(input).every((k) => keys.includes(k)));
 	// Creation provisions an inert identity only. Additional rights require separate authorization.
 	let proposal = null;
-	if (terms !== undefined) {
+	if (!create) {
+		requireCurrent(
+			"terms" in input &&
+				input.terms &&
+				typeof input.terms === "object" &&
+				!Array.isArray(input.terms),
+		);
+		const { terms } = input;
 		const { tools, data, contact, duration, costCeiling } = terms;
 		proposal = { tools, data, contact, duration, costCeiling };
 		requireCurrent(
-			!create &&
-				Object.keys(terms).length === 5 &&
-				Object.values(proposal).every(label),
+			Object.keys(terms).length === 5 && Object.values(proposal).every(label),
 		);
 	}
 	const digest = new Bun.CryptoHasher("sha256")
 		.update(JSON.stringify([create, name, responsibility, revision, proposal]))
 		.digest("hex");
-	const [prior] = await tx`select digest,actor_id,result_id from agent_request
+	const [prior] =
+		await tx`select digest,actor_id,execution_id,result_id from agent_request
  where person_id=${r.person} and request_id=${requestId}`;
 	if (prior) {
 		requireCurrent(
 			prior.digest === digest &&
+				prior.execution_id === (actor?.executionId ?? null) &&
 				prior.actor_id === (actor?.agentId ?? null) &&
 				create === (prior.result_id !== null),
 		);
@@ -298,7 +305,7 @@ export function agents(db: SQL, auth: ReturnType<typeof createAuth>) {
 		},
 		forAgent(execution: Execution) {
 			const e = { ...execution };
-			async function submit(input: Proposal, create: boolean) {
+			async function submit(input: Request | Proposal, create: boolean) {
 				const draft = structuredClone(input);
 				return db.begin(async (tx) => {
 					const r = await lock(tx, e.personId);
