@@ -86,8 +86,9 @@ const schemas = {
 		...optionalSource,
 		id: key,
 		zone: key,
-		time: key,
-		isoDay: number,
+		time: (v: unknown): v is string =>
+			key(v) && /^([01]\d|2[0-3]):[0-5]\d$/.test(v),
+		isoDay: (v: unknown): v is number => number(v) && v <= 7,
 	},
 };
 type Fields = typeof schemas;

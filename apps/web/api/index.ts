@@ -16,6 +16,7 @@ function reply(status: number, data: unknown) {
 	return Response.json(data, {
 		status,
 		headers: {
+			...(status === 405 ? { Allow: "POST" } : {}),
 			"Cache-Control": "private, no-store",
 			"X-Content-Type-Options": "nosniff",
 		},
@@ -140,8 +141,11 @@ export function personalApi(options: {
 		if (request.method !== "POST") return reply(405, { error: "method" });
 		if (
 			request.headers.get("origin") !== options.origin ||
-			request.headers.get("content-type")?.split(";")[0].trim() !==
-				"application/json"
+			request.headers
+				.get("content-type")
+				?.split(";")[0]
+				.trim()
+				.toLowerCase() !== "application/json"
 		)
 			return reply(403, { error: "origin_or_type" });
 		const command = parse(await request.json().catch(() => null));
@@ -155,12 +159,20 @@ export function personalApi(options: {
 			return reply(200, { result });
 		} catch (error) {
 			// Do not reflect database details or distinguish inaccessible records from missing ones.
-			if (
-				error instanceof Error &&
-				("code" in error || error.name === "APIError")
-			)
+			if (error instanceof Error && "code" in error) {
+				// Bun SQL reports the SQLSTATE in errno, node-postgres in code.
+				const state =
+					"errno" in error && typeof error.errno === "string"
+						? error.errno
+						: error.code;
+				if (typeof state === "string" && /^(22|23|40)[A-Z0-9]{3}$/.test(state))
+					return reply(409, { error: "unavailable" });
 				return reply(503, { error: "unavailable" });
-			return reply(409, { error: "unavailable" });
+			}
+			return reply(
+				error instanceof Error && error.name === "APIError" ? 503 : 409,
+				{ error: "unavailable" },
+			);
 		}
 	};
 }

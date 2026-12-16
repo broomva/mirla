@@ -155,6 +155,104 @@ describe.skipIf(!host)("PA-01/02/05/10/18/21–23 authenticated controls", () =>
 		await admin`drop database ${admin(database)}`.simple();
 		await admin.close();
 	});
+	test("HTTP guards enforce the endpoint, verb and JSON media type", async () => {
+		const url = `${origin}/api/personal`;
+		expect((await api(new Request(origin))).status).toBe(404);
+		const wrong = await api(new Request(url));
+		expect(wrong.status).toBe(405);
+		expect(wrong.headers.get("allow")).toBe("POST");
+		const headers = new Headers(alice.headers);
+		headers.set("content-type", "text/plain");
+		await request({ op: "personal" }, { ...alice, headers }, 403);
+		headers.set("content-type", "Application/JSON; charset=utf-8");
+		await request({ op: "personal" }, { ...alice, headers });
+		expect(
+			(await api(new Request(url, { method: "POST", headers, body: "{" })))
+				.status,
+		).toBe(400);
+	});
+	test("database constraint conflicts are distinct from service outages", async () => {
+		await db`alter table identity_source add constraint keep_active check (active)`;
+		const [source] = await request({ op: "sources", ...scope });
+		await request(
+			{
+				op: "disconnect",
+				...scope,
+				sourceId: source.sourceId,
+				revision: source.revision,
+			},
+			alice,
+			409,
+		);
+		await db`alter table identity_person add constraint keep_running check (not paused)`;
+		await request(
+			{
+				op: "setPersonal",
+				...(await request({ op: "personal" })),
+				paused: true,
+			},
+			alice,
+			409,
+		);
+		await db`alter table identity_source rename to offline_source`;
+		await request({ op: "sources", ...scope }, alice, 503);
+	});
+	test("manual edits move one-time and weekly commitments", async () => {
+		const e = await admit("schedule");
+		const s = { ...scope, goalId: "schedule", sourceId: null };
+		await goals.create(
+			e,
+			{ ...mandate, capabilities: [...mandate.capabilities, "create_routine"] },
+			future(600),
+			"tokens",
+			10,
+		);
+		const events = new Events(db, () => {
+			throw Error("No intake");
+		});
+		const booking = { revision: 1, reason: "Review", expiresAt: future(500) };
+		const once = await events.book(e, {
+			...booking,
+			key: "one",
+			kind: "once",
+			at: future(10),
+		});
+		const at = future(30).toISOString();
+		await request({ ...s, op: "moveCommitment", id: once, at });
+		const weekly = (d: Date) => ({
+			zone: "UTC",
+			isoDay: d.getUTCDay() || 7,
+			time: d.toISOString().slice(11, 16),
+		});
+		const id = await events.book(e, {
+			...booking,
+			key: "week",
+			kind: "weekly",
+			weekly: weekly(future(60)),
+		});
+		const target = future(120);
+		target.setUTCSeconds(0, 0);
+		const move = { ...s, op: "moveWeekly", id, ...weekly(target) };
+		for (const invalid of [
+			{ isoDay: 8 },
+			{ isoDay: 0 },
+			{ time: "24:00" },
+			{ time: "09:60" },
+			{ time: "1:00" },
+		])
+			await request({ ...move, ...invalid }, alice, 400);
+		await request(move);
+		expect(await request({ ...s, op: "commitments" })).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ id: once, next: at }),
+				expect.objectContaining({
+					id,
+					next: target.toISOString(),
+					weekly: weekly(target),
+				}),
+			]),
+		);
+	});
 	test("A1 A25 private histories, fixed revision shares, role changes and revoked previews", async () => {
 		const files = createWorkspace(pool, identity, verify);
 		const a = await admit("report"),
@@ -181,6 +279,10 @@ describe.skipIf(!host)("PA-01/02/05/10/18/21–23 authenticated controls", () =>
 			...file,
 			recipient: bob.id,
 		});
+		expect(await request({ op: "shares", ...file })).toEqual([
+			{ shareId, recipient: bob.id, revokedAt: null },
+		]);
+		expect(await request({ op: "shares", ...file }, bob)).toEqual([]);
 		const candidate = await files.stage(a, {
 			projectId: project,
 			path: "report.txt",
