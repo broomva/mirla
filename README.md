@@ -6,6 +6,8 @@ Give Mirla a goal and a budget. It can research a question, write and run code, 
 
 Imagine you're planning a trip. A venue moves, so Mirla checks the new route, updates your itinerary and flags the return train you might miss. If everything still fits, it can quietly leave the revised plan in your workspace. While it waits for something relevant to change, it spends no model tokens.
 
+Start with Mirla alone. When a responsibility needs its own history, you can [create a persistent teammate](docs/specs/personal-agent.md#persistent-agents) by asking, “Create Atlas to follow these journals. Keep a private reading list and tell me only when a finding changes our plan.” You can also give Mirla limited permission to create teammates for you.
+
 **Status** · This is the design target. Individual components are under development. End-to-end operation and live use still require verification.
 
 - [How we evaluate different kinds of work](docs/specs/personal-agent.md#evaluation-portfolio)
