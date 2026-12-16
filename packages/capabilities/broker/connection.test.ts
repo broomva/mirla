@@ -1,0 +1,73 @@
+import { expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { connect } from "./connection";
+import { createBroker } from "./index";
+
+test("PA-20 recheck authority after receipt persistence before releasing staged evidence", async () => {
+	const execution = {
+		personId: "owner",
+		sourceId: "files",
+		workspaceId: "space",
+		goalId: "report",
+		grantRevision: "1/2",
+		executionId: "run",
+	};
+	const binding = {
+		personId: "owner",
+		sourceId: "files",
+		tenant: "east",
+		subject: "external",
+		provider: "archive",
+		origin: "https://archive.example.test",
+		audience: "watch",
+	};
+	const proof = {
+		...binding,
+		token: crypto.randomUUID(),
+		webhookKey: randomBytes(32),
+	};
+	let work = true;
+	const broker = createBroker(
+		{
+			async recheck() {
+				return {
+					work,
+					role: "owner",
+					state: "active",
+					paused: false,
+					initiative: false,
+					notify: false,
+					expiresAt: new Date("2099-01-01"),
+				};
+			},
+		},
+		async () => {
+			work = false;
+		},
+	);
+	const connectWith = (identity: typeof proof) =>
+		connect(
+			broker,
+			execution,
+			binding,
+			async () => identity,
+			Date.now() + 60000,
+			new AbortController().signal,
+		);
+	for (const field of Object.keys(binding))
+		expect(await connectWith({ ...proof, [field]: "other" })).toBeNull();
+	const connection = await connectWith(proof);
+	if (!connection) throw Error();
+	expect(JSON.stringify(connection)).not.toContain(proof.token);
+	const result = await connection.read(
+		execution,
+		"files",
+		async () => "private evidence",
+	);
+	expect(result).toEqual({ status: "revoked" });
+	expect(
+		(await connection.read(execution, "files", async () => "private evidence"))
+			.status,
+	).toBe("denied");
+	connection.disconnect();
+});
