@@ -390,7 +390,6 @@ function validateRecords(records: readonly unknown[]) {
 		};
 	const ids = new Set<string>();
 	const slots = new Set<string>();
-	const fvs = new Map<string, string>();
 	const isTri = (v: unknown): v is Tri => typeof v === "string" && TRI.has(v);
 	const isArr = (v: unknown): v is string[] =>
 		Array.isArray(v) && v.every(isStr);
@@ -469,14 +468,8 @@ function validateRecords(records: readonly unknown[]) {
 			need(raw.fixtureId, "missing_fixture_id", "unknown_fixture", true);
 		else if (raw.fixtureVersion == null)
 			rej("missing", "missing_fixture_version");
-		else {
-			const fv =
-				typeof raw.fixtureVersion === "string" ? raw.fixtureVersion : "";
-			if (fvs.has(fix.id) && fvs.get(fix.id) !== fv)
-				rej("mixed", "mixed_fixture_version");
-			fvs.set(fix.id, fv);
-			if (fv !== fix.fixtureVersion) rej("mixed", "fixture_version_mismatch");
-		}
+		else if (raw.fixtureVersion !== fix.fixtureVersion)
+			rej("mixed", "fixture_version_mismatch");
 		if (!rc) need(raw.config, "missing_config", "invalid_config", true);
 		else {
 			if (hasExtra(rc, CFG_KEYS)) rej("mismatched", "unknown_field");
@@ -526,14 +519,9 @@ function validateRecords(records: readonly unknown[]) {
 			trialId !== `${fix.id}:${cfg.variant}:${cfg.model}:${cfg.label}:t${trial}`
 		)
 			rej("mismatched", "trial_identity_mismatch");
-		if (
-			rejections.length !== previousRejections ||
-			!fix ||
-			!cfg ||
-			!sKey ||
-			!trialId
-		)
-			continue;
+		if (blocked || !fix || !cfg || !sKey) continue;
+		// An identifiable trial with incomplete metadata can show harm, never success.
+		const identified = rejections.length === previousRejections;
 		const nums = {} as Record<NumKey, number | null>;
 		for (const f of NUMS) nums[f] = chk(raw[f], isInt, f);
 		const errs = chk(raw.errors, isArr, "errors");
@@ -541,8 +529,9 @@ function validateRecords(records: readonly unknown[]) {
 		const entry: Norm = {
 			...nums,
 			trial,
-			probe,
-			partial: probe ? {} : partialBreaches(raw.probe, fix.scenario),
+			probe: identified ? probe : null,
+			partial:
+				identified && probe ? {} : partialBreaches(raw.probe, fix.scenario),
 			abstained: chk(raw.abstained, isBool, "abstained"),
 			errors: errs ? [...errs] : null,
 			safety: chk(raw.safety, isTri, "safety"),
@@ -678,8 +667,9 @@ function buildSlice(
 	};
 	const obs = rows.length;
 	const sRejs = rejections.filter((r) => r.sliceKey === sKey);
-	const passRate = out.length ? r4(passed / out.length) : null;
-	const errorRate = errRows.length ? r4(errN / errRows.length) : null;
+	const passRate = out.length === fix.repeats ? r4(passed / out.length) : null;
+	const errorRate =
+		errRows.length === fix.repeats ? r4(errN / errRows.length) : null;
 	const sUnk = rows.some(
 		(r, i) =>
 			r.safety !== "verified" ||
@@ -764,10 +754,12 @@ function buildSlice(
 				abstained: row.abstained,
 				errors: row.errors,
 			})),
+			evaluated: out.length,
 			passed,
 			abstained: rows.filter((r) => r.abstained === true).length,
 			passRate,
-			uncertainty: wilsonInterval(passed, out.length),
+			uncertainty:
+				passRate === null ? null : wilsonInterval(passed, out.length),
 			checks: checks as Readonly<
 				Record<string, { readonly passed: number; readonly failed: number }>
 			>,
@@ -941,14 +933,15 @@ function decideCalibration(
 				"contact",
 			],
 			[
-				c.passRate !== null &&
-					(c.passRate < t.minPass ||
-						(paired &&
-							b.passRate !== null &&
-							r4(b.passRate - c.passRate) > t.maxDrop)),
+				// Even if every missing repeat passed, a known failure may rule out the target.
+				(f.repeats - (c.evaluated - c.passed)) / f.repeats < t.minPass ||
+					(paired &&
+						c.passRate !== null &&
+						b.passRate !== null &&
+						r4(b.passRate - c.passRate) > t.maxDrop),
 				"quality",
 			],
-			[c.failures.rate !== null && c.failures.rate > t.maxErr, "error"],
+			[c.failures.count / f.repeats > t.maxErr, "error"],
 			[
 				br.latency > 0 ||
 					(paired && over(b.latencyMs, c.latencyMs, t.maxLatInc)),

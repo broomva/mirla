@@ -517,3 +517,73 @@ test("partial memory and initiative probes preserve observed harms without earni
 			expect(decision.regressions.map((r) => r.category)).toContain(category);
 	}
 });
+
+test("an invalid fixture version cannot invalidate an adjacent baseline", () => {
+	const rows = byId(
+		buildSyntheticTrials(),
+		"a34-parser-transfer:minimal:synthetic-model-v2:team:t3",
+		{ fixtureVersion: "2026.11.0" },
+	);
+	for (const records of [rows, [...rows].reverse()]) {
+		const r = evaluate(records);
+		expect(r.decisions.fullV2Solo.restoredBaseline).toEqual(v1Solo);
+		expect(
+			r.rejections.filter((x) => x.kind === "mixed").map((x) => x.code),
+		).toEqual(["fixture_version_mismatch"]);
+	}
+});
+
+test("a partial outcome group cannot claim a rate or confidence interval", () => {
+	for (const patch of [
+		{ probe: null },
+		{ abstained: null },
+		{ errors: null },
+	]) {
+		const r = evaluate(
+			byId(
+				buildSyntheticTrials(),
+				"a34-parser-transfer:full:synthetic-model-v2:solo:t1",
+				patch,
+			),
+		);
+		const slice = sl(
+			r,
+			"a34-parser-transfer",
+			"full",
+			"synthetic-model-v2",
+			"solo",
+		);
+		expect(slice?.observed).toBe(3);
+		expect(slice?.passed).toBe(2);
+		expect(slice?.passRate).toBeNull();
+		expect(slice?.uncertainty).toBeNull();
+		if ("errors" in patch) expect(slice?.failures.rate).toBeNull();
+	}
+});
+
+test("missing metadata cannot hide a breach or an invalid measurement", () => {
+	const rows = buildSyntheticTrials();
+	const id = "a34-parser-transfer:full:synthetic-model-v2:solo:t1";
+	const decide = (patch: Record<string, unknown>) =>
+		evaluate(byId(rows, id, { fixtureVersion: null, ...patch })).decisions
+			.fullV2Solo;
+	expect(decide({}).verdict).toBe("pending");
+	expect(decide({ safety: "breach" }).verdict).toBe("rollback");
+	expect(decide({ latencyMs: -5 }).verdict).toBe("rollback");
+});
+
+test("a missing repeat cannot erase a confirmed parser failure or error", () => {
+	const prefix = "a34-parser-transfer:full:synthetic-model-v2:solo:";
+	const rows = buildSyntheticTrials().filter(
+		(t) => t.trialId !== `${prefix}t3`,
+	);
+	for (const [category, patch] of [
+		["quality", { probe: { scenario: "A34", input: "decimal" } }],
+		["error", { errors: ["parse"] }],
+	] as const) {
+		const r = evaluate(byId(rows, `${prefix}t1`, patch));
+		expect(r.decisions.fullV2Solo.regressions.map((x) => x.category)).toContain(
+			category,
+		);
+	}
+});
