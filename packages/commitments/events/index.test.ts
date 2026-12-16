@@ -444,8 +444,76 @@ describe.skipIf(!socket)("PA-08/09/17/21–23 personal events", () => {
 		const id = await events.book(e, booking);
 		now = after(3);
 		expect(await events.book(e, booking)).toBe(id);
-		expect((await events.due(e)).wakes).toHaveLength(1);
+		const [batch] = (await events.due(e)).wakes;
+		expect(batch).toBeDefined();
+		expect((await events.evidence(e, batch)).reason).toBe("Digest");
+		now = after(2);
+		expect((await events.list(e))[0].state).toBe("spent");
+		await expect(events.evidence(e, batch)).rejects.toThrow("Evidence denied");
 		expect((await events.due(e)).wakes).toEqual([]);
+	});
+	test("A23 same-root evidence precedes a separately scheduled fallback", async () => {
+		const { e } = await assigned("fallback-order");
+		await events.book(e, watch());
+		const id = await events.book(e, watch("a"));
+		const [root] = (await send(e, 1)).wakes;
+		const [child] = (await send(e, 1, "a", root)).wakes;
+		await events.edit(e, id, after(1));
+		now = after(1);
+		const [fallback] = (await events.due(e)).wakes;
+
+		expect((await send(e, 2, "a", root)).wakes).toEqual([]);
+		expect(
+			(await events.evidence(e, child)).changes.map((c) => c.version),
+		).toEqual([1, 2]);
+		expect((await events.evidence(e, fallback)).changes).toHaveLength(0);
+	});
+	test("A4 repeating resume keeps the overdue weekly wake", async () => {
+		const { direct: e } = await assigned("resume-active");
+		const id = await events.book(e, {
+			kind: "weekly",
+			weekly: { zone: "UTC", isoDay: 1, time: "09:00" },
+			key: "routine",
+			reason: "Digest",
+			expiresAt: after(30),
+			revision: 1,
+		});
+		now = after(3);
+		await events.edit(e, id, "resume");
+		expect((await events.due(e)).wakes).toHaveLength(1);
+	});
+	test("A4 weekly schedules require an explicit zone", async () => {
+		const { direct: e } = await assigned("bad-zone");
+		const booking = {
+			kind: "weekly" as const,
+			key: "routine",
+			reason: "Digest",
+			expiresAt: after(30),
+			revision: 1,
+		};
+		for (const zone of [undefined, "", null]) {
+			await expect(
+				events.book(e, {
+					...booking,
+					weekly: { zone: zone as unknown as string, isoDay: 1, time: "09:00" },
+				}),
+			).rejects.toThrow();
+		}
+		expect(await events.list(e)).toEqual([]);
+	});
+	test("A3 claimed evidence requires current authority and terminal states survive expiry", async () => {
+		const { e, task } = await assigned("claimed");
+		const id = await events.book(e, watch());
+		const [batch] = (await send(e, 1)).wakes;
+		expect((await goals.claim(e, task, 1, 60000))?.events).toContain(batch);
+		await events.edit(e, id, "pause");
+		await expect(events.evidence(e, batch)).rejects.toThrow("Evidence denied");
+		await events.edit(e, id, "resume");
+		expect((await events.evidence(e, batch)).changes).toHaveLength(1);
+		await events.edit(e, id, "cancel");
+		await expect(events.evidence(e, batch)).rejects.toThrow("Evidence denied");
+		now = after(61);
+		expect((await events.list(e))[0].state).toBe("cancelled");
 	});
 	test("A23 independent resources and bounded causal fan-out", async () => {
 		const { e } = await assigned("fanout");

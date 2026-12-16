@@ -72,6 +72,9 @@ async function nextWeek(
 	now: Date,
 ): Promise<Date> {
 	if (
+		typeof w?.zone !== "string" ||
+		!w.zone.trim() ||
+		typeof w.time !== "string" ||
 		!Number.isInteger(w.isoDay) ||
 		w.isoDay < 1 ||
 		w.isoDay > 7 ||
@@ -83,6 +86,7 @@ async function nextWeek(
 		await tx`with local_day as (select (${now}::timestamptz at time zone ${w.zone})::date as d),
  candidates as (select ((d+i)+${w.time}::time) at time zone ${w.zone} as instant from local_day,generate_series(0,7) i where extract(isodow from d+i)=${w.isoDay})
  select min(instant) as at from candidates where instant>${now}`;
+	valid(row.at);
 	return row.at;
 }
 
@@ -158,6 +162,7 @@ export class Events {
 			)
 				throw Error("Booking denied");
 			const weekly = b.kind === "weekly" ? b.weekly : null;
+			if (b.kind === "weekly" && !weekly) throw Error("Invalid routine");
 			const requested = "at" in b ? b.at : null;
 			if (requested !== null) valid(requested);
 			// Compare immutable booking inputs, never the advanced cursor or next occurrence.
@@ -208,7 +213,10 @@ export class Events {
 				resource: s.resource,
 				weekly: s.weekly,
 				expiresAt: s.expires_at,
-				state: s.expires_at <= now ? "expired" : s.state,
+				state:
+					s.expires_at <= now && (s.state === "active" || s.state === "paused")
+						? "expired"
+						: s.state,
 				next: eligible(s, ctx, now) ? s.next_at : null,
 			}));
 		});
@@ -238,6 +246,7 @@ export class Events {
 			}
 			if (!eligible({ ...s, state: "active" }, ctx, now))
 				throw Error("Inactive commitment");
+			if (a === "resume" && s.state === "active") return;
 			let at = s.next_at,
 				w = s.weekly;
 			if (a instanceof Date) {
@@ -245,7 +254,7 @@ export class Events {
 				if (w || s.kind === "discovery") throw Error("Wrong schedule");
 				at = a;
 			} else if (a !== "resume") {
-				if (!w) throw Error("Wrong schedule");
+				if (!w || !a) throw Error("Wrong schedule");
 				w = a;
 			}
 			if (w) at = await nextWeek(tx, w, now);
@@ -381,6 +390,7 @@ export class Events {
 			return null;
 		});
 	}
+	// A claim freezes batch membership. Reading it still needs current authority.
 	async evidence(execution: Execution, batch: string) {
 		const e = structuredClone(execution);
 		return this.db.begin(async (tx) => {
@@ -458,7 +468,8 @@ async function enqueue(
  where b.subscription=${s.id} and (b.root is not distinct from ${root} or
  (b.root is null and b.due_at is not null and not exists(select from personal_evidence where batch=b.id)))
  and not b.claimed and
- ((${s.task === null} and exists(select from personal_evidence prev where prev.batch=b.id and prev.version=${version}::int-1)) or (ev.event_id is not null and ev.observed_by is null and not ev.processed)) limit 1`;
+ ((${s.task === null} and exists(select from personal_evidence prev where prev.batch=b.id and prev.version=${version}::int-1)) or (ev.event_id is not null and ev.observed_by is null and not ev.processed))
+ order by (b.root is not distinct from ${root}) desc, b.id limit 1`;
 	// Attach more evidence to an existing descendant even at the fan-out limit.
 	// A timer-only fallback adopts the first change's root and counts as a descendant.
 	if (root && pending?.root !== root) {
