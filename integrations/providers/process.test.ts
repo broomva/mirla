@@ -209,6 +209,7 @@ async function spawnProvider(profile: Profile, withSouth = false) {
 			if (req.redirect !== "error") throw new Error("Redirect must be error");
 			if (req.signal.aborted) throw req.signal.reason ?? new Error("Aborted");
 			if (!child) throw new Error("Provider process unavailable");
+			const target = child;
 			const tuple: Req = [
 				req.method,
 				req.url,
@@ -216,6 +217,7 @@ async function spawnProvider(profile: Profile, withSouth = false) {
 				req.method === "POST" ? await req.text() : null,
 			];
 			req.signal.throwIfAborted();
+			if (child !== target) throw new Error("Provider process unavailable");
 			const id = seq++;
 			let onAbort: (() => void) | undefined;
 			const p = new Promise<ResMsg>((ok, fail) => {
@@ -229,8 +231,8 @@ async function spawnProvider(profile: Profile, withSouth = false) {
 					fail(req.signal.reason ?? new Error("Aborted"));
 				};
 				req.signal.addEventListener("abort", onAbort, { once: true });
-				self.dispatches++;
 				post({ op: "req", id, req: tuple });
+				self.dispatches++;
 			});
 			const m = await bounded(p, "res").finally(() => {
 				if (onAbort) req.signal.removeEventListener("abort", onAbort);
@@ -591,5 +593,35 @@ test("A30 outage and restart recover cleanly without disrupting sibling provider
 		);
 	} finally {
 		await Promise.all([pA.close(), pB.close()]);
+	}
+});
+
+test("A30 missing and unknown provider profiles are refused before startup", () => {
+	for (const args of [[], ["unknown", "1"]]) {
+		const result = Bun.spawnSync(
+			[process.execPath, "--no-env-file", SCRIPT, ...args],
+			{ env: ENV, timeout: 2000 },
+		);
+		expect(result.exitCode).not.toBe(0);
+		expect(result.stderr.toString()).toContain("Invalid provider profile");
+	}
+});
+
+test("A30 a request paused before dispatch cannot cross a process restart", async () => {
+	const proc = await spawnProvider("atlas");
+	try {
+		const body = Promise.withResolvers<string>();
+		const request = new Request(`${proc.origin}/mcp`, {
+			method: "POST",
+			redirect: "error",
+		});
+		request.text = () => body.promise;
+		const pending = proc.send(request);
+		await proc.restart("2");
+		body.resolve("{}");
+		await expect(pending).rejects.toThrow("Provider process unavailable");
+		expect(proc.dispatches).toBe(0);
+	} finally {
+		await proc.close();
 	}
 });

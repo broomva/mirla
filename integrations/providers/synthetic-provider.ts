@@ -30,8 +30,11 @@ const emit = (m: ChildMsg) => {
 };
 
 function runServer() {
-	const profile: Profile = process.argv[2] === "beacon" ? "beacon" : "atlas";
-	const rev = process.argv[3] ?? "1";
+	const profile = process.argv[2];
+	if (profile !== "atlas" && profile !== "beacon")
+		throw Error("Invalid provider profile");
+	const rev = process.argv[3];
+	if (!/^[1-9][0-9]*$/.test(rev)) throw Error("Invalid provider revision");
 	const alt = profile === "beacon";
 	const list: readonly Spec[] = alt
 		? [["fetch_brief", "/v1/brief", "north", "alt-brief"]]
