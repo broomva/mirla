@@ -154,7 +154,8 @@ export function withCommitments(
 						await tx`insert into worker_receipt(operation_id,evidence)
  select ${d.id},${evidence} from commitment_task t join commitment_goal g on g.id=t.goal
  where t.id=${lease.task} and t.fence=${lease.fence} and t.execution=${direct.executionId}
- and g.revision=${lease.revision} and g.status='active' and t.lease_end>clock_timestamp() and g.deadline>clock_timestamp() returning operation_id`;
+ and g.revision=${lease.revision} and g.status='active' and t.lease_end>clock_timestamp() and g.deadline>clock_timestamp()
+ and g.deadline>${clock()} returning operation_id`;
 					if (!saved) throw Error("Expired lease");
 					return { actual: 0, evidence };
 				});

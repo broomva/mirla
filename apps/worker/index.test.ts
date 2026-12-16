@@ -341,6 +341,21 @@ describe.skipIf(!socket)("Personal commitment worker", () => {
 		expect(f.starts).toHaveLength(1);
 		expect((await f.goals.inspect(f.direct)).remaining).toBe(58);
 	});
+	test("A3 the goal deadline during inference blocks publication and requires reassessment", async () => {
+		const f = await fixture();
+		await f.request(watch);
+		await f.send(1);
+		f.decisions.push(call("publish", {}));
+		f.during(async () => {
+			f.at("2032-06-01T00:00:00Z");
+		});
+		const result = await f.wake();
+		const state = await f.goals.inspect(f.direct);
+		expect(state.artifacts).toHaveLength(0);
+		expect(state.remaining).toBe(57);
+		expect(result.status).toBe("reassess");
+		expect((await f.wake()).status).toBe("reassess");
+	});
 	test("A3 source revocation during inference blocks the proposed publication", async () => {
 		const f = await fixture();
 		await f.request(watch);

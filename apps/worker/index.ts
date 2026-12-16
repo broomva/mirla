@@ -100,6 +100,8 @@ export function createWorker(
 			});
 			if (!admission.claim) return admission;
 			const { claim, gaps } = admission;
+			const deadline = claim.deadline.getTime();
+			let expired = false;
 			const turn: Turn = {
 				claim,
 				signal,
@@ -126,6 +128,10 @@ export function createWorker(
 							const current = await adapters.identity.recheck(scope);
 							// Neither clock can extend a grant beyond the other's cutoff.
 							const now = Math.max(Date.now(), clock().getTime());
+							if (expired || !(now < deadline)) {
+								expired = true;
+								return null;
+							}
 							if (
 								bound &&
 								(grant?.work !== true ||
@@ -163,7 +169,11 @@ export function createWorker(
 				clock,
 			);
 			const status = await run(runtime, turn);
-			return { status, reason: claim.reason, gaps };
+			return {
+				status: expired && status === "denied" ? "reassess" : status,
+				reason: claim.reason,
+				gaps,
+			};
 		},
 	};
 }
