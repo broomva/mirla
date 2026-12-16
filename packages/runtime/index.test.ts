@@ -648,7 +648,7 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		).toBe(true);
 	});
 	test("A27 denied delivery guard releases the hold and allows a fresh wake", async () => {
-		const f = await fixture(() => answer("ready"));
+		const f = await fixture(() => answer("ready"), 2);
 		const deliver = f.runtime.delivery.run;
 		f.runtime.delivery.run = async (text, d) => {
 			f.grant.notify = false;
@@ -664,6 +664,64 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		await goals.wake(f.execution, f.task, 1, "permission");
 		expect(await run(f.runtime, await f.turn())).toBe("complete");
 		expect(f.sent).toEqual(["ready"]);
+		expect(f.contexts).toHaveLength(1);
+	});
+	test("A13 abort after reservation retries the answer only after fresh approval", async () => {
+		const f = await fixture(() => answer("original"), 2);
+		f.runtime.goals = {
+			checkpoint: goals.checkpoint.bind(goals),
+			recover: goals.recover.bind(goals),
+			async start(...args) {
+				const result = await goals.start(...args);
+				if (args[3] === "notify") f.controller.abort();
+				return result;
+			},
+		};
+		expect(await run(f.runtime, await f.turn())).toBe("interrupted");
+		f.runtime.goals = goals;
+		f.runtime.policy = async (p) =>
+			p.kind === "answer" ? "approval" : "allow";
+		await goals.wake(f.execution, f.task, 1, "check");
+		const signal = new AbortController().signal;
+		expect(await run(f.runtime, { ...(await f.turn()), signal })).toBe(
+			"approval",
+		);
+		expect(f.sent).toEqual([]);
+		f.runtime.policy = async () => "allow";
+		await goals.wake(f.execution, f.task, 1, "approved");
+		expect(await run(f.runtime, { ...(await f.turn()), signal })).toBe(
+			"complete",
+		);
+		expect(f.contexts).toHaveLength(1);
+		expect(f.sent).toEqual(["original"]);
+	});
+	test("A31 crash after zero settlement retains the original answer", async () => {
+		const f = await fixture(() => answer("original"), 2);
+		const delivery = f.runtime.delivery;
+		f.runtime.delivery = {
+			maximum: 1,
+			async run(text, d) {
+				f.grant.notify = false;
+				return delivery.run(text, d);
+			},
+		};
+		f.runtime.goals = {
+			start: goals.start.bind(goals),
+			checkpoint: goals.checkpoint.bind(goals),
+			async recover(...args) {
+				const proof = await goals.recover(...args);
+				if (!f.grant.notify) throw Error("Worker lost");
+				return proof;
+			},
+		};
+		await expect(run(f.runtime, await f.turn())).rejects.toThrow("Worker lost");
+		await db`update commitment_task set lease_end=now() where id=${f.task}`;
+		f.runtime.goals = goals;
+		f.grant.notify = true;
+		f.runtime.delivery = delivery;
+		expect(await run(f.runtime, await f.turn())).toBe("complete");
+		expect(f.contexts).toHaveLength(1);
+		expect(f.sent).toEqual(["original"]);
 	});
 	test("A13 abort during model input preparation costs zero", async () => {
 		const f = await fixture(() => wait);

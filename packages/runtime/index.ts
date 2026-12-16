@@ -170,6 +170,9 @@ function observation(result: Result): result is Observation {
 		(result.artifact === undefined || reference(result.artifact))
 	);
 }
+// Only the runtime can attest that dispatch never began. Adapter receipts
+// must encode a decision, observation or failure, even at zero cost.
+const undispatched = JSON.stringify({ undispatched: true });
 function encode(proof: Proof, proposal: Proposal) {
 	const evidence = JSON.stringify(proof.result);
 	if (!evidence) return null;
@@ -382,19 +385,24 @@ export async function run(runtime: Runtime, turn: Turn) {
 			const revised = state.pending.revision !== lease.revision;
 			const { receipts } = await billing.inspect(e);
 			const receipt = receipts.find((r) => r.operationId === id);
+			let proof: string | null = null;
 			if (receipt) {
-				const proof = await reconcile(id, async (key) => {
+				proof = await reconcile(id, async (key) => {
 					const found = await runtime.lookup(key);
 					return found && encode(found, proposal);
 				});
 				if (!proof) return await stop("uncertain");
-				if (await accept(proposal, JSON.parse(proof), revised))
-					return await stop("complete");
-			} else {
-				// No dispatch was possible. Recheck permission before reserving again.
+			}
+			if (!receipt || proof === undispatched) {
+				// Retry only under the same mandate and through the full permission gate.
 				if (revised) state.level = "default";
 				else if (proposal.kind !== "model") state.decision = proposal;
 				delete state.pending;
+			} else if (
+				proof &&
+				(await accept(proposal, JSON.parse(proof), revised))
+			) {
+				return await stop("complete");
 			}
 		}
 		if (!model.levels.has(state.level)) {
@@ -560,13 +568,13 @@ export async function run(runtime: Runtime, turn: Turn) {
 					!invoked ||
 					(proposal.kind !== "model" && error === rejected && !authorizedCommit)
 				) {
-					await reconcile(id, async () =>
-						encode(
-							{ actual: 0, result: { failure: "Dispatch stopped" } },
-							proposal,
-						),
-					);
-					delete state.pending;
+					// Keep the proposal checkpointed until the next lease reads the
+					// durable outcome, including a crash between settlement and stop.
+					const outcome = await reconcile(id, async () => ({
+						actual: 0,
+						evidence: undispatched,
+					}));
+					if (outcome !== undispatched) return await stop("uncertain");
 					if (signal.aborted) return await stop("interrupted");
 					if (
 						error === rejected ||
