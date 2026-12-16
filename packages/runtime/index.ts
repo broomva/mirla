@@ -440,6 +440,10 @@ export async function run(runtime: Runtime, turn: Turn) {
 				if (!proof)
 					return await stop(signal.aborted ? "interrupted" : "uncertain");
 			}
+			// Only a proposal checkpoint precedes every possible dispatch.
+			// An incomplete billing view must never authorize a fresh operation.
+			if (!receipt && state.reason !== "proposed")
+				return await stop(signal.aborted ? "interrupted" : "uncertain");
 			if (!receipt || proof === undispatched) {
 				// Retry only under the same mandate and through the full permission gate.
 				if (revised || (proposal.kind === "model" && state.reason === "denied"))
@@ -537,10 +541,17 @@ export async function run(runtime: Runtime, turn: Turn) {
 			const id = crypto.randomUUID();
 			state.pending = { id, proposal, revision: lease.revision };
 			await save("proposed");
-			if (signal.aborted) return await stop("interrupted");
+			if (signal.aborted) {
+				delete state.pending;
+				state.decision = decision;
+				return await stop("interrupted");
+			}
 			try {
-				if (!(await goals.start(e, lease, id, capability, maximum)))
+				if (!(await goals.start(e, lease, id, capability, maximum))) {
+					delete state.pending;
+					state.decision = decision;
 					return await stop("blocked");
+				}
 			} catch (error) {
 				if (
 					!(error instanceof Error) ||

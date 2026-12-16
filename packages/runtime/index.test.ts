@@ -1201,6 +1201,38 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 		expect(f.sent).toEqual(["ready"]);
 		expect(f.contexts).toHaveLength(1);
 	});
+	test("A27 incomplete billing views cannot replay a settled delivery", async () => {
+		const f = await fixture(() => answer("result"));
+		let delivered = "";
+		f.runtime.delivery.run = async (text, d) => {
+			await d.guard();
+			delivered = d.id;
+			f.sent.push(text);
+			throw Error("Disconnected");
+		};
+		expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+		await goals.recover(delivered, async () => ({
+			actual: 1,
+			evidence: JSON.stringify({ evidence: "Delivered" }),
+		}));
+		f.runtime.billing = {
+			async inspect(e) {
+				const view = await billing.inspect(e);
+				return {
+					...view,
+					receipts: view.receipts.filter((r) => r.operationId !== delivered),
+				};
+			},
+		};
+		await goals.wake(f.execution, f.task, 1, "partial");
+		expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+		expect(f.sent).toEqual(["result"]);
+		f.runtime.billing = billing;
+		await goals.wake(f.execution, f.task, 1, "full");
+		expect(await run(f.runtime, await f.turn())).toBe("complete");
+		expect(f.sent).toEqual(["result"]);
+		expect(f.contexts).toHaveLength(1);
+	});
 	test("A27 recover a lost delivery receipt without sending or inferring twice", async () => {
 		const f = await fixture(() => answer("result"));
 		let delivered = "";
