@@ -849,6 +849,33 @@ describe.skipIf(!socket)("PA-02/13/16/21–23 local runtime", () => {
 			await billing.setLimit("workspace", "space", "tokens", 1000);
 		}
 	});
+	test("A32 denied effort falls back on a fresh wake without bypassing policy", async () => {
+		for (const denyAt of [1, 2]) {
+			let requests = 0,
+				deepChecks = 0;
+			const f = await fixture(() =>
+				++requests === 1 ? { kind: "effort", level: "deep" } : answer("done"),
+			);
+			f.runtime.policy = async (p) =>
+				p.kind === "model" && p.level === "deep" && ++deepChecks >= denyAt
+					? "deny"
+					: "allow";
+			expect(await run(f.runtime, await f.turn())).toBe("denied");
+			expect(f.sent).toEqual([]);
+			await goals.wake(f.execution, f.task, 1, "retry");
+			expect(await run(f.runtime, await f.turn())).toBe("complete");
+			expect(f.contexts.map((c) => c.level)).toEqual(["default", "default"]);
+		}
+	});
+	test("A12 discovery hides reserved names even when registered", async () => {
+		const f = await fixture(() => wait);
+		for (const name of ["compute", "notify", "initiative", "plugin"])
+			f.tools.set(name, () => {
+				throw Error("Eager load");
+			});
+		expect(await run(f.runtime, await f.turn())).toBe("waiting");
+		expect(f.contexts[0].capabilities).toEqual(["plugin"]);
+	});
 	test("A32 supported effort reserves its upper bound once and returns unused units", async () => {
 		const f = await fixture((c) =>
 			c.level === "deep" ? answer("done") : { kind: "effort", level: "deep" },

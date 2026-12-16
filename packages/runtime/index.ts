@@ -289,6 +289,12 @@ export async function run(runtime: Runtime, turn: Turn) {
 			a
 		);
 	}
+	function callable(name: string) {
+		return (
+			!["compute", "notify", "initiative"].includes(name) &&
+			runtime.tools.has(name)
+		);
+	}
 	async function context(): Promise<Context> {
 		const { receipts, balances } = await billing.inspect(e);
 		const now = Date.now();
@@ -309,9 +315,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 			artifacts,
 			questions,
 			recent: state.recent,
-			capabilities: assignment.capabilities.filter((name) =>
-				runtime.tools.has(name),
-			),
+			capabilities: assignment.capabilities.filter(callable),
 			effort: [...model.levels.keys()],
 			level: state.level,
 			elapsedMs: now - state.started,
@@ -394,7 +398,8 @@ export async function run(runtime: Runtime, turn: Turn) {
 			}
 			if (!receipt || proof === undispatched) {
 				// Retry only under the same mandate and through the full permission gate.
-				if (revised) state.level = "default";
+				if (revised || (proposal.kind === "model" && state.reason === "denied"))
+					state.level = "default";
 				else if (proposal.kind !== "model") state.decision = proposal;
 				delete state.pending;
 			} else if (
@@ -439,9 +444,7 @@ export async function run(runtime: Runtime, turn: Turn) {
 					signal.aborted ||
 					!assignment.capabilities.includes(capability) ||
 					(proposal.kind === "answer" && authority.notify !== true) ||
-					(proposal.kind === "call" &&
-						(!runtime.tools.has(proposal.name) ||
-							["compute", "notify", "initiative"].includes(proposal.name)))
+					(proposal.kind === "call" && !callable(proposal.name))
 				)
 					return "deny";
 				return runtime.policy(structuredClone(proposal), await context());
@@ -456,7 +459,10 @@ export async function run(runtime: Runtime, turn: Turn) {
 					state.decision = decision;
 					return await stop("approval");
 				}
-				if (proposal.kind === "model") return await stop("denied");
+				if (proposal.kind === "model") {
+					state.level = "default";
+					return await stop("denied");
+				}
 				note(`Denied: ${capability}`);
 				continue;
 			}
