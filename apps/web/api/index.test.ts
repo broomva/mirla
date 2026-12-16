@@ -284,6 +284,8 @@ describe.skipIf(!host)("PA-01/02/05/10/18/21–23 authenticated controls", () =>
 		target.setUTCSeconds(0, 0);
 		const move = { ...s, op: "moveWeekly", id, ...weekly(target) };
 		for (const invalid of [
+			{ zone: "Invalid/Zone" },
+			{ zone: "+05:30" },
 			{ isoDay: 8 },
 			{ isoDay: 0 },
 			{ time: "24:00" },
@@ -378,6 +380,14 @@ describe.skipIf(!host)("PA-01/02/05/10/18/21–23 authenticated controls", () =>
 			409,
 		);
 		await request({ op: "usage", ...scope }, bob, 403);
+		const disconnect = {
+			op: "disconnect",
+			...scope,
+			sourceId: "a",
+			revision: "1",
+		};
+		await request(disconnect, bob, 403);
+		await request({ ...disconnect, goalId: "missing" }, alice, 403);
 		expect(await identity.recheck(b)).toBeNull();
 	});
 	test("A20 source disconnection fences chat and cached evidence independently", async () => {

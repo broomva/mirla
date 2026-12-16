@@ -8,6 +8,18 @@ function key(value: unknown): value is string {
 		Buffer.byteLength(value) <= 768
 	);
 }
+function namedZone(value: unknown): value is string {
+	if (!key(value)) return false;
+	try {
+		const zone = new Intl.DateTimeFormat("en", {
+			timeZone: value,
+		}).resolvedOptions().timeZone;
+		return !/^[+-]/.test(zone);
+	} catch (error) {
+		if (error instanceof RangeError) return false;
+		throw error;
+	}
+}
 function instant(value: unknown): value is string {
 	return (
 		key(value) &&
@@ -85,7 +97,7 @@ const schemas = {
 	moveWeekly: {
 		...optionalSource,
 		id: key,
-		zone: key,
+		zone: namedZone,
 		time: (v: unknown): v is string =>
 			key(v) && /^([01]\d|2[0-3]):[0-5]\d$/.test(v),
 		isoDay: (v: unknown): v is number => number(v) && v <= 7,

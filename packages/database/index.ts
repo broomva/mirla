@@ -27,6 +27,12 @@ export function controls(db: SQL, auth: Auth) {
 			return run(tx, person);
 		});
 	}
+	async function authority(tx: TransactionSQL, person: string, s: Scope) {
+		const [row] =
+			await tx`select revision from identity_authority where person_id=${person}
+ and workspace_id=${s.workspaceId} and goal_id=${s.goalId} and role<>'viewer' for share`;
+		return row;
+	}
 	return {
 		directory(headers: Headers) {
 			return authenticated(
@@ -40,30 +46,24 @@ export function controls(db: SQL, auth: Auth) {
 		},
 		sources(headers: Headers, s: Scope) {
 			return authenticated(headers, async (tx, person) => {
-				const [access] =
-					await tx`select from identity_authority where person_id=${person}
- and workspace_id=${s.workspaceId} and goal_id=${s.goalId} and role<>'viewer' for share`;
-				if (!access) return null;
+				if (!(await authority(tx, person, s))) return null;
 				return tx`select source_id as "sourceId",active,revision from identity_source
  where person_id=${person} and workspace_id=${s.workspaceId} and goal_id=${s.goalId} order by source_id`;
 			});
 		},
 		disconnect(headers: Headers, s: Scope, sourceId: string, revision: string) {
 			return authenticated(headers, async (tx, person) => {
+				if (!(await authority(tx, person, s))) return null;
 				const [changed] = await tx`update identity_source set active=false
  where person_id=${person} and workspace_id=${s.workspaceId} and goal_id=${s.goalId}
  and source_id=${sourceId} and revision::text=${revision} and active
- and exists(select from identity_authority where person_id=${person}
- and workspace_id=${s.workspaceId} and goal_id=${s.goalId} and role<>'viewer' for share)
  returning active`;
 				return !!changed;
 			});
 		},
 		usage(headers: Headers, s: Scope) {
 			return authenticated(headers, async (tx, personId) => {
-				const [a] =
-					await tx`select revision from identity_authority where person_id=${personId}
- and workspace_id=${s.workspaceId} and goal_id=${s.goalId} and role<>'viewer' for share`;
+				const a = await authority(tx, personId, s);
 				if (!a) return null;
 				const { receipts, ...summary } = await ledger(tx).inspect({
 					personId,
