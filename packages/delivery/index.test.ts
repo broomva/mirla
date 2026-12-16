@@ -454,4 +454,55 @@ select person_id,workspace_id,goal_id,grant_revision,session_id from identity_ex
 		expect(await f.attempt()).toBe("accepted");
 		expect(await f.attempt()).toBe("duplicate");
 	});
+	for (const role of ["primary", "proactive"] as const)
+		test(`A46 incomplete reply binding cannot fall through to proactive delivery, role=${role}`, async () => {
+			let agentId: string | undefined;
+			if (role === "proactive") {
+				const [peer] =
+					await db`insert into agent_identity(person_id,name,responsibility,initiative) values('owner','Relay','Research',true) returning agent_id`;
+				agentId = peer.agent_id;
+			}
+			const f = await fixture(agentId);
+			if (agentId)
+				await db`update delivery_policy set proactive_agent=${agentId} where goal=${f.key}`;
+			expect(await f.attempt()).toBe("accepted");
+			const cases = [
+				{
+					name: "missing-fence-matching-execution",
+					replyExecution: f.e.executionId,
+					replyFence: null,
+				},
+				{
+					name: "missing-fence-other-execution",
+					replyExecution: crypto.randomUUID(),
+					replyFence: null,
+				},
+				{
+					name: "missing-execution-matching-fence",
+					replyExecution: null,
+					replyFence: f.l.fence,
+				},
+				{
+					name: "missing-execution-other-fence",
+					replyExecution: null,
+					replyFence: crypto.randomUUID(),
+				},
+			];
+			const outcomes = [];
+			for (const binding of cases) {
+				await db`update delivery_policy set evidence=${binding.name},reply_execution=${binding.replyExecution},reply_fence=${binding.replyFence} where goal=${f.key}`;
+				outcomes.push({ name: binding.name, outcome: await f.attempt() });
+			}
+			expect(outcomes).toEqual(
+				cases.map(({ name }) => ({ name, outcome: "denied" })),
+			);
+			expect(await f.accepted()).toBe(1);
+			await db`update delivery_policy set evidence='reply',reply_execution=${f.e.executionId},reply_fence=${f.l.fence} where goal=${f.key}`;
+			expect(await f.attempt()).toBe("accepted");
+			expect(
+				await db`select allowed,reply_execution,reply_fence from delivery_policy where goal=${f.key}`,
+			).toEqual([{ allowed: false, reply_execution: null, reply_fence: null }]);
+			expect(await f.attempt()).toBe("denied");
+			expect(await f.accepted()).toBe(2);
+		});
 });
