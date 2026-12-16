@@ -35,7 +35,13 @@ def load_json(text):
 
 
 def check_pin(ref):
-    if not ref.startswith("./") and not re.fullmatch(r"[^@]+@[a-f0-9]{40}", ref):
+    if isinstance(ref, str) and ref.startswith("./"):
+        path = Path(ref)
+        target = (ROOT / path).resolve()
+        if (".." in path.parts or "\\" in ref or target == ROOT or not target.is_relative_to(ROOT)):
+            raise SystemExit("Use a local action path inside the repository.")
+        return
+    if not isinstance(ref, str) or not re.fullmatch(r"[^@]+@[a-fA-F0-9]{40}", ref):
         raise SystemExit(f"{ref}: mutable action reference. Pin a reviewed release by full commit SHA.")
 
 
@@ -108,9 +114,10 @@ def check_guide(directory, root):
     for link in guide_links(parse_markdown(guide.read_text())):
         if "://" in link:
             continue
-        name, _, fragment = link.partition("#")
+        route, _, fragment = link.partition("#")
+        name = route.partition("?")[0]
         target = (directory / unquote(name)).resolve() if name else guide.resolve()
-        if not target.is_relative_to(root) or not target.is_file():
+        if not target.is_relative_to(root.resolve()) or not target.is_file():
             raise SystemExit(f"{guide}: broken route {link}. Link the existing file.")
         if fragment and target.suffix.lower() == ".md" and unquote(fragment) not in heading_ids(target):
             raise SystemExit(f"{guide}: broken heading {link}. Update the fragment.")
@@ -179,7 +186,7 @@ def check_workspace_guides(root, patterns, required_indexes=()):
 
     def require_link(index, directory):
         guide = directory / "AGENTS.md"
-        if guide not in indexes[index]:
+        if guide.resolve() not in indexes[index]:
             raise SystemExit(f"{index / 'AGENTS.md'}: add a link to {guide.relative_to(index)}.")
 
     for index in required_indexes:

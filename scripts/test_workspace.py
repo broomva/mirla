@@ -18,12 +18,20 @@ class GovernanceTest(unittest.TestCase):
             guide = root / "AGENTS.md"
             (root / "CLAUDE.md").write_text("@AGENTS.md")
             (root / "README.md").write_text("## Local `tests`!\n## Local tests\n")
-            for link in ("README.md#obsolete", "#removed", "README.md#local-tests-2"):
+            for link in ("README.md?plain=1#obsolete", "README.md#obsolete", "#removed", "README.md#local-tests-2"):
                 guide.write_text(f"[missing]({link})")
                 with self.subTest(link=link), self.assertRaisesRegex(SystemExit, "broken heading"):
                     workspace["check_guide"](root, root)
-            guide.write_text("# Work safely\n[local](#work-safely) [test](README.md#local-tests-1)")
+            guide.write_text("# Work safely\n[local](#work-safely) [test](README.md?plain=1#local-tests-1)")
             workspace["check_guide"](root, root)
+
+    def test_local_action_paths(self):
+        pin = workspace["check_pin"]
+        pin("./.github/actions/example")
+        pin("actions/checkout@" + "Ab" * 20)
+        for ref in ("./", "./.", "./../outside", "./actions/../outside", "./..\\outside"):
+            with self.subTest(ref=ref), self.assertRaisesRegex(SystemExit, "local action"):
+                pin(ref)
 
     def test_workspace_declarations(self):
         for patterns in (None, [], "apps/*", {"packages": ["apps/*"]}, [None], [" "], ["../*"], ["/tmp/*"]):
@@ -79,6 +87,13 @@ class GovernanceTest(unittest.TestCase):
                     check_workspace_guides(root, patterns)
             (parent / "AGENTS.md").write_text(link)
             check_workspace_guides(root, patterns)
+            alias = root / "alias"
+            alias.symlink_to(root, target_is_directory=True)
+            check_workspace_guides(alias, patterns, [alias / "apps"])
+            alias.unlink()
+            (parent / "alias").symlink_to(leaf, target_is_directory=True)
+            check_workspace_guides(root, patterns)
+            (parent / "alias").unlink()
             leaf.rename(parent / "client")
             with self.assertRaisesRegex(SystemExit, "broken route"):
                 check_workspace_guides(root, patterns)
