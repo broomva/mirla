@@ -182,7 +182,7 @@ export function withCommitments(
 								files?.mandateExpiresAt.getTime() ?? Infinity,
 							);
 							// Preserve a shorter credential lifetime for subsequent model calls.
-							const cutoff = new Date(Math.min(pinned, grantCutoff(pinned)));
+							let cutoff = new Date(Math.min(pinned, grantCutoff(pinned)));
 							const [prior] =
 								await tx`select evidence from worker_receipt where operation_id=${d.id}`;
 							if (prior) return { actual: 0, evidence: prior.evidence };
@@ -207,6 +207,13 @@ export function withCommitments(
 													targets ?? [],
 													name,
 													input,
+													clock,
+													(limit) => {
+														// Peer credentials constrain this receipt only, never the caller's next turn.
+														cutoff = new Date(
+															Math.min(cutoff.getTime(), limit),
+														);
+													},
 												),
 											),
 								);

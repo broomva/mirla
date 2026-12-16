@@ -142,6 +142,49 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				).toEqual([{ outcome }]);
 			});
 		});
+		test("A45 peer expiry omits only the expired receiver and prevents delegation", async () => {
+			await scenario(async ({ root, peer, host, db }, steps, seen) => {
+				const expiry = new Date(Date.now() + 30000);
+				await db`insert into "session"(id,"expiresAt",token,"updatedAt","userId") values('peer',${expiry},'peer',now(),'owner')`;
+				await db`update identity_execution set session_id='peer' where execution_id=${peer.executionId}`;
+				host.clock = () => expiry;
+				steps.push(
+					call("agents.discover", {}),
+					call("agents.delegate", { ...draft, recipient: peer.agentId }),
+				);
+				await createWorker(host, root).dispatch(signal, "request");
+				const [discovery, delegation] = seen[seen.length - 1].evidence;
+				expect(JSON.parse(discovery).agents[0].agentId).toBe(root.agentId);
+				expect(JSON.parse(discovery).peers).toEqual([]);
+				expect(delegation).toContain("unauthorized");
+				expect(await db`select from agent_event`).toHaveLength(0);
+				expect(
+					await db`select from commitment_task where parent is not null`,
+				).toHaveLength(0);
+			});
+		});
+		test("A45 a receiver expiring after delegation cannot claim the branch", async () => {
+			await scenario(async ({ root, peer, host, db }, steps, seen) => {
+				const expiry = new Date(Date.now() + 30000);
+				await db`insert into "session"(id,"expiresAt",token,"updatedAt","userId") values('peer',${expiry},'peer',now(),'owner')`;
+				await db`update identity_execution set session_id='peer' where execution_id=${peer.executionId}`;
+				steps.push(
+					call("agents.delegate", { ...draft, recipient: peer.agentId }),
+				);
+				await createWorker(host, root).dispatch(signal, "request");
+				const [request] =
+					await db`select branch,revision from agent_event where cause is null`;
+				const calls = seen.length;
+				host.clock = () => expiry;
+				expect(
+					await runBranch(host, peer, request.branch, request.revision, signal),
+				).toBe("idle");
+				expect(seen).toHaveLength(calls);
+				expect(
+					await db`select from commitment_task where id=${request.branch} and fence is not null`,
+				).toHaveLength(0);
+			});
+		});
 		test("A45 a caller session expiring during inference leaves no handoff receipt", async () => {
 			await scenario(async ({ root, host, db }) => {
 				let now = new Date();

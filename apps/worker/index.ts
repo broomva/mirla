@@ -1,4 +1,4 @@
-import type { SQL } from "bun";
+import type { SQL, TransactionSQL } from "bun";
 import { inbox } from "../../packages/agents/handoffs";
 import { Billing } from "../../packages/billing";
 import { type Change, Events } from "../../packages/commitments/events";
@@ -205,7 +205,7 @@ export function createWorker(
 						levels: adapters.model.levels,
 						async *stream(context, dispatch) {
 							const messages = targets
-								? await inbox(db, direct, claim.lease)
+								? await inbox(db, direct, claim.lease, clock)
 								: undefined;
 							return yield* adapters.model.stream(
 								{
@@ -254,15 +254,49 @@ export async function runBranch(
 	if (!e.agentId || e.sourceId !== null) throw Error("Invalid receiver");
 	const { db, clock } = host;
 	const goals = new Goals(db);
-	const claim = await db.begin(async (tx) => {
-		const [row] =
-			await tx`select from commitment_task t join agent_task a on a.task=t.id
+	async function branchDeadline(tx: TransactionSQL) {
+		const [live] = await tx`select least(g.deadline,ev.expires_at, (
+ select min(s."expiresAt") from identity_execution x join "session" s on s.id=x.session_id
+ where x.execution_id in (a.sender,a.receiver))) as cutoff
+ from commitment_task t join commitment_goal g on g.id=t.goal join agent_task a on a.task=t.id
+ join agent_event ev on ev.branch=t.id and ev.cause is null
+ where t.id=${branch} and g.revision=${revision} and g.status='active'`;
+		return live?.cutoff.getTime() ?? 0;
+	}
+	const expired = new Error("Expired handoff");
+	const claim = await db
+		.begin(async (tx) => {
+			const [row] =
+				await tx`select from commitment_task t join agent_task a on a.task=t.id
  join agent_event ev on ev.branch=t.id and ev.cause is null
  where t.id=${branch} and t.parent is not null and a.receiver=${e.executionId}
- and ev.revision=${revision} and ev.expires_at>${new Date(Math.max(Date.now(), clock().getTime()))} and ev.expires_at>clock_timestamp()`;
-		if (!row) return null;
-		return new Goals(joined(tx)).claim(e, branch, revision, host.leaseMs);
-	});
+ and ev.revision=${revision} and ev.expires_at>greatest(clock_timestamp(),${new Date(Math.max(Date.now(), clock().getTime()))}::timestamptz)`;
+			if (!row) return null;
+			const acquired = await new Goals(joined(tx)).claim(
+				e,
+				branch,
+				revision,
+				host.leaseMs,
+			);
+
+			// Both credentials are now pinned. Roll back even the attempt if a lock wait crossed expiry.
+			const limit = Math.min(
+				await branchDeadline(tx),
+				acquired?.mandateExpiresAt.getTime() ?? Infinity,
+			);
+			const [time] = await tx`select clock_timestamp() as now`;
+			if (
+				!(Math.max(time.now.getTime(), Date.now(), clock().getTime()) < limit)
+			)
+				throw expired;
+			return acquired
+				? { ...acquired, mandateExpiresAt: new Date(limit) }
+				: null;
+		})
+		.catch((error) => {
+			if (error === expired) return null;
+			throw error;
+		});
 	if (!claim) return "idle";
 	const turn: Turn = { claim, execution: e, signal, trigger: "change" };
 	const adapters = host.start({
@@ -289,7 +323,7 @@ export async function runBranch(
 				profile: adapters.model.profile,
 				levels: adapters.model.levels,
 				async *stream(context, d) {
-					const messages = await inbox(db, e, l);
+					const messages = await inbox(db, e, l, clock);
 					return yield* adapters.model.stream(
 						{
 							...context,
@@ -327,14 +361,9 @@ export async function runBranch(
 					// Sample after all lock waits so expiry rolls back the close and parent wake.
 					const authority = await pin(tx, e, true);
 					// Goals pinned both assignments and their credentials during close.
-					const [live] = await tx`select least(g.deadline, (
- select min(s."expiresAt") from identity_execution x join "session" s on s.id=x.session_id
- where x.execution_id in (a.sender,a.receiver))) as cutoff
- from commitment_task t join commitment_goal g on g.id=t.goal join agent_task a on a.task=t.id
- where t.id=${branch} and g.revision=${revision} and g.status='active'`;
-					if (!live) throw Error("Stale lease");
+					const live = await branchDeadline(tx);
 					const cutoff = Math.min(
-						live.cutoff.getTime(),
+						live,
 						authority.mandateExpiresAt.getTime(),
 						intent.expires_at.getTime(),
 						claim.deadline.getTime(),

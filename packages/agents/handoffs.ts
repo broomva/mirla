@@ -49,6 +49,8 @@ export async function coordinate(
 	targets: readonly Execution[],
 	name: string,
 	input: string,
+	clock: () => Date,
+	limitReceipt: (deadline: number) => void,
 ) {
 	let p = null;
 	try {
@@ -90,8 +92,18 @@ export async function coordinate(
 			)
 				continue;
 			try {
-				if ((await pin(tx, target, true)).initiative)
+				const authority = await pin(tx, target, true);
+				const limit = Math.min(
+					authority.mandateExpiresAt.getTime(),
+					authority.sessionExpiresAt?.getTime() ?? Infinity,
+				);
+				if (
+					authority.initiative &&
+					Math.max(Date.now(), clock().getTime()) < limit
+				) {
+					limitReceipt(limit);
 					current.set(target.agentId, target);
+				}
 			} catch (error) {
 				// A host snapshot may outlive an individual peer's grant.
 				if (!(error instanceof ExecutionDenied)) throw error;
@@ -247,12 +259,18 @@ export async function coordinate(
 
 // Read at inference time. Never add a sibling's checkpoint or private history
 // to the parent's journal. A version identifier alone is not proof.
-export async function inbox(db: SQL, e: Execution, l: Lease) {
+export async function inbox(
+	db: SQL,
+	e: Execution,
+	l: Lease,
+	clock: () => Date = () => new Date(),
+) {
 	return db.begin(async (tx) => {
 		const [t] =
 			await tx`select t.parent,t.goal from commitment_task t join commitment_goal g on t.goal=g.id where t.id=${l.task} and t.execution=${e.executionId} and t.fence=${l.fence} and g.revision=${l.revision} and g.status='active' and least(t.lease_end,g.deadline)>clock_timestamp() for update of g`;
 		if (!t) throw Error("Stale lease");
 		await pinTask(tx, e, t.goal, l.task, true);
+		const now = new Date(Math.max(Date.now(), clock().getTime()));
 		return tx`select ev.id,ev.schema_version,ev.sender,ev.recipient,ev.kind,ev.correlation,ev.cause,ev.branch,ev.revision,ev.expires_at,
  case when ev.cause is null then
  coalesce((select jsonb_object_agg(input.key,jsonb_build_object('version',input.value,'artifact',ref.artifact,
@@ -270,8 +288,8 @@ export async function inbox(db: SQL, e: Execution, l: Lease) {
  left join "session" credential on credential.id=x.session_id
  left join identity_link link on link.link_id=x.link_id
  left join commitment_artifact a on a.goal=b.goal and a.resource=ev.request->>'resource' and a.version::text=ev.request->>'version' and a.current
- where ev.owner_id=${e.personId} and ev.recipient=${e.agentId} and ev.revision=${l.revision} and ev.expires_at>clock_timestamp()
- and (credential."expiresAt">clock_timestamp() or (link.link_id is not null and link.revoked_at is null))
+ where ev.owner_id=${e.personId} and ev.recipient=${e.agentId} and ev.revision=${l.revision} and ev.expires_at>greatest(clock_timestamp(),${now}::timestamptz)
+ and (credential."expiresAt">greatest(clock_timestamp(),${now}::timestamptz) or (link.link_id is not null and link.revoked_at is null))
  and i.state='active' and i.revision=s.agent_revision and b.goal=${t.goal}
  and ((ev.cause is null and ev.branch=${l.task}) or (ev.cause is not null and ev.correlation=${l.task}
  and ((ev.kind='work.completed' and ev.finalized and b.state='complete') or (ev.kind='work.declined' and ev.finalized and b.state='cancelled')
