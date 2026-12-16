@@ -1,8 +1,10 @@
 # Disposable local computers
 
 PA-03–05 and PA-15. The trusted server supplies a local Docker Unix socket,
-an approved immutable image ID, time and output limits, and two callbacks
-bound to the current execution. Only expose the task fields to a planner.
+an approved immutable image ID, time and output limits, the admitted execution and host callbacks
+bound to it. Use `authorize` to check current work permission and reopen each
+input reference before preparation, launch and output release. Rebuild and
+staging require the same owner, agent revision, workspace, goal and grant. Only expose the task fields to a planner.
 Keep the Docker daemon, policy, workspace execution and broker handles private.
 
 - Resolve each revision through current workspace access. For connected

@@ -49,15 +49,27 @@ test.skipIf(!host)(
 					return null;
 				},
 			});
+			for (const file of [
+				"agents/migrations/011_agents.sql",
+				"workspace/migrations/003_workspace.sql",
+				"workspace/migrations/013_agent_isolation.sql",
+			])
+				await db.query(
+					await Bun.file(`${import.meta.dir}/../../${file}`).text(),
+				);
 			const broker = createBroker(identity, () => {});
 			const started = Promise.withResolvers<void>();
 			const release = Promise.withResolvers<void>();
 			const calls: string[] = [];
-			async function connect(sourceId: string) {
+			async function connect(
+				sourceId: string,
+				actor?: { agentId: string; agentRevision: string },
+			) {
 				const context = await identity.admit(
 					{ envelope: {} },
 					{ workspaceId: "space", goalId: "report" },
 					sourceId,
+					actor,
 				);
 				if (!context) throw Error("Missing execution");
 				const target = {
@@ -79,11 +91,27 @@ test.skipIf(!host)(
 				});
 				if (!handle) throw Error("Missing grant");
 				const request: Request = { ...target, handle };
-				return () => broker.use(context, request);
+				return (agentId = context.agentId) =>
+					broker.use({ ...context, agentId }, request);
 			}
 			const read = await connect("a");
 			const stale = await connect("a");
 			const unrelated = await connect("b");
+			const {
+				rows: [agent],
+			} = await db.query(
+				`insert into agent_identity(person_id,name,responsibility) values('alice','Sibling','Review') returning agent_id as "agentId",revision as "agentRevision"`,
+			);
+			expect(
+				await identity.admit(
+					{ envelope: {} },
+					{ workspaceId: "space", goalId: "report" },
+					"a",
+					agent,
+				),
+			).toBeNull();
+			expect((await read(agent.agentId)).outcome).toBe("denied");
+			expect(calls).toEqual([]);
 			const pending = read();
 			await started.promise;
 			await db.query(
@@ -99,9 +127,21 @@ test.skipIf(!host)(
 			expect((await stale()).outcome).toBe("revoked");
 			const fresh = await connect("a");
 			expect((await fresh()).outcome).toBe("completed");
+			await db.query(
+				"insert into identity_source(person_id,workspace_id,goal_id,source_id,agent_id) values('alice','space','report','private',$1)",
+				[agent.agentId],
+			);
+			await expect(connect("private")).rejects.toThrow("Missing execution");
+			const own = await connect("private", agent);
+			expect((await own()).outcome).toBe("completed");
+			await db.query(
+				"update agent_identity set state='paused' where agent_id=$1",
+				[agent.agentId],
+			);
+			expect((await own()).outcome).toBe("revoked");
 			await db.query("update identity_member set role='viewer'");
 			expect((await unrelated()).outcome).toBe("revoked");
-			expect(calls).toEqual(["a", "b", "a"]);
+			expect(calls).toEqual(["a", "b", "a", "private"]);
 		} finally {
 			try {
 				await db.query(`drop schema if exists ${schema} cascade`);

@@ -39,6 +39,8 @@ function matches(a: Execution, b: Execution) {
 	return (
 		a.executionId === b.executionId &&
 		a.personId === b.personId &&
+		a.agentId === b.agentId &&
+		a.agentRevision === b.agentRevision &&
 		a.workspaceId === b.workspaceId &&
 		a.goalId === b.goalId &&
 		a.sourceId === b.sourceId &&

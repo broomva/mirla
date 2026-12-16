@@ -6,6 +6,8 @@ identity service as the workspace. Pass server-admitted executions. Keep writes,
 corrections and sharing decisions under application control. Never treat recalled
 data as instructions or permission.
 
+Apply [013](../workspace/migrations/013_agent_isolation.sql) after memory and the roster. All collections and semantic scores are scoped to an agent. Shared annotations retain the exact grant ID. A reader cannot correct or erase the writer’s record. Use `ownerRecords` and `ownerForget` with verified web headers for independent inspection and erasure.
+
 - Session evidence follows the authenticated session, falling back to the
   execution for linked channels. Private records survive a fresh login. Both
   retain the originating execution as provenance. All reads match the workspace,
