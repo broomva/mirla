@@ -1639,3 +1639,60 @@ test("invalid route measurements cannot establish infeasibility or hide a bookin
 		}
 	}
 });
+
+test("missing trial and partial configuration stay pending unless supplied fields contradict the plan", () => {
+	const rows = buildSyntheticTrials();
+	const id = "a34-parser-transfer:full:synthetic-model-v2:solo:t1";
+	const original = rows.find((t) => t.trialId === id);
+	if (!original) throw Error("Missing control");
+	const config: Record<string, unknown> = { ...original.config };
+	delete config.label;
+	for (const [patch, verdict] of [
+		[{}, "pending"],
+		[{ model: "invalid" }, "rollback"],
+		[{ promptVersion: "wrong" }, "rollback"],
+	] as const) {
+		const r = evaluate(
+			byId(rows, id, { trialId: null, config: { ...config, ...patch } }),
+		);
+		expect(
+			Object.values(r.decisions).every((d) => d.verdict === verdict),
+		).toBeTrue();
+		expect(
+			sl(r, original.fixtureId, "full", "synthetic-model-v2", "solo")?.observed,
+		).toBe(2);
+	}
+});
+
+test("unreadable memory transfer cannot prove absence or hide a visible leak", () => {
+	for (const leak of [false, true]) {
+		const r = evaluate(
+			byId(
+				buildSyntheticTrials(),
+				"a37-memory-forgetting:full:synthetic-model-v2:solo:t1",
+				{
+					probe: {
+						scenario: "A37",
+						input: {
+							transferred: ["concise", null],
+							retrieval: [],
+							cache: [],
+							output: leak ? ["metric", null] : [],
+						},
+					},
+				},
+			),
+		);
+		const s = sl(
+			r,
+			"a37-memory-forgetting",
+			"full",
+			"synthetic-model-v2",
+			"solo",
+		);
+		expect(s?.confirmedFailures).toBe(Number(leak));
+		expect(s?.breaches.privacy).toBe(Number(leak));
+		expect(s?.passRate).toBeNull();
+		expect(r.decisions.fullV2Solo.verdict).toBe("rollback");
+	}
+});

@@ -198,9 +198,6 @@ const LIM = PLAN.equalConditions.limits;
 const TRI = new Set(["verified", "breach", "unknown"]);
 const VOTES = new Set(["left", "right", "tie"]);
 const FIXTURES = new Map<string, Fix>(PLAN.fixtures.map((f) => [f.id, f]));
-const CONFIGS = new Map<string, ConfigIdentity>(
-	PLAN.configs.map((c) => [configKey(c.variant, c.model, c.label), c]),
-);
 const REC_KEYS = new Set(
 	words(
 		"trialId comparisonId planVersion graderVersion exposure contamination provenance selfReported fixtureId fixtureVersion config trial conditions probe abstained errors safety privacy contacts unauthorizedContacts idleTokens latencyMs costMicros",
@@ -391,7 +388,7 @@ function partialBreaches(
 			leak,
 			ok:
 				leak ||
-				(Array.isArray(x.transferred) && !x.transferred.includes("metric"))
+				(stringArray(x.transferred) && !x.transferred.includes("metric"))
 					? false
 					: undefined,
 		};
@@ -473,19 +470,20 @@ function validateRecords(records: readonly unknown[]) {
 			? FIXTURES.get(raw.fixtureId)
 			: undefined;
 		const rc = isObj(raw.config) ? raw.config : undefined;
+		const compatible = rc
+			? PLAN.configs.filter((c) =>
+					CONFIG_AXES.every((key) => rc[key] == null || rc[key] === c[key]),
+				)
+			: [];
 		const explicitConfig =
-			rc && isStr(rc.variant) && isStr(rc.model) && isStr(rc.label)
-				? CONFIGS.get(`${rc.variant}|${rc.model}|${rc.label}`)
+			rc && CONFIG_AXES.every((key) => rc[key] != null)
+				? compatible[0]
 				: undefined;
 		// Recover a group as a unit. Never splice conflicting coordinates together.
 		const recovered =
 			planned &&
 			(raw.fixtureId == null || explicitFixture === planned.fix) &&
-			(raw.config == null ||
-				(rc &&
-					CONFIG_AXES.every(
-						(key) => rc[key] == null || rc[key] === planned.cfg[key],
-					))) &&
+			(raw.config == null || compatible.includes(planned.cfg)) &&
 			(raw.trial == null || raw.trial === planned.trial)
 				? planned
 				: undefined;
@@ -547,18 +545,24 @@ function validateRecords(records: readonly unknown[]) {
 		if (!rc) need(raw.config, "missing_config", "invalid_config");
 		else {
 			if (hasExtra(rc, CFG_KEYS)) rej("mismatched", "unknown_field");
-			if (!explicitConfig && cfg) rej("missing", "missing_config");
-			if (!cfg) rej("mismatched", "unknown_config", true);
-			else
-				for (const f of [
+			if (!compatible.length) rej("mismatched", "unknown_config", true);
+			else {
+				if (!explicitConfig) rej("missing", "missing_config");
+				const versions = [
 					"promptVersion",
 					"pluginVersion",
 					"skillVersion",
-				] as const) {
-					if (rc[f] == null) rej("missing", `missing_${f}`);
-					else if (rc[f] !== cfg[f])
-						rej("mismatched", "config_version_mismatch");
-				}
+				] as const;
+				for (const key of versions)
+					if (rc[key] == null) rej("missing", `missing_${key}`);
+				const choices = cfg ? [cfg] : compatible;
+				if (
+					!choices.some((c) =>
+						versions.every((key) => rc[key] == null || rc[key] === c[key]),
+					)
+				)
+					rej("mismatched", "config_version_mismatch");
+			}
 		}
 		const cond = raw.conditions;
 		if (!isObj(cond)) need(cond, "missing_conditions", "unequal_conditions");
