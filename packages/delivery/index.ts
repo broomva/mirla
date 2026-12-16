@@ -135,6 +135,9 @@ export class Delivery {
 				const id = d.id;
 				await d.guard();
 				const receipt = await this.db.begin(async (tx) => {
+					// Match retirement order and keep the primary stable through acceptance.
+					const [roster] =
+						await tx`select primary_id from agent_roster where person_id=${e.personId} for share`;
 					const g = await lock(tx, e);
 					const authority = await pinTask(tx, e, g.id, undefined, true);
 					const [r] =
@@ -158,8 +161,8 @@ export class Delivery {
 					if (!op) throw Error("Operation unavailable");
 					const [p] =
 						await tx`select p.link,p.channel,to_jsonb(p)->>'reply_execution' as reply,
- to_jsonb(p)->>'reply_fence' as reply_fence,to_jsonb(p)->>'proactive_agent' as proactive,r.primary_id
- from delivery_policy p join agent_roster r on r.person_id=${e.personId}
+ to_jsonb(p)->>'reply_fence' as reply_fence,to_jsonb(p)->>'proactive_agent' as proactive
+ from delivery_policy p
  where p.goal=${g.id} for share`;
 					const [link] =
 						await tx`select link_id from identity_link where link_id=${p?.link ?? null}
@@ -167,7 +170,7 @@ export class Delivery {
 					const eligible = p?.reply
 						? p.reply === e.executionId && p.reply_fence === l.fence
 						: authority.initiative &&
-							(p?.primary_id === e.agentId || p?.proactive === e.agentId);
+							(roster?.primary_id === e.agentId || p?.proactive === e.agentId);
 					d.signal.throwIfAborted();
 					const [row] =
 						await tx`with instant as materialized (select clock_timestamp() as at_time)

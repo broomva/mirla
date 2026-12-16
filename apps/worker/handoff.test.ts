@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { inbox } from "../../packages/agents/handoffs";
+import { Billing } from "../../packages/billing";
 import { Goals } from "../../packages/commitments/goals";
 import type { Context, Decision } from "../../packages/runtime";
 import { call, messages, scripted, syntheticTeam, wait } from "./handoff";
 import { createWorker, runBranch } from "./index";
+import { withCommitments } from "./tools";
 
 const signal = new AbortController().signal;
 function scenario(
@@ -66,6 +69,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				expect(last.evidence[3]).toContain("pending");
 				expect(last.evidence[4]).toBe("[]");
 				expect((await db`select * from agent_identity`).length).toBe(2);
+
 				expect(
 					(await db`select * from agent_request where result_id is null`)
 						.length,
@@ -273,8 +277,103 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				).toBe(1);
 			});
 		});
+		test("A45 a parent withdrawal cannot finalize an interrupted decline", async () => {
+			await scenario(async ({ db, host, root, peer, task }, steps) => {
+				steps.push(
+					call("agents.delegate", { ...draft, recipient: peer.agentId }),
+				);
+				await createWorker(host, root).dispatch(signal, "request");
+				const [request] = await db`select id,branch from agent_event`;
+				const goals = new Goals(db);
+				const claim = await goals.claim(peer, request.branch, 1, 60000);
+				if (!claim) throw Error("Missing receiver lease");
+				const runtime = withCommitments(
+					{
+						...host.start({
+							claim,
+							execution: peer,
+							signal,
+							trigger: "change",
+						}),
+						goals,
+						billing: new Billing(db),
+					},
+					db,
+					peer,
+					null,
+					claim.lease,
+					host.clock,
+					() => claim.mandateExpiresAt.getTime(),
+					[],
+					true,
+				);
+				const id = crypto.randomUUID();
+				expect(
+					await goals.start(peer, claim.lease, id, "agents.message", 1),
+				).toBe(true);
+				const tool = runtime.tools.get("agents.message")?.();
+				if (!tool) throw Error("Missing message tool");
+				const receipt = await tool.run(
+					JSON.stringify({
+						cause: request.id,
+						kind: "work.declined",
+						requestId: "pending",
+						gap: "Unconfirmed",
+					}),
+					{
+						id,
+						signal,
+						maximum: 1,
+						guard: async () => {
+							await goals.available(peer, claim.lease);
+						},
+					},
+				);
+				expect(JSON.parse(receipt.evidence).kind).toBe("work.declined");
+				// Simulate a crash after the local effect, before reconciliation.
+				await goals.wake(root, task, 1, "withdraw");
+				const parent = await goals.claim(root, task, 1, 60000);
+				if (!parent) throw Error("Missing parent lease");
+				await goals.cancelBranch(root, parent.lease, request.branch);
+				expect(await inbox(db, root, parent.lease)).toEqual([]);
+				expect(
+					await db`select state from commitment_task where id=${request.branch}`,
+				).toEqual([{ state: "cancelled" }]);
+			});
+		});
+		test("A47 discovery waits for retirement before locking the goal", async () => {
+			await scenario(async ({ db, host, root, peer }, steps, seen) => {
+				steps.push(
+					call("agents.delegate", { ...draft, recipient: peer.agentId }),
+					call("agents.discover", {}),
+				);
+				let pending: Promise<unknown> | undefined;
+				try {
+					await db.begin(async (tx) => {
+						// Delegation can proceed, but discovery must queue behind the roster.
+						await tx`select 1 from agent_roster for update`;
+						pending = createWorker(host, root).dispatch(signal, "request");
+						const end = Date.now() + 3000;
+						while (true) {
+							const [blocked] =
+								await tx`select 1 from pg_locks where not granted and pg_backend_pid()=any(pg_blocking_pids(pid)) limit 1`;
+							if (blocked) break;
+							if (Date.now() > end)
+								throw Error("Discovery did not reach roster");
+							await Bun.sleep(5);
+						}
+						await tx`select id from commitment_goal for update nowait`;
+						await tx`update agent_identity set state='retired' where agent_id=${peer.agentId}`;
+						await tx`update agent_roster set revision=default`;
+					});
+				} finally {
+					await pending;
+				}
+				expect(seen.at(-1)?.evidence.at(-1)).toContain("unauthorized");
+			});
+		});
 		test("A47 withdrawal and decline fence temporary workers without adding identities", async () => {
-			await scenario(async ({ root, host, db, task }, steps) => {
+			await scenario(async ({ root, host, db, task }, steps, seen) => {
 				steps.push(
 					call("agents.delegate", draft),
 					call("agents.delegate", { ...draft, requestId: "second" }),
@@ -304,6 +403,12 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 						.length,
 				).toBe(2);
 				expect((await db`select * from agent_identity`).length).toBe(2);
+				await createWorker(host, root).dispatch(signal);
+				expect(
+					messages(seen[seen.length - 1]).filter(
+						(m: { kind: string }) => m.kind === "work.declined",
+					),
+				).toHaveLength(1);
 			});
 		});
 	},

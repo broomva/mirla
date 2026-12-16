@@ -20,6 +20,8 @@ create table if not exists agent_event (
     unique (correlation,sender,request_id),
     check ((kind='delegation.requested')=(cause is null))
 );
+-- Only a verified receiver close can publish a terminal message.
+alter table agent_event add column if not exists finalized boolean not null default false;
 create unique index if not exists agent_terminal on agent_event(branch)
     where kind in ('work.completed','work.declined');
 create unique index if not exists agent_request_event on agent_event(branch)

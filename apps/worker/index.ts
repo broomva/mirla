@@ -294,28 +294,32 @@ export async function runBranch(
 				if (name !== "agents.message") return null;
 				const { kind, event } = JSON.parse(observation.evidence);
 				if (kind !== "work.completed" && kind !== "work.declined") return null;
-				// A lookup adapter cannot substitute an event from a different branch.
-				const [intent] =
-					await db`select from agent_event where branch=${branch} and id=${event} and revision=${revision} and kind=${kind} and sender=${e.agentId ?? null} and expires_at>clock_timestamp()`;
-				if (!intent) throw Error("Unverified terminal event");
-				signal.throwIfAborted();
-				if (kind === "work.declined") {
-					await goals.cancelBranch(e, l, branch);
-					return "declined";
-				}
+				// Publish only in the same transaction as the receiver's verified close.
+				return db.begin(async (tx) => {
+					const scoped = new Goals(joined(tx));
+					signal.throwIfAborted();
+					if (kind === "work.declined") await scoped.cancelBranch(e, l, branch);
+					else
+						await scoped.checkpoint(
+							e,
+							l,
+							{
+								progress: "Reported to parent",
+								evidence: [event],
+								artifacts: [],
+								questions: [],
+							},
+							"complete",
+						);
 
-				await goals.checkpoint(
-					e,
-					l,
-					{
-						progress: "Reported to parent",
-						evidence: [event],
-						artifacts: [],
-						questions: [],
-					},
-					"complete",
-				);
-				return "complete";
+					const [intent] =
+						await tx`update agent_event set finalized=true where branch=${branch} and id=${event} and revision=${revision} and kind=${kind} and sender=${e.agentId ?? null} and expires_at>clock_timestamp() returning id`;
+					if (!intent) throw Error("Unverified terminal event");
+					signal.throwIfAborted();
+					return kind === "work.declined"
+						? ("declined" as const)
+						: ("complete" as const);
+				});
 			},
 		},
 		db,

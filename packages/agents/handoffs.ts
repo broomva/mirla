@@ -251,7 +251,7 @@ export async function inbox(db: SQL, e: Execution, l: Lease) {
  and (credential."expiresAt">clock_timestamp() or (link.link_id is not null and link.revoked_at is null))
  and i.state='active' and i.revision=s.agent_revision and b.goal=${t.goal}
  and ((ev.cause is null and ev.branch=${l.task}) or (ev.cause is not null and ev.correlation=${l.task}
- and ((ev.kind='work.completed' and b.state='complete') or (ev.kind='work.declined' and b.state='cancelled')
+ and ((ev.kind='work.completed' and ev.finalized and b.state='complete') or (ev.kind='work.declined' and ev.finalized and b.state='cancelled')
  or (ev.kind not in ('work.completed','work.declined') and b.state<>'cancelled'))))
  order by ev.sequence`;
 	});
