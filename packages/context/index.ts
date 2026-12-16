@@ -154,6 +154,8 @@ export function createContext(
 		const snapshot = structuredClone(
 			await resolve(structuredClone(state), superseded),
 		);
+		if (typeof snapshot.reason !== "string" || !snapshot.reason.trim())
+			throw Error("Invalid context reason");
 		validate(snapshot.state);
 		validateLive(snapshot.live);
 		if (snapshot.state.cursor < (state?.cursor ?? 0))
@@ -213,12 +215,8 @@ export function createContext(
 				throw Error("Context changed");
 		}
 		const view = assemble(snapshot, recall, window);
-		// Recheck lease after retrieval. A failed write must not advance the
-		// delta base or consume events in the runtime journal.
 		const checkpointed =
 			force || (view.compacted && !isDeepStrictEqual(state, snapshot.state));
-		if (checkpointed) await store.save(generation, snapshot.state);
-		else await checkGeneration(generation);
 		const hashes = new Map(
 			Object.entries(view.sections).map(([k, v]) => [k, hash(v)]),
 		);
@@ -245,8 +243,7 @@ export function createContext(
 		// Until acknowledged, delivery is uncertain. A retry must send the full
 		// view, and a late acknowledgement cannot supersede a newer request.
 		const pending = new Map<string, string>();
-		previous = pending;
-		return {
+		const result = {
 			acknowledge() {
 				if (previous !== pending) return false;
 				previous = hashes;
@@ -265,6 +262,11 @@ export function createContext(
 				deltaBytes: Buffer.byteLength(JSON.stringify(delta)),
 			},
 		};
+		// Finish serialization before committing the cursor or changing the delta base.
+		if (checkpointed) await store.save(generation, snapshot.state);
+		else await checkGeneration(generation);
+		previous = pending;
+		return result;
 	}
 	async function open(revision: string, offset = 0, length = 1024) {
 		if (

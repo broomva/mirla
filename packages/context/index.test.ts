@@ -591,6 +591,31 @@ describe.skipIf(!socket)("PA-06 PA-13 PA-14 scoped context", () => {
 			(await db`select * from context_checkpoint where task=${task}`)[0],
 		).toEqual(saved);
 	});
+	test("A15 invalid request reasons cannot advance a checkpoint", async () => {
+		const { e, task } = await person("reason");
+		const c = await claim(e, task);
+		const current = snapshot(c);
+		const ctx = createContext(
+			db,
+			createMemory(pool, identity),
+			e,
+			c.lease,
+			async () => current,
+		);
+		await ctx.compact(wide);
+		const checkpoint = async () =>
+			(
+				await db`select generation, body from context_checkpoint where task=${task}`
+			)[0];
+		const before = await checkpoint();
+		expect(before).toBeDefined();
+		current.state.cursor++;
+		for (const reason of [undefined, null, 42, "  "]) {
+			Object.assign(current, { reason });
+			await expect(ctx.compact(wide)).rejects.toThrow("Invalid context reason");
+			expect(await checkpoint()).toEqual(before);
+		}
+	});
 	test("A15 malformed stored checkpoints cannot be silently replaced", async () => {
 		const { e, task } = await person("broken");
 		const c = await claim(e, task);
