@@ -14,4 +14,4 @@ A44 checks that a new claim and a live allowance read both report the smaller of
 
 A migrated root claim carries the original agent ID separately from its four checkpoint fields. Inspection exposes only the four checkpoint fields. The next checkpoint removes the stored marker. Check direct execution and root ownership before reporting revision conflicts during steering. Lock the roster for shared access before creating a root so retirement cannot miss a concurrent insertion. Run `bun run check packages/runtime packages/commitments` to verify recovery after a lost delivery receipt.
 
-Keep DelegationDenied for branch scope and capacity limits separate from ExecutionDenied for lost authority. Include the pinned session expiry in worker receipt cutoffs.
+Keep DelegationDenied for branch scope and capacity limits separate from ExecutionDenied for lost authority. Include the pinned session expiry in worker receipt cutoffs. For a delegated task, pinTask returns the earlier session expiry of sender and receiver. A link without a session does not extend the other credential.

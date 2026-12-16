@@ -7,7 +7,10 @@ import {
 	type Weekly,
 } from "../../packages/commitments/events";
 import type { Lease } from "../../packages/commitments/goals";
-import { DelegationDenied } from "../../packages/commitments/goals/agents";
+import {
+	DelegationDenied,
+	pinTask,
+} from "../../packages/commitments/goals/agents";
 import { pin } from "../../packages/commitments/goals/authority";
 import type { Execution } from "../../packages/identity";
 import type { EveTool, Runtime } from "../../packages/runtime";
@@ -167,13 +170,15 @@ export function withCommitments(
 							if (roster)
 								await tx`select 1 from agent_roster where person_id=${direct.personId} for update`;
 							const [effect] =
-								await tx`select f.operation_id from commitment_goal g join commitment_task t on t.goal=g.id
+								await tx`select f.operation_id,g.id as goal from commitment_goal g join commitment_task t on t.goal=g.id
  join commitment_effect f on f.task=t.id and f.revision=g.revision
  where t.id=${lease.task} and g.revision=${lease.revision} and t.execution=${direct.executionId}
  and t.fence=${lease.fence} and g.status='active' and f.operation_id=${d.id}
  and f.capability=${name} and f.evidence is null for update of g`;
 							if (!effect) throw Error("Stale operation");
-							const owner = await pin(tx, direct, true);
+							const owner = branch
+								? await pinTask(tx, direct, effect.goal, lease.task, true)
+								: await pin(tx, direct, true);
 							const files = source ? await pin(tx, source) : null;
 							const pinned = Math.min(
 								owner.mandateExpiresAt.getTime(),

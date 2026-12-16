@@ -185,6 +185,60 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				).toHaveLength(0);
 			});
 		});
+		for (const expired of [false, true]) {
+			test(`A45 shortened sender session at approval publication, expired=${expired}`, async () => {
+				await scenario(async ({ root, peer, db, host, task }, steps, seen) => {
+					await db`insert into "session"(id,"expiresAt",token,"updatedAt","userId") values('peer',now()+interval '1 day','peer',now(),'owner')`;
+					await db`update identity_execution set session_id='peer' where execution_id=${peer.executionId}`;
+					steps.push(
+						call("agents.delegate", { ...draft, recipient: peer.agentId }),
+					);
+					await createWorker(host, root).dispatch(signal, "request");
+					const [request] =
+						await db`select id,branch,revision from agent_event where cause is null`;
+					steps.push(
+						call("agents.message", {
+							kind: "approval.requested",
+							requestId: "approval",
+							cause: request.id,
+							gap: "Needs decision",
+						}),
+					);
+					const start = host.start;
+					const expiry = new Date(Date.now() + 30000);
+					let now = new Date();
+					host.clock = () => now;
+					host.start = (turn) => {
+						const adapters = start(turn);
+						return {
+							...adapters,
+							model: {
+								...adapters.model,
+								async *stream(c, d) {
+									const response = yield* adapters.model.stream(c, d);
+									await db`update "session" set "expiresAt"=${expiry} where id='session'`;
+									now = expired ? expiry : new Date(expiry.getTime() - 1000);
+									return response;
+								},
+							},
+						};
+					};
+					const before = seen.length;
+					await runBranch(host, peer, request.branch, request.revision, signal);
+					const expected = expired ? 0 : 1;
+					expect(
+						await db`select from agent_event where cause=${request.id}`,
+					).toHaveLength(expected);
+					expect(
+						await db`select from commitment_event where task=${task} and event_id like 'agent/%'`,
+					).toHaveLength(expected);
+					expect(
+						await db`select from worker_receipt join commitment_effect using(operation_id) where task=${request.branch}`,
+					).toHaveLength(expected);
+					expect(seen.length - before).toBe(expired ? 1 : 2);
+				});
+			});
+		}
 		test("A45 a caller session expiring during inference leaves no handoff receipt", async () => {
 			await scenario(async ({ root, host, db }) => {
 				let now = new Date();

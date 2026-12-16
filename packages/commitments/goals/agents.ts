@@ -10,7 +10,9 @@ async function sender(tx: TransactionSQL, id: string) {
  x.source_id as "sourceId",x.grant_revision as "grantRevision",x.execution_id as "executionId",
  b.agent_id as "agentId",b.agent_revision as "agentRevision"
  from identity_execution x join agent_assignment b using(execution_id,person_id) where x.execution_id=${id}`;
-	if (!e || !(await pin(tx, e)).initiative) throw Error("Delegation revoked");
+	const grant = e && (await pin(tx, e));
+	if (!grant?.initiative) throw Error("Delegation revoked");
+	return grant.sessionExpiresAt as Date | undefined;
 }
 
 export async function pinTask(
@@ -30,7 +32,13 @@ export async function pinTask(
 	if (binding.sender) {
 		if (binding.receiver !== e.executionId || !authority.initiative)
 			throw Error("Task access denied");
-		await sender(tx, binding.sender);
+		// A receiver acts under both pinned credentials, including after a session is shortened.
+		const expiry = await sender(tx, binding.sender);
+		if (
+			expiry &&
+			(!authority.sessionExpiresAt || expiry < authority.sessionExpiresAt)
+		)
+			return { ...authority, sessionExpiresAt: expiry };
 	}
 	return authority;
 }
