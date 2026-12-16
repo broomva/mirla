@@ -4,7 +4,7 @@ import { SQL } from "bun";
 import { createBroker, type Receipt } from "../../packages/capabilities/broker";
 import { connect } from "../../packages/capabilities/broker/connection";
 import { Events } from "../../packages/commitments/events";
-import type { Execution } from "../../packages/identity";
+import { type Execution, ExecutionDenied } from "../../packages/identity";
 import { subscription } from "./events";
 import { providers } from "./index";
 
@@ -524,12 +524,29 @@ test.skipIf(!socket)(
 			expect(gap.status === "completed" && gap.value.gaps[0].missing).toBe(2);
 			expect(await events.discover(e)).toBeNull();
 			await receive(...signed(2));
-			expect((await events.discover(e))?.cursor).toBe(3);
+			const claimed = await events.discover(e);
+			if (!claimed) throw Error("Missing reconciled update");
+			expect(claimed.cursor).toBe(3);
+			expect(claimed.notifyAllowed).toBe(false);
+			expect(
+				(await events.evidence(e, claimed.batch)).changes.map((c) => c.version),
+			).toEqual([2, 3]);
+
+			// Leave a second update unclaimed when the source is withdrawn.
+			const queued = await restart(...signed(4));
+			expect(queued.status === "completed" && queued.value.wakes.length).toBe(
+				1,
+			);
 			await db`update identity_source set active=false`;
-			expect((await receive(...signed(4))).status).toBe("failed");
+			const recovered = new Events(db, () => key);
+			await expect(recovered.discover(e)).rejects.toThrow(ExecutionDenied);
+			await expect(recovered.evidence(e, claimed.batch)).rejects.toThrow(
+				ExecutionDenied,
+			);
+			expect((await receive(...signed(5))).status).toBe("failed");
 			connection.disconnect();
-			expect((await receive(...signed(4))).status).toBe("denied");
-			expect(await db`select event_id from personal_change`).toHaveLength(3);
+			expect((await receive(...signed(5))).status).toBe("denied");
+			expect(await db`select event_id from personal_change`).toHaveLength(4);
 		} finally {
 			await db.close();
 			await admin`drop database ${admin(database)}`.simple();

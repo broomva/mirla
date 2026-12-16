@@ -12,6 +12,10 @@ Use `connect` from the broker, then `providers(connection, endpoint, routes)`. A
 
 ## Local verification
 
-Run `bun test integrations/providers packages/capabilities/broker` with the disposable PostgreSQL socket. A29–A31 and A33 tests cover synthetic transport responses, staged release, disconnect, portable citations and durable event handling. The separate runtime and sandbox meeting tests exercise useful work without a domain provider.
+From the repository root, run `bun run check integrations/providers packages/capabilities/broker`. The runner creates a disposable PostgreSQL cluster. A29–A31 and A33 cover scoped reads, staged release, disconnect and portable citations. A30 also checks that a signed retry produces no second wake. After revocation, a restarted event reader must reject both a queued update and evidence from a previously claimed batch.
+
+Run `bun --no-env-file test integrations/providers/process.test.ts` for just the two local synthetic providers. The same caller reads a summary from each through the broker. The tests compare MCP and HTTP tenant denials, withdraw access while a response is held, and restart one process while the other remains usable. Requests travel over local process IPC. A denied handle must cause zero dispatches. These checks exercise the wire profile above and do not certify a particular external adapter.
+
+For the independent offline control, configure the [local Docker socket and preloaded image](../../packages/sandbox/README.md#local-tests) and run `bun --no-env-file test packages/sandbox/index.test.ts -t 'A2 A19'`. Both clean builds must reopen and pass the workbook grader. A skipped Docker case leaves this control unverified. The workbook run uses no domain provider and does not establish live provider compatibility.
 
 To check startup in a disposable copy of the root workspace layout, add a synthetic control workspace with start and dev scripts that print their package name, PID and parent PID. Run `bun --filter '@mirla/*' start` and `bun --filter '@mirla/*' dev` with the adapter directory absent, then with these sources present and a sentinel start file. Only the control should report a child process. Never give an optional adapter an automatic workspace startup script.
