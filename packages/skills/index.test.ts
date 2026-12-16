@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createRequire } from "node:module";
 import { SQL } from "bun";
 import { Billing } from "../billing";
 import { Goals } from "../commitments/goals";
-import type { Execution } from "../identity";
+import { createAuth, createIdentity, type Execution } from "../identity";
+import { createMemory } from "../memory";
 import { run, type Turn } from "../runtime";
 import { privateSkills } from "./index";
 
@@ -10,6 +12,8 @@ const socket = process.env.MIRLA_TEST_SOCKET;
 if (socket && !socket.startsWith("/")) throw Error("Local socket required");
 const database = `skills_${crypto.randomUUID().replaceAll("-", "")}`;
 const options = { path: socket, database, username: "synthetic", port: 5432 };
+let pool: Parameters<typeof createMemory>[0],
+	memory: ReturnType<typeof createMemory>;
 let admin: SQL, db: SQL, goals: Goals, billing: Billing;
 const subject = "Normalize labels";
 const instruction = { kind: "instruction", subject, required: [] } as const;
@@ -98,13 +102,25 @@ async function fixture(limit = 20, initiative = true, audience = "owner") {
 		if (!id) throw Error("Expected proposal");
 		return id;
 	}
-	return { e, turn, origin, skills, observe, propose };
+	return { e, turn, origin, origins, skills, observe, propose };
 }
 describe.skipIf(!socket)("PA-07, PA-13, PA-19 private learning", () => {
 	beforeAll(async () => {
 		admin = new SQL({ ...options, database: "postgres" });
 		await admin`create database ${admin(database)}`.simple();
 		db = new SQL(options);
+		const { Pool } = createRequire(`${import.meta.dir}/../memory/package.json`)(
+			"pg",
+		);
+		pool = new Pool({ host: socket, user: "synthetic", database });
+		const auth = createAuth(pool, "http://localhost:3000", uuid() + uuid());
+		memory = createMemory(
+			pool,
+			createIdentity(pool, auth, {
+				message: async () => null,
+				link: async () => null,
+			}),
+		);
 		goals = new Goals(db);
 		billing = new Billing(db);
 		for (const file of [
@@ -128,6 +144,7 @@ describe.skipIf(!socket)("PA-07, PA-13, PA-19 private learning", () => {
 		await billing.setLimit("workspace", "space", "toolCalls", 100);
 	});
 	afterAll(async () => {
+		await pool?.end();
 		await db.close();
 		await admin`drop database ${admin(database)}`.simple();
 		await admin.close();
@@ -199,20 +216,28 @@ describe.skipIf(!socket)("PA-07, PA-13, PA-19 private learning", () => {
 		expect(await restored.reflect(turn, draft("trim"), uuid())).toBeNull();
 		expect(await restored.load(e, subject, uuid())).toBeNull();
 	});
+	test("A37 conflicting corrections at the same instant require clarification", async () => {
+		const { turn, skills, observe, e } = await fixture();
+		await observe("trim", "experience", uuid());
+		await observe("fold", "experience", uuid());
+		await db`update memory_record set observed_at=now() where goal_id=${e.goalId}`;
+		expect(
+			await skills.reflect(turn, { ...instruction, required: [] }, uuid()),
+		).toBeNull();
+	});
 	test("A37 correction transfers to another task and forgetting invalidates pinned reads", async () => {
-		const { e, turn, skills, observe, propose } = await fixture();
+		const { e, turn, skills, observe, propose, origins } = await fixture();
 		await observe("fold");
 		await observe("fold");
 		const old = await observe("fold");
 		const stale = await propose();
-		await db`delete from memory_record where revision=${old}`;
+		const { revision: corrected } = await memory.correct(e, old, {
+			subject: "  ＮＯＲＭＡＬＩＺＥ labels  ",
+			assertion: "trim",
+			expiresAt: deadline,
+		});
+		origins.set(corrected, "experience");
 		expect(await skills.inspect(e, stale)).toBeNull();
-		const corrected = await observe(
-			"trim",
-			"experience",
-			old,
-			"  ＮＯＲＭＡＬＩＺＥ labels  ",
-		);
 		const id = await propose();
 		expect((await skills.inspect(e, id))?.sources).toHaveLength(3);
 		expect(await skills.promote(e, id)).toBeFalse();
@@ -231,7 +256,7 @@ describe.skipIf(!socket)("PA-07, PA-13, PA-19 private learning", () => {
 			parse((await skills.load(e, subject, runId))?.advice ?? null, input);
 		expect(await format(" New chapter ")).toBe("New chapter");
 		expect(await skills.load((await fixture()).e, subject, uuid())).toBeNull();
-		await db`delete from memory_record where revision=${corrected}`;
+		expect(await memory.forget(e, corrected)).toBeTrue();
 		expect(await format(" New chapter ")).toBe(" New chapter ");
 		expect(await skills.discover(e)).toHaveLength(0);
 		expect(await skills.load(e, subject, uuid())).toBeNull();

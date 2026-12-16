@@ -40,10 +40,21 @@ interface Sample {
 	revision: string;
 	assertion: string;
 	correction: boolean;
+	observed: string;
 	expires_at: Date;
 }
 function infer(rows: Sample[]) {
 	const correction = rows.find((r) => r.correction);
+	if (
+		correction &&
+		rows.some(
+			(r) =>
+				r.correction &&
+				r.observed === correction.observed &&
+				r.assertion !== correction.assertion,
+		)
+	)
+		return null;
 	const counts = new Map<string, number>();
 	for (const r of rows)
 		counts.set(r.assertion, (counts.get(r.assertion) ?? 0) + 1);
@@ -216,7 +227,7 @@ export function privateSkills(
 						.map((r) => r.revision);
 					if (!allowed.length) return null;
 					const rows: Sample[] =
-						await tx`select revision,assertion,supersedes is not null as correction,expires_at
+						await tx`select revision,assertion,supersedes is not null as correction,observed_at::text as observed,expires_at
  from memory_record where revision in (select value::uuid from jsonb_array_elements_text(${tx.json(allowed)}))
  and expires_at>clock_timestamp() order by observed_at desc,revision`;
 					const pattern = infer(rows);

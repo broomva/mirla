@@ -15,7 +15,7 @@ model and worker reach.
 - Classify immutable revision IDs from trusted ingestion. Only direct private
   experience is eligible. Keep sealed tasks, graders, raw traces and their
   derivatives out of memory and drafts. Use one stable subject per method.
-  The latest correction wins. Otherwise two or more observations must form a
+  The latest correction wins. Contradictory corrections tied for latest block a proposal until clarified. Without corrections, two or more observations must form a
   strict majority. Inspect supporting and contrary revisions with the owner.
   Rejecting a pending suggestion suppresses its subject within the goal.
 - Supply a bounded, synchronous independent comparator with predeclared
