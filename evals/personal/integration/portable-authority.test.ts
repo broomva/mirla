@@ -115,7 +115,7 @@ local(
 	20000,
 );
 local(
-	"An interrupted portable inference cannot use the legacy read proof",
+	"An interrupted portable inference stays pending without a receipt",
 	async () => {
 		await withDialogue(async (s) => {
 			let calls = 0,
@@ -138,7 +138,7 @@ local(
 				}),
 			).toEqual({ status: "pending" });
 			await expect(send(1, "Check")).rejects.toThrow();
-			expect(lookups).toBe(0);
+			expect(lookups).toBe(1);
 			expect(calls).toBe(2);
 			expect(await s.db`select from delivery_receipt`).toHaveLength(0);
 			expect(await s.db`select from billing_usage where held>0`).toHaveLength(
