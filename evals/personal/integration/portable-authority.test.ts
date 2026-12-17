@@ -92,13 +92,14 @@ local(
 					}),
 				]);
 				assert(
-					!JSON.stringify(value).includes("Venue Hall B, 09:00 UTC."),
+					!JSON.stringify(value).includes("Venue Hall B"),
 					"Persisted private file text",
 				);
+				assert.deepEqual(JSON.parse(value.progress).recent, []);
 			};
 			verify(checkpoint);
 			const state = JSON.parse(checkpoint.progress);
-			state.recent.push("Venue Hall B, 09:00 UTC.");
+			state.recent.push("Venue Hall B");
 			expect(() =>
 				verify({ ...checkpoint, progress: JSON.stringify(state) }),
 			).toThrow("Persisted private file text");

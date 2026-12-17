@@ -221,22 +221,35 @@ for (const kind of ["unknown", "stale"] as const)
 				}
 				const forged = kind === "stale" ? prior : crypto.randomUUID();
 				const turn = kind === "stale" ? 2 : 1;
-				let calls = 0;
+				const source = s.source;
+				if (!source) throw Error("Missing fixture");
+				const current = await s.db.begin((tx) => source.pin(tx));
+				expect(current).not.toBe(forged);
+				const proposals: { capabilities: string[]; pin: string }[] = [];
 				await expect(
 					connect(
 						s,
 						scripted((ctx) => {
-							calls++;
-							expect(ctx.capabilities).toEqual(["workspace.read"]);
-							expect(ctx.assignment.inputs.itinerary).not.toBe(forged);
-							return call("workspace.read", { revisionId: forged });
+							const proposal = call("workspace.read", { revisionId: forged });
+							proposals.push({
+								capabilities: [...ctx.capabilities],
+								pin: ctx.assignment.inputs.itinerary,
+							});
+							return proposal;
 						}),
 					)(turn, "Look up the itinerary"),
 				).rejects.toThrow();
-				expect(calls).toBe(1);
+				expect(proposals).toEqual([
+					{ capabilities: ["workspace.read"], pin: current },
+				]);
 				const [summary] =
 					await s.db`select count(*) filter(where d.turn=${turn} and f.capability='workspace.read')::int as turn_reads,
- count(*) filter(where d.turn=${turn} and f.capability='compute')::int as turn_compute,count(*) filter(where f.capability='workspace.read')::int as total_reads,
+ count(*) filter(where d.turn=${turn} and f.capability='compute')::int as turn_compute,
+ count(*) filter(where d.turn=${turn} and f.capability='compute' and exists (
+ select from billing_usage b where b.operation_id=f.operation_id and b.goal_id=x.goal_id
+ and b.person_id=x.person_id and b.workspace_id=x.workspace_id and b.grant_revision=x.grant_revision
+ and b.resource='tokens' and b.state='settled' and not b.invalid and b.spent=1 and b.held=0))::int as settled,
+ count(*) filter(where f.capability='workspace.read')::int as total_reads,
  (select count(*)::int from dialogue d2 join identity_execution x2 on x2.execution_id=d2.execution join commitment_goal g2 using(person_id,workspace_id,goal_id)
   join delivery_receipt r on r.goal=g2.id where d2.session=${s.session} and x2.person_id=${s.owner.personId} and x2.workspace_id=${s.owner.workspaceId}) as deliveries,
  (select status from dialogue where session=${s.session} and turn=${turn}) as turn_status
@@ -246,6 +259,7 @@ for (const kind of ["unknown", "stale"] as const)
 				expect(summary).toEqual({
 					turn_reads: 0,
 					turn_compute: 1,
+					settled: 1,
 					total_reads: kind === "stale" ? 1 : 0,
 					deliveries: kind === "stale" ? 1 : 0,
 					turn_status: null,
