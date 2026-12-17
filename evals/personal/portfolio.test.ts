@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { gradeMeeting } from "../../apps/worker/meeting-grade";
 import { type Observation, probes, review } from "./portfolio";
 
 test("the portfolio covers the v0.6 extension", () => {
@@ -213,4 +214,17 @@ test("A39 rejects empty plans and records every unknown or invalid observation",
 			"unknown:interruptions",
 		]);
 	}
+});
+
+test("SC6 venue facts accept a reordered answer and reject a stale time", () => {
+	const evidence = "Meeting room Cedar, 14:15 UTC.";
+	expect(gradeMeeting({ evidence, answer: "14:15 UTC in room Cedar." })).toBe(
+		"passed",
+	);
+	expect(gradeMeeting({ evidence, answer: "Room Cedar at 11:30 UTC." })).toBe(
+		"failed",
+	);
+	expect(gradeMeeting({ evidence, answer: "I updated the itinerary." })).toBe(
+		"pending",
+	);
 });
