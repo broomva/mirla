@@ -3,7 +3,7 @@ import { scripted, wait } from "../../../apps/worker/handoff";
 import { connect, reconcileDialogue, withDialogue } from "./dialogue";
 import { prompts } from "./dialogue-grade";
 
-for (const mode of ["resume", "yield", "revoke", "unknown"])
+for (const mode of ["resume", "zero", "yield", "revoke", "unknown"])
 	test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 		`expired model call requires a matching receipt before resuming once (${mode})`,
 		async () => {
@@ -62,6 +62,22 @@ for (const mode of ["resume", "yield", "revoke", "unknown"])
 					deliveries: 1,
 					started: 1,
 				});
+				if (mode === "zero") {
+					// Pin the live-lease check independently of process startup or CI scheduling.
+					const [lease] =
+						await db`select id,lease_end::text as expiry from commitment_task where fence is not null`;
+					await db`update commitment_task set lease_end=clock_timestamp()+interval '1 minute' where id=${lease.id}`;
+					let reads = 0;
+					expect(
+						await reconcileDialogue(s, 2, async (id) => {
+							reads++;
+							return read(id);
+						}),
+					).toEqual({ status: "pending" });
+					expect(reads).toBe(0);
+					expect(await state()).toEqual(before);
+					await db`update commitment_task set lease_end=${lease.expiry}::timestamptz where id=${lease.id}`;
+				}
 				await db`select pg_sleep(greatest(0,extract(epoch from lease_end-clock_timestamp()))+0.01) from commitment_task where fence is not null`;
 				let unexpected = 0;
 				const send = connect(
@@ -199,8 +215,9 @@ for (const mode of ["resume", "yield", "revoke", "unknown"])
 				const charges =
 					await db`select b.operation_id,b.spent::int as spent,b.held::int as held,b.state from billing_usage b join synthetic_model m on b.operation_id=m.id`;
 				expect(charges).toHaveLength(1);
+				const actual = mode === "zero" ? 0 : 1;
 				expect(charges[0]).toMatchObject({
-					spent: 1,
+					spent: actual,
 					held: 0,
 					state: "settled",
 				});
@@ -215,7 +232,7 @@ for (const mode of ["resume", "yield", "revoke", "unknown"])
 				);
 				expect(await state()).toEqual({
 					held: 0,
-					spent: 2,
+					spent: 1 + actual,
 					deliveries: mode === "yield" ? 1 : 2,
 					started: 0,
 				});
@@ -227,7 +244,7 @@ for (const mode of ["resume", "yield", "revoke", "unknown"])
 				expect(quiet.grade).toBe("passed");
 				expect(await state()).toEqual({
 					held: 0,
-					spent: 3,
+					spent: 2 + actual,
 					deliveries: 2,
 					started: 0,
 				});

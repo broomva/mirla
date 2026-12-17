@@ -15,13 +15,14 @@ if (import.meta.main) {
 			/^\/tmp\/mirla\.[0-9a-f]{32}$/.test(path) &&
 			/^team_[0-9a-f]{32}$/.test(database),
 	);
-	if (!["resume", "yield", "unknown", "revoke"].includes(mode))
+	if (!["resume", "zero", "yield", "unknown", "revoke"].includes(mode))
 		process.exit(64);
 	const db = new SQL({ path, username: "synthetic", port: 5432, database });
 	try {
 		const [row] =
 			await db`select c.link,x.execution_id as "executionId",x.person_id as "personId",x.workspace_id as "workspaceId",x.goal_id as "goalId",x.grant_revision as "grantRevision",x.source_id as "sourceId",a.agent_id as "agentId",a.agent_revision as "agentRevision"
 from conversation c join identity_execution x on x.execution_id=c.owner_id join agent_assignment a using(execution_id) where c.id=${session}`;
+		assert(row, "Missing synthetic conversation");
 		const { link, ...owner } = row;
 		const model: import("../../../packages/runtime").EveModel = {
 			profile: "synthetic",
@@ -38,7 +39,7 @@ from conversation c join identity_execution x on x.execution_id=c.owner_id join 
 				const receipt = {
 					operation: dispatch.id,
 					profile: "synthetic",
-					actual: 1,
+					actual: mode === "zero" ? 0 : 1,
 					history,
 					decision:
 						mode === "yield"
