@@ -235,6 +235,14 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 						});
 						if (withdraw === "before") {
 							expect((await send("withdraw", {})).status).toBe(200);
+							expect((await send("refresh", {})).status).toBe(403);
+							expect(
+								(await send("operation", { ...scope, action: "list" })).status,
+							).toBe(403);
+							expect(
+								(await send("operation", { ...scope, action: "read", handle }))
+									.status,
+							).toBe(403);
 							expect(await f.identity.recheck(f.execution)).not.toBeNull();
 						}
 						const settled = withdraw ? 0 : row.published;

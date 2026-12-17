@@ -250,7 +250,7 @@ export async function privateComparison(
 				case "/control/v1/refresh":
 					if (!owner) return answer(409);
 					issued = await issue();
-					return answer(200);
+					return answer(issued ? 200 : 403);
 				case "/control/v1/rebind": {
 					if (
 						!owner ||
