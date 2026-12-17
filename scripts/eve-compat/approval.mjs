@@ -20,6 +20,10 @@ export default defineTool({
 			},
 			signal: ctx.abortSignal,
 		});
-		return { status: response.status, ...response.data };
+		return {
+			status: response.status,
+			result: response.data.result,
+			revision: response.data.revision,
+		};
 	},
 });

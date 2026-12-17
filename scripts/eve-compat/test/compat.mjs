@@ -40,6 +40,10 @@ import {
 const { MIRLA_DOCKER_SOCKET: socket, MIRLA_TEST_IMAGE: image } = process.env;
 const initiative = new URL(import.meta.url).searchParams.has("initiative");
 const privateMode = image !== undefined || socket !== undefined;
+if (initiative && !process.env.MIRLA_TEST_SOCKET)
+	throw Error(
+		"Use bash scripts/check.sh eve-initiative with disposable PostgreSQL.",
+	);
 if (initiative && privateMode)
 	throw Error(
 		"Use bash scripts/check.sh eve-initiative without Docker settings in the Node process.",
@@ -1070,7 +1074,27 @@ describe(suite, () => {
 					signal: AbortSignal.timeout(12000),
 				});
 				assert.equal(result.status, "completed");
-				const submitted = (await resumed.snapshot()).events.filter(
+				const answeredEvents = (await resumed.snapshot()).events;
+				if (mode === "deny") {
+					const requests = pausedEvents.filter(
+						(e) =>
+							e.type === "interaction.opened" &&
+							e.data.interactionId === interactionId,
+					);
+					assert.equal(requests.length, 1);
+					const deniedCall = requests[0].data.subject.callId;
+					assert.match(deniedCall, /\S/);
+					assert.deepEqual(
+						answeredEvents
+							.filter(
+								(e) =>
+									e.type === "call.settled" && e.data.callId === deniedCall,
+							)
+							.map((e) => e.data.outcome),
+						["rejected"],
+					);
+				}
+				const submitted = answeredEvents.filter(
 					(e) =>
 						e.type === "response.submitted" &&
 						e.data.interactionId === interactionId,
