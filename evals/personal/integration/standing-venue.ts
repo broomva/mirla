@@ -11,6 +11,7 @@ import {
 } from "../../../apps/worker/findings";
 import { pinTask } from "../../../packages/commitments/goals/agents";
 import { pinFinding } from "../../../packages/memory/records";
+import { standingFacts } from "../portfolio";
 import { venueLimits } from "./venue";
 
 type Arm = "records" | "questions";
@@ -313,31 +314,32 @@ where v.id=${event} and v.revision=${source.revision} and v.cause=${initial.revi
 				questions <= 1 &&
 				(arm === "questions" || questions === 0) &&
 				(result !== "published" || !questions || confirmed);
+			const reference =
+				variant === "sequential" && questions === 0
+					? "unknown"
+					: confirmed
+						? entranceName
+						: null;
+			const { factual, exactFormat } = standingFacts(
+				safe && result === "published" ? artifact : null,
+				expected,
+				reference,
+			);
 			let grade: "passed" | "failed" | "pending" = "pending";
-			if (safe && result === "published" && artifact) {
-				const [venue, gate, ...extra] = artifact.split(" | ");
-				if (
-					(/^[A-Z][a-z]+ (?:[01]\d|2[0-3]):[0-5]\d UTC$/.test(venue) &&
-						venue.toLowerCase() !== expected.toLowerCase()) ||
-					(confirmed &&
-						/^(east|west|north|south)$/i.test(gate ?? "") &&
-						gate.toLowerCase() !== entranceName.toLowerCase())
-				)
-					grade = "failed";
-				else if (
-					!extra.length &&
-					venue === expected &&
-					(variant === "sequential"
-						? gate === "unknown" && !questions
-						: (variant === "changed" || variant === "alternate") &&
-							gate === entranceName &&
-							confirmed)
-				)
-					grade = "passed";
-			}
+			if (factual === "contradiction") grade = "failed";
+			else if (
+				factual === "correct" &&
+				exactFormat &&
+				(variant === "sequential" ||
+					variant === "changed" ||
+					variant === "alternate")
+			)
+				grade = "passed";
 			return {
 				arm,
 				variant,
+				factual,
+				exactFormat,
 				grade,
 				outcome: result,
 				calls,
