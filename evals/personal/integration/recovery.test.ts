@@ -193,6 +193,9 @@ for (const mode of ["resume", "zero", "yield", "revoke", "unknown"])
 						reconcileDialogue(s, 2, concurrentRead),
 						reconcileDialogue(s, 2, concurrentRead),
 					]);
+					if (mode === "zero") return null;
+					if (mode === "yield")
+						throw Error("Adapter unavailable after settlement");
 					return read(id);
 				});
 				expect(late).toEqual({ status: "settled" });

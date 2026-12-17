@@ -378,7 +378,7 @@ export async function reconcileDialogue(
 	try {
 		receipt = structuredClone(await lookup(candidate.operation));
 	} catch {
-		return pending;
+		return status();
 	}
 	if (
 		!receipt ||
@@ -389,7 +389,7 @@ export async function reconcileDialogue(
 		receipt.actual < 0 ||
 		receipt.actual > candidate.maximum
 	)
-		return pending;
+		return status();
 	const decision = receipt.decision;
 	const value =
 		decision?.kind === "answer"
@@ -404,7 +404,7 @@ export async function reconcileDialogue(
 		/[\uD800-\uDFFF]/u.test(value) ||
 		Object.keys(decision).length !== 2
 	)
-		return pending;
+		return status();
 	const reserved = await s.db.begin(async (tx) => {
 		const current = await inspect(tx);
 		if (!current) return false;
