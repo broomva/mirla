@@ -104,6 +104,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 						});
 					try {
 						expect((await send("admit", { session })).status).toBe(200);
+						expect((await send("recover", {})).status).toBe(409);
 						const scope = {
 							session,
 							principal: "mirla-compat:user:principal-a",
@@ -132,13 +133,14 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 							held: 1,
 							settled: 0,
 						});
-						if (boundary === "publish") {
-							for (let i = 0; i < 2; i++)
-								expect((await send("recover", {})).data).toEqual({
-									executions: 1,
-									held: 0,
-									settled: 1,
-								});
+						for (let i = 0; i < 2; i++) {
+							const recovered = await send("recover", {});
+							expect(recovered.status).toBe(200);
+							expect(recovered.data).toEqual({
+								executions: 1,
+								held: 1 - row.published,
+								settled: row.published,
+							});
 						}
 					} finally {
 						observed.resolve(false);

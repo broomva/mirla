@@ -268,10 +268,10 @@ export async function privateComparison(
 				case "/control/v1/state":
 					return answer(200, await ledger());
 				case "/control/v1/recover": {
-					assert(published);
+					if (!executions) return answer(409);
 					const artifact = published;
 					const lookup = async (id: string) => {
-						if (id !== operation) return null;
+						if (id !== operation || !artifact) return null;
 						const file = await f.workspace.export(
 							execution,
 							artifact.revisionId,
@@ -306,7 +306,7 @@ export async function privateComparison(
 					}
 					const proof = await goals.recover(operation, observeLookup, task);
 					assert.deepEqual(lookups, before.settled ? [] : [operation]);
-					assert.equal(proof, baseline.output);
+					assert.equal(proof, artifact ? baseline.output : null);
 					return answer(200, await ledger());
 				}
 				case "/control/v1/withdraw":
