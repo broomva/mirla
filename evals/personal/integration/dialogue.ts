@@ -370,6 +370,8 @@ async function readHistory(
 export type ModelReceipt = {
 	// Required after a read. Persist the exact evidence observed by this inference.
 	readEvidence?: string;
+	// Portable only. SHA-256 of the exact transient feedback string.
+	feedbackDigest?: string;
 	operation: string;
 	history: Message[];
 	profile: string;
@@ -378,7 +380,13 @@ export type ModelReceipt = {
 		| { kind: "answer"; text: string }
 		| { kind: "yield"; question: string };
 };
-type Chain = { first: string; cost: number; read: string; evidence: string };
+type Chain = {
+	first: string;
+	cost: number;
+	read: string;
+	evidence: string;
+	feedbackDigest?: string;
+};
 type Recovery = {
 	e: Execution;
 	receipt: ModelReceipt;
@@ -410,6 +418,7 @@ function binding(
 				chain.cost,
 				chain.read,
 				chain.evidence,
+				...(chain.feedbackDigest ? [chain.feedbackDigest] : []),
 				operation,
 				maximum,
 				checkpoint,
@@ -422,10 +431,12 @@ async function readChain(
 	tx: TransactionSQL,
 	e: Execution,
 	task: string,
-	read: string | null,
+	current: Awaited<ReturnType<typeof readHistory>>,
 	checkpoint: string,
 ) {
+	const { readId: read, readDigest: feedbackDigest, revisionId } = current;
 	if (!read) return;
+	const input = feedbackDigest ? JSON.stringify({ revisionId }) : "{}";
 	const [row] =
 		await tx`select f.operation_id,f.evidence,b.spent::float8 as cost from commitment_effect f join billing_receipts b using(operation_id)
  where f.task=${task} and f.revision=1 and f.capability='compute'
@@ -436,11 +447,12 @@ async function readChain(
 	if (
 		!row ||
 		!isDeepStrictEqual(JSON.parse(row.evidence), {
-			decision: { kind: "call", name: "workspace.read", input: "{}" },
+			decision: { kind: "call", name: "workspace.read", input },
 		}) ||
 		!Array.isArray(evidence) ||
 		evidence.length !== 1 ||
-		typeof evidence[0] !== "string"
+		typeof evidence[0] !== "string" ||
+		(feedbackDigest && evidence[0] !== privateMarker(read))
 	)
 		return;
 	const [same] =
@@ -451,6 +463,7 @@ async function readChain(
 			cost: row.cost as number,
 			read,
 			evidence: evidence[0] as string,
+			...(feedbackDigest ? { feedbackDigest } : {}),
 		};
 }
 
@@ -480,8 +493,6 @@ export async function reconcileDialogue(
 ) {
 	assert(Number.isInteger(turn) && turn >= 1 && turn <= (s.free ? 6 : 3));
 	const pending = { status: "pending" } as const;
-	// Portable reads deliberately journal no replayable private payload.
-	if (s.portable) return pending;
 	const effects = s.source ? 3 : 1;
 	const inspect = async (tx: TransactionSQL) => {
 		const [session] =
@@ -544,9 +555,10 @@ export async function reconcileDialogue(
 			state.pending.proposal.level !== "default"
 		)
 			return null;
-		const { history, readId } = await readHistory(tx, s, turn, "running");
+		const current = await readHistory(tx, s, turn, "running");
+		const { history } = current;
 		const chain = s.source
-			? await readChain(tx, e, r.id, readId, r.checkpoint)
+			? await readChain(tx, e, r.id, current, r.checkpoint)
 			: undefined;
 		if (
 			s.source &&
@@ -608,6 +620,7 @@ export async function reconcileDialogue(
 		receipt.operation !== candidate.operation ||
 		receipt.profile !== candidate.profile ||
 		receipt.readEvidence !== candidate.chain?.evidence ||
+		receipt.feedbackDigest !== candidate.chain?.feedbackDigest ||
 		!isDeepStrictEqual(receipt.history, candidate.history) ||
 		!Number.isSafeInteger(receipt.actual) ||
 		receipt.actual < 0 ||
@@ -830,7 +843,7 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 										tx,
 										e,
 										t.claim.lease.task,
-										current.readId,
+										current,
 										task.checkpoint,
 									);
 									assert.deepEqual(actual, recovery.chain);
@@ -854,6 +867,7 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 								assert.equal(reopened.readId, chain.read);
 								calls.set(chain.first, chain.cost);
 								readOperation = chain.read;
+								feedbackDigest = chain.feedbackDigest;
 								events.push("workspace.read.verified");
 							}
 							assert.deepEqual(observed, receipt.history);
@@ -891,7 +905,7 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 									events.push("workspace.read");
 								}
 								events.push("history.opened");
-								if (!s.portable && readOperation) {
+								if (readOperation) {
 									const [[first, cost]] = calls;
 									assert.equal(ctx.evidence.length, 1);
 									const chain = {
@@ -899,6 +913,7 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 										cost,
 										read: readOperation,
 										evidence: ctx.evidence[0],
+										feedbackDigest,
 									};
 									const [task] =
 										await s.db`select checkpoint::text as checkpoint from commitment_task where id=${t.claim.lease.task} and fence=${t.claim.lease.fence} and execution=${e.executionId}`;

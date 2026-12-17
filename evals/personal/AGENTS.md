@@ -50,7 +50,13 @@ Run `bun run check evals/personal/integration/portable.test.ts evals/personal/in
 
 For a successful read, inspect the private feedback in `ctx.recent.at(-2)` and the ordered dialogue in `ctx.recent.at(-1)` at the second inference. Parse both as JSON. The tool receipt in `ctx.evidence` contains a private marker. The harness checks the feedback digest against published bytes independently on release and replay. The assistant's delivered answer can quote the synthetic file. A quiet turn adds only a user message. Expect two read answers separated by a yield to cost 3, 1 and 3 synthetic units, with one unit for each read. Free-form grades remain pending.
 
-Withdrawal during refresh must stop the next inference and delivery. Losing the feedback digest must block replay. Portable interruptions stay pending. The earlier Eve terminal and recovery controls still use the worker with a zero-cost fixture reader, empty input and journaled synthetic evidence. They do not exercise this portable path.
+Withdrawal during refresh must stop the next inference and delivery. Losing the feedback digest must block replay. The earlier Eve terminal and recovery controls still use the worker with a zero-cost fixture reader, empty input and journaled synthetic evidence. They do not exercise this portable path.
+
+### Recover an interrupted portable read response
+
+Run `bun run check evals/personal/integration/portable-recovery*.test.ts` with disposable PostgreSQL. Before the second inference returns, a trusted adapter must independently preserve its terminal receipt. Use the original dispatch ID, profile, actual usage, decision, ordered history from `JSON.parse(ctx.recent.at(-1)).dialogue`, exact private marker from `ctx.evidence[0]` as `readEvidence` and lowercase SHA-256 hex of the exact UTF-8 string at `ctx.recent.at(-2)` as `feedbackDigest`. Never parse and reserialize the feedback for hashing. Keep its body out of the receipt.
+
+On a disconnect, call `reconcileDialogue(session, turn, lookup)` with a lookup keyed by the original operation. An active lease must expire first. The worker checks the current grants, revision, published bytes and settled operations again. Only the first verified recovery returns `reconciled`. A later check returns `settled` without a second output. Missing receipts, mismatched digests and changed authority keep unresolved turns pending. An interrupted replacement requires the same proof after expiry. This exercise assumes a surviving database and a trusted receipt store. It cannot recover a missing decision or an interrupted tool.
 
 ### Reconcile an interrupted itinerary response
 
