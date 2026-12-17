@@ -15,7 +15,7 @@ import { joined } from "../../../apps/worker/tools";
 import { Goals, type Lease } from "../../../packages/commitments/goals";
 import { pin } from "../../../packages/commitments/goals/authority";
 import { Delivery } from "../../../packages/delivery";
-import type { Execution } from "../../../packages/identity";
+import { type Execution, ExecutionDenied } from "../../../packages/identity";
 import type { EveModel, EveTool, Runtime } from "../../../packages/runtime";
 import { gradeDialogue, gradeTurn, prompts } from "./dialogue-grade";
 
@@ -26,6 +26,7 @@ type Event =
 	| "history.opened"
 	| "model.started"
 	| "model.finished"
+	| "workspace.read.verified"
 	| "workspace.read"
 	| "worker.returned"
 	| "ledger.checked"
@@ -72,8 +73,8 @@ async function provision({ db, host, root }: Team): Promise<Session> {
 	// Retain the key when session revocation deletes its execution. A foreign
 	// key here would block revocation or erase evidence of an unfinished turn.
 	await db`create table dialogue(session uuid, turn int, message text not null, execution uuid not null unique,
- recovering boolean not null default false, previous_fence uuid, proof text,
- check ((recovering and previous_fence is not null and proof is not null)
+ recovering boolean not null default false, previous_fence uuid, proof text, read_binding text,
+ check ((recovering and (previous_fence is not null or read_binding is not null) and proof is not null)
  or (not recovering and previous_fence is null and proof is null)), status text check(status in ('complete','waiting')), calls jsonb, read_id text unique, primary key(session,turn))`;
 	return {
 		db,
@@ -343,6 +344,8 @@ async function readHistory(
 // A trusted adapter can reopen a terminal model receipt by operation ID.
 // A client retry, a lease timeout or a missing receipt is never a decision.
 export type ModelReceipt = {
+	// Required after a read. Persist the exact evidence observed by this inference.
+	readEvidence?: string;
 	operation: string;
 	history: Message[];
 	profile: string;
@@ -351,7 +354,82 @@ export type ModelReceipt = {
 		| { kind: "answer"; text: string }
 		| { kind: "yield"; question: string };
 };
-type Recovery = { e: Execution; receipt: ModelReceipt };
+type Chain = { first: string; cost: number; read: string; evidence: string };
+type Recovery = {
+	e: Execution;
+	receipt: ModelReceipt;
+	proof: string;
+	chain?: Chain;
+};
+
+// Seal the two settled effects and the actual second dispatch before yielding
+// to the adapter. A later checkpoint or a standalone answer is insufficient.
+function binding(
+	e: Execution,
+	chain: Chain,
+	operation: string,
+	maximum: number,
+	checkpoint: string,
+	history: Message[],
+) {
+	return createHash("sha256")
+		.update(
+			JSON.stringify([
+				e.personId,
+				e.workspaceId,
+				e.goalId,
+				e.executionId,
+				e.grantRevision,
+				e.agentId,
+				e.agentRevision,
+				chain.first,
+				chain.cost,
+				chain.read,
+				chain.evidence,
+				operation,
+				maximum,
+				checkpoint,
+				history,
+			]),
+		)
+		.digest("hex");
+}
+async function readChain(
+	tx: TransactionSQL,
+	e: Execution,
+	task: string,
+	read: string | null,
+	checkpoint: string,
+) {
+	if (!read) return;
+	const [row] =
+		await tx`select f.operation_id,f.evidence,b.spent::float8 as cost from commitment_effect f join billing_receipts b using(operation_id)
+ where f.task=${task} and f.revision=1 and f.capability='compute'
+ and f.evidence is not null
+ and b.person_id=${e.personId} and b.workspace_id=${e.workspaceId} and b.goal_id=${e.goalId}
+ and b.grant_revision=${e.grantRevision} and not b.invalid and b.resource='tokens' and b.state='settled'`;
+	const evidence = JSON.parse(checkpoint).evidence;
+	if (
+		!row ||
+		!isDeepStrictEqual(JSON.parse(row.evidence), {
+			decision: { kind: "call", name: "workspace.read", input: "{}" },
+		}) ||
+		!Array.isArray(evidence) ||
+		evidence.length !== 1 ||
+		typeof evidence[0] !== "string"
+	)
+		return;
+	const [same] =
+		await tx`select from commitment_effect where task=${task} and operation_id=${read} and capability='workspace.read' and evidence=${JSON.stringify({ evidence: evidence[0] })}`;
+	if (same)
+		return {
+			first: row.operation_id as string,
+			cost: row.cost as number,
+			read,
+			evidence: evidence[0] as string,
+		};
+}
+
 export async function lockRecovery(
 	tx: TransactionSQL,
 	s: Session,
@@ -365,8 +443,9 @@ export async function lockRecovery(
  join delivery_policy p on p.goal=g.id
  join commitment_task t on t.goal=g.id and t.parent is null
  where d.session=${s.session} and d.turn=${turn} and d.status is null
- and t.lease_end<=clock_timestamp() and t.fence is not null
- and (not d.recovering or d.previous_fence<>t.fence)
+ and ((t.lease_end<=clock_timestamp() and t.fence is not null and (not d.recovering or d.previous_fence is distinct from t.fence))
+ or (${!!s.source} and not d.recovering and d.read_binding is not null and t.state='waiting' and t.reason in ('uncertain','interrupted')
+ and t.execution is null and t.fence is null and t.lease_end is null and t.wake_at is null))
  and p.reply_execution is null and p.reply_fence is null
  for update of g,t,p skip locked`;
 }
@@ -377,7 +456,7 @@ export async function reconcileDialogue(
 ) {
 	assert(Number.isInteger(turn) && turn >= 1 && turn <= (s.free ? 6 : 3));
 	const pending = { status: "pending" } as const;
-	if (s.source) return pending;
+	const effects = s.source ? 3 : 1;
 	const inspect = async (tx: TransactionSQL) => {
 		const [session] =
 			await tx`select cardinality(executions) as n from conversation where id=${s.session} for update`;
@@ -386,26 +465,28 @@ export async function reconcileDialogue(
 		const locked = await lockRecovery(tx, s, turn);
 		if (locked.length !== 1) return null;
 		const rows =
-			await tx`select t.checkpoint::text as checkpoint,t.fence,d.proof,d.message,d.execution,x.goal_id,x.grant_revision,t.id,t.checkpoint->>'progress' as progress,
+			await tx`select t.checkpoint::text as checkpoint,t.fence,d.read_binding,d.proof,d.message,d.execution,x.goal_id,x.grant_revision,t.id,t.checkpoint->>'progress' as progress,
  f.operation_id,b.maximum::int as maximum
  from dialogue d join identity_execution x on x.execution_id=d.execution
  join commitment_goal g using(person_id,workspace_id,goal_id)
  join commitment_task t on t.goal=g.id and t.parent is null
  join commitment_effect f on f.task=t.id join billing_usage b using(operation_id)
  where g.id=${locked[0].id} and d.session=${s.session} and d.turn=${turn} and d.status is null
- and (not d.recovering or d.previous_fence<>t.fence)
+ and (not d.recovering or d.previous_fence is distinct from t.fence)
  and not exists(select from delivery_receipt dr where dr.goal=g.id)
  and not exists(select from delivery_result dr where dr.goal=g.id)
  and exists(select from delivery_policy p where p.goal=g.id and p.reply_execution is null and p.reply_fence is null)
  and g.status='active' and g.revision=1 and g.deadline>clock_timestamp()
  and jsonb_typeof(t.checkpoint->'progress')='string'
- and t.execution=d.execution and t.revision=g.revision and t.lease_end<=clock_timestamp() and t.fence is not null
+ and t.revision=g.revision and t.assignment=g.mandate
+ and ((t.execution=d.execution and t.lease_end<=clock_timestamp() and t.fence is not null)
+ or (${!!s.source} and t.fence is null and b.state='pending'))
  and f.capability='compute' and f.revision=g.revision and f.evidence is null
  and b.person_id=x.person_id and b.workspace_id=x.workspace_id and b.goal_id=x.goal_id
  and b.grant_revision=x.grant_revision and not b.invalid and b.resource='tokens'
- and b.state='started' and b.held=b.maximum
- and (select count(*) from commitment_effect where task=t.id)=1
- and (select count(*) from billing_receipts where person_id=x.person_id and workspace_id=x.workspace_id and goal_id=x.goal_id)=1
+ and (b.state='started' or (${!!s.source} and b.state='pending')) and b.held=b.maximum
+ and (select count(*) from commitment_effect where task=t.id)=${effects}
+ and (select count(*) from billing_receipts where person_id=x.person_id and workspace_id=x.workspace_id and goal_id=x.goal_id)=${effects}
  for update of t`;
 		if (rows.length !== 1) return null;
 		const [r] = rows;
@@ -437,11 +518,23 @@ export async function reconcileDialogue(
 			state.pending.proposal.level !== "default"
 		)
 			return null;
-		const { history } = await readHistory(tx, s, turn, "running");
+		const { history, readId } = await readHistory(tx, s, turn, "running");
+		const chain = s.source
+			? await readChain(tx, e, r.id, readId, r.checkpoint)
+			: undefined;
+		if (
+			s.source &&
+			(!chain ||
+				binding(e, chain, r.operation_id, r.maximum, r.checkpoint, history) !==
+					r.read_binding)
+		)
+			return null;
 		return {
 			e,
 			history,
-			fence: r.fence as string,
+			chain,
+			task: r.id as string,
+			fence: r.fence as string | null,
 			proof: r.proof as string | null,
 			checkpoint: r.checkpoint as string,
 			operation: r.operation_id as string,
@@ -461,29 +554,43 @@ export async function reconcileDialogue(
 			return { status: "settled" } as const;
 		});
 	};
-	const candidate = await s.db.begin(inspect);
-	if (!candidate) return status();
+	const unavailable = (error: unknown) => {
+		if (
+			!s.source ||
+			!(
+				error instanceof ExecutionDenied ||
+				error instanceof assert.AssertionError ||
+				error instanceof SyntaxError
+			)
+		)
+			throw error;
+		return null;
+	};
+	const outcome = async () => (await status().catch(unavailable)) ?? pending;
+	const candidate = await s.db.begin(inspect).catch(unavailable);
+	if (!candidate) return outcome();
 	// Do not hold database locks over the independent receipt lookup.
 	let receipt: ModelReceipt | null;
 	try {
 		receipt = structuredClone(await lookup(candidate.operation));
 	} catch {
-		return status();
+		return outcome();
 	}
 	if (
 		!receipt ||
 		Object.getPrototypeOf(receipt) !== Object.prototype ||
 		receipt.operation !== candidate.operation ||
 		receipt.profile !== candidate.profile ||
+		receipt.readEvidence !== candidate.chain?.evidence ||
 		!isDeepStrictEqual(receipt.history, candidate.history) ||
 		!Number.isSafeInteger(receipt.actual) ||
 		receipt.actual < 0 ||
 		receipt.actual > candidate.maximum
 	)
-		return status();
+		return outcome();
 	const decision = receipt.decision;
 	if (!decision || Object.getPrototypeOf(decision) !== Object.prototype)
-		return status();
+		return outcome();
 	const value =
 		decision?.kind === "answer"
 			? decision.text
@@ -497,7 +604,7 @@ export async function reconcileDialogue(
 		/[\uD800-\uDFFF]/u.test(value) ||
 		Object.keys(decision).length !== 2
 	)
-		return status();
+		return outcome();
 	// Pin the exact accepted evidence before handing control to the worker.
 	// The next attempt must also see a different, expired worker fence.
 	const proof = createHash("sha256")
@@ -505,6 +612,7 @@ export async function reconcileDialogue(
 			JSON.stringify([
 				candidate.e.executionId,
 				candidate.checkpoint,
+				...(candidate.chain ? [candidate.chain] : []),
 				candidate.maximum,
 				receipt.operation,
 				receipt.profile,
@@ -515,17 +623,25 @@ export async function reconcileDialogue(
 			]),
 		)
 		.digest("hex");
-	if (candidate.proof !== null && candidate.proof !== proof) return status();
-	const reserved = await s.db.begin(async (tx) => {
-		const current = await inspect(tx);
-		if (!current || !isDeepStrictEqual(current, candidate)) return false;
+	if (candidate.proof !== null && candidate.proof !== proof) return outcome();
+	const reserved = await s.db
+		.begin(async (tx) => {
+			const current = await inspect(tx);
+			if (!current || !isDeepStrictEqual(current, candidate)) return false;
 
-		const rows =
-			await tx`update dialogue set recovering=true,previous_fence=${current.fence},proof=${proof} where execution=${current.e.executionId} and status is null
- and (not recovering or (proof=${proof} and previous_fence<>${current.fence})) returning execution`;
-		return rows.length === 1;
-	});
-	if (!reserved) return status();
+			const rows =
+				await tx`update dialogue set recovering=true,previous_fence=${current.fence},proof=${proof} where execution=${current.e.executionId} and status is null
+ and (not recovering or (proof=${proof} and previous_fence is distinct from ${current.fence})) returning execution`;
+			if (rows.length !== 1) return false;
+			if (current.fence === null) {
+				const released =
+					await tx`update commitment_task set state='ready' where id=${current.task} and state='waiting' and fence is null returning id`;
+				assert.equal(released.length, 1);
+			}
+			return true;
+		})
+		.catch(unavailable);
+	if (!reserved) return outcome();
 	const model = {
 		profile: receipt.profile,
 		levels: new Map([["default", candidate.maximum]]),
@@ -533,10 +649,13 @@ export async function reconcileDialogue(
 			throw Error("Reconciliation cannot start inference");
 		},
 	};
-	const result = await runDialogue(s, model, { e: candidate.e, receipt })(
-		turn,
-		candidate.message,
-	);
+	const result = await runDialogue(s, model, {
+		e: candidate.e,
+		receipt,
+		proof,
+		chain: candidate.chain,
+	})(turn, candidate.message).catch(unavailable);
+	if (!result) return outcome();
 	return { status: "reconciled", result } as const;
 }
 
@@ -655,7 +774,42 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 							if (!recovery) return delivery.lookup(id);
 							const { receipt } = recovery;
 							assert.equal(id, receipt.operation);
-							observed = (await reopen(s, turn)).history;
+							const reopened = await s.db.begin(async (tx) => {
+								const current = await readHistory(tx, s, turn, "running");
+								if (recovery.chain) {
+									const [task] =
+										await tx`select t.checkpoint::text as checkpoint,d.read_binding from commitment_task t join dialogue d on d.execution=t.execution where t.id=${t.claim.lease.task} and t.fence=${t.claim.lease.fence} and d.execution=${e.executionId} and d.recovering and d.proof=${recovery.proof} and d.status is null and t.lease_end>clock_timestamp()`;
+									assert(task);
+									const actual = await readChain(
+										tx,
+										e,
+										t.claim.lease.task,
+										current.readId,
+										task.checkpoint,
+									);
+									assert.deepEqual(actual, recovery.chain);
+									assert.equal(
+										binding(
+											e,
+											recovery.chain,
+											id,
+											model.levels.get("default") ?? -1,
+											task.checkpoint,
+											current.history,
+										),
+										task.read_binding,
+									);
+								}
+								return current;
+							});
+							observed = reopened.history;
+							if (recovery.chain) {
+								const chain = recovery.chain;
+								assert.equal(reopened.readId, chain.read);
+								calls.set(chain.first, chain.cost);
+								readOperation = chain.read;
+								events.push("workspace.read.verified");
+							}
 							assert.deepEqual(observed, receipt.history);
 							calls.set(id, receipt.actual);
 							events.push("history.opened", "model.reconciled");
@@ -673,6 +827,33 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 								observed = history;
 								events.push("history.opened");
 								d.signal.throwIfAborted();
+								if (readOperation) {
+									const [[first, cost]] = calls;
+									assert.equal(ctx.evidence.length, 1);
+									const chain = {
+										first,
+										cost,
+										read: readOperation,
+										evidence: ctx.evidence[0],
+									};
+									const [task] =
+										await s.db`select checkpoint::text as checkpoint from commitment_task where id=${t.claim.lease.task} and fence=${t.claim.lease.fence} and execution=${e.executionId}`;
+									const hash = binding(
+										e,
+										chain,
+										d.id,
+										d.maximum,
+										task.checkpoint,
+										history,
+									);
+									const saved =
+										await s.db`update dialogue d set read_binding=${hash} from commitment_task t
+ where t.id=${t.claim.lease.task} and t.fence=${t.claim.lease.fence} and t.lease_end>clock_timestamp()
+ and t.checkpoint::text=${task.checkpoint} and t.execution=d.execution and d.execution=${e.executionId}
+ and d.status is null and d.read_binding is null returning d.execution`;
+									assert.equal(saved.length, 1);
+									await d.guard();
+								}
 								events.push("model.started");
 								const result = yield* model.stream(
 									{

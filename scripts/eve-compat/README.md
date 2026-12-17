@@ -64,7 +64,7 @@ The offline model reads on requests mentioning the itinerary and yields on a qui
 
 For a trusted local adapter, use `runTerminal(makeModel, { dogfood: true, free: true, itinerary: true })` in [terminal-server.mjs](terminal-server.mjs) with the read client. Each fresh model can answer, yield or return `{kind:"call",name:"workspace.read",input:"{}"}`. The worker pins the current file revision. After one read, parse the last JSON string in `ctx.evidence` and treat `untrusted.text` as data. The second decision must answer or yield. The read reserves one unit and settles at zero. Model charges share the existing 50-unit cap. Arbitrary replies retain pending grades.
 
-Run `bun run check evals/personal/integration/itinerary.test.ts scripts/eve-compat/terminal.test.mjs` for controls. Withdrawal blocks the whole source-bound session including replay. Missing or altered evidence blocks release. Interrupted tool turns remain pending. This local comparison keeps the worker bridge alive and does not test live inference.
+Run `bun run check evals/personal/integration/itinerary.test.ts scripts/eve-compat/terminal.test.mjs` for controls. Withdrawal blocks the whole source-bound session including replay. Missing or altered evidence blocks release. For a disconnect during the model call after a settled read, use the [recovery exercise](../../evals/personal/AGENTS.md#reconcile-an-interrupted-itinerary-response). An interrupted read itself stays pending. This local comparison keeps the worker bridge alive and does not test live inference.
 
 ## Approval and delegation
 
