@@ -437,6 +437,9 @@ describe(suite, () => {
 			checkCurrentResult(prompt(result), name);
 			for (const wrong of [
 				[{ ...result, toolCallId: "previous" }],
+				[{ ...result, output: { ...result.output, type: "error-json" } }],
+				[{ ...result, output: { value: result.output.value } }],
+				[{ ...result, output: result.output.value }],
 				[{ ...result, toolName: "memory_search" }],
 				[{ ...result, output: { type: "json", value: { verified: false } } }],
 				[result, result],
@@ -833,6 +836,8 @@ describe(suite, () => {
 			}
 			assert.ok(barrier);
 			await checkSteps("recall", "computer.run", "recall");
+			const fills = () => statSync(join(hostRoot, "catalog-fills")).size;
+			assert.equal(fills(), 1);
 			const before = await invoke("state");
 			assert.deepEqual(before, { executions: 1, settled: 0, held: 1 });
 			await restart();
@@ -842,7 +847,11 @@ describe(suite, () => {
 			assert.equal(recovered.status, "completed");
 			assert.equal(recovered.deliveryId, active.deliveryId);
 			assert.equal(recovered.sessionId, session.id);
-			assert.deepEqual(JSON.parse(recovered.reply), { verified: true });
+			assert.equal(fills(), 1);
+			assert.deepEqual(JSON.parse(recovered.reply), {
+				verified: true,
+				memoHit: true,
+			});
 			await checkSteps("recall");
 			const resumed = client.sessions.attach(session.id);
 			assert.deepEqual(await invoke("state"), before);

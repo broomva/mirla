@@ -1,4 +1,5 @@
 // Copied into the disposable Eve build in place of the citation bridge.
+import { appendFileSync } from "node:fs";
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 import { validCatalog, verifiedResponse } from "../../privacy.mjs";
@@ -27,6 +28,8 @@ export default defineDynamic(async (ctx) => {
 	let hit = true;
 	const liveNames = current.data.map((row) => row.name);
 	const names = await ctx.memo([ctx.session.id, liveNames], async () => {
+		// Count actual fills, including evaluations before the model sees the catalog.
+		appendFileSync("catalog-fills", "1");
 		hit = false;
 		return liveNames;
 	});

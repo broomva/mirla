@@ -57,7 +57,9 @@ export function checkCurrentResult(prompt, name) {
 			.some((part) => part.toolCallId === call.toolCallId)
 	)
 		throw Error("Mismatched private tool result");
-	const value = result.output?.value ?? result.output;
+	if (result.output?.type !== "json")
+		throw Error("Unverified private tool result");
+	const value = result.output.value;
 	if (!validProjection(value) || !value.verified)
 		throw Error("Unverified private tool result");
 }

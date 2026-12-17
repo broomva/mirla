@@ -134,7 +134,11 @@ function buildPlan(options) {
 					process.env.MIRLA_PAUSE_AFTER_RECEIPT === "1"
 				)
 					return { kind: "hold", initialChunk: "receipt-barrier" };
-				return reply({ verified: true });
+				return reply(
+					toolName === "computer_run"
+						? { verified: true, memoHit }
+						: { verified: true },
+				);
 			}
 			if (!names.includes(toolName)) return reply({ verified: false });
 			return {
