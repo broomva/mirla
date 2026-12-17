@@ -189,12 +189,19 @@ export async function dispatchFinding(
 	const { actual, decision } = structuredClone(
 		await model.decide(input, operation),
 	);
+	// An untyped adapter can return usage without a usable decision.
+	// Record that uncertainty without converting it into a settled turn.
+	const complete =
+		decision?.kind === "yield" ||
+		(decision?.kind === "publish" &&
+			typeof decision.artifact === "string" &&
+			decision.artifact.trim().length > 0);
 	const receipt = await new Goals(db).recover(
 		operation,
-		async () => ({ actual, evidence: operation }),
+		async () => ({ actual, evidence: complete ? operation : null }),
 		task,
 	);
-	if (receipt !== operation) throw Error("Unverified usage");
+	if (!complete || receipt !== operation) throw Error("Unverified usage");
 	return db.begin(async (tx) => {
 		const match = await eligible(tx, e, task, event);
 		const goals = new Goals(joined(tx));

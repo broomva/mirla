@@ -296,6 +296,25 @@ create trigger abort_turn before update on agent_finding_turn for each row execu
 				});
 			});
 		}
+		test("usage without a decision cannot settle or unlock a replacement", async () => {
+			await withFindings(async (team) => {
+				const { run, change, id, ledger } = await setup(team);
+				const incomplete = JSON.parse('{"actual":1}');
+				await expect(
+					run(undefined, {
+						maximum: 2,
+						async decide() {
+							return incomplete;
+						},
+					}),
+				).rejects.toThrow("Unverified usage");
+				const next = await team.publish("venue", "Pine", change);
+				await team.db`update commitment_task set lease_end=clock_timestamp() where id=${team.task}`;
+				expect(await run(await id(next.revision))).toBe("idle");
+				expect(await ledger()).toEqual({ calls: 1, held: 2, spent: 0 });
+				expect(await team.db`select from commitment_artifact`).toHaveLength(1);
+			});
+		});
 		for (const fault of [
 			"withdraw",
 			"pause",
