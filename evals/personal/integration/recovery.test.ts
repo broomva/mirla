@@ -188,14 +188,19 @@ where d.session=${s.session} and d.turn=2 and t.parent is null and t.fence is no
 							await tx`update delivery_policy set reply_execution=null,reply_fence=null where goal=${task.goal}`;
 						});
 						// Start the competing bind after inspection, before reservation.
+						const witness: boolean[] = [];
 						const writer = await db.reserve();
 						try {
 							await writer`begin`;
 							const result = await reconcileDialogue(s, 2, async (id) => {
-								await writer`update delivery_policy set reply_execution=${task.execution},reply_fence=${task.fence} where goal=${task.goal}`;
-								return read(id);
+								const bound =
+									await writer`update delivery_policy set reply_execution=${task.execution},reply_fence=${task.fence} where goal=${task.goal} returning goal`;
+								const proof = await read(id);
+								witness.push(bound.length === 1 && proof?.operation === id);
+								return proof;
 							});
 							expect(result).toEqual({ status: "pending" });
+							expect(witness).toEqual([true]);
 						} finally {
 							await writer`rollback`;
 							writer.release();
