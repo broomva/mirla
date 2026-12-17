@@ -1,6 +1,33 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 
+import { requireProof } from "./worker";
+
+test("local proof requires affirmative storage flags and present identifiers", () => {
+	const saved = {
+		reopened: true,
+		matchesText: true,
+		peerBlocked: true,
+		operationId: crypto.randomUUID(),
+		resultId: crypto.randomUUID(),
+	};
+	const citation = { verified: true, current: true };
+	requireProof(saved, citation);
+	for (const field of ["reopened", "matchesText", "peerBlocked"])
+		expect(() =>
+			requireProof({ ...saved, [field]: "false" }, citation),
+		).toThrow("Missing affirmative storage proof");
+	for (const field of ["verified", "current"])
+		expect(() =>
+			requireProof(saved, { ...citation, [field]: "false" }),
+		).toThrow("Missing affirmative storage proof");
+	for (const field of ["operationId", "resultId"])
+		for (const missing of [undefined, null, "", " "])
+			expect(() =>
+				requireProof({ ...saved, [field]: missing }, citation),
+			).toThrow("Missing delivery identifier");
+});
+
 const directory = import.meta.dir;
 test("synthetic terminal controls", async () => {
 	const result = Bun.spawn(

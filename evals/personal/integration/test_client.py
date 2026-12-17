@@ -44,8 +44,9 @@ class ClientTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertNotEqual(client.run(_ok_exchange())[0]["session"], sid)
 
-    def test_negative_correlations_and_controls_fail_closed(self):
-        other = str(uuid.uuid4())
+    @patch.object(uuid, "uuid4", return_value=uuid.UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"))
+    def test_negative_correlations_and_controls_fail_closed(self, _session):
+        other = "12345678-1234-4123-8123-123456789012"
         cases = (
             ("none", lambda r: None),
             ("extra_key", lambda r: _r(r, extra=1)),

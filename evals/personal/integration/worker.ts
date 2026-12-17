@@ -1,7 +1,10 @@
 // Fixed local scenarios. The terminal session owns history across isolated worker journeys.
 import assert from "node:assert/strict";
 import { call, messages, scripted, wait } from "../../../apps/worker/handoff";
-import { runSyntheticTeamJourney } from "../../../apps/worker/journey";
+import {
+	type JourneyReport,
+	runSyntheticTeamJourney,
+} from "../../../apps/worker/journey";
 import { gradeMeeting } from "../../../apps/worker/meeting-grade";
 
 const commands = ["brief", "correct", "quiet"];
@@ -16,6 +19,29 @@ type Event =
 	| "ledger.checked"
 	| "delivery.checked"
 	| "silence.checked";
+
+type Storage = JourneyReport["storageVerification"];
+export function requireProof(
+	saved: Pick<
+		Storage["reopenedDeliveries"][number],
+		"reopened" | "matchesText" | "peerBlocked" | "operationId" | "resultId"
+	>,
+	citation: Pick<Storage["citedEvidence"][number], "verified" | "current">,
+) {
+	for (const flag of [
+		saved.reopened,
+		saved.matchesText,
+		saved.peerBlocked,
+		citation.verified,
+		citation.current,
+	])
+		assert.equal(flag, true, "Missing affirmative storage proof");
+	for (const id of [saved.operationId, saved.resultId])
+		assert(
+			typeof id === "string" && id.trim().length > 0,
+			"Missing delivery identifier",
+		);
+}
 
 async function exchange(line: string) {
 	const request = JSON.parse(line);
@@ -118,12 +144,7 @@ async function exchange(line: string) {
 		assert.equal(report.outcome, "yielded");
 		events.push("silence.checked");
 	} else {
-		assert(
-			saved.reopened &&
-				saved.matchesText &&
-				saved.peerBlocked &&
-				saved.outcome === "accepted",
-		);
+		assert.equal(saved.outcome, "accepted");
 		assert(
 			notice.outcome === "accepted" &&
 				notice.operationId === saved.operationId &&
@@ -132,11 +153,9 @@ async function exchange(line: string) {
 		);
 		assert.equal(storage.citedEvidence.length, 1);
 		const [citation] = storage.citedEvidence;
+		requireProof(saved, citation);
 		assert(
-			citation.verified &&
-				citation.current &&
-				citation.version === report.version &&
-				citation.artifact === artifact,
+			citation.version === report.version && citation.artifact === artifact,
 		);
 		events.push("delivery.checked");
 	}
