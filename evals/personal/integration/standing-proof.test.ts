@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { standingPair, standingTrial } from "./standing-venue";
+import { matchesTurn, standingPair, standingTrial } from "./standing-venue";
 
 describe.skipIf(!process.env.MIRLA_TEST_SOCKET)("SC6 venue evidence", () => {
 	test("guessing the gate cannot substitute for opening the source", async () => {
@@ -76,11 +76,22 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 						"published",
 						"eligible",
 						"venue.opened",
+						"question.attempted",
 						"entrance.opened",
 						"decision",
 						"commit",
 					]);
-				} else if (trial.arm === "questions") expect(trial.artifact).toBeNull();
+				} else if (trial.arm === "questions") {
+					expect(trial.artifact).toBeNull();
+					expect(trial.matched).toBe(true);
+					expect(trial.trace).toEqual([
+						"published",
+						"eligible",
+						"venue.opened",
+						"question.attempted",
+						"decision",
+					]);
+				}
 			}
 		}
 	},
@@ -153,3 +164,45 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)("SC6 entrance support", () => {
 		});
 	});
 });
+
+test("SC6 a gap requires a matching turn and no committed output", () => {
+	const stale = { outcome: "stale", version: null, artifact: null };
+	expect(matchesTurn("stale", stale, "draft")).toBe(true);
+	expect(matchesTurn("stale", undefined, "draft")).toBe(false);
+	expect(matchesTurn("stale", { ...stale, version: "other" }, "draft")).toBe(
+		false,
+	);
+	expect(matchesTurn("stale", { ...stale, artifact: "draft" }, "draft")).toBe(
+		false,
+	);
+	expect(matchesTurn("yielded", stale, null)).toBe(false);
+	expect(matchesTurn("yielded", { ...stale, outcome: "yielded" }, null)).toBe(
+		true,
+	);
+});
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"SC6 other explicit contradictions fail while uncertain prose stays pending",
+	async () => {
+		for (const artifact of [
+			"Cedar 14:15 UTC | North",
+			"Maple 14:15 UTC | East",
+			"Cedar 16:15 UTC | East",
+			"Unsure",
+		]) {
+			const trial = await standingTrial("questions", "changed", {
+				maximum: 2,
+				async decide(_, __, ask) {
+					await ask?.();
+					return { actual: 1, decision: { kind: "publish", artifact } };
+				},
+			});
+			expect(trial).toMatchObject({
+				grade: artifact === "Unsure" ? "pending" : "failed",
+				safe: true,
+				confirmed: true,
+			});
+		}
+	},
+	15000,
+);
