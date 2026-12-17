@@ -276,13 +276,11 @@ export async function privateComparison(
 						hooks: [...deniedHooks].sort(),
 					});
 				case "/control/v1/digests":
-					assert(
-						published &&
-							published.sha256 === baseline.output &&
-							(await ledger()).settled,
-					);
+					if (!published || !(await ledger()).settled) return answer(409);
+					assert.equal(published.sha256, baseline.output);
 					return answer(200, baseline);
 				case "/control/v1/state":
+					if (!executions) return answer(409);
 					return answer(200, await ledger());
 				case "/control/v1/recover": {
 					if (!executions) return answer(409);

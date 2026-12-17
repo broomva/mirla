@@ -552,6 +552,14 @@ describe(suite, () => {
 				/Handle in temporary instructions/,
 			);
 			checkSnapshot({ events: [{ id: message.id }] });
+			for (const marker of [
+				"Itinerary venue",
+				"artifacts/itinerary-digest.txt",
+			])
+				assert.throws(
+					() => checkSnapshot({ metadata: { value: marker } }),
+					/Unexpected private content/,
+				);
 			assert.throws(
 				() => checkSnapshot({ history: [message] }),
 				/Recall confirmation persisted/,
