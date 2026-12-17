@@ -1,12 +1,14 @@
 // Only the local operator can bind a session or reopen a delivery. Eve sees
 // commands and opaque call IDs. Mirla owns the transcript, model and ledger.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { scripted, wait } from "../../apps/worker/handoff.ts";
 import {
 	connect,
 	withDialogue,
 } from "../../evals/personal/integration/dialogue.ts";
 import { prompts } from "../../evals/personal/integration/dialogue-grade.ts";
+import { validMessage } from "./free-input.mjs";
 import { serve } from "./serve.mjs";
 
 function synthetic(dogfood) {
@@ -26,6 +28,8 @@ function synthetic(dogfood) {
 
 export function terminalRoute(s, makeModel, dogfood = false) {
 	let session;
+	let staged;
+	const free = s.free === true;
 	let closed = false;
 	const expected = [];
 	const receipts = [];
@@ -46,15 +50,29 @@ export function terminalRoute(s, makeModel, dogfood = false) {
 		}
 		if (!session || body.session !== session) return deny();
 		const { turn, callId } = body;
+		if (free && path === "/control/v1/input") {
+			if (
+				!dogfood ||
+				staged !== undefined ||
+				turn !== receipts.length + 1 ||
+				turn > 6 ||
+				receipts.some((r) => !r.released) ||
+				!validMessage(body.message)
+			)
+				return deny();
+			staged = body.message;
+			return Response.json({ turn });
+		}
 		if (
 			!Number.isInteger(turn) ||
 			turn < 1 ||
-			turn > 3 ||
+			turn > (free ? 6 : 3) ||
 			typeof callId !== "string" ||
 			!callId.trim()
 		)
 			return deny();
-		const prompt = prompts[turn - 1];
+		const prompt = free ? staged : prompts[turn - 1];
+		if (prompt === undefined) return deny();
 		if (path === "/control/v1/operation") {
 			if (
 				body.principal !== "mirla-compat:user:principal-a" ||
@@ -95,7 +113,13 @@ export function terminalRoute(s, makeModel, dogfood = false) {
 			assert.deepEqual(checked.history, [...expected, user]);
 			assert.equal(checked.session, s.session);
 			assert.equal(checked.turn, turn);
-			assert.equal(checked.spent, turn);
+			if (!free) assert.equal(checked.spent, turn);
+			else
+				assert(
+					Number.isSafeInteger(checked.spent) &&
+						checked.spent >= 0 &&
+						checked.spent <= 50 * turn,
+				);
 			assert.equal(checked.held, 0);
 			assert.equal(checked.pending, 0);
 			const { grade, turnGrade, text, operation } = checked;
@@ -103,7 +127,7 @@ export function terminalRoute(s, makeModel, dogfood = false) {
 			for (const g of [grade, turnGrade])
 				assert(["passed", "pending", "failed"].includes(g));
 			if (
-				turn === 3
+				(free ? text === null : turn === 3)
 					? text !== null || operation !== null
 					: typeof operation !== "string" || !operation.trim() || text === null
 			)
@@ -127,11 +151,19 @@ export function terminalRoute(s, makeModel, dogfood = false) {
 			if (checked.text !== null)
 				expected.push({ role: "assistant", text: checked.text });
 			record.released = true;
+			staged = undefined;
 			const { history, spent, held, pending } = checked;
 			return Response.json({
 				callId,
 				events,
 				messages: history.length,
+				...(free
+					? {
+							transcriptHash: createHash("sha256")
+								.update(JSON.stringify(expected))
+								.digest("hex"),
+						}
+					: {}),
 				session: checked.session,
 				turn,
 				spent,
@@ -155,16 +187,45 @@ export function terminalRoute(s, makeModel, dogfood = false) {
 	};
 }
 
-export async function runTerminal(makeModel, { dogfood = false } = {}) {
+export async function runTerminal(
+	makeModel,
+	{ dogfood = false, free = false } = {},
+) {
 	assert.equal(typeof dogfood, "boolean");
-	await withDialogue(async (s) => {
-		const { route, close } = terminalRoute(
-			s,
-			makeModel ?? (() => synthetic(dogfood)),
-			dogfood,
-		);
-		await serve(route, close);
+	assert(typeof free === "boolean" && (!free || dogfood));
+	await withDialogue(
+		async (s) => {
+			const { route, close } = terminalRoute(
+				s,
+				makeModel ?? (() => (free ? offlineModel() : synthetic(dogfood))),
+				dogfood,
+			);
+			await serve(route, close);
+		},
+		{ free },
+	);
+}
+function offlineModel() {
+	return scripted((ctx) => {
+		const { dialogue } = JSON.parse(ctx.recent.at(-1));
+		const last = dialogue.at(-1).text;
+		if (/no reply|stay quiet/i.test(last)) return wait;
+		const label = dialogue
+			.filter((m) => m.role === "user")
+			.map((m) => /label (?:is |to )([A-Za-z]{1,32})\b/.exec(m.text)?.[1])
+			.filter(Boolean)
+			.at(-1);
+		return {
+			kind: "answer",
+			text: label ? `Label: ${label}.` : "Synthetic message received.",
+		};
 	});
 }
-if (import.meta.main)
-	await runTerminal(undefined, { dogfood: process.argv[2] === "--dogfood" });
+if (import.meta.main) {
+	const flag = process.argv[2];
+	assert(
+		process.argv.length <= 3 &&
+			[undefined, "--dogfood", "--free"].includes(flag),
+	);
+	await runTerminal(undefined, { dogfood: !!flag, free: flag === "--free" });
+}

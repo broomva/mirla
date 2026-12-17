@@ -29,6 +29,7 @@ type Event =
 	| "model.reconciled"
 	| "request.replayed";
 type Session = {
+	readonly free?: boolean;
 	db: SQL;
 	host: Host;
 	owner: Execution;
@@ -317,7 +318,7 @@ export async function reconcileDialogue(
 	turn: number,
 	lookup: (operation: string) => Promise<ModelReceipt | null>,
 ) {
-	assert(Number.isInteger(turn) && turn >= 1 && turn <= 3);
+	assert(Number.isInteger(turn) && turn >= 1 && turn <= (s.free ? 6 : 3));
 	const pending = { status: "pending" } as const;
 	const inspect = async (tx: TransactionSQL) => {
 		const [session] =
@@ -515,7 +516,7 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 		assert(
 			Number.isInteger(turn) &&
 				turn >= 1 &&
-				turn <= 3 &&
+				turn <= (s.free ? 6 : 3) &&
 				typeof message === "string" &&
 				message.trim() &&
 				message.length <= 1024,
@@ -678,8 +679,10 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 				events,
 				history,
 				text,
-				turnGrade: gradeTurn(turn, text),
-				grade: gradeDialogue(turn, history, text),
+				turnGrade: s.free ? ("pending" as const) : gradeTurn(turn, text),
+				grade: s.free
+					? ("pending" as const)
+					: gradeDialogue(turn, history, text),
 				spent: usage.spent as number,
 				held: usage.held as number,
 				pending: usage.pending as number,
@@ -690,13 +693,14 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 
 export async function withDialogue(
 	exercise: (session: Session) => Promise<void>,
+	{ free = false } = {},
 ) {
 	assert(
 		/^\/tmp\/mirla\.[0-9a-f]{32}$/.test(process.env.MIRLA_TEST_SOCKET ?? ""),
 	);
 	await syntheticTeam(
 		scripted(() => wait),
-		async (team) => exercise(await provision(team)),
+		async (team) => exercise({ ...(await provision(team)), free }),
 	);
 }
 

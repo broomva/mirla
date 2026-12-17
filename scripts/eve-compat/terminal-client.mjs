@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
+
+import { messages } from "./free-input.mjs";
 
 const interactive = process.env.MIRLA_INTERACTIVE === "--interactive";
 
@@ -24,15 +27,29 @@ async function confirm(command, bytes) {
 	}
 }
 
-export async function run(...args) {
+export async function run(
+	client,
+	command,
+	restart,
+	denyOther,
+	dogfood = false,
+	free = false,
+) {
 	try {
-		await replay(...args);
+		await replay(client, command, restart, denyOther, dogfood, free);
 	} finally {
-		if (interactive) process.stdin.destroy();
+		if (interactive || free) process.stdin.destroy();
 	}
 }
 
-async function replay(client, command, restart, denyOther, dogfood = false) {
+async function replay(
+	client,
+	command,
+	restart,
+	denyOther,
+	dogfood = false,
+	free = false,
+) {
 	const { session, delivery } = await client().sessions.create({
 		message: "no-effect: setup",
 	});
@@ -46,10 +63,20 @@ async function replay(client, command, restart, denyOther, dogfood = false) {
 	const bytes = input();
 	const ops = new Set();
 	const calls = new Set();
-	for (const [i, message] of ["brief", "correct", "quiet"].entries()) {
-		await confirm(message, bytes);
-		const turn = i + 1;
-		if (i) await restart();
+	const transcript = [];
+	let turn = 0;
+	const inputs = free ? messages(process.stdin) : ["brief", "correct", "quiet"];
+	if (free && interactive)
+		process.stderr.write(
+			"Synthetic messages only. Enter up to six lines, EOF to finish.\n",
+		);
+	for await (const line of inputs) {
+		turn++;
+		if (!free) await confirm(line, bytes);
+		if (turn > 1) await restart();
+		const message = free ? `turn-${turn}` : line;
+		if (free)
+			assert.equal((await admin("input", { turn, message: line })).status, 200);
 		await denyOther(session.id);
 		const attached = client().sessions.attach(session.id);
 		const result = await (await attached.send(message)).result(deadline());
@@ -98,12 +125,30 @@ async function replay(client, command, restart, denyOther, dogfood = false) {
 			throw Error("Local reply withheld");
 		}
 		assert.equal(released.status, 200);
-		const { text, ...r } = released.data;
+		const { text, transcriptHash, ...r } = released.data;
+		if (free) {
+			transcript.push({ role: "user", text: line });
+			if (text !== null) transcript.push({ role: "assistant", text });
+			assert(
+				transcriptHash ===
+					createHash("sha256").update(JSON.stringify(transcript)).digest("hex"),
+				"Transcript mismatch",
+			);
+		}
 		assert.equal(r.session, binding.data.dialogue);
 		assert.equal(r.callId, callId);
 		assert.equal(r.turn, turn);
-		assert.equal(r.messages, 2 * turn - 1);
-		assert.equal(r.spent, turn);
+		assert.equal(r.messages, turn + ops.size);
+		const silent = free ? text === null : turn === 3;
+		if (free) {
+			assert.equal(r.grade, "pending");
+			assert.equal(r.turnGrade, "pending");
+		}
+		if (!free) assert.equal(r.spent, turn);
+		else
+			assert(
+				Number.isSafeInteger(r.spent) && r.spent >= 0 && r.spent <= 50 * turn,
+			);
 		assert.equal(r.held, 0);
 		assert.equal(r.pending, 0);
 		if (dogfood) {
@@ -120,10 +165,10 @@ async function replay(client, command, restart, denyOther, dogfood = false) {
 			"model.finished",
 			"worker.returned",
 			"ledger.checked",
-			turn === 3 ? "silence.checked" : "delivery.opened",
+			silent ? "silence.checked" : "delivery.opened",
 		]);
 		assert.equal((await admin(action, key)).status, 403);
-		if (turn === 3) {
+		if (silent) {
 			assert(text === null);
 			assert.equal(r.operation, null);
 		} else {
@@ -136,7 +181,7 @@ async function replay(client, command, restart, denyOther, dogfood = false) {
 		process.stderr.write(
 			`${JSON.stringify({
 				...r,
-				mode: dogfood ? "observation" : "calibration",
+				mode: free ? "free" : dogfood ? "observation" : "calibration",
 				eveSession: session.id,
 				delivery: result.deliveryId,
 				turnId,
@@ -144,6 +189,7 @@ async function replay(client, command, restart, denyOther, dogfood = false) {
 			})}\n`,
 		);
 	}
+	if (free) assert(turn > 0, "Expected a synthetic message");
 }
 
 function correlate(events, result, turn) {

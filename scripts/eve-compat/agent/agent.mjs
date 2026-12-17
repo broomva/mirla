@@ -230,8 +230,11 @@ function buildPlan(options) {
 		};
 	}
 
-	if (process.env.MIRLA_TERMINAL === "1") {
-		const turn = ["brief", "correct", "quiet"].indexOf(lastUser) + 1;
+	const free = process.env.MIRLA_TERMINAL === "free";
+	if (free || process.env.MIRLA_TERMINAL === "1") {
+		const turn = free
+			? Number(/^turn-([1-6])$/.exec(lastUser)?.[1])
+			: ["brief", "correct", "quiet"].indexOf(lastUser) + 1;
 		if (!turn) throw Error("Unknown synthetic command");
 		return {
 			kind: "tool-call",
