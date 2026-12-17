@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { scripted, wait } from "../../apps/worker/handoff.ts";
 import {
 	connect,
+	reconcileDialogue,
 	withDialogue,
 } from "../../evals/personal/integration/dialogue.ts";
 import { prompts } from "../../evals/personal/integration/dialogue-grade.ts";
@@ -26,7 +27,14 @@ function synthetic(dogfood) {
 	});
 }
 
-export function terminalRoute(s, makeModel, dogfood = false) {
+export function terminalRoute(s, makeModel, dogfood = false, lookup) {
+	if (lookup !== undefined)
+		assert(
+			typeof lookup === "function" &&
+				dogfood === true &&
+				s.free === true &&
+				s.source,
+		);
 	let session;
 	let staged;
 	const free = s.free === true;
@@ -87,12 +95,41 @@ export function terminalRoute(s, makeModel, dogfood = false) {
 				receipts.some((r) => !r.released || r.callId === callId)
 			)
 				return deny();
-			const result = await connect(s, makeModel())(turn, prompt, signal);
+			let result;
+			try {
+				result = await connect(s, makeModel())(turn, prompt, signal);
+			} catch (error) {
+				// The opaque acknowledgement only records admission. The operator
+				// must resolve the original call before observing any local output.
+				if (
+					!lookup ||
+					!(error instanceof assert.AssertionError) ||
+					error.message !== "Unsettled dialogue turn"
+				)
+					throw error;
+			}
 			if (closed) return deny();
 			receipts.push({ callId, result });
 			return Response.json({ callId });
 		}
 		const record = receipts[turn - 1];
+		if (lookup && path === "/control/v1/resume") {
+			if (
+				turn !== receipts.length ||
+				record?.callId !== callId ||
+				record.released
+			)
+				return deny();
+			if (!record.result) {
+				const recovery = await reconcileDialogue(s, turn, lookup);
+				if (closed) return deny();
+				if (recovery.status !== "reconciled")
+					return withhold("recovery_pending");
+				record.result = recovery.result;
+			}
+			return Response.json({ callId });
+		}
+		if (!record?.result) return deny();
 		if (
 			(path !== "/control/v1/release" &&
 				!(dogfood === true && path === "/control/v1/observe")) ||
@@ -203,7 +240,7 @@ export function terminalRoute(s, makeModel, dogfood = false) {
 
 export async function runTerminal(
 	makeModel,
-	{ dogfood = false, free = false, itinerary = false } = {},
+	{ dogfood = false, free = false, itinerary = false, lookup } = {},
 ) {
 	assert.equal(typeof dogfood, "boolean");
 	assert(typeof free === "boolean" && (!free || dogfood));
@@ -213,6 +250,7 @@ export async function runTerminal(
 				s,
 				makeModel ?? (() => (free ? offlineModel() : synthetic(dogfood))),
 				dogfood,
+				lookup,
 			);
 			await serve(route, close);
 		},
@@ -246,15 +284,46 @@ function offlineModel() {
 		};
 	});
 }
+// An independent in-memory adapter receipt survives the sending client.
+// Simulate loss of the first post-read decision before the worker sees it.
+function interruptedAdapter() {
+	const receipts = new Map();
+	return {
+		lookup: async (id) => receipts.get(id) ?? null,
+		makeModel() {
+			const model = offlineModel();
+			const stream = model.stream;
+			model.stream = async function* (ctx, dispatch) {
+				const result = yield* stream(ctx, dispatch);
+				if (ctx.evidence.length && !receipts.size) {
+					receipts.set(dispatch.id, {
+						...result,
+						operation: dispatch.id,
+						profile: model.profile,
+						readEvidence: ctx.evidence[0],
+						history: JSON.parse(ctx.recent.at(-1)).dialogue,
+					});
+					throw Error("Synthetic adapter interruption");
+				}
+				return result;
+			};
+			return model;
+		},
+	};
+}
 if (import.meta.main) {
 	const flag = process.argv[2];
 	assert(
 		process.argv.length <= 3 &&
-			[undefined, "--dogfood", "--free", "--read"].includes(flag),
+			[undefined, "--dogfood", "--free", "--read", "--reconnect"].includes(
+				flag,
+			),
 	);
-	await runTerminal(undefined, {
+	const adapter = flag === "--reconnect" ? interruptedAdapter() : undefined;
+	await runTerminal(adapter?.makeModel, {
+		lookup: adapter?.lookup,
 		dogfood: !!flag,
-		free: flag === "--free" || flag === "--read",
-		itinerary: flag === "--read",
+		free: flag === "--free" || flag === "--read" || !!adapter,
+		itinerary: flag === "--read" || !!adapter,
 	});
 }

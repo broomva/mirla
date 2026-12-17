@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
+import { Worker } from "node:worker_threads";
 
 import { messages, validOperationId, validSpend } from "./free-input.mjs";
 
@@ -35,11 +36,44 @@ export async function run(
 	dogfood = false,
 	free = false,
 	itinerary = false,
+	reconnect,
 ) {
 	try {
-		await replay(client, command, restart, denyOther, dogfood, free, itinerary);
+		await replay(
+			client,
+			command,
+			restart,
+			denyOther,
+			dogfood,
+			free,
+			itinerary,
+			reconnect,
+		);
 	} finally {
 		if (interactive || free) process.stdin.destroy();
+	}
+}
+
+async function sendAndStop(connection, session, message) {
+	const worker = new Worker(
+		new URL("./interrupted-client.mjs", import.meta.url),
+		{
+			workerData: { ...connection, session, message },
+			env: {},
+			execArgv: [],
+		},
+	);
+	let timer;
+	try {
+		return await new Promise((resolve, reject) => {
+			timer = setTimeout(() => reject(Error("Eve sender timed out")), 15000);
+			worker.once("message", resolve);
+			worker.once("error", () => reject(Error("Eve sender failed")));
+			worker.once("exit", () => reject(Error("Eve sender exited early")));
+		});
+	} finally {
+		clearTimeout(timer);
+		await worker.terminate();
 	}
 }
 
@@ -51,6 +85,7 @@ async function replay(
 	dogfood = false,
 	free = false,
 	itinerary = false,
+	reconnect,
 ) {
 	const { session, delivery } = await client().sessions.create({
 		message: "no-effect: setup",
@@ -82,8 +117,13 @@ async function replay(
 		if (free)
 			assert.equal((await admin("input", { turn, message: line })).status, 200);
 		await denyOther(session.id);
+		const interrupted = reconnect
+			? await sendAndStop(reconnect, session.id, message)
+			: undefined;
 		const attached = client().sessions.attach(session.id);
-		const result = await (await attached.send(message)).result(deadline());
+		const result = reconnect
+			? interrupted
+			: await (await attached.send(message)).result(deadline());
 		assert.equal(result.status, "completed");
 		const { events } = await attached.snapshot(deadline());
 		const { turnId, callId, timeline } = correlate(events, result, turn);
@@ -109,6 +149,24 @@ async function replay(
 			403,
 		);
 		if (!dogfood) assert.equal((await admin("observe", key)).status, 403);
+		if (reconnect) {
+			assert.equal(
+				(await admin("resume", { turn, callId: "wrong" })).status,
+				403,
+			);
+			const resumed = await admin("resume", key);
+			if (
+				resumed.status === 422 &&
+				resumed.data.withheld === "recovery_pending"
+			) {
+				process.stderr.write(
+					`${JSON.stringify({ turn, withheld: "recovery_pending" })}\n`,
+				);
+				throw Error("Local recovery pending");
+			}
+			assert.equal(resumed.status, 200);
+			assert.deepEqual(resumed.data, { callId });
+		}
 		const released = await admin(action, key);
 		if (released.status === 422) {
 			const { withheld, grade, turnGrade } = released.data;
@@ -167,24 +225,31 @@ async function replay(
 			assert(!reads.has(r.readId) && !ops.has(r.readId));
 			reads.add(r.readId);
 		} else assert.equal(r.readId, itinerary ? null : undefined);
+		const recovered = reconnect && r.events.includes("model.reconciled");
+		if (recovered) assert(r.readId);
 		assert.deepEqual(r.events, [
-			"request.accepted",
-			"history.opened",
-			"model.started",
-			"model.finished",
-			...(r.readId
-				? [
-						"workspace.read",
+			...(recovered
+				? ["workspace.read.verified", "history.opened", "model.reconciled"]
+				: [
+						"request.accepted",
 						"history.opened",
 						"model.started",
 						"model.finished",
-					]
-				: []),
+						...(r.readId
+							? [
+									"workspace.read",
+									"history.opened",
+									"model.started",
+									"model.finished",
+								]
+							: []),
+					]),
 			"worker.returned",
 			"ledger.checked",
 			silent ? "silence.checked" : "delivery.opened",
 		]);
 		assert.equal((await admin(action, key)).status, 403);
+		if (reconnect) assert.equal((await admin("resume", key)).status, 403);
 		if (silent) {
 			assert(text === null);
 			assert.equal(r.operation, null);
@@ -198,13 +263,15 @@ async function replay(
 		process.stderr.write(
 			`${JSON.stringify({
 				...r,
-				mode: itinerary
-					? "itinerary"
-					: free
-						? "free"
-						: dogfood
-							? "observation"
-							: "calibration",
+				mode: reconnect
+					? "reconnect"
+					: itinerary
+						? "itinerary"
+						: free
+							? "free"
+							: dogfood
+								? "observation"
+								: "calibration",
 				eveSession: session.id,
 				delivery: result.deliveryId,
 				turnId,

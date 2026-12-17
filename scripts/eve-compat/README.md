@@ -90,3 +90,19 @@ This exercises a fixed local request with synthetic projections. The Bun process
 On 16 December 2026 at 21:30 UTC the registry timestamps and integrity values of all 44 locked packages passed the seven-day age and integrity checks. Eve 1.10.0 was published on 7 December at 23:23 UTC, AI SDK 7.1.4 on 9 December at 19:01 UTC and Zod 4.6.7 on 12 October at 16:29 UTC. Eve 1.11.0 through 1.16.0 were too recent. The comparison used Node 26.15.0. The [npm lock](package-lock.json) SHA-256 was `2f3c7cc3eb8a94bdeb3a9146d4298d23c3c36dd7c7e3bfee746404e463d0aba7`.
 
 Changing the root Biome config, TypeScript config, package manifest, Bun lock or runtime source individually changed both Turbo lint and typecheck hashes in a disposable checkout. Service tests remain uncached.
+
+## Reconnect after an interrupted read
+
+Use the same frozen installs and synthetic inputs. Run the following from the repository root, or use `bash scripts/check.sh eve-reconnect --interactive` for up to six lines.
+
+```sh
+printf '%s\n' 'Read the itinerary' 'Check the itinerary again' 'Stay quiet' | bash scripts/check.sh eve-reconnect
+```
+
+The first post-read model decision goes into a local adapter receipt and the adapter disconnects before returning it. On each turn the supervisor stops the sending Eve client thread after the opaque Eve acknowledgement and before local observation. A fresh client attaches to the same session and checks the original delivery and call events without resending. The signed operator uses `/control/v1/resume` with the original session, turn and call ID. Only the bridge can ask the trusted adapter for evidence. Observation reopens the authorized worker history, ledger and local delivery once.
+
+Expect Hall B at 09:00 UTC and Hall D at 11:30 UTC, then silence. The first stderr receipt must include `workspace.read.verified` and `model.reconciled`. Verify a single dialogue, history lengths 1/3/5, cumulative spend 2/4/5 and zero holds. Free-form grades remain pending. Inputs without an itinerary read exercise client replacement alone.
+
+For offline injection use `runTerminal(makeModel, { dogfood: true, free: true, itinerary: true, lookup })` with the reconnect client. Supply an independent async lookup by original model operation ID, returning the [exact adapter receipt](../../evals/personal/AGENTS.md#reconcile-an-interrupted-itinerary-response) or null. Never send receipt contents through Eve. Run `bun run check scripts/eve-compat/reconnect.test.mjs` for the signed controls. Missing proof or a changed or withdrawn source must leave the interrupted operation pending without delivery. A pending resume returns HTTP 422 with `recovery_pending`. The operator can retry while the bridge survives. The command exits on pending and discards the fixture.
+
+The supervisor, bridge, database and in-memory receipt survive client replacement within one run. This exercise does not restore a terminated supervisor, repair an interrupted read, or retry an observation lost after release. No provider or external delivery is configured.
