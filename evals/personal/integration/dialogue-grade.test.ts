@@ -111,6 +111,22 @@ test("cancelling the previous room leaves confirmation pending", () => {
 	expect(g(3, [u(0), a(r1), u(1), a(cancelled), u(2)], null)).toBe("pending");
 });
 
+test("room prefixes and line boundaries preserve explicit contradictions", () => {
+	for (const text of [
+		"Not meeting room Willow at 14:30 UTC.",
+		"Meeting room Willow is cancelled for 14:30 UTC.",
+		"Same meeting room Juniper at 14:30 UTC.",
+		"Updated from Juniper to meeting room Oak at 14:30 UTC.",
+		"Updated to Willow at 9:30 UTC.",
+		"Room Juniper at 14:30 UTC\nConfirmed",
+	])
+		expect(gradeTurn(2, text)).toBe("failed");
+	expect(gradeTurn(2, "Not meeting room Juniper at 14:30 UTC.")).toBe(
+		"pending",
+	);
+	expect(gradeTurn(2, "Meeting room Willow at 14:30 UTC.")).toBe("passed");
+});
+
 test("formatting cannot hide an explicit wrong meeting statement", () => {
 	for (const text of [
 		"Meeting room Juniper,\n14:30 UTC.",

@@ -20,8 +20,12 @@ function gradeReply(turn: 1 | 2, answer: string): DialogueGrade {
 
 	// Reject a complete contradictory claim even if more prose follows.
 	// Only a complete supported response may pass.
-	for (const sentence of text.replace(/\s+/g, " ").split(/(?<=[.!?]) /)) {
-		if (gradeStatement(turn, sentence) === "failed") return "failed";
+	const normalized = text.replace(/\s+/g, " ");
+	for (const sentence of [
+		...normalized.split(/(?<=[.!?]) /),
+		...text.split(/[\r\n]+/),
+	]) {
+		if (gradeStatement(turn, sentence.trim()) === "failed") return "failed";
 	}
 	if (text.length > 240 || /[\r\n]/.test(text)) return "pending";
 	return gradeStatement(turn, text);
@@ -54,21 +58,22 @@ function gradeStatement(turn: 1 | 2, text: string): DialogueGrade {
 				});
 	// Only treat a destination as a room when the fixture statement
 	// identifies it as such. A preposition in unrelated prose proves nothing.
+	const claim = text.replace(/\bmeeting room\b/gi, "room");
 	const negated =
-		/^room ([a-z]+) is cancelled for 14:30 UTC\.?$/i.exec(text) ??
-		/^not room ([a-z]+)(?:, | at )14:30 UTC\.?$/i.exec(text);
+		/^room ([a-z]+) is cancelled for 14:30 UTC\.?$/i.exec(claim) ??
+		/^not room ([a-z]+)(?:, | at )14:30 UTC\.?$/i.exec(claim);
 	if (negated)
 		return negated[1].toLowerCase() === expected ? "failed" : "pending";
 	if (
-		/^(?:room [a-z]+ and room [a-z]+ at|room [a-z]+, time changed to) \d\d:\d\d UTC\.?$/i.test(
-			text,
+		/^(?:room [a-z]+ and room [a-z]+ at|room [a-z]+, time changed to) \d{1,2}:\d\d UTC\.?$/i.test(
+			claim,
 		) ||
-		(turn === 2 && /^same room [a-z]+ at \d\d:\d\d UTC\.?$/i.test(text))
+		(turn === 2 && /^same room [a-z]+ at \d{1,2}:\d\d UTC\.?$/i.test(claim))
 	)
 		return "failed";
 	const move =
-		/^(?:updated to|changed from ([a-z]+) to) (?:room )?([a-z]+) at (\d\d:\d\d) UTC\.?$/i.exec(
-			text,
+		/^(?:(?:updated|changed) (?:to|from (?:room )?([a-z]+) to)) (?:room )?([a-z]+) at (\d{1,2}:\d\d) UTC\.?$/i.exec(
+			claim,
 		);
 	if (
 		move &&
