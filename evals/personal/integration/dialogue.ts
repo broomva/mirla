@@ -128,8 +128,11 @@ async function admit(s: Session, turn: number, message: string) {
 			"tokens",
 			50,
 		);
-		await tx`insert into delivery_policy(goal,evidence,preferences,interruption_cost,allowed,link,channel,opens_at,closes_at,fresh_until,zone)
- select id,${goalId},'Requested replies only','Local',true,${s.link},'local',now()-interval '1 minute',deadline,deadline,'UTC' from commitment_goal where goal_id=${goalId}`;
+		const policies =
+			await tx`insert into delivery_policy(goal,evidence,preferences,interruption_cost,allowed,link,channel,opens_at,closes_at,fresh_until,zone)
+ select id,${goalId},'Requested replies only','Local',true,${s.link},'local',now()-interval '1 minute',deadline,deadline,'UTC' from commitment_goal
+ where person_id=${e.personId} and workspace_id=${e.workspaceId} and goal_id=${goalId} returning goal`;
+		assert.equal(policies.length, 1, "Missing scoped policy");
 		return e;
 	});
 }
@@ -337,8 +340,12 @@ export function connect(s: Session, model: EveModel) {
 								assert.deepEqual((await reopen(s, turn)).history, observed);
 								dispatched = d.id;
 								await d.guard();
-								await s.db`update delivery_policy set reply_execution=${e.executionId},reply_fence=${t.claim.lease.fence}
- where goal=(select id from commitment_goal where goal_id=${e.goalId}) and reply_execution is null and reply_fence is null`;
+								const bound =
+									await s.db`update delivery_policy set reply_execution=${e.executionId},reply_fence=${t.claim.lease.fence}
+ where goal=(select id from commitment_goal where person_id=${e.personId}
+ and workspace_id=${e.workspaceId} and goal_id=${e.goalId})
+ and reply_execution is null and reply_fence is null returning goal`;
+								assert.equal(bound.length, 1, "Reply policy unavailable");
 								const review = await delivery.review(e);
 								const saved = await delivery.save(
 									e,

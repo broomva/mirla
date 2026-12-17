@@ -339,6 +339,26 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				});
 			});
 		});
+		test("a matching goal name in another workspace gets no reply policy", async () => {
+			await withDialogue(async (s) => {
+				await s.db
+					.unsafe(`create function copy_goal() returns trigger language plpgsql as $$
+ begin
+ insert into commitment_goal(person_id,workspace_id,goal_id,mandate,deadline,resource,ceiling)
+ values(new.person_id,'other',new.goal_id,new.mandate,new.deadline,new.resource,new.ceiling);
+ return new; end $$;
+ create trigger copy_goal after insert on commitment_goal for each row
+ when (new.workspace_id='space') execute function copy_goal();`)
+					.simple();
+				const receipt = await connect(s, answer(first))(1, prompts[0]);
+				expect(receipt.text).toBe(first);
+				const foreign = await s.db`select p.goal from commitment_goal g
+ left join delivery_policy p on p.goal=g.id where g.workspace_id='other' and g.goal_id in
+ (select x.goal_id from identity_execution x join dialogue d on d.execution=x.execution_id)`;
+				expect(foreign).toHaveLength(1);
+				expect(foreign[0].goal).toBeNull();
+			});
+		});
 		test("losing the running request before local acceptance blocks delivery and retry", async () => {
 			await withDialogue(async (s) => {
 				await s.db
