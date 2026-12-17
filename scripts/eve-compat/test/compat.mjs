@@ -686,20 +686,18 @@ describe(suite, () => {
 			);
 			const inspect = async (target, message) => {
 				const catalog = message === "catalog" || message === "compact catalog";
-				const before = catalog ? await invoke("recalls") : null;
+				const before = await invoke("recalls");
 				const r = await (await target.send(message)).result({
 					signal: AbortSignal.timeout(10000),
 				});
 				assert.equal(r.status, "completed");
 				const reply = JSON.parse(r.reply);
-				if (catalog) {
-					const after = await invoke("recalls");
-					assert.equal(
-						after.count > before.count,
-						reply.privateContext,
-						"Recall must match a fresh memory search",
-					);
-				}
+				const after = await invoke("recalls");
+				assert.equal(
+					after.count > before.count,
+					catalog ? reply.privateContext : true,
+					"Recall must match a fresh memory search",
+				);
 				return reply;
 			};
 			const names = [
@@ -724,6 +722,7 @@ describe(suite, () => {
 				expectedReads.push(name.replace("_", "."));
 				assert.deepEqual(await invoke("reads"), expectedReads);
 			}
+			const recalls = await invoke("recalls");
 			const active = await session.send("read computer_run");
 			let barrier = false;
 			for await (const e of active.stream({
@@ -735,6 +734,7 @@ describe(suite, () => {
 				}
 			}
 			assert.ok(barrier);
+			assert.ok((await invoke("recalls")).count > recalls.count);
 			const before = await invoke("state");
 			assert.deepEqual(before, { executions: 1, settled: 0, held: 1 });
 			await restart();

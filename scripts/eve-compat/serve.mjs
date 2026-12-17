@@ -6,14 +6,12 @@ import {
 } from "./protocol.mjs";
 
 const answer = (status, data) => Response.json(data, { status });
-const access = process.env.MIRLA_CONTROL_SECRET;
-const admin = process.env.MIRLA_HARNESS_SECRET;
-assert(access && admin && access !== admin);
-const replayGuard = createReplayGuard();
-export async function serve(route, onFailure, allowProjections = false) {
+export function listen(route, onFailure, allowProjections, access, admin) {
+	assert(access && admin && access !== admin);
+	const replayGuard = createReplayGuard();
 	let busy = false;
 	let readers = 0;
-	const server = Bun.serve({
+	return Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
 		maxRequestBodySize: MAX_BODY_BYTES,
@@ -49,7 +47,7 @@ export async function serve(route, onFailure, allowProjections = false) {
 			if (projection) readers++;
 			else busy = true;
 			try {
-				return await route(path, body);
+				return await route(path, body, request.signal);
 			} catch (error) {
 				// Keep request bodies, assertion values and stack traces out of diagnostics.
 				const kind =
@@ -68,6 +66,16 @@ export async function serve(route, onFailure, allowProjections = false) {
 			}
 		},
 	});
+}
+
+export async function serve(route, onFailure, allowProjections = false) {
+	const server = listen(
+		route,
+		onFailure,
+		allowProjections,
+		process.env.MIRLA_CONTROL_SECRET,
+		process.env.MIRLA_HARNESS_SECRET,
+	);
 	console.log(JSON.stringify({ url: server.url.origin }));
 	await new Promise((resolve) => process.once("SIGTERM", resolve));
 	await server.stop(true);

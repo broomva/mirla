@@ -20,7 +20,11 @@ function requiredComputer() {
 	assert(computer);
 	return computer;
 }
-type Route = (path: string, body: Record<string, unknown>) => Promise<Response>;
+type Route = (
+	path: string,
+	body: Record<string, unknown>,
+	signal: AbortSignal,
+) => Promise<Response>;
 const answer = (status: number, data: unknown = {}) =>
 	Response.json(data, { status });
 
@@ -116,7 +120,7 @@ async function portable(f: Fixture) {
 }
 
 export async function privateComparison(
-	serve: (route: Route, fail: () => void) => Promise<void>,
+	serve: (route: Route, fail: () => void, fixture: Fixture) => Promise<void>,
 ) {
 	const computer = requiredComputer();
 	const baseline = await withFixture(portable);
@@ -127,7 +131,10 @@ export async function privateComparison(
 		const scoped = { ...f, execution: source };
 		const controller = new AbortController();
 		// Concurrent projections must each observe their own storage denial.
-		const observation = new AsyncLocalStorage<{ sourceDenied: boolean }>();
+		const observation = new AsyncLocalStorage<{
+			sourceDenied: boolean;
+			signal: AbortSignal;
+		}>();
 		const explicitReads: string[] = [];
 		const recallReceipts = new Set<string>();
 		const deniedHooks = new Set<string>();
@@ -193,11 +200,15 @@ export async function privateComparison(
 		assert(claim);
 		const { lease } = claim;
 		const check = async () => {
+			const request = observation.getStore();
+			assert(request);
 			controller.signal.throwIfAborted();
+			request.signal.throwIfAborted();
 			await goals.available(execution, lease);
 			const entries = await catalog.current();
 			if (entries.length !== 4) throw new CatalogAccessDenied();
 			controller.signal.throwIfAborted();
+			request.signal.throwIfAborted();
 		};
 		async function issue() {
 			const entries = await catalog.list();
@@ -207,7 +218,11 @@ export async function privateComparison(
 		}
 		let issued = await issue();
 		assert(issued);
-		async function route(path: string, body: Record<string, unknown>) {
+		async function route(
+			path: string,
+			body: Record<string, unknown>,
+			signal: AbortSignal,
+		) {
 			switch (path) {
 				case "/control/v1/admit":
 					if (owner || typeof body.session !== "string" || !body.session)
@@ -228,7 +243,7 @@ export async function privateComparison(
 					// Re-issue for the new binding. A prior denial cannot stand in for a fresh check.
 					owner = body.session;
 					deniedHooks.clear();
-					const setup = { sourceDenied: false };
+					const setup = { sourceDenied: false, signal };
 					issued = await observation.run(setup, issue);
 					assert.equal(issued, undefined);
 					assert(setup.sourceDenied);
@@ -297,10 +312,16 @@ export async function privateComparison(
 				body.principal !== "mirla-compat:user:principal-a"
 			)
 				return answer(403);
-			const request = { sourceDenied: false };
-			const response = await observation.run(request, () =>
-				authorizedResponse(() => operate(body), check),
-			);
+			const request = { sourceDenied: false, signal };
+			let response: Response;
+			try {
+				response = await observation.run(request, () =>
+					authorizedResponse(() => operate(body), check),
+				);
+			} catch (error) {
+				if (signal.aborted && error === signal.reason) return answer(499);
+				throw error;
+			}
 			if (
 				response.status === 403 &&
 				request.sourceDenied &&
@@ -328,21 +349,24 @@ export async function privateComparison(
 				if (!(await goals.start(execution, lease, operation, "compute", 1)))
 					return answer(409);
 				executions++;
-				const result = await runArtifact(scoped, computer, check);
-				published = await publishAndVerify(scoped, result, check);
-				assert.equal(published.sha256, baseline.output);
-				// The destination accepted the artifact. No settlement until independent lookup.
-				const lookups: string[] = [];
-				const unknown = await goals.recover(
-					operation,
-					async (id) => {
-						lookups.push(id);
-						return null;
-					},
-					task,
-				);
-				assert.deepEqual(lookups, [operation]);
-				assert.equal(unknown, null);
+				try {
+					const result = await runArtifact(scoped, computer, check);
+					published = await publishAndVerify(scoped, result, check);
+					assert.equal(published.sha256, baseline.output);
+				} finally {
+					// Once started, even cancelled work stays pending until independent lookup.
+					const lookups: string[] = [];
+					const unknown = await goals.recover(
+						operation,
+						async (id) => {
+							lookups.push(id);
+							return null;
+						},
+						task,
+					);
+					assert.deepEqual(lookups, [operation]);
+					assert.equal(unknown, null);
+				}
 			} else {
 				const entry = entries.find((e) =>
 					body.action === "recall"
@@ -422,7 +446,7 @@ export async function privateComparison(
 			return answer(200, { verified: true });
 		}
 		try {
-			await serve(route, () => controller.abort());
+			await serve(route, () => controller.abort(), f);
 		} finally {
 			controller.abort();
 		}

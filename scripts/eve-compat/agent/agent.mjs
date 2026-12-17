@@ -119,6 +119,7 @@ function buildPlan(options) {
 		for (const result of toolResults) checkProjection(result.value);
 		const names = (options.tools ?? []).map((tool) => tool.name).sort();
 		if (lastUser.startsWith("read ")) {
+			if (!privateContext) throw Error("Missing scoped recall on read");
 			const toolName = lastUser.slice(5);
 			if (options.prompt.at(-1)?.role === "tool") {
 				if (
