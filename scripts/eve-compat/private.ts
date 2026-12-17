@@ -10,6 +10,7 @@ import {
 	provision,
 	publishAndVerify,
 	runArtifact,
+	withdrawFiles,
 } from "./artifact";
 import { CatalogAccessDenied, createCatalog } from "./catalog";
 
@@ -251,7 +252,7 @@ export async function privateComparison(
 					return answer(200, await ledger());
 				}
 				case "/control/v1/withdraw":
-					await db`update identity_source set active=false where source_id='files'`;
+					await withdrawFiles(f);
 					return answer(200);
 				case "/control/v1/operation":
 					break;

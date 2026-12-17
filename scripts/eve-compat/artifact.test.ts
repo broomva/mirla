@@ -11,6 +11,7 @@ import {
 	publishAndVerify,
 	requireAuthority,
 	runArtifact,
+	withdrawFiles,
 } from "./artifact";
 
 import { authorizedResponse } from "./private";
@@ -141,7 +142,7 @@ describe.skipIf(!hasPostgres)("artifact controls with PostgreSQL", () => {
 					async stage(...args: Parameters<typeof f.workspace.stage>) {
 						const result = await f.workspace.stage(...args);
 						staged = true;
-						await f.db`update identity_source set active=false where source_id='files'`;
+						await withdrawFiles(f);
 						return result;
 					},
 				},

@@ -3,13 +3,14 @@ import { type Fixture, withFixture } from "../../apps/agent/fixture";
 import { MAX_RESULT_BYTES } from "../../apps/agent/reads";
 import type { Authority, Execution } from "../../packages/identity";
 import { digest } from "../../packages/sandbox";
-import { provision } from "./artifact";
+import { provision, withdrawFiles } from "./artifact";
 import {
 	CATALOG_NAMES,
 	type Catalog,
 	CatalogAccessDenied,
 	type CatalogFixture,
 	type CatalogName,
+	type CatalogReceipt,
 	createCatalog,
 } from "./catalog";
 import { authorizedResponse } from "./private";
@@ -763,6 +764,20 @@ describe("eve-compat dynamic catalog", () => {
 		);
 	});
 
+	test("completed receipts are named from their first visible snapshot", async () => {
+		const { catalog } = makeHarness();
+		const entries = await catalog.list();
+		const read = catalog.readWithReceipt(handleFor(entries, "workspace.read"));
+		let first: CatalogReceipt | undefined;
+		for (let i = 0; i < 100 && !first; i++) {
+			await Promise.resolve();
+			first = catalog.receipts()[0];
+		}
+		const { receipt } = await read;
+		expect(receipt.name).toBe("workspace.read");
+		expect(first).toEqual(receipt);
+	});
+
 	test("receipts snapshot is immutable and detached from internal log", async () => {
 		const { catalog } = makeHarness();
 		const entries = await catalog.list();
@@ -781,7 +796,16 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	"a live broker handle detects storage withdrawal without discovery or prior invalidation",
 	async () => {
 		await withFixture(async (f) => {
+			await f.db`insert into identity_workspace(workspace_id,work,notify,initiative) values('other',true,false,true)`;
+			await f.db`insert into identity_member(person_id,workspace_id,role) values('owner','other','owner')`;
+			await f.db`insert into identity_goal(person_id,workspace_id,goal_id,work,notify,initiative,expires_at)
+                values('owner','other','goal',true,false,true,now()+interval '1 day')`;
+			await f.db`insert into identity_source(person_id,workspace_id,goal_id,source_id) values('owner','other','goal','files')`;
 			const source = await provision(f);
+			const [count] =
+				await f.db`select count(*)::int as total from identity_execution where workspace_id='other'`;
+			expect(count.total).toBe(0);
+
 			const stop = new AbortController();
 			try {
 				const catalog = createCatalog(f, source, stop.signal);
@@ -790,7 +814,10 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				expect(await catalog.read(handle)).toMatchObject({
 					revisionId: f.revisionId,
 				});
-				await f.db`update identity_source set active=false where source_id='files'`;
+				await withdrawFiles(f);
+				const [other] =
+					await f.db`select active from identity_source where workspace_id='other'`;
+				expect(other.active).toBe(true);
 				await expect(catalog.read(handle)).rejects.toThrow(CatalogAccessDenied);
 				expect(catalog.receipts().at(-1)).toMatchObject({
 					name: "workspace.read",

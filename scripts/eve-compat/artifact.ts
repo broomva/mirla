@@ -20,7 +20,8 @@ values(${e.personId},${e.workspaceId},${e.goalId},'files')`;
 		await db`insert into identity_execution(person_id,workspace_id,goal_id,source_id,grant_revision,session_id)
 select a.person_id,a.workspace_id,a.goal_id,s.source_id,concat_ws('/',a.revision,s.revision),'session'
 from identity_authority a join identity_source s using(person_id,workspace_id,goal_id)
-where a.goal_id=${e.goalId} and s.source_id='files'
+where a.person_id=${e.personId} and a.workspace_id=${e.workspaceId}
+and a.goal_id=${e.goalId} and s.source_id='files'
 returning execution_id,grant_revision`;
 	await db`insert into agent_assignment(execution_id,person_id,agent_id,agent_revision)
 values(${row.execution_id},${e.personId},${e.agentId},${e.agentRevision})`;
@@ -30,6 +31,12 @@ values(${row.execution_id},${e.personId},${e.agentId},${e.agentRevision})`;
 		sourceId: "files",
 		grantRevision: row.grant_revision,
 	};
+}
+
+export async function withdrawFiles({ db, execution: e }: Fixture) {
+	await db`update identity_source set active=false
+        where person_id=${e.personId} and workspace_id=${e.workspaceId}
+        and goal_id=${e.goalId} and source_id='files'`;
 }
 
 export const ARTIFACT_PATH = "artifacts/itinerary-digest.txt";

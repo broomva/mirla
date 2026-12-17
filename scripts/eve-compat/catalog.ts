@@ -246,7 +246,7 @@ export function createCatalog(
 	}
 
 	const receiptLog: CatalogReceipt[] = [];
-	const receiptSlots = new Map<string, number>();
+	const pending = new Map<string, Readonly<Receipt>>();
 	const staged = new Map<string, { value: JsonValue }>();
 
 	const broker = createBroker(
@@ -257,16 +257,8 @@ export function createCatalog(
 			if (receipt.outcome !== "completed") {
 				staged.delete(receipt.id);
 			}
-			const index = receiptLog.length;
-			receiptLog.push(
-				Object.freeze({
-					id: receipt.id,
-					operation: receipt.operation,
-					outcome: receipt.outcome,
-					name: null,
-				}),
-			);
-			receiptSlots.set(receipt.id, index);
+			// Only publish once the caller can attach the handle binding.
+			pending.set(receipt.id, receipt);
 		},
 		now,
 	);
@@ -296,16 +288,19 @@ export function createCatalog(
 			destination: binding ? binding.name : UNKNOWN_DESTINATION,
 		});
 
-		const slot = receiptSlots.get(receipt.id);
-		receiptSlots.delete(receipt.id);
-		if (slot !== undefined) {
-			receiptLog[slot] = Object.freeze({
-				id: receipt.id,
-				operation: receipt.operation,
-				outcome: receipt.outcome,
-				name: binding ? binding.name : null,
-			});
+		const recorded = pending.get(receipt.id);
+		pending.delete(receipt.id);
+		if (!recorded || (recorded.outcome === "completed" && !binding)) {
+			staged.delete(receipt.id);
+			throw new CatalogAccessDenied();
 		}
+		const named = Object.freeze({
+			id: recorded.id,
+			operation: recorded.operation,
+			outcome: recorded.outcome,
+			name: binding?.name ?? null,
+		});
+		receiptLog.push(named);
 
 		const payload = staged.get(receipt.id);
 		staged.delete(receipt.id);
@@ -316,13 +311,10 @@ export function createCatalog(
 		) {
 			clear();
 		}
-		if (receipt.outcome !== "completed" || !payload) {
+		if (named.outcome !== "completed" || !payload) {
 			throw new CatalogAccessDenied();
 		}
-		const completed = slot === undefined ? undefined : receiptLog[slot];
-		if (!completed || completed.id !== receipt.id || !completed.name)
-			throw new CatalogAccessDenied();
-		return { value: payload.value, receipt: completed };
+		return { value: payload.value, receipt: named };
 	}
 
 	return {
