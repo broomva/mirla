@@ -25,6 +25,8 @@ Keep each serialized feedback entry within 64 KiB, including the tool name and o
 
 The disposable [fixture](fixture.ts) accepts an optional `prepare` callback to import private inputs and return a mandate before goal creation. The [spreadsheet exercise](../../evals/personal/AGENTS.md#portable-spreadsheet-exercise) uses it to pin two files. Run `bun run check evals/personal/integration/meeting.test.ts` with local Docker to check the single UTF-8 result boundary and publication.
 
+`attachComputer(database)` reconnects a synthetic child to the disposable database owned by its parent. Run `bun run check evals/personal/integration/meeting-recovery.test.ts` with Docker for the [exit and recovery exercise](../../evals/personal/AGENTS.md#recover-the-final-spreadsheet-decision). Missing proof must leave the charge unresolved and both files unpublished.
+
 Run `bun run check apps/agent` from the repository root with disposable PostgreSQL. Set the [local Docker settings](../../packages/sandbox/README.md#local-tests) for the isolated compute case. Without them the computer case skips.
 
 For a standalone run, point `MIRLA_TEST_SOCKET` at a disposable private PostgreSQL socket under `/tmp/mirla.*` on port 5432 with the synthetic role and run `bun --no-env-file apps/agent/synthetic.ts`. The [fixture](fixture.ts) creates and drops a random database. The [scripted model](synthetic.ts) tries a foreign scope field, reads the valid revision, recalls memory, looks up a missing skill and corrects one follow-up after restart. Expect one updated booking, zero held units and no inference on idle replay. The exercise also withdraws permission between a read and inference. The result must be unavailable. No provider, timer or live message is involved.

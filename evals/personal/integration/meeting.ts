@@ -4,12 +4,22 @@ import { isDeepStrictEqual } from "node:util";
 import { Workbook } from "exceljs";
 import { createAgent } from "../../../apps/agent";
 import type { Computer } from "../../../apps/agent/computer";
-import { type Fixture, withFixture } from "../../../apps/agent/fixture";
+import {
+	attachComputer,
+	type Fixture,
+	withFixture,
+} from "../../../apps/agent/fixture";
 import { Billing } from "../../../packages/billing";
 import type { EveModel } from "../../../packages/runtime";
 import { meeting } from "../fixtures/meeting";
+import {
+	capture,
+	interrupt,
+	type Original,
+	type Recovery,
+} from "./meeting-recovery";
 
-type Pin = { revisionId: string; sha256: string };
+export type Pin = { revisionId: string; sha256: string };
 const sha = (bytes: string | Uint8Array) =>
 	createHash("sha256").update(bytes).digest("hex");
 
@@ -49,7 +59,7 @@ function decode(text: string) {
 }
 
 async function publish(
-	f: Fixture,
+	f: Pick<Fixture, "workspace" | "execution" | "projectId">,
 	path: string,
 	content: Buffer,
 	inputs: string[],
@@ -140,16 +150,77 @@ export function runMeetingCorrection(
 	return exercise(scenario, computer, model, controls.edit, controls);
 }
 
+export function runMeetingRecovery(
+	scenario: "initial" | "changed",
+	computer: Computer,
+	recovery: Recovery,
+) {
+	const model: EveModel = {
+		profile: recovery.profile,
+		levels: new Map([["default", recovery.maximum]]),
+		async *stream() {
+			yield "";
+			throw Error("Recovery must never infer");
+		},
+	};
+	return exercise(
+		scenario,
+		computer,
+		model,
+		undefined,
+		{ budget: recovery.budget },
+		recovery,
+	);
+}
+
+export async function interruptMeeting(model: EveModel) {
+	const job: Original = await Bun.stdin.json();
+
+	const services = await attachComputer(job.database);
+	try {
+		await exercise(
+			job.scenario,
+			job.computer,
+			model,
+			undefined,
+			{},
+			undefined,
+			{ ...job, ...services },
+		);
+	} finally {
+		await services.close();
+	}
+}
+
 async function exercise(
 	scenario: "initial" | "changed",
 	computer: Computer,
 	model: EveModel,
 	edit?: Editor,
 	correction?: Controls,
+	recovery?: Recovery,
+	original?: Original & Awaited<ReturnType<typeof attachComputer>>,
 ) {
 	const job = await meeting(scenario);
-	const pins: Pin[] = [];
-	return withFixture(
+	const pins: Pin[] = original?.pins ?? [];
+	type Session = Pick<
+		Fixture,
+		| "db"
+		| "identity"
+		| "task"
+		| "execution"
+		| "projectId"
+		| "workspace"
+		| "skills"
+		| "memory"
+	>;
+	function useFixture<T>(
+		run: (session: Session) => Promise<T>,
+		options: Parameters<typeof withFixture>[1],
+	) {
+		return original ? run(original) : withFixture(run, options);
+	}
+	return useFixture(
 		async (f) => {
 			const { execution, db, task, workspace } = f;
 			let output: { id: string; text: string } | undefined;
@@ -170,17 +241,31 @@ async function exercise(
 			const canFinish = (remaining: number) =>
 				remaining >= 1 + (model.levels.get("default") ?? Infinity);
 			let retry: "unfunded" | "offered" | "admitted" = "unfunded";
+			const proof = recovery
+				? await interrupt(f, scenario, computer, pins, recovery, formatIssue)
+				: undefined;
+			if (recovery) {
+				const [row] =
+					await db`select count(*)::int as calls from commitment_effect where task=${task} and capability='compute'`;
+				calls = row.calls;
+				assert.equal(calls, 3);
+			}
+			if (proof) {
+				operations.push(...proof.operations);
+				output = proof.output;
+			}
 			const agent = createAgent(
 				{
 					db,
 					key: () => new Uint8Array(32),
 					clock: () => new Date(),
-					leaseMs: 60000,
+					leaseMs: original ? 10000 : 60000,
 					start: () => ({
 						identity: f.identity,
 						profile: model.profile,
-						lookup: async () => null,
+						lookup: proof?.lookup ?? (async () => null),
 						async policy(p, ctx) {
+							if (recovery) return "deny";
 							if (p.kind === "model") return denied ? "deny" : "allow";
 							if (
 								p.kind !== "call" ||
@@ -247,7 +332,17 @@ async function exercise(
 										};
 									}
 								}
+								// Save the verified computer result before asking for a final decision.
+								if (original && calls === 3) {
+									assert(output && !issue);
+									await db`insert into synthetic_meeting(task,artifact) values(${task},${JSON.stringify(output)})`;
+								}
 								const result = yield* model.stream(ctx, d);
+								if (original && calls === 3) {
+									assert(output && !issue);
+									await d.guard();
+									await capture(f, model, d, operations, output, result);
+								}
 								if (
 									correction?.withdrawOnRetry &&
 									issue &&
@@ -272,10 +367,16 @@ async function exercise(
 					}),
 				},
 				execution,
-				{ ...f, computer },
+				{ ...f, computer: recovery ? undefined : computer },
 			);
 			const signal = new AbortController().signal;
-			const result = await agent.dispatch(signal, "request");
+			const result =
+				recovery && !proof
+					? { status: "uncertain" }
+					: await agent.dispatch(signal, "request");
+			if (original)
+				throw Error("Expected interruption after the corrected computation");
+			if (proof) yielded = proof.matched() && result.status === "waiting";
 			const withheld =
 				correction &&
 				(result.status !== "waiting" || denied || !yielded || issue || !output);
@@ -331,6 +432,15 @@ async function exercise(
 			);
 			assert(effects.every((e: { ok: boolean }) => e.ok));
 			if (denied) throw Error("Computer input pins denied");
+			if (proof) {
+				const charge = effects.find(
+					(e: Usage) => e.operation_id === proof.operation,
+				);
+				assert.equal(charge?.spent, proof.result.actual);
+				assert.deepEqual(JSON.parse(charge.evidence), {
+					decision: proof.result.decision,
+				});
+			}
 			assert(output);
 			for (const operation of operations) {
 				const tool = effects.find(
@@ -370,6 +480,11 @@ async function exercise(
 				inputs,
 				output.id,
 			);
+			if (proof) {
+				const rows =
+					await db`select path from workspace_revision where project_id=${f.projectId} and path in ('comparison.xlsx','report.md')`;
+				assert.equal(rows.length, 2);
+			}
 			let restoredId: string | undefined;
 			if (edit) {
 				const download = await workspace.download(

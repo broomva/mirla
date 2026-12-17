@@ -142,20 +142,7 @@ export async function withFixture<T>(
  returning agent_id as "agentId",agent_revision as "agentRevision"`;
 		const execution: Execution = { ...admitted, ...assigned };
 
-		const auth = createAuth(
-			pool,
-			"http://localhost:3000",
-			crypto.randomUUID() + crypto.randomUUID(),
-		);
-		const identity = createIdentity(pool, auth, {
-			message: async () => null,
-			link: async () => null,
-		});
-		const workspace = createWorkspace(pool, identity, async ({ content }) =>
-			content.length ? ["nonempty"] : null,
-		);
-		const memory = createMemory(pool, identity);
-
+		const { identity, workspace, memory } = localServices(pool);
 		const projectId = await workspace.createProject(execution, "trip");
 		const imported = await workspace.importFile(
 			execution,
@@ -288,4 +275,55 @@ export async function withFixture<T>(
 			await admin.close();
 		}
 	}
+}
+
+function localServices(pool: Pool) {
+	const auth = createAuth(
+		pool,
+		"http://localhost:3000",
+		crypto.randomUUID() + crypto.randomUUID(),
+	);
+	const identity = createIdentity(pool, auth, {
+		message: async () => null,
+		link: async () => null,
+	});
+	const workspace = createWorkspace(pool, identity, async ({ content }) =>
+		content.length ? ["nonempty"] : null,
+	);
+	const memory = createMemory(pool, identity);
+
+	return { identity, workspace, memory };
+}
+
+// Only the supervising fixture owns creation and teardown.
+export async function attachComputer(database: string) {
+	const path = process.env.MIRLA_TEST_SOCKET;
+	if (
+		!path ||
+		!/^\/tmp\/mirla\.[a-zA-Z0-9]+$/.test(path) ||
+		!/^agent_[a-f0-9]{32}$/.test(database)
+	)
+		throw Error("Disposable agent database required");
+	const db = new SQL({ path, username: "synthetic", port: 5432, database });
+	const pool = new Pool({
+		host: path,
+		user: "synthetic",
+		port: 5432,
+		database,
+	});
+	const skills = privateSkills(db, () => undefined, {
+		grader: "unavailable",
+		families: [],
+		compare() {
+			throw Error("No skill evaluation");
+		},
+	});
+	return {
+		db,
+		...localServices(pool),
+		skills,
+		async close() {
+			await Promise.all([pool.end(), db.close()]);
+		},
+	};
 }
