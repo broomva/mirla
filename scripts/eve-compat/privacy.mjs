@@ -57,8 +57,8 @@ export function checkInstructions(prompt) {
 
 export function checkSnapshot(snapshot, handles = []) {
 	assertNoPrivateBody(snapshot);
-	const saved = JSON.stringify(snapshot);
-	if (handles.some((handle) => saved.includes(handle)))
+	const saved = JSON.stringify(snapshot).toLowerCase();
+	if (handles.some((handle) => saved.includes(handle.toLowerCase())))
 		throw Error("Handle captured in snapshot");
 	if (saved.includes(recallMarker))
 		throw Error("Recall confirmation persisted");

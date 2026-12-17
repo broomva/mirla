@@ -310,6 +310,7 @@ export async function privateComparison(
 			if (body.action !== "read" && body.action !== "recall")
 				return answer(400);
 			let recallId: string | undefined;
+			let explicitRead: string | undefined;
 			if (body.action === "read" && body.handle === computeHandle) {
 				if (!(await goals.start(execution, lease, operation, "compute", 1)))
 					return answer(409);
@@ -347,7 +348,7 @@ export async function privateComparison(
 				assert.equal(receipt.name, expected);
 				if (offset !== null) {
 					assert.deepEqual(catalog.receipts().slice(offset), [receipt]);
-					explicitReads.push(expected);
+					explicitRead = expected;
 				}
 				// Check typed fields, not a revision string anywhere in the body.
 				if (expected === "skills.discover") {
@@ -404,6 +405,7 @@ export async function privateComparison(
 			}
 			await check();
 			if (recallId) recallReceipts.add(recallId);
+			if (explicitRead) explicitReads.push(explicitRead);
 			return answer(200, { verified: true });
 		}
 		try {

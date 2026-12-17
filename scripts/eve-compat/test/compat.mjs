@@ -415,9 +415,16 @@ describe(suite, () => {
 		}
 
 		test("saved history rejects known handles and out-of-order settlements", () => {
-			const handle = randomUUID();
+			const handle = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 			const history = [{ metadata: { id: randomUUID() } }];
 			checkSnapshot({ history }, [handle]);
+			assert.throws(
+				() =>
+					checkSnapshot({ metadata: { handle: handle.toUpperCase() } }, [
+						handle,
+					]),
+				/Handle captured/,
+			);
 			assert.throws(
 				() => checkSnapshot({ history: [{ metadata: { handle } }] }, [handle]),
 				/Handle captured/,
