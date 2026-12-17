@@ -1,9 +1,18 @@
 import { expect, test } from "bun:test";
 import { scripted, wait } from "../../../apps/worker/handoff";
+import { Goals } from "../../../packages/commitments/goals";
 import { connect, reconcileDialogue, withDialogue } from "./dialogue";
 import { prompts } from "./dialogue-grade";
 
-for (const mode of ["resume", "zero", "yield", "revoke", "unknown"])
+for (const mode of [
+	"resume",
+	"zero",
+	"yield",
+	"revoke",
+	"unknown",
+	"twice",
+	"withdraw",
+])
 	test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 		`expired model call requires a matching receipt before resuming once (${mode})`,
 		async () => {
@@ -47,7 +56,8 @@ for (const mode of ["resume", "zero", "yield", "revoke", "unknown"])
 					await interrupt("unkown", 64);
 					expect(await db`select * from synthetic_model`).toHaveLength(0);
 				}
-				await interrupt(mode, 86);
+				const twice = mode === "twice" || mode === "withdraw";
+				await interrupt(twice ? "resume" : mode, 86);
 				const read = async (id: string) =>
 					(await db`select receipt from synthetic_model where id=${id}`)[0]
 						?.receipt ?? null;
@@ -110,7 +120,77 @@ for (const mode of ["resume", "zero", "yield", "revoke", "unknown"])
 					expect(lookups).toEqual([held.operation_id, held.operation_id]);
 					return;
 				}
-				if (mode === "revoke") {
+				let checkExpired: (() => Promise<void>) | undefined;
+				if (twice) {
+					await interrupt("replacement", 87);
+					const [row] =
+						await db`select recovering,status from dialogue where turn=2`;
+					expect(row).toEqual({ recovering: true, status: null });
+					const [task] =
+						await db`select t.id,t.lease_end::text as expiry,t.fence,t.goal,t.execution,t.revision,x.goal_id,x.grant_revision,d.previous_fence
+from commitment_task t join identity_execution x on x.execution_id=t.execution join dialogue d on d.execution=t.execution where t.fence is not null`;
+					expect(task.fence).not.toBe(task.previous_fence);
+					checkExpired = async () => {
+						const execution = {
+							...s.owner,
+							executionId: task.execution,
+							goalId: task.goal_id,
+							grantRevision: task.grant_revision,
+						};
+						await expect(
+							new Goals(db).available(execution, {
+								task: task.id,
+								revision: task.revision,
+								fence: task.fence,
+							}),
+						).rejects.toThrow("Stale lease");
+					};
+					await db`update commitment_task set lease_end=clock_timestamp()+interval '1 minute' where id=${task.id}`;
+					let reads = 0;
+					expect(
+						await reconcileDialogue(s, 2, async (id) => {
+							reads++;
+							return read(id);
+						}),
+					).toEqual({ status: "pending" });
+					expect(reads).toBe(0);
+					await db`update commitment_task set lease_end=${task.expiry}::timestamptz where id=${task.id}`;
+					await db`select pg_sleep(greatest(0,extract(epoch from lease_end-clock_timestamp()))+0.01) from commitment_task where id=${task.id}`;
+					await expectBlocked();
+					await checkExpired();
+					const noLookup = async () => {
+						expect(
+							await reconcileDialogue(s, 2, async (id) => {
+								reads++;
+								return read(id);
+							}),
+						).toEqual({ status: "pending" });
+						expect(reads).toBe(0);
+						await expectBlocked();
+					};
+					// Reservation alone is insufficient. A replacement must have claimed the task.
+					await db`update dialogue set previous_fence=${task.fence} where turn=2`;
+					await noLookup();
+					await db`update dialogue set previous_fence=${task.previous_fence} where turn=2`;
+					// A bound reply may already be in flight. Never resume it here.
+					await db`update delivery_policy set reply_execution=${task.execution},reply_fence=${task.fence} where goal=${task.goal}`;
+					await noLookup();
+					await db`update delivery_policy set reply_execution=null,reply_fence=null where goal=${task.goal}`;
+					for (const change of [
+						{ actual: 0 },
+						{ decision: { kind: "answer", text: "Room Juniper, 14:30 UTC." } },
+					]) {
+						expect(
+							await reconcileDialogue(s, 2, async (id) => {
+								reads++;
+								return { ...(await read(id)), ...change };
+							}),
+						).toEqual({ status: "pending" });
+						await expectBlocked();
+					}
+					expect(reads).toBe(2);
+				}
+				if (mode === "revoke" || mode === "withdraw") {
 					await expect(
 						reconcileDialogue(s, 2, async (id) => {
 							const proof = await read(id);
@@ -261,6 +341,7 @@ for (const mode of ["resume", "zero", "yield", "revoke", "unknown"])
 					1,
 				);
 				expect(arrivals).toBe(2);
+				await checkExpired?.();
 				const recovered = results.find((r) => r.status === "reconciled");
 				if (!recovered) throw Error("Missing reconciliation");
 				expect(recovered.result.events).toEqual([

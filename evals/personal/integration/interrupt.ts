@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { SQL } from "bun";
 import type { Host } from "../../../apps/worker";
 import { pin } from "../../../packages/commitments/goals/authority";
-import { connect } from "./dialogue";
+import { connect, reconcileDialogue } from "./dialogue";
 import { prompts } from "./dialogue-grade";
 
 if (import.meta.main) {
@@ -15,7 +15,11 @@ if (import.meta.main) {
 			/^\/tmp\/mirla\.[0-9a-f]{32}$/.test(path) &&
 			/^team_[0-9a-f]{32}$/.test(database),
 	);
-	if (!["resume", "zero", "yield", "unknown", "revoke"].includes(mode))
+	if (
+		!["resume", "zero", "yield", "unknown", "revoke", "replacement"].includes(
+			mode,
+		)
+	)
 		process.exit(64);
 	const db = new SQL({ path, username: "synthetic", port: 5432, database });
 	try {
@@ -82,7 +86,19 @@ from conversation c join identity_execution x on x.execution_id=c.owner_id join 
 				},
 			}),
 		};
-		await connect({ session, db, host, link, owner }, model)(2, prompts[1]);
+		const context = { session, db, host, link, owner };
+		if (mode === "replacement") {
+			host.start = () => process.exit(87);
+			await reconcileDialogue(
+				context,
+				2,
+				async (id) =>
+					(await db`select receipt from synthetic_model where id=${id}`)[0]
+						?.receipt ?? null,
+			);
+			throw Error("Replacement never acquired a lease");
+		}
+		await connect(context, model)(2, prompts[1]);
 	} finally {
 		await db.close();
 	}

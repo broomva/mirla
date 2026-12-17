@@ -1,6 +1,7 @@
 // One disposable server-side conversation. Each completed answer closes its
 // own worker goal. Never recover a previous revision's runtime checkpoint.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import type { SQL, TransactionSQL } from "bun";
@@ -63,7 +64,9 @@ async function provision({ db, host, root }: Team): Promise<Session> {
 	// Retain the key when session revocation deletes its execution. A foreign
 	// key here would block revocation or erase evidence of an unfinished turn.
 	await db`create table dialogue(session uuid, turn int, message text not null, execution uuid not null unique,
- recovering boolean not null default false, status text check(status in ('complete','waiting')), calls jsonb, primary key(session,turn))`;
+ recovering boolean not null default false, previous_fence uuid, proof text,
+ check ((recovering and previous_fence is not null and proof is not null)
+ or (not recovering and previous_fence is null and proof is null)), status text check(status in ('complete','waiting')), calls jsonb, primary key(session,turn))`;
 	return {
 		db,
 		host,
@@ -304,13 +307,17 @@ export async function reconcileDialogue(
 		await authorize(tx, s);
 		if (session?.n !== turn) return null;
 		const rows =
-			await tx`select d.message,d.execution,x.goal_id,x.grant_revision,t.id,t.checkpoint->>'progress' as progress,
+			await tx`select t.fence,d.proof,d.message,d.execution,x.goal_id,x.grant_revision,t.id,t.checkpoint->>'progress' as progress,
  f.operation_id,b.maximum::int as maximum
  from dialogue d join identity_execution x on x.execution_id=d.execution
  join commitment_goal g using(person_id,workspace_id,goal_id)
  join commitment_task t on t.goal=g.id and t.parent is null
  join commitment_effect f on f.task=t.id join billing_usage b using(operation_id)
- where d.session=${s.session} and d.turn=${turn} and d.status is null and not d.recovering
+ where d.session=${s.session} and d.turn=${turn} and d.status is null
+ and (not d.recovering or d.previous_fence<>t.fence)
+ and not exists(select from delivery_receipt dr where dr.goal=g.id)
+ and not exists(select from delivery_result dr where dr.goal=g.id)
+ and exists(select from delivery_policy p where p.goal=g.id and p.reply_execution is null and p.reply_fence is null)
  and g.status='active' and g.revision=1 and g.deadline>clock_timestamp()
  and jsonb_typeof(t.checkpoint->'progress')='string'
  and t.execution=d.execution and t.revision=g.revision and t.lease_end<=clock_timestamp() and t.fence is not null
@@ -355,6 +362,9 @@ export async function reconcileDialogue(
 		return {
 			e,
 			history,
+			fence: r.fence as string,
+			proof: r.proof as string | null,
+			progress: r.progress as string,
 			operation: r.operation_id as string,
 			maximum: r.maximum as number,
 			profile: state.profile as string,
@@ -409,12 +419,31 @@ export async function reconcileDialogue(
 		Object.keys(decision).length !== 2
 	)
 		return status();
+	// Pin the exact accepted evidence before handing control to the worker.
+	// The next attempt must also see a different, expired worker fence.
+	const proof = createHash("sha256")
+		.update(
+			JSON.stringify([
+				candidate.e.executionId,
+				candidate.progress,
+				candidate.maximum,
+				receipt.operation,
+				receipt.profile,
+				receipt.actual,
+				receipt.history.map((m) => [m.role, m.text]),
+				decision.kind,
+				value,
+			]),
+		)
+		.digest("hex");
+	if (candidate.proof !== null && candidate.proof !== proof) return status();
 	const reserved = await s.db.begin(async (tx) => {
 		const current = await inspect(tx);
 		if (!current || !isDeepStrictEqual(current, candidate)) return false;
 
 		const rows =
-			await tx`update dialogue set recovering=true where execution=${current.e.executionId} and not recovering and status is null returning execution`;
+			await tx`update dialogue set recovering=true,previous_fence=${current.fence},proof=${proof} where execution=${current.e.executionId} and status is null
+ and (not recovering or (proof=${proof} and previous_fence<>${current.fence})) returning execution`;
 		return rows.length === 1;
 	});
 	if (!reserved) return status();
