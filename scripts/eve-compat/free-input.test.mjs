@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { messages, validMessage, validSpend } from "./free-input.mjs";
+import {
+	messages,
+	validMessage,
+	validOperationId,
+	validSpend,
+} from "./free-input.mjs";
 
 async function collect(chunks) {
 	const result = [];
@@ -63,4 +68,21 @@ test("free receipts preserve cumulative spending across zero-cost turns", () => 
 	assert(validSpend(1, 50));
 	for (const next of [0, 51, 1.5, NaN, null, "1"])
 		assert.equal(validSpend(1, next), false);
+});
+
+test("operation receipts require a canonical worker UUID", () => {
+	const id = crypto.randomUUID();
+	assert(validOperationId(id));
+	for (const value of [
+		"-".repeat(36),
+		"a".repeat(36),
+		id.replace("-", "0"),
+		`${id.slice(0, 14)}1${id.slice(15)}`,
+		`${id.slice(0, 19)}0${id.slice(20)}`,
+		[id],
+		undefined,
+		null,
+	]) {
+		assert.equal(validOperationId(value), false);
+	}
 });

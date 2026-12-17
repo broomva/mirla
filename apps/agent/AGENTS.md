@@ -28,3 +28,5 @@ For a standalone run, point `MIRLA_TEST_SOCKET` at a disposable private PostgreS
 Run `bun run check apps/agent/recovery.test.ts` to interrupt inference after authorization. An unknown outcome must retain the reservation until proof arrives. Check that the same operation settles once and that an oversized inference never starts.
 
 The [private tools comparison](../../scripts/eve-compat/README.md#private-tools) runs this worker as the control. The disposable [fixture](fixture.ts) also provides a pg query interface for checking Bun SQL receipts on a separate connection. Run `bash scripts/check.sh eve-private` from the root with the pinned local image. An unknown operation must keep its reservation until the destination proves acceptance.
+
+The [dialogue fixture](dialogue-source.ts) reuses the workspace reader with a server-selected revision. Run `bun run check evals/personal/integration/itinerary.test.ts` from the root. A caller-selected revision must never reach the reader.

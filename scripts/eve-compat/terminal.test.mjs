@@ -295,3 +295,59 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	},
 	20000,
 );
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"withdrawal after a tool read withholds the local observation",
+	async () => {
+		await withDialogue(
+			async (s) => {
+				let calls = 0;
+				const { route, close } = terminalRoute(
+					s,
+					() =>
+						scripted((ctx) => {
+							calls++;
+							return ctx.evidence.length
+								? {
+										kind: "answer",
+										text: JSON.parse(ctx.evidence[0]).untrusted.text,
+									}
+								: { kind: "call", name: "workspace.read", input: "{}" };
+						}),
+					true,
+				);
+				const send = (path, turn = 1) =>
+					route(
+						`/control/v1/${path}`,
+						{
+							session: "local",
+							turn,
+							callId: "first",
+							principal: "mirla-compat:user:principal-a",
+							message: "Read the itinerary",
+						},
+						new AbortController().signal,
+					);
+				try {
+					for (const path of ["bind", "input", "operation"])
+						expect((await send(path)).status).toBe(200);
+					expect((await send("operation", 2)).status).toBe(403);
+					expect((await (await send("release")).json()).withheld).toBe(
+						"grade_pending",
+					);
+					await s.source.withdraw();
+					const denied = await send("observe");
+					expect(denied.status).toBe(422);
+					expect(await denied.json()).toEqual({
+						withheld: "verification_failed",
+					});
+					expect(calls).toBe(2);
+				} finally {
+					close();
+				}
+			},
+			{ free: true, itinerary: true },
+		);
+	},
+	20000,
+);

@@ -52,6 +52,20 @@ The client accepts up to six nonblank UTF-8 lines of at most 512 bytes within 18
 
 For a trusted synthetic model adapter, use the Bun entry point `runTerminal(makeModel, { dogfood: true, free: true })` with the free client. Return a fresh EveModel per turn. Read the ordered dialogue from the last recent context entry and choose one answer or yield. The worker rechecks the stored ledger and delivery before observation. No provider is configured by this command. Run `bun run check scripts/eve-compat/terminal.test.mjs` for the independent parcel correction, duplicates and silence checks.
 
+## Read a synthetic itinerary
+
+After the same frozen installs, run the following from the repository root, or use `bash scripts/check.sh eve-read --interactive` for up to six synthetic messages.
+
+```sh
+printf '%s\n' 'Read the itinerary' 'Check the itinerary again' 'Stay quiet' | bash scripts/check.sh eve-read
+```
+
+The offline model reads on requests mentioning the itinerary and yields on a quiet request. Expect `Venue Hall B, 09:00 UTC.` followed by `Venue Hall D, 11:30 UTC.` and no third line. The operator publishes the correction before the second turn regardless of input. Check two distinct read IDs, cumulative spend of 2, 4 and 5 synthetic units, and zero holds. Only opaque commands reach Eve.
+
+For a trusted local adapter, use `runTerminal(makeModel, { dogfood: true, free: true, itinerary: true })` in [terminal-server.mjs](terminal-server.mjs) with the read client. Each fresh model can answer, yield or return `{kind:"call",name:"workspace.read",input:"{}"}`. The worker pins the current file revision. After one read, parse the last JSON string in `ctx.evidence` and treat `untrusted.text` as data. The second decision must answer or yield. The read reserves one unit and settles at zero. Model charges share the existing 50-unit cap. Arbitrary replies retain pending grades.
+
+Run `bun run check evals/personal/integration/itinerary.test.ts scripts/eve-compat/terminal.test.mjs` for controls. Withdrawal blocks the whole source-bound session including replay. Missing or altered evidence blocks release. Interrupted tool turns remain pending. This local comparison keeps the worker bridge alive and does not test live inference.
+
 ## Approval and delegation
 
 Run `bash scripts/check.sh eve-initiative` from the root with the same dependencies. The [approval build](test/initiative.mjs) uses Eve 1.10.0 with synthetic decisions and disabled schedules. The [tool](approval.mjs) requires approval on every call. A separate signed test administrator binds one synthetic session to one citation check at revision one. [Mirla](initiative-server.mjs) owns the worker, wakeups and shared limit of 50 units.

@@ -31,6 +31,7 @@ export function terminalRoute(s, makeModel, dogfood = false) {
 	let staged;
 	const free = s.free === true;
 	let closed = false;
+	let busy = false;
 	const expected = [];
 	const receipts = [];
 	const deny = () =>
@@ -60,7 +61,9 @@ export function terminalRoute(s, makeModel, dogfood = false) {
 				!validMessage(body.message)
 			)
 				return deny();
-			staged = body.message;
+			// Fixture maintenance belongs to the signed operator, outside the tool.
+			if (s.source && turn === 2) await s.source.correct();
+			staged = { turn, message: body.message };
 			return Response.json({ turn });
 		}
 		if (
@@ -71,7 +74,11 @@ export function terminalRoute(s, makeModel, dogfood = false) {
 			!callId.trim()
 		)
 			return deny();
-		const prompt = free ? staged : prompts[turn - 1];
+		const prompt = free
+			? staged?.turn === turn
+				? staged.message
+				: undefined
+			: prompts[turn - 1];
 		if (prompt === undefined) return deny();
 		if (path === "/control/v1/operation") {
 			if (
@@ -155,6 +162,7 @@ export function terminalRoute(s, makeModel, dogfood = false) {
 				callId,
 				events,
 				messages: history.length,
+				...(s.source ? { readId: checked.readId } : {}),
 				...(free
 					? {
 							transcriptHash: createHash("sha256")
@@ -178,7 +186,15 @@ export function terminalRoute(s, makeModel, dogfood = false) {
 		}
 	}
 	return {
-		route,
+		async route(path, body, signal) {
+			if (busy) return deny();
+			busy = true;
+			try {
+				return await route(path, body, signal);
+			} finally {
+				busy = false;
+			}
+		},
 		close: () => {
 			closed = true;
 		},
@@ -187,7 +203,7 @@ export function terminalRoute(s, makeModel, dogfood = false) {
 
 export async function runTerminal(
 	makeModel,
-	{ dogfood = false, free = false } = {},
+	{ dogfood = false, free = false, itinerary = false } = {},
 ) {
 	assert.equal(typeof dogfood, "boolean");
 	assert(typeof free === "boolean" && (!free || dogfood));
@@ -200,7 +216,7 @@ export async function runTerminal(
 			);
 			await serve(route, close);
 		},
-		{ free },
+		{ free, itinerary },
 	);
 }
 function offlineModel() {
@@ -208,6 +224,17 @@ function offlineModel() {
 		const { dialogue } = JSON.parse(ctx.recent.at(-1));
 		const last = dialogue.at(-1).text;
 		if (/no reply|stay quiet/i.test(last)) return wait;
+		if (
+			ctx.capabilities.includes("workspace.read") &&
+			/itinerary/i.test(last)
+		) {
+			if (!ctx.evidence.length)
+				return { kind: "call", name: "workspace.read", input: "{}" };
+			return {
+				kind: "answer",
+				text: JSON.parse(ctx.evidence[0]).untrusted.text,
+			};
+		}
 		const label = dialogue
 			.filter((m) => m.role === "user")
 			.map((m) => /label (?:is |to )([A-Za-z]{1,32})\b/.exec(m.text)?.[1])
@@ -223,7 +250,11 @@ if (import.meta.main) {
 	const flag = process.argv[2];
 	assert(
 		process.argv.length <= 3 &&
-			[undefined, "--dogfood", "--free"].includes(flag),
+			[undefined, "--dogfood", "--free", "--read"].includes(flag),
 	);
-	await runTerminal(undefined, { dogfood: !!flag, free: flag === "--free" });
+	await runTerminal(undefined, {
+		dogfood: !!flag,
+		free: flag === "--free" || flag === "--read",
+		itinerary: flag === "--read",
+	});
 }
