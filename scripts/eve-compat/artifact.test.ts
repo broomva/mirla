@@ -130,6 +130,58 @@ describe.skipIf(!hasPostgres)("artifact controls with PostgreSQL", () => {
 		});
 	}, 30000);
 
+	test("a malformed stage cannot register a recovery candidate or publish", async () => {
+		await withFixture(async (f) => {
+			const original = await f.workspace.export(f.execution, f.revisionId);
+			const expected = expectedArtifact(original.content);
+			let candidates = 0;
+			let publications = 0;
+			for (const change of [
+				...[
+					undefined,
+					null,
+					"",
+					" ",
+					"bad",
+					f.revisionId,
+					f.revisionId.toUpperCase(),
+				].map((revisionId) => ({ revisionId: revisionId as string })),
+				{ projectId: crypto.randomUUID() },
+				{ path: "other.txt" },
+				{ baseId: f.revisionId },
+				{ size: 0 },
+				{ digest: f.sha256 },
+				{ provenance: { inputs: [crypto.randomUUID()] } },
+			]) {
+				const workspace = {
+					...f.workspace,
+					async stage(...args: Parameters<typeof f.workspace.stage>) {
+						const row = await f.workspace.stage(...args);
+						return {
+							...row,
+							...change,
+							provenance: {
+								...row.provenance,
+								...("provenance" in change ? change.provenance : {}),
+							},
+						};
+					},
+					async publish(): Promise<never> {
+						publications++;
+						throw Error("Unexpected publish");
+					},
+				};
+				await expect(
+					publishAndVerify({ ...f, workspace }, expected, undefined, () => {
+						candidates++;
+					}),
+				).rejects.toThrow("Staged artifact mismatch");
+			}
+			expect(candidates).toBe(0);
+			expect(publications).toBe(0);
+		});
+	}, 30000);
+
 	for (const stop of ["abort before staging", "expire lease after staging"]) {
 		test(`${stop} prevents publication under a live grant`, async () => {
 			await withFixture(async (f) => {

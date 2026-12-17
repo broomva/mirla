@@ -145,7 +145,7 @@ export async function publishAndVerify(
 	);
 
 	await check?.();
-	const staged = await f.workspace.stage(f.execution, {
+	const { revisionId, ...staged } = await f.workspace.stage(f.execution, {
 		projectId: f.projectId,
 		baseId: head?.revisionId ?? null,
 		path: ARTIFACT_PATH,
@@ -157,19 +157,34 @@ export async function publishAndVerify(
 			limitations: ["Ephemeral working mount discarded after execution"],
 		},
 	});
-	if (staged.revisionId === f.revisionId || staged.digest !== expected.sha256)
+	if (
+		typeof revisionId !== "string" ||
+		!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
+			revisionId,
+		) ||
+		revisionId === f.revisionId ||
+		history.some((row) => row.revisionId === revisionId) ||
+		staged.projectId !== f.projectId ||
+		staged.path !== ARTIFACT_PATH ||
+		staged.baseId !== (head?.revisionId ?? null) ||
+		staged.size !== outputBytes.byteLength ||
+		!Array.isArray(staged.provenance?.inputs) ||
+		staged.provenance.inputs.length !== 1 ||
+		staged.provenance.inputs[0] !== f.revisionId ||
+		staged.digest !== expected.sha256
+	)
 		throw Error("Staged artifact mismatch");
 
 	await check?.();
 	// A lost acknowledgment leaves publication uncertain. Recovery checks history and bytes.
-	onStaged?.({ revisionId: staged.revisionId, sha256: expected.sha256 });
-	const status = await f.workspace.publish(f.execution, staged.revisionId);
+	onStaged?.({ revisionId, sha256: expected.sha256 });
+	const status = await f.workspace.publish(f.execution, revisionId);
 	if (status !== "published") throw Error(`Artifact publish failed: ${status}`);
 
 	await check?.();
-	const reopened = await f.workspace.export(f.execution, staged.revisionId);
+	const reopened = await f.workspace.export(f.execution, revisionId);
 	if (
-		reopened.revisionId !== staged.revisionId ||
+		reopened.revisionId !== revisionId ||
 		reopened.revisionId === f.revisionId ||
 		reopened.path !== ARTIFACT_PATH ||
 		!(reopened.content instanceof Uint8Array) ||

@@ -536,26 +536,38 @@ describe(suite, () => {
 		});
 
 		test("malformed discovery cannot expose a partial catalog", () => {
-			const entry = { name: "memory.search", handle: randomUUID() };
-			assert.ok(validCatalog({ ok: true, data: [entry] }));
+			const data = [
+				"memory.search",
+				"workspace.read",
+				"skills.load",
+				"skills.discover",
+				"computer.run",
+			].map((name) => ({ name, handle: randomUUID() }));
+			assert.ok(validCatalog({ ok: true, data }));
 			for (const ok of [false, "false", 1, null, undefined])
-				assert.equal(validCatalog({ ok, data: [entry] }), false);
-			assert.ok(validCatalog({ ok: true, data: [] }));
-			for (const data of [
+				assert.equal(validCatalog({ ok, data }), false);
+			for (let count = 0; count < data.length; count++)
+				assert.equal(
+					validCatalog({ ok: true, data: data.slice(0, count) }),
+					false,
+				);
+			for (const invalid of [null, {}, [...data, data[0]]])
+				assert.equal(validCatalog({ ok: true, data: invalid }), false);
+			const [entry, second, ...rest] = data;
+			for (const invalid of [
 				null,
 				{},
-				[null],
-				[entry, {}],
-				[{ ...entry, handle: 42 }],
-				[{ ...entry, handle: "bad" }],
-				[{ ...entry, name: "unknown" }],
-				[{ ...entry, extra: true }],
-				[entry, { ...entry, handle: randomUUID() }],
-				Array.from({ length: 5 }, () => ({ ...entry, handle: randomUUID() })),
-				[entry, { ...entry, name: "skills.load" }],
-			]) {
-				assert.equal(validCatalog({ ok: true, data }), false);
-			}
+				{ ...entry, handle: 42 },
+				{ ...entry, handle: "bad" },
+				{ ...entry, name: "unknown" },
+				{ ...entry, extra: true },
+				{ ...entry, name: second.name },
+				{ ...entry, handle: second.handle },
+			])
+				assert.equal(
+					validCatalog({ ok: true, data: [invalid, second, ...rest] }),
+					false,
+				);
 		});
 		test("temporary recall permits message IDs but excludes handles and saved markers", () => {
 			const message = {

@@ -154,7 +154,7 @@ const catalogNames = new Set([
 export function validCatalog(response) {
 	if (response?.ok !== true) return false;
 	const rows = response.data;
-	if (!Array.isArray(rows) || rows.length > catalogNames.size) return false;
+	if (!Array.isArray(rows) || rows.length !== catalogNames.size) return false;
 	const names = new Set();
 	const handles = new Set();
 	for (const row of rows) {
