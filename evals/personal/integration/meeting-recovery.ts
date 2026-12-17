@@ -114,7 +114,7 @@ export async function interrupt(
 		new Response(child.stdout).text(),
 	]);
 	assert.equal(exit, 86);
-	if (!/^[a-f0-9]{64}$/.test(anchor)) return null;
+
 	await options.afterExit?.(f);
 	await db`select pg_sleep(greatest(0,extract(epoch from lease_end-clock_timestamp()))+0.01) from commitment_task where id=${task} and fence is not null`;
 	const [expired] =
@@ -225,15 +225,17 @@ export async function interrupt(
 			result,
 		};
 	}
-	const proof = await verify().catch(() => null);
-	if (!proof) return null;
-	let matched = false;
+	let proof: Awaited<ReturnType<typeof verify>> | null = null;
+	let lookups = 0;
 	const lookup: Runtime["lookup"] = async (id) => {
-		assert.equal(id, proof.operation);
-		assert(!matched);
-		const { result } = await verify();
-		matched = true;
-		return { actual: result.actual, result: { decision: result.decision } };
+		assert.equal(++lookups, 1);
+		const found = await verify().catch(() => null);
+		if (!found || found.operation !== id) return null;
+		proof = found;
+		return {
+			actual: found.result.actual,
+			result: { decision: found.result.decision },
+		};
 	};
-	return { ...proof, lookup, matched: () => matched };
+	return { lookup, matched: () => proof, lookups: () => lookups };
 }

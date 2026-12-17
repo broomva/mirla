@@ -21,6 +21,7 @@ for (const [scenario, maximum, mode] of [
 		async () => {
 			if (!socket || !image) throw Error();
 			let ids: string[] = [];
+			let operation = "";
 			const r = await runMeetingRecovery(
 				scenario,
 				{ socket, image, seconds: 15, bytes: 16384 },
@@ -34,6 +35,7 @@ for (const [scenario, maximum, mode] of [
 							await db`select receipt from synthetic_meeting where task=${task}`;
 						const receipt = JSON.parse(row.receipt);
 						ids = receipt.operations;
+						operation = receipt.operation;
 						expect(new Set(ids).size).toBe(2);
 						const [usage] =
 							await db`select count(*)::int as n,sum(held)::int as held,sum(spent)::int as spent from billing_usage where resource='tokens'`;
@@ -56,10 +58,11 @@ for (const [scenario, maximum, mode] of [
 					},
 				},
 			);
+			expect(r.lookups).toBe(mode === "withdraw" ? 0 : 1);
+			expect(r.calls).toBe(3);
 			if (mode === "resume") {
 				expect(r.status).toBe("published");
 				if (r.status !== "published") throw Error("Missing publication");
-				expect(r.calls).toBe(3);
 				expect(r.operations).toEqual(ids);
 				expect(new Set(r.outputs).size).toBe(2);
 				expect(r.spent).toBe(5);
@@ -67,7 +70,23 @@ for (const [scenario, maximum, mode] of [
 			} else {
 				expect(r.status).toBe("pending");
 				if (r.status !== "pending") throw Error("Unverified outcome");
+				expect(r.reason).toBe(mode === "withdraw" ? "denied" : "uncertain");
 				expect(r.usage).toHaveLength(5);
+				const held = r.usage.filter((u: { held: number }) => u.held > 0);
+				expect(held).toHaveLength(1);
+				expect(held[0]).toMatchObject({
+					operation_id: operation,
+					held: maximum,
+					state: mode === "withdraw" ? "started" : "pending",
+				});
+				expect(
+					r.usage
+						.filter(
+							(u: { capability: string }) => u.capability === "computer.run",
+						)
+						.map((u: { operation_id: string }) => u.operation_id)
+						.sort(),
+				).toEqual([...ids].sort());
 				expect(
 					r.usage.reduce((sum: number, u: { held: number }) => sum + u.held, 0),
 				).toBe(maximum);

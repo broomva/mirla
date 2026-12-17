@@ -10,6 +10,7 @@ import {
 	withFixture,
 } from "../../../apps/agent/fixture";
 import { Billing } from "../../../packages/billing";
+import { ExecutionDenied } from "../../../packages/identity";
 import type { EveModel } from "../../../packages/runtime";
 import { meeting } from "../fixtures/meeting";
 import {
@@ -214,11 +215,25 @@ async function exercise(
 		| "skills"
 		| "memory"
 	>;
-	function useFixture<T>(
+	function useFixture<T extends { status: string }>(
 		run: (session: Session) => Promise<T>,
 		options: Parameters<typeof withFixture>[1],
 	) {
-		return original ? run(original) : withFixture(run, options);
+		if (original) return run(original);
+		return withFixture(async (f, observer) => {
+			const result = await run(f);
+			if (recovery) {
+				const { rows } = await observer.query(
+					"select path from workspace_revision where project_id=$1 and path in ('comparison.xlsx','report.md') order by path",
+					[f.projectId],
+				);
+				assert.deepEqual(
+					rows.map((row) => row.path),
+					result.status === "published" ? ["comparison.xlsx", "report.md"] : [],
+				);
+			}
+			return result;
+		}, options);
 	}
 	return useFixture(
 		async (f) => {
@@ -241,19 +256,9 @@ async function exercise(
 			const canFinish = (remaining: number) =>
 				remaining >= 1 + (model.levels.get("default") ?? Infinity);
 			let retry: "unfunded" | "offered" | "admitted" = "unfunded";
-			const proof = recovery
+			const resume = recovery
 				? await interrupt(f, scenario, computer, pins, recovery, formatIssue)
 				: undefined;
-			if (recovery) {
-				const [row] =
-					await db`select count(*)::int as calls from commitment_effect where task=${task} and capability='compute'`;
-				calls = row.calls;
-				assert.equal(calls, 3);
-			}
-			if (proof) {
-				operations.push(...proof.operations);
-				output = proof.output;
-			}
 			const agent = createAgent(
 				{
 					db,
@@ -263,7 +268,7 @@ async function exercise(
 					start: () => ({
 						identity: f.identity,
 						profile: model.profile,
-						lookup: proof?.lookup ?? (async () => null),
+						lookup: resume?.lookup ?? (async () => null),
 						async policy(p, ctx) {
 							if (recovery) return "deny";
 							if (p.kind === "model") return denied ? "deny" : "allow";
@@ -370,20 +375,26 @@ async function exercise(
 				{ ...f, computer: recovery ? undefined : computer },
 			);
 			const signal = new AbortController().signal;
-			const result =
-				recovery && !proof
-					? { status: "uncertain" }
-					: await agent.dispatch(signal, "request");
+			const result = await agent.dispatch(signal, "request").catch((error) => {
+				if (resume && error instanceof ExecutionDenied)
+					return { status: "denied" as const };
+				throw error;
+			});
 			if (original)
 				throw Error("Expected interruption after the corrected computation");
-			if (proof) yielded = proof.matched() && result.status === "waiting";
+			const proof = resume?.matched();
+			if (proof) {
+				operations.push(...proof.operations);
+				output = proof.output;
+				yielded = result.status === "waiting";
+			}
 			const withheld =
 				correction &&
 				(result.status !== "waiting" || denied || !yielded || issue || !output);
 			if (!withheld && !denied) {
 				assert.equal(result.status, "waiting");
 				assert(
-					output && yielded && calls === operations.length + 1,
+					output && yielded && (resume || calls === operations.length + 1),
 					"Missing artifact evidence",
 				);
 				const before = calls;
@@ -399,6 +410,19 @@ async function exercise(
  from (select * from commitment_effect where task=${task} and operation_id not like 'seed-skill:%') f
  full join (select * from billing_usage where person_id=${execution.personId}
  and workspace_id=${execution.workspaceId} and goal_id=${execution.goalId} and operation_id not like 'seed-skill:%') b using(operation_id)`;
+			if (resume) {
+				assert.equal(calls, 0, "Replacement entered the model stream");
+				calls = effects.filter(
+					(row: Usage) => row.capability === "compute",
+				).length;
+				assert.equal(calls, 3);
+				assert.equal(effects.length, 5);
+				assert.equal(
+					effects.filter((row: Usage) => row.capability === "computer.run")
+						.length,
+					2,
+				);
+			}
 			if (withheld) {
 				const revisions =
 					await db`select path from workspace_revision where project_id=${f.projectId} and path in ('comparison.xlsx','report.md')`;
@@ -407,6 +431,7 @@ async function exercise(
 					result.status === "uncertain" ||
 					effects.some((row: { ok: boolean }) => !row.ok);
 				return {
+					lookups: resume?.lookups(),
 					status: pending ? ("pending" as const) : ("stopped" as const),
 					reason:
 						denied ?? (result.status === "waiting" ? "yield" : result.status),
@@ -480,11 +505,6 @@ async function exercise(
 				inputs,
 				output.id,
 			);
-			if (proof) {
-				const rows =
-					await db`select path from workspace_revision where project_id=${f.projectId} and path in ('comparison.xlsx','report.md')`;
-				assert.equal(rows.length, 2);
-			}
 			let restoredId: string | undefined;
 			if (edit) {
 				const download = await workspace.download(
@@ -531,6 +551,7 @@ async function exercise(
 				);
 			}
 			return {
+				lookups: resume?.lookups(),
 				status: "published" as const,
 				operations,
 				calls,
