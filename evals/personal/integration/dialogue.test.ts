@@ -12,6 +12,22 @@ const answer = (text: string) => scripted(() => ({ kind: "answer", text }));
 describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	"persistent worker dialogue",
 	() => {
+		test("early silence cannot supply a required prior confirmation", async () => {
+			await withDialogue(async (s) => {
+				const initial = await connect(
+					s,
+					scripted(() => wait),
+				)(1, prompts[0]);
+				expect(initial.grade).toBe("pending");
+				const correction = await connect(s, answer(second))(2, prompts[1]);
+				expect(correction.history).toEqual(
+					prompts.slice(0, 2).map((text) => ({ role: "user", text })),
+				);
+				expect(correction.turnGrade).toBe("passed");
+				expect(correction.grade).toBe("failed");
+			});
+		});
+
 		test("new connections see exact authorized history, deduplicate and yield", async () => {
 			await withDialogue(async (s) => {
 				const seen: unknown[] = [];

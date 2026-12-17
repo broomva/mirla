@@ -94,9 +94,21 @@ test("negating the old room does not reject a correction", () => {
 	).toBe("pending");
 });
 
+test("cancelling the previous room leaves confirmation pending", () => {
+	const cancelled = "Room Juniper is cancelled for 14:30 UTC.";
+	expect(gradeTurn(2, cancelled)).toBe("pending");
+	expect(gradeTurn(2, "Room Willow is cancelled for 14:30 UTC.")).toBe(
+		"failed",
+	);
+	expect(gradeTurn(3, null)).toBe("passed");
+	expect(g(3, [u(0), a(r1), u(1), a(cancelled), u(2)], null)).toBe("pending");
+});
+
 test("formatting cannot hide an explicit wrong meeting statement", () => {
 	for (const text of [
 		"Meeting room Juniper,\n14:30 UTC.",
+		"Room Juniper at\n14:30 UTC.",
+		"Room Willow at 14:30 EST.\nConfirmed.",
 		"Meeting room Oak, 15:30 UTC.\nConfirmed.",
 		`Meeting room Cedar, 15:30 UTC. ${"x".repeat(250)}`,
 	])

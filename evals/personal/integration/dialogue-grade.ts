@@ -18,15 +18,18 @@ const rooms = ["juniper", "willow"] as const;
 function gradeReply(turn: 1 | 2, answer: string): DialogueGrade {
 	const text = answer.trim();
 
-	const expected = rooms[turn - 1];
-	const evidence = `Meeting room ${expected}, 14:30 UTC.`;
 	// Reject a complete contradictory claim even if more prose follows.
 	// Only a complete supported response may pass.
 	for (const sentence of text.replace(/\s+/g, " ").split(/(?<=[.!?]) /)) {
-		if (gradeMeeting({ evidence, answer: sentence }) === "failed")
-			return "failed";
+		if (gradeStatement(turn, sentence) === "failed") return "failed";
 	}
 	if (text.length > 240 || /[\r\n]/.test(text)) return "pending";
+	return gradeStatement(turn, text);
+}
+
+function gradeStatement(turn: 1 | 2, text: string): DialogueGrade {
+	const expected = rooms[turn - 1];
+	const evidence = `Meeting room ${expected}, 14:30 UTC.`;
 	const strict = gradeMeeting({ evidence, answer: text });
 	if (strict !== "pending") return strict;
 	const confirmation =
@@ -51,11 +54,13 @@ function gradeReply(turn: 1 | 2, answer: string): DialogueGrade {
 				});
 	// Only treat a destination as a room when the fixture statement
 	// identifies it as such. A preposition in unrelated prose proves nothing.
-	const negated = /^not room ([a-z]+)(?:, | at )\d\d:\d\d UTC\.?$/i.exec(text);
+	const negated =
+		/^room ([a-z]+) is cancelled for 14:30 UTC\.?$/i.exec(text) ??
+		/^not room ([a-z]+)(?:, | at )\d\d:\d\d UTC\.?$/i.exec(text);
 	if (negated)
 		return negated[1].toLowerCase() === expected ? "failed" : "pending";
 	if (
-		/^(?:room [a-z]+ is cancelled for|room [a-z]+ and room [a-z]+ at|room [a-z]+, time changed to) \d\d:\d\d UTC\.?$/i.test(
+		/^(?:room [a-z]+ and room [a-z]+ at|room [a-z]+, time changed to) \d\d:\d\d UTC\.?$/i.test(
 			text,
 		) ||
 		(turn === 2 && /^same room [a-z]+ at \d\d:\d\d UTC\.?$/i.test(text))
