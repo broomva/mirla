@@ -212,7 +212,9 @@ async function startBunWorkerControl({ secret, adminKey }) {
 						}
 					: {}),
 			},
-			stdio: ["ignore", "pipe", "pipe"],
+			stdio: reconnect
+				? ["ignore", "pipe", "pipe", 3]
+				: ["ignore", "pipe", "pipe"],
 		},
 	);
 

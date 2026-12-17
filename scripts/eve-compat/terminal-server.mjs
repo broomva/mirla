@@ -2,6 +2,7 @@
 // commands and opaque call IDs. Mirla owns the transcript, model and ledger.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { writeSync } from "node:fs";
 import { scripted, wait } from "../../apps/worker/handoff.ts";
 import {
 	connect,
@@ -11,6 +12,7 @@ import {
 import { prompts } from "../../evals/personal/integration/dialogue-grade.ts";
 import { validMessage, validSpend } from "./free-input.mjs";
 import { serve } from "./serve.mjs";
+import { terminalSink } from "./terminal-sink.mjs";
 
 function synthetic(dogfood) {
 	return scripted((ctx) => {
@@ -27,14 +29,16 @@ function synthetic(dogfood) {
 	});
 }
 
-export function terminalRoute(s, makeModel, dogfood = false, lookup) {
+export function terminalRoute(s, makeModel, dogfood = false, lookup, write) {
 	if (lookup !== undefined)
 		assert(
 			typeof lookup === "function" &&
+				typeof write === "function" &&
 				dogfood === true &&
 				s.free === true &&
 				s.source,
 		);
+	if (write !== undefined) assert(lookup && typeof write === "function");
 	let session;
 	let staged;
 	const free = s.free === true;
@@ -46,6 +50,23 @@ export function terminalRoute(s, makeModel, dogfood = false, lookup) {
 		Response.json({ withheld: "request_denied" }, { status: 403 });
 	const withhold = (reason, grades = {}) =>
 		Response.json({ withheld: reason, ...grades }, { status: 422 });
+	async function reopen(record, turn, prompt, signal) {
+		const { events, ...original } = record.result;
+		const { events: replay, ...checked } = await connect(
+			s,
+			scripted(() => {
+				throw Error("Unexpected inference");
+			}),
+		)(turn, prompt, signal);
+
+		assert.deepEqual(checked, original);
+		assert.deepEqual(replay, [
+			"request.replayed",
+			"ledger.checked",
+			events.at(-1),
+		]);
+		return { events, checked };
+	}
 	async function route(path, body, signal) {
 		if (closed) return deny();
 		if (
@@ -65,7 +86,7 @@ export function terminalRoute(s, makeModel, dogfood = false, lookup) {
 				staged !== undefined ||
 				turn !== receipts.length + 1 ||
 				turn > 6 ||
-				receipts.some((r) => !r.released) ||
+				receipts.some((r) => !r.released || r.sink?.status() === "unknown") ||
 				!validMessage(body.message)
 			)
 				return deny();
@@ -82,6 +103,41 @@ export function terminalRoute(s, makeModel, dogfood = false, lookup) {
 			!callId.trim()
 		)
 			return deny();
+		const record = receipts[turn - 1];
+		if (path === "/control/v1/output" || path === "/control/v1/display") {
+			if (!record?.sink || record.callId !== callId || turn !== receipts.length)
+				return deny();
+			const { operation, history, text } = record.result;
+			const display = path === "/control/v1/display";
+			if (
+				display &&
+				(text === null ||
+					record.attempted ||
+					body.operation !== operation ||
+					body.digest !==
+						createHash("sha256").update(`${text}\n`).digest("hex"))
+			)
+				return deny();
+			try {
+				// Never accept a caller's claim that an observation was printed.
+				await reopen(record, turn, history.at(-1).text, signal);
+				if (closed || signal?.aborted) return deny();
+				if (display) {
+					record.attempted = true;
+					record.sink.commit();
+				}
+				return Response.json({
+					session: s.session,
+					turn,
+					callId,
+					operation,
+					output: record.sink.status(),
+				});
+			} catch {
+				closed = true;
+				return withhold("verification_failed");
+			}
+		}
 		const prompt = free
 			? staged?.turn === turn
 				? staged.message
@@ -112,7 +168,6 @@ export function terminalRoute(s, makeModel, dogfood = false, lookup) {
 			receipts.push({ callId, result });
 			return Response.json({ callId });
 		}
-		const record = receipts[turn - 1];
 		if (lookup && path === "/control/v1/resume") {
 			if (
 				turn !== receipts.length ||
@@ -139,20 +194,8 @@ export function terminalRoute(s, makeModel, dogfood = false, lookup) {
 		)
 			return deny();
 		try {
-			const { events, ...original } = record.result;
-			const { events: replay, ...checked } = await connect(
-				s,
-				scripted(() => {
-					throw Error("Unexpected inference");
-				}),
-			)(turn, prompt, signal);
+			const { events, checked } = await reopen(record, turn, prompt, signal);
 			if (closed) return deny();
-			assert.deepEqual(checked, original);
-			assert.deepEqual(replay, [
-				"request.replayed",
-				"ledger.checked",
-				events.at(-1),
-			]);
 			const user = { role: "user", text: prompt };
 			assert.deepEqual(checked.history, [...expected, user]);
 			assert.equal(checked.session, s.session);
@@ -192,6 +235,7 @@ export function terminalRoute(s, makeModel, dogfood = false, lookup) {
 			expected.push(user);
 			if (checked.text !== null)
 				expected.push({ role: "assistant", text: checked.text });
+			if (write) record.sink = terminalSink(text, write);
 			record.released = true;
 			staged = undefined;
 			const { history, spent, held, pending } = checked;
@@ -251,6 +295,7 @@ export async function runTerminal(
 				makeModel ?? (() => (free ? offlineModel() : synthetic(dogfood))),
 				dogfood,
 				lookup,
+				lookup ? (bytes) => writeSync(3, bytes) : undefined,
 			);
 			await serve(route, close);
 		},

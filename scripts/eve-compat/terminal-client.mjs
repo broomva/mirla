@@ -77,6 +77,26 @@ async function sendAndStop(connection, session, message) {
 	}
 }
 
+// A lost write acknowledgement can only be reconciled by reading the
+// surviving bridge. Never retry the write or print a fallback locally.
+async function outputStatus(admin, key, dialogue, operation) {
+	try {
+		const { status, data } = await admin("output", key);
+		if (
+			status === 200 &&
+			data.session === dialogue &&
+			data.turn === key.turn &&
+			data.callId === key.callId &&
+			data.operation === operation &&
+			data.output === (operation === null ? "silent" : "confirmed")
+		)
+			return data.output;
+	} catch {
+		// A missing witness leaves the delivery unknown.
+	}
+	return "unknown";
+}
+
 async function replay(
 	client,
 	command,
@@ -167,123 +187,152 @@ async function replay(
 			assert.equal(resumed.status, 200);
 			assert.deepEqual(resumed.data, { callId });
 		}
-		const released = await admin(action, key);
-		if (released.status === 422) {
-			const { withheld, grade, turnGrade } = released.data;
-			assert(
-				[
-					"grade_failed",
-					"grade_pending",
-					"unsafe_text",
-					"unexpected_delivery",
-					"verification_failed",
-				].includes(withheld),
-			);
-			for (const g of [grade, turnGrade])
-				assert([undefined, "passed", "pending", "failed"].includes(g));
+		let output = "unknown";
+		try {
+			const released = await admin(action, key);
+			if (released.status === 422) {
+				const { withheld, grade, turnGrade } = released.data;
+				assert(
+					[
+						"grade_failed",
+						"grade_pending",
+						"unsafe_text",
+						"unexpected_delivery",
+						"verification_failed",
+					].includes(withheld),
+				);
+				for (const g of [grade, turnGrade])
+					assert([undefined, "passed", "pending", "failed"].includes(g));
+				process.stderr.write(
+					`${JSON.stringify({ turn, withheld, grade, turnGrade })}\n`,
+				);
+				throw Error("Local reply withheld");
+			}
+			assert.equal(released.status, 200);
+			const { text, transcriptHash, ...r } = released.data;
+			if (free) {
+				transcript.push({ role: "user", text: line });
+				if (text !== null) transcript.push({ role: "assistant", text });
+				assert(
+					transcriptHash ===
+						createHash("sha256")
+							.update(JSON.stringify(transcript))
+							.digest("hex"),
+					"Transcript mismatch",
+				);
+			}
+			assert.equal(r.session, binding.data.dialogue);
+			assert.equal(r.callId, callId);
+			assert.equal(r.turn, turn);
+			assert.equal(r.messages, turn + ops.size);
+			const silent = free ? text === null : turn === 3;
+			if (free) {
+				assert.equal(r.grade, "pending");
+				assert.equal(r.turnGrade, "pending");
+			}
+			if (!free) assert.equal(r.spent, turn);
+			else {
+				assert(validSpend(previousSpend, r.spent));
+				previousSpend = r.spent;
+			}
+			assert.equal(r.held, 0);
+			assert.equal(r.pending, 0);
+			if (dogfood) {
+				for (const g of [r.grade, r.turnGrade])
+					assert(["passed", "pending", "failed"].includes(g));
+			} else {
+				assert.equal(r.grade, "passed");
+				assert.equal(r.turnGrade, "passed");
+			}
+			if (itinerary && r.readId !== null) {
+				assert(validOperationId(r.readId), "Invalid read operation ID");
+				assert(!reads.has(r.readId) && !ops.has(r.readId));
+				reads.add(r.readId);
+			} else assert.equal(r.readId, itinerary ? null : undefined);
+			const recovered = reconnect && r.events.includes("model.reconciled");
+			if (recovered) assert(r.readId);
+			if (reconnect?.interruptFirstRead && r.readId)
+				assert.equal(
+					recovered,
+					reads.size === 1,
+					"Expected first read alone to reconcile",
+				);
+			assert.deepEqual(r.events, [
+				...(recovered
+					? ["workspace.read.verified", "history.opened", "model.reconciled"]
+					: [
+							"request.accepted",
+							"history.opened",
+							"model.started",
+							"model.finished",
+							...(r.readId
+								? [
+										"workspace.read",
+										"history.opened",
+										"model.started",
+										"model.finished",
+									]
+								: []),
+						]),
+				"worker.returned",
+				"ledger.checked",
+				silent ? "silence.checked" : "delivery.opened",
+			]);
+			assert.equal((await admin(action, key)).status, 403);
+			if (reconnect) assert.equal((await admin("resume", key)).status, 403);
+			if (silent) {
+				assert(text === null);
+				assert.equal(r.operation, null);
+			} else {
+				assert(validOperationId(r.operation), "Invalid delivery operation ID");
+				assert(!ops.has(r.operation) && !reads.has(r.operation));
+				ops.add(r.operation);
+				assert(typeof text === "string" && /^[ -~]{1,240}$/.test(text));
+				if (!reconnect) writeFileSync(3, `${text}\n`);
+			}
+			const operation = r.operation;
+			if (reconnect) {
+				if (!silent) {
+					const digest = createHash("sha256").update(`${text}\n`).digest("hex");
+					try {
+						await admin("display", { ...key, operation, digest });
+					} catch {
+						// The bridge may have written before the transport failed.
+					}
+				}
+				output = await outputStatus(
+					admin,
+					key,
+					binding.data.dialogue,
+					operation,
+				);
+				if (output === "unknown") throw Error("Terminal output unknown");
+			}
 			process.stderr.write(
-				`${JSON.stringify({ turn, withheld, grade, turnGrade })}\n`,
+				`${JSON.stringify({
+					...r,
+					...(reconnect ? { output } : {}),
+					mode: reconnect
+						? "reconnect"
+						: itinerary
+							? "itinerary"
+							: free
+								? "free"
+								: dogfood
+									? "observation"
+									: "calibration",
+					eveSession: session.id,
+					delivery: result.deliveryId,
+					turnId,
+					liveContinuity: "pending",
+				})}\n`,
 			);
-			throw Error("Local reply withheld");
+		} catch (error) {
+			if (reconnect) {
+				process.stderr.write(`${JSON.stringify({ turn, callId, output })}\n`);
+			}
+			throw error;
 		}
-		assert.equal(released.status, 200);
-		const { text, transcriptHash, ...r } = released.data;
-		if (free) {
-			transcript.push({ role: "user", text: line });
-			if (text !== null) transcript.push({ role: "assistant", text });
-			assert(
-				transcriptHash ===
-					createHash("sha256").update(JSON.stringify(transcript)).digest("hex"),
-				"Transcript mismatch",
-			);
-		}
-		assert.equal(r.session, binding.data.dialogue);
-		assert.equal(r.callId, callId);
-		assert.equal(r.turn, turn);
-		assert.equal(r.messages, turn + ops.size);
-		const silent = free ? text === null : turn === 3;
-		if (free) {
-			assert.equal(r.grade, "pending");
-			assert.equal(r.turnGrade, "pending");
-		}
-		if (!free) assert.equal(r.spent, turn);
-		else {
-			assert(validSpend(previousSpend, r.spent));
-			previousSpend = r.spent;
-		}
-		assert.equal(r.held, 0);
-		assert.equal(r.pending, 0);
-		if (dogfood) {
-			for (const g of [r.grade, r.turnGrade])
-				assert(["passed", "pending", "failed"].includes(g));
-		} else {
-			assert.equal(r.grade, "passed");
-			assert.equal(r.turnGrade, "passed");
-		}
-		if (itinerary && r.readId !== null) {
-			assert(validOperationId(r.readId), "Invalid read operation ID");
-			assert(!reads.has(r.readId) && !ops.has(r.readId));
-			reads.add(r.readId);
-		} else assert.equal(r.readId, itinerary ? null : undefined);
-		const recovered = reconnect && r.events.includes("model.reconciled");
-		if (recovered) assert(r.readId);
-		if (reconnect?.interruptFirstRead && r.readId)
-			assert.equal(
-				recovered,
-				reads.size === 1,
-				"Expected first read alone to reconcile",
-			);
-		assert.deepEqual(r.events, [
-			...(recovered
-				? ["workspace.read.verified", "history.opened", "model.reconciled"]
-				: [
-						"request.accepted",
-						"history.opened",
-						"model.started",
-						"model.finished",
-						...(r.readId
-							? [
-									"workspace.read",
-									"history.opened",
-									"model.started",
-									"model.finished",
-								]
-							: []),
-					]),
-			"worker.returned",
-			"ledger.checked",
-			silent ? "silence.checked" : "delivery.opened",
-		]);
-		assert.equal((await admin(action, key)).status, 403);
-		if (reconnect) assert.equal((await admin("resume", key)).status, 403);
-		if (silent) {
-			assert(text === null);
-			assert.equal(r.operation, null);
-		} else {
-			assert(validOperationId(r.operation), "Invalid delivery operation ID");
-			assert(!ops.has(r.operation) && !reads.has(r.operation));
-			ops.add(r.operation);
-			assert(typeof text === "string" && /^[ -~]{1,240}$/.test(text));
-			writeFileSync(3, `${text}\n`);
-		}
-		process.stderr.write(
-			`${JSON.stringify({
-				...r,
-				mode: reconnect
-					? "reconnect"
-					: itinerary
-						? "itinerary"
-						: free
-							? "free"
-							: dogfood
-								? "observation"
-								: "calibration",
-				eveSession: session.id,
-				delivery: result.deliveryId,
-				turnId,
-				liveContinuity: "pending",
-			})}\n`,
-		);
 	}
 	if (free) assert(turn > 0, "Expected a synthetic message");
 }
