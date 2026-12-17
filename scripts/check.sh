@@ -8,13 +8,21 @@ fail() {
 }
 trap 'fail "See the error above and rerun the same command."' ERR
 mode=${1:-}
+terminal=false
+if [[ $mode == terminal ]]; then
+  [[ $# == 1 || ( $# == 2 && $2 == --interactive ) ]] || fail "Use terminal with optional --interactive."
+  # Reserve standard output for verified client replies, including during cleanup.
+  exec 3>&1 1>&2
+  terminal=true
+  mode=full
+fi
 private=false
 if [[ $mode == eve-private ]]; then
   private=true
   mode=eve
   [[ -S ${MIRLA_DOCKER_SOCKET:-} && ${MIRLA_TEST_IMAGE:-} =~ ^sha256:[0-9a-f]{64}$ ]] || fail "Set the local Docker socket and pinned test image."
 fi
-[[ $mode == fast || $mode == full || $mode == eve ]] || fail "Expected fast, full, eve or eve-private. Run bun run check or bun run check:fast."
+[[ $mode == fast || $mode == full || $mode == eve ]] || fail "Expected fast, full, terminal, eve or eve-private. Run bun run check or bun run check:fast."
 shift
 for tool in biome tsc turbo; do
   [[ -x node_modules/.bin/$tool ]] || fail "Missing $tool. Run bun install --frozen-lockfile."
@@ -31,6 +39,10 @@ phase="static checks"
 node_modules/.bin/turbo run lint typecheck --cache=local:rw
 
 run_tests() {
+  if $terminal; then
+    env -i PATH="$PATH" MIRLA_TEST_SOCKET="$MIRLA_TEST_SOCKET" python3 -I -B evals/personal/integration/terminal.py "$@" >&3 3>&-
+    return
+  fi
   if [[ $mode == eve ]]; then
     if $private; then
       local -a isolated=(env -i PATH="$PATH" MIRLA_TEST_SOCKET="$MIRLA_TEST_SOCKET" MIRLA_DOCKER_SOCKET="$MIRLA_DOCKER_SOCKET" MIRLA_TEST_IMAGE="$MIRLA_TEST_IMAGE")
