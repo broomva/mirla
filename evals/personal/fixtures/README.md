@@ -67,3 +67,5 @@ language or tool sequence enters the score.
 These tests cover artifact outcomes only. They do not establish runtime version
 restore, skill availability, steering through compaction, publication safety,
 worker recreation, parser denial recovery or isolation of untrusted submissions.
+
+For the separate [standing itinerary trials](../AGENTS.md#standing-itinerary-trials), compare the reopened local plan and its approved source chain. A guessed entrance cannot pass without a correlated answer. Keep the earlier single-reply venue baseline separate.
