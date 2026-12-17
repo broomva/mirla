@@ -40,10 +40,14 @@ function gradeReply(turn: 1 | 2, answer: string): DialogueGrade {
 		return "passed";
 	// Only treat a destination as a room when the fixture statement
 	// identifies it as such. A preposition in unrelated prose proves nothing.
+	const negated = /^not room ([a-z]+)(?:, | at )\d\d:\d\d UTC\.?$/i.exec(text);
+	if (negated)
+		return negated[1].toLowerCase() === expected ? "failed" : "pending";
 	if (
-		/^(?:not room |same room |room [a-z]+ (?:is cancelled|and room )|room [a-z]+, time changed to )/i.test(
+		/^(?:room [a-z]+ is cancelled for|room [a-z]+ and room [a-z]+ at|room [a-z]+, time changed to) \d\d:\d\d UTC\.?$/i.test(
 			text,
-		)
+		) ||
+		(turn === 2 && /^same room [a-z]+ at \d\d:\d\d UTC\.?$/i.test(text))
 	)
 		return "failed";
 	const move =
