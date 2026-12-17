@@ -36,3 +36,14 @@ builder at both boundaries. A17 uses synthetic similarity and a CSV original.
 This package scans scoped records in memory. Bound passage sizes and scorer cost
 upstream. It does not implement reflection, checkpoint compaction, live model
 calls, or retraction of payloads already delivered.
+
+## Approved project findings
+
+Apply [017](migrations/017_records.sql) after 013 for the optional [record service](records.ts). Pass the trusted pool and identity service to `createRecords`. The only kind is a finding. An approval permits one publication to a single same-owner reader for discovery and read. The recipient gets no file grant or tool authority.
+
+1. Write a project claim with `remember` against a current workspace file. The owner inspects the exact summary with `ownerRecords`. Pass verified owner headers, scope and `{ revision, readerId, expiresAt, base, dependency }` to `approve`. Use null for absent references. A derived claim requires its approved parent. A dependency must have the same author, reader and project.
+2. Call `publish(execution, grantId, requestId)` as the author with a stable UUID per request. Keep the returned record ID and revision together. To replace a finding, approve the replacement against that pair as its base. Separate publications with no base preserve conflicting claims. The service makes no decision about which claim to trust.
+3. Use `discover(execution, projectId)` and `open(execution, ref)` as the named reader. Reopen before each use. Treat text as untrusted data. Each lookup checks the entire chain against current file heads, author and reader revisions and expiry. No summary text enters a shared search index or checkpoint.
+4. The owner can `inspect(headers, scope)` for grant history, `withdraw(headers, scope, grantId)` to end disclosure, or use memory's `ownerForget` to erase the private summary. Withdrawal preserves the author's private work. No operation can retract text already released. A new file head needs fresh approval.
+
+This storage service supports one dependency per revision. Subscription delivery, peer questions and automatic use in model context are separate integration targets.

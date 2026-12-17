@@ -7,6 +7,7 @@ import {
 import { createWorkspace } from "@mirla/workspace";
 import { Pool } from "pg";
 import { createMemory } from "./index";
+import { createRecords } from "./records";
 
 const expiresAt = new Date(Date.now() + 3600000);
 function claim(subject: string, assertion: string) {
@@ -107,6 +108,7 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 			"migrations/004_memory.sql",
 			"../agents/migrations/011_agents.sql",
 			"../workspace/migrations/013_agent_isolation.sql",
+			"migrations/017_records.sql",
 		])
 			await db.query(await Bun.file(`${import.meta.dir}/${file}`).text());
 		alice = await signup("alice");
@@ -728,4 +730,138 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 		).toBe("unavailable");
 		await expect(workspace.preview(resumed, baseId)).rejects.toThrow("denied");
 	});
+	for (const mutation of ["withdraw", "erase", "replace"] as const)
+		test(`SC2 ${mutation} invalidates descendants across restart`, async () => {
+			const { a, baseId, projectId, change } = await setup();
+			const {
+				rows: [reader],
+			} = await db.query(
+				"insert into agent_identity(person_id,name,responsibility) values($1,'Planner','Plan') returning agent_id",
+				[alice.id],
+			);
+			await db.query(
+				"update agent_roster set primary_id=$2 where person_id=$1",
+				[alice.id, reader.agent_id],
+			);
+			const planner = await admit();
+			const records = createRecords(db, service);
+			const memory = createMemory(db, service);
+			const add = async (
+				text: string,
+				dependency: { recordId: string; revision: string } | null = null,
+			) => {
+				const note = await memory.remember(
+					a,
+					{ collection: "project", original: baseId },
+					claim("venue", text),
+				);
+				const grant = await records.approve(alice.headers, scope, {
+					revision: note.revision,
+					readerId: reader.agent_id,
+					expiresAt,
+					base: null,
+					dependency,
+				});
+				const key = crypto.randomUUID();
+				return { note, grant, key, ref: await records.publish(a, grant, key) };
+			};
+			const source = await add("Cedar");
+			const derived = await memory.derive(
+				a,
+				source.note.revision,
+				claim("venue", "Use Cedar"),
+			);
+			const approval = {
+				revision: derived.revision,
+				readerId: reader.agent_id,
+				expiresAt,
+				base: null,
+				dependency: null,
+			};
+			await expect(
+				records.approve(alice.headers, scope, approval),
+			).rejects.toThrow("denied");
+			const granted = await records.approve(alice.headers, scope, {
+				...approval,
+				dependency: source.ref,
+			});
+			const derivative = {
+				ref: await records.publish(a, granted, crypto.randomUUID()),
+			};
+			const plan = await add("Check Cedar access", derivative.ref);
+			const other = await add("Juniper");
+			expect(await records.inspect(bob.headers, scope)).toEqual([]);
+			const grants = await records.inspect(alice.headers, scope);
+			expect(grants).toHaveLength(4);
+			expect(JSON.stringify(grants)).not.toContain("Cedar");
+			expect(grants.find((g) => g.revision === granted)?.dependency).toBe(
+				source.grant,
+			);
+			expect(
+				(await records.discover(planner, projectId))
+					.map((x) => x.assertion)
+					.sort(),
+			).toEqual(["Cedar", "Check Cedar access", "Juniper", "Use Cedar"]);
+			expect((await records.open(planner, plan.ref))?.dependency).toEqual(
+				derivative.ref,
+			);
+			if (mutation === "withdraw") {
+				const lock = await db.connect();
+				const pending = async () => {
+					await lock.query("begin");
+					await lock.query(
+						"select from agent_assignment where execution_id=$1 for update",
+						[planner.executionId],
+					);
+					const result = records.open(planner, plan.ref);
+					try {
+						const until = Date.now() + 2000;
+						while (
+							!(
+								await lock.query(
+									"select from pg_locks where not granted and pg_backend_pid()=any(pg_blocking_pids(pid)) limit 1",
+								)
+							).rowCount
+						) {
+							if (Date.now() > until) throw Error("Missing read wait");
+							await Bun.sleep(5);
+						}
+						expect(
+							await records.withdraw(alice.headers, scope, source.grant),
+						).toBeTrue();
+					} finally {
+						await lock.query("rollback");
+						lock.release();
+					}
+					return result;
+				};
+				expect(await pending()).toBeNull();
+			} else if (mutation === "erase") {
+				expect(
+					await memory.ownerForget(alice.headers, scope, source.note.revision),
+				).toBeTrue();
+			} else {
+				const staged = await workspace.stage(a, change);
+				expect(await workspace.publish(a, staged.revisionId)).toBe("published");
+			}
+			await expect(records.publish(a, plan.grant, plan.key)).rejects.toThrow(
+				"denied",
+			);
+			await db.end();
+			connect();
+			const fresh = createRecords(db, service);
+			const resumed = await admit();
+			if (mutation === "erase") {
+				const history = await fresh.inspect(alice.headers, scope);
+				expect(
+					history.find((g) => g.revision === source.grant)?.summary,
+				).toBeNull();
+				expect(history.find((g) => g.revision === granted)?.summary).toBeNull();
+			}
+			for (const item of [source, derivative, plan])
+				expect(await fresh.open(resumed, item.ref)).toBeNull();
+			expect(
+				(await fresh.discover(resumed, projectId)).map((x) => x.revision),
+			).toEqual(mutation === "replace" ? [] : [other.ref.revision]);
+		});
 });

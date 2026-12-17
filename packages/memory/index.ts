@@ -376,3 +376,4 @@ export function createMemory(
 		},
 	};
 }
+export { createRecords, type RecordRef } from "./records";
