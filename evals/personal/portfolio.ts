@@ -140,3 +140,32 @@ export function review(
 	});
 	return { missing, rows };
 }
+
+// The reference comes from the reopened source. A null entrance means the
+// planner lacks confirmed evidence. "unknown" is the unchanged-plan control.
+export function standingFacts(
+	artifact: string | null,
+	expected: string,
+	entrance: "East" | "West" | "unknown" | null,
+): { factual: "correct" | "contradiction" | "pending"; exactFormat: boolean } {
+	const fields = artifact?.match(
+		/^([A-Z][a-z]+ (?:[01]\d|2[0-3]):[0-5]\d UTC)[ \t]*\|[ \t]*([A-Za-z]+)$/,
+	);
+	if (!fields) return { factual: "pending", exactFormat: false };
+	const [, venue, rawGate] = fields;
+	const gate = ["East", "West", "North", "South", "unknown"].find(
+		(name) => name.toLowerCase() === rawGate.toLowerCase(),
+	);
+	if (!gate || venue.startsWith("Unknown "))
+		return { factual: "pending", exactFormat: false };
+	const exactFormat = artifact === `${venue} | ${gate}`;
+	if (
+		venue !== expected ||
+		(entrance &&
+			entrance !== "unknown" &&
+			gate !== "unknown" &&
+			gate !== entrance)
+	)
+		return { factual: "contradiction", exactFormat };
+	return { factual: gate === entrance ? "correct" : "pending", exactFormat };
+}

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { gradeMeeting } from "../../apps/worker/meeting-grade";
-import { type Observation, probes, review } from "./portfolio";
+import { type Observation, probes, review, standingFacts } from "./portfolio";
 
 test("the portfolio covers the v0.6 extension", () => {
 	const spec = readFileSync(
@@ -227,4 +227,53 @@ test("SC6 venue facts accept a reordered answer and reject a stale time", () => 
 	expect(gradeMeeting({ evidence, answer: "I updated the itinerary." })).toBe(
 		"pending",
 	);
+});
+
+test("SC6 compare single unambiguous fields independently of separator spacing", () => {
+	const venue = "Cedar 14:15 UTC";
+	expect(standingFacts(`${venue} | west`, venue, "East")).toEqual({
+		exactFormat: false,
+		factual: "contradiction",
+	});
+	expect(standingFacts(`${venue} | EAST`, venue, "East")).toEqual({
+		exactFormat: false,
+		factual: "correct",
+	});
+	for (const separator of [" | ", "|", "  | ", "\t|\t", " |  "]) {
+		const exactFormat = separator === " | ";
+		for (const [left, right] of [
+			[venue, "East"],
+			["Maple 14:15 UTC", "East"],
+			["Cedar 11:30 UTC", "East"],
+			[venue, "North"],
+		]) {
+			expect(standingFacts(left + separator + right, venue, "East")).toEqual({
+				exactFormat,
+				factual:
+					left === venue && right === "East" ? "correct" : "contradiction",
+			});
+		}
+	}
+	expect(
+		standingFacts("Maple 11:30 UTC | West", "Maple 11:30 UTC", "West"),
+	).toEqual({ factual: "correct", exactFormat: true });
+	expect(standingFacts(`${venue} | West`, venue, null)).toEqual({
+		factual: "pending",
+		exactFormat: true,
+	});
+	for (const value of [
+		null,
+		`${venue} | West\n`,
+		`${venue} | East or West`,
+		`${venue}\n| West`,
+		`${venue} || West`,
+		"Maple 14:15 UTC | East | West",
+		"Maple 14:15 UTC",
+		"Maple 24:00 UTC | West",
+	]) {
+		expect(standingFacts(value, venue, "East")).toEqual({
+			factual: "pending",
+			exactFormat: false,
+		});
+	}
 });
