@@ -83,6 +83,7 @@ export async function runMeeting(
 			let output: { id: string; text: string } | undefined;
 			let calls = 0;
 			let yielded = false;
+			let denied = false;
 			const agent = createAgent(
 				{
 					db,
@@ -94,12 +95,15 @@ export async function runMeeting(
 						profile: model.profile,
 						lookup: async () => null,
 						async policy(p) {
-							if (p.kind === "model") return "allow";
+							if (p.kind === "model") return denied ? "deny" : "allow";
 							if (p.kind === "call" && p.name === "computer.run" && !output) {
 								try {
 									if (isDeepStrictEqual(JSON.parse(p.input).inputs, pins))
 										return "allow";
-								} catch {}
+								} catch {
+									/* Invalid JSON cannot select inputs. */
+								}
+								denied = true;
 							}
 							return "deny";
 						},
@@ -143,7 +147,14 @@ export async function runMeeting(
 				{ ...f, computer },
 			);
 			const signal = new AbortController().signal;
-			assert.equal((await agent.dispatch(signal, "request")).status, "waiting");
+			const result = await agent.dispatch(signal, "request");
+			if (denied) {
+				const tools =
+					await db`select operation_id from commitment_effect where task=${task} and capability='computer.run'`;
+				assert.equal(tools.length, 0);
+				throw Error("Computer input pins denied");
+			}
+			assert.equal(result.status, "waiting");
 			assert(output && yielded && calls === 2, "Missing artifact evidence");
 			assert.equal((await agent.dispatch(signal)).status, "idle");
 			assert.equal(calls, 2);
