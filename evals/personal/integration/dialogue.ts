@@ -360,8 +360,7 @@ export async function reconcileDialogue(
 			message: r.message as string,
 		};
 	};
-	const candidate = await s.db.begin(inspect);
-	if (!candidate) {
+	const status = () => {
 		return s.db.begin(async (tx) => {
 			await tx`select id from conversation where id=${s.session} for share`;
 			await authorize(tx, s);
@@ -371,7 +370,9 @@ export async function reconcileDialogue(
 			await readHistory(tx, s, turn, "receipt");
 			return { status: "settled" } as const;
 		});
-	}
+	};
+	const candidate = await s.db.begin(inspect);
+	if (!candidate) return status();
 	// Do not hold database locks over the independent receipt lookup.
 	let receipt: ModelReceipt | null;
 	try {
@@ -413,7 +414,7 @@ export async function reconcileDialogue(
 			await tx`update dialogue set recovering=true where execution=${current.e.executionId} and not recovering and status is null returning execution`;
 		return rows.length === 1;
 	});
-	if (!reserved) return pending;
+	if (!reserved) return status();
 	const model = {
 		profile: receipt.profile,
 		levels: new Map([["default", candidate.maximum]]),

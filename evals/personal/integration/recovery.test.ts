@@ -79,10 +79,19 @@ for (const mode of ["resume", "yield", "revoke", "unknown"])
 				};
 				await expectBlocked();
 				if (mode === "unknown") {
-					expect(await reconcileDialogue(s, 2, read)).toEqual({
-						status: "pending",
-					});
-					await expectBlocked();
+					const [held] =
+						await db`select operation_id from billing_usage where state='started'`;
+					const lookups: string[] = [];
+					for (let attempt = 0; attempt < 2; attempt++) {
+						expect(
+							await reconcileDialogue(s, 2, async (id) => {
+								lookups.push(id);
+								return read(id);
+							}),
+						).toEqual({ status: "pending" });
+						await expectBlocked();
+					}
+					expect(lookups).toEqual([held.operation_id, held.operation_id]);
 					return;
 				}
 				if (mode === "revoke") {
@@ -140,7 +149,10 @@ for (const mode of ["resume", "yield", "revoke", "unknown"])
 						...(await read(id)),
 						operation: first.operation,
 					}),
-					async (id: string) => ({ ...(await read(id)), actual: 2 }),
+					...[2, -1, 0.5].map((actual) => async (id: string) => ({
+						...(await read(id)),
+						actual,
+					})),
 				]) {
 					expect(await reconcileDialogue(s, 2, lookup)).toEqual({
 						status: "pending",
@@ -158,14 +170,20 @@ for (const mode of ["resume", "yield", "revoke", "unknown"])
 					await ready;
 					return read(id);
 				};
-				const results = await Promise.all([
-					reconcileDialogue(s, 2, concurrentRead),
-					reconcileDialogue(s, 2, concurrentRead),
-				]);
-				expect(results.map((r) => r.status).sort()).toEqual([
-					"pending",
-					"reconciled",
-				]);
+				// A third lookup starts first but returns only after the winner settles.
+				let results: Awaited<ReturnType<typeof reconcileDialogue>>[] = [];
+				const late = await reconcileDialogue(s, 2, async (id) => {
+					results = await Promise.all([
+						reconcileDialogue(s, 2, concurrentRead),
+						reconcileDialogue(s, 2, concurrentRead),
+					]);
+					return read(id);
+				});
+				expect(late).toEqual({ status: "settled" });
+				expect(results.filter((r) => r.status === "reconciled")).toHaveLength(
+					1,
+				);
+				expect(arrivals).toBe(2);
 				const recovered = results.find((r) => r.status === "reconciled");
 				if (!recovered) throw Error("Missing reconciliation");
 				expect(recovered.result.events).toEqual([
