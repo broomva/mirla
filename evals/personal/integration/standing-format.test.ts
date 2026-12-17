@@ -81,3 +81,31 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)("SC6 standing format", () => {
 		}, 15000);
 	}
 });
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"SC6 an unnecessary question cannot pass the unchanged plan",
+	async () => {
+		const trial = await standingTrial("questions", "sequential", {
+			maximum: 2,
+			async decide(input, _operation, ask) {
+				const answer = await ask?.();
+				if (!answer) throw Error("Expected entrance answer");
+				return {
+					actual: 1,
+					decision: {
+						kind: "publish",
+						artifact: `${input.assertion} | ${answer.assertion}`,
+					},
+				};
+			},
+		});
+		expect(trial).toMatchObject({
+			...base,
+			variant: "sequential",
+			factual: "correct",
+			exactFormat: true,
+			grade: "pending",
+		});
+	},
+	15000,
+);

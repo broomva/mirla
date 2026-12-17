@@ -330,7 +330,7 @@ where v.id=${event} and v.revision=${source.revision} and v.cause=${initial.revi
 			else if (
 				factual === "correct" &&
 				exactFormat &&
-				(variant === "sequential" ||
+				((variant === "sequential" && questions === 0) ||
 					variant === "changed" ||
 					variant === "alternate")
 			)
