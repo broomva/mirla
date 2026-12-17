@@ -65,8 +65,8 @@ export async function subscribeFinding(
 		)
 			throw Error("Invalid subscription");
 		const [sub] =
-			await tx`insert into agent_finding_subscription(task,mandate,recipient,agent_revision,authority,project,record_id,target,expires_at)
- select ${task},${g.revision},${e.agentId},${e.agentRevision},${e.grantRevision},${ref.projectId},${ref.recordId},${target},${expires}
+			await tx`insert into agent_finding_subscription(task,mandate,recipient,agent_revision,authority,project,record_id,target,expires_at,initial_revision)
+ select ${task},${g.revision},${e.agentId},${e.agentRevision},${e.grantRevision},${ref.projectId},${ref.recordId},${target},${expires},${ref.revision}
  where ${expires}>clock_timestamp() and exists(select from commitment_artifact where goal=${g.id} and resource=${target} and current and version=${g.assignment.inputs[target]})
  returning task`;
 		if (!sub) throw Error("Unavailable target");
@@ -74,6 +74,8 @@ export async function subscribeFinding(
 	});
 }
 
+// Setup locks the current revision. The record has one head, so a different
+// current revision with a base is a successor regardless of wall-clock order.
 async function eligible(
 	tx: TransactionSQL,
 	e: Execution,
@@ -84,7 +86,7 @@ async function eligible(
 	const [s] =
 		await tx`select s.target,s.expires_at,v.revision,v.sender,v.correlation,v.project,v.cause,h.version,h.artifact
  from agent_finding_subscription s join agent_finding_event v on v.correlation=s.record_id and v.project=s.project and v.recipient=s.recipient
- join memory_disclosure d on d.grant_id=v.revision and d.published_at>s.subscribed_at and d.base=v.cause
+ join memory_disclosure d on d.grant_id=v.revision and d.grant_id<>s.initial_revision and d.base=v.cause
  join commitment_artifact h on h.goal=${g.id} and h.resource=s.target and h.current
  where s.task=${task} and s.mandate=${g.revision} and s.recipient=${e.agentId} and s.agent_revision=${e.agentRevision}
  and s.authority=${e.grantRevision} and v.id=${event} and v.owner_id=${e.personId} and s.expires_at>clock_timestamp()
@@ -118,24 +120,20 @@ export async function dispatchFinding(
 		if (!match) return null;
 		const { g, s, ref } = match;
 		// A failed publication transaction leaves no artifact or terminal turn.
-		// Only a newer, currently authorized event may retire the expired lease,
-		// and only with the original compute receipt. Never retry its decision.
-		if (
-			g.fence &&
-			g.reason === "finding pending" &&
-			g.state === "waiting" &&
-			!g.wake_at
-		) {
-			const [retired] = await tx`update agent_finding_turn t set outcome='stale'
+		// Steering invalidates the old fence; within one mandate require lease
+		// expiry and a newer correction. Neither case substitutes for settlement.
+		const [retired] = await tx`update agent_finding_turn t set outcome='stale'
  from commitment_task c, commitment_effect f, billing_usage u, agent_finding_event v
- where t.task=${task} and t.mandate=${g.revision} and t.outcome is null
- and c.id=t.task and c.fence=t.fence and c.lease_end<=clock_timestamp()
- and v.id=t.event and v.id<>${event} and v.correlation=${ref.recordId}
+ where t.task=${task} and t.outcome is null and c.id=t.task
+ and v.id=t.event and v.id<>${event}
+ and (t.mandate<${g.revision} or
+ (t.mandate=${g.revision} and c.fence=t.fence and c.lease_end<=clock_timestamp()
+ and c.reason='finding pending' and c.state='waiting' and c.wake_at is null and v.correlation=${ref.recordId}))
  and f.task=t.task and f.operation_id=t.operation_id and f.revision=t.mandate
  and f.capability='compute' and f.evidence=t.operation_id
  and u.operation_id=f.operation_id and u.state='settled' and not u.invalid and u.held=0
- returning t.task`;
-			if (!retired) return null;
+ returning t.fence`;
+		if (g.fence && retired?.fence === g.fence) {
 			await tx`update commitment_task set fence=null,lease_end=null,execution=null,reason='await finding' where id=${task}`;
 		} else if (
 			g.fence ||

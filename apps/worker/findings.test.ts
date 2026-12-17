@@ -315,6 +315,92 @@ create trigger abort_turn before update on agent_finding_turn for each row execu
 				expect(await team.db`select from commitment_artifact`).toHaveLength(1);
 			});
 		});
+		test("a later revision is causal even if the publication clock moved backwards", async () => {
+			await withFindings(async (team) => {
+				const { change, run } = await setup(team);
+				await team.db`update memory_disclosure set published_at=published_at-interval '1 hour' where grant_id=${change.revision}`;
+				expect(await run()).toBe("published");
+			});
+		});
+		test("fresh subscription after pause retires a settled decision under the fenced mandate", async () => {
+			await withFindings(async (team) => {
+				const { db, root, task } = team;
+				const { change, run, id, ledger } = await setup(team);
+				const goals = new Goals(db);
+				await expect(
+					run(undefined, {
+						maximum: 1,
+						async decide() {
+							await goals.steer(root, 1, "pause");
+							return { actual: 1, decision: { kind: "yield" } };
+						},
+					}),
+				).rejects.toThrow();
+				await goals.steer(root, 2, {
+					outcome: "Check the citation",
+					deadline: new Date(Date.now() + 120000),
+				});
+				await subscribeFinding(
+					db,
+					root,
+					task,
+					change.revision,
+					"report",
+					new Date(Date.now() + 60000),
+				);
+				expect(await run()).toBe("idle");
+				const next = await team.publish("venue", "Maple", change);
+				expect(await run(await id(next.revision))).toBe("published");
+				expect(await ledger()).toEqual({ calls: 2, spent: 2, held: 0 });
+			});
+		});
+		for (const when of ["before", "during", "control"])
+			test(`upstream withdrawal: ${when}`, async () =>
+				withFindings(async ({ db, root, task, publish, withdraw }) => {
+					const parent = await publish("source", "new schedule");
+					const first = await publish("venue", "Juniper");
+					await subscribeFinding(
+						db,
+						root,
+						task,
+						first.revision,
+						"report",
+						new Date(Date.now() + 60000),
+					);
+					const next = await publish("venue", "Cedar", first, parent);
+					const [v] =
+						await db`select id from agent_finding_event where revision=${next.revision}`;
+					if (when === "before")
+						expect(await withdraw(parent.revision)).toBeTrue();
+					let calls = 0;
+					const status = await dispatchFinding(db, root, task, v.id, {
+						maximum: 1,
+						async decide(input) {
+							calls++;
+							expect(input.assertion).toBe("Cedar");
+							if (when === "during")
+								expect(await withdraw(parent.revision)).toBeTrue();
+							return {
+								actual: 1,
+								decision: { kind: "publish", artifact: "Cedar" },
+							};
+						},
+					});
+					expect(status).toBe(
+						when === "before"
+							? "idle"
+							: when === "during"
+								? "stale"
+								: "published",
+					);
+					expect(calls).toBe(when === "before" ? 0 : 1);
+					expect(
+						await db`select from commitment_artifact where artifact='Cedar'`,
+					).toHaveLength(when === "control" ? 1 : 0);
+					expect(
+						await db`select from memory_disclosure where grant_id=${next.revision} and current and withdrawn_at is null and dependency=${parent.revision}`,
+					).toHaveLength(1);
+				}));
 		for (const fault of [
 			"withdraw",
 			"pause",
@@ -323,6 +409,7 @@ create trigger abort_turn before update on agent_finding_turn for each row execu
 			"expiry",
 			"cancel",
 			"disconnect",
+			"late",
 			"fence",
 		]) {
 			test(`withhold stale work after ${fault}`, async () => {
@@ -356,6 +443,9 @@ create trigger abort_turn before update on agent_finding_turn for each row execu
 								case "cancel":
 									await new Billing(db).cancel(team.root);
 									break;
+								case "late":
+									await db`update commitment_task set lease_end=clock_timestamp() where id=${task}`;
+									break;
 								case "disconnect":
 									await db`update commitment_task set lease_end=clock_timestamp() where id=${task}`;
 									throw Error("Unknown");
@@ -369,7 +459,9 @@ create trigger abort_turn before update on agent_finding_turn for each row execu
 							};
 						},
 					});
-					if (["pause", "cancel", "disconnect", "fence"].includes(fault))
+					if (
+						["pause", "cancel", "disconnect", "late", "fence"].includes(fault)
+					)
 						await expect(result).rejects.toThrow();
 					else expect(await result).toBe("stale");
 					if (fault === "disconnect")

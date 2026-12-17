@@ -68,3 +68,5 @@ Inject a bounded `FindingModel`. Its decision receives the outcome, current arti
 Run `bun run check apps/worker/findings.test.ts packages/memory`. Compare the new report with the approved correction. Withdraw the grant or edit the target during inference and verify no stale report appears. The synthetic fixture tests local behavior only.
 
 If local publication rolls back after compute settlement, a newer eligible correction can retire the old turn once its lease expires. The dispatcher checks the original operation, settled charge and fence under the goal lock. It never repeats the old decision. Withhold the receipt in the rollback test and verify that even a later correction cannot start.
+
+A subscription starts from the locked current revision. Publication timestamps do not determine succession. After steering fences the old mandate, require a fresh subscription for a newly admitted root. Test a clock rollback, an expired lease and upstream withdrawal separately.

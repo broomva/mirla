@@ -34,7 +34,7 @@ create table if not exists agent_finding_subscription (
     record_id uuid not null,
     target text not null,
     expires_at timestamptz not null check (isfinite(expires_at)),
-    subscribed_at timestamptz not null default clock_timestamp(),
+    initial_revision uuid not null,
     primary key(task,mandate)
 );
 create table if not exists agent_finding_turn (

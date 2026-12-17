@@ -25,6 +25,7 @@ export interface FindingFixture {
 		subject: string,
 		assertion: string,
 		base?: FindingRef,
+		dependency?: FindingRef,
 	) => Promise<FindingRef>;
 }
 
@@ -89,6 +90,7 @@ export async function withFindings<T>(
 				subject,
 				assertion,
 				base,
+				dependency,
 			) => {
 				const expiresAt = new Date(Date.now() + 240000);
 				const file = await workspace.importFile(
@@ -108,7 +110,7 @@ export async function withFindings<T>(
 					readerId,
 					expiresAt,
 					base: base ?? null,
-					dependency: null,
+					dependency: dependency ?? null,
 				});
 				return records.publish(peer, grant, crypto.randomUUID());
 			};
