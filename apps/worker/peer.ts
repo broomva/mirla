@@ -32,7 +32,12 @@ export function peerQuestion(
 	current: (
 		tx: TransactionSQL,
 		beforeDecision: boolean,
-	) => Promise<{ author: string; projectId: string; recordId: string } | null>,
+	) => Promise<{
+		author: string;
+		projectId: string;
+		subject: string;
+		recordId: string;
+	} | null>,
 ) {
 	const { peer, revision, deadline } = structuredClone({
 		peer: route.peer,
@@ -66,7 +71,8 @@ export function peerQuestion(
 			!dependency ||
 			dependency.projectId !== source.projectId ||
 			dependency.author !== source.author ||
-			dependency.recordId === source.recordId
+			dependency.recordId === source.recordId ||
+			dependency.subject === source.subject
 		)
 			return null;
 		// A confirmation cannot arbitrate different current assertions.
@@ -91,8 +97,9 @@ export function peerQuestion(
 		return remaining >= 0 ? { evidence, remaining } : null;
 	}
 	async function ask(...args: unknown[]) {
-		if (used || closed || args.length) return null;
+		if (used || closed) return null;
 		used = true;
+		if (args.length) return null;
 		const question = await db.begin(async (tx) => {
 			const scope = await active(tx);
 			if (!scope) return null;

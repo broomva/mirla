@@ -86,6 +86,8 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			"cross-scope",
 			"unapproved revision",
 			"expired route",
+			"same subject",
+			"malformed",
 			"decline",
 			"conflict",
 			"silence",
@@ -102,6 +104,8 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 							"cross-scope",
 							"unapproved revision",
 							"expired route",
+							"same subject",
+							"malformed",
 						].includes(kind);
 						let calls = 0;
 						const requests: Parameters<PeerRoute["respond"]>[0][] = [];
@@ -130,11 +134,19 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 								return kind === "silence" ? null : "answer";
 							},
 						};
+						if (kind === "same subject")
+							route.revision = (
+								await team.publish("venue", "Cedar at 14:15")
+							).revision;
 						const model: FindingModel = {
 							maximum: 2,
 							async decide(_, __, ask) {
 								calls++;
-								const reply = await ask?.();
+								if (!ask) throw Error("Missing route");
+								const reply =
+									kind === "malformed"
+										? await Reflect.apply(ask, undefined, [{}])
+										: await ask();
 								if (kind === "withdraw before decision") {
 									expect(reply).toEqual({
 										subject: "constraint",
