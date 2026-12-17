@@ -11,7 +11,9 @@ import { Client, ClientError, SessionNotActiveError } from "eve/client";
 import {
 	assertNoPrivateBody,
 	checkDescriptions,
+	checkInstructions,
 	checkProjection,
+	checkSnapshot,
 	validCatalog,
 	verifiedResponse,
 } from "../privacy.mjs";
@@ -376,8 +378,10 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 	if (privateMode) {
 		test("malformed discovery cannot expose a partial catalog", () => {
 			const entry = { name: "memory.search", handle: randomUUID() };
-			assert.ok(validCatalog([entry]));
-			assert.ok(validCatalog([]));
+			assert.ok(validCatalog({ ok: true, data: [entry] }));
+			for (const ok of [false, "false", 1, null, undefined])
+				assert.equal(validCatalog({ ok, data: [entry] }), false);
+			assert.ok(validCatalog({ ok: true, data: [] }));
 			for (const data of [
 				null,
 				{},
@@ -390,8 +394,28 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 				[entry, { ...entry, handle: randomUUID() }],
 				[entry, { ...entry, name: "skills.load" }],
 			]) {
-				assert.equal(validCatalog(data), false);
+				assert.equal(validCatalog({ ok: true, data }), false);
 			}
+		});
+		test("temporary recall permits message IDs but excludes handles and saved markers", () => {
+			const message = {
+				role: "system",
+				id: randomUUID(),
+				content: "scoped-recall-confirmed",
+			};
+			checkInstructions([message]);
+			assert.throws(
+				() =>
+					checkInstructions([
+						{ ...message, content: `${message.content} ${randomUUID()}` },
+					]),
+				/Handle in temporary instructions/,
+			);
+			checkSnapshot({ events: [{ id: message.id }] });
+			assert.throws(
+				() => checkSnapshot({ events: [{ data: message.content }] }),
+				/Recall confirmation persisted/,
+			);
 		});
 		test("model descriptions reject even a transient handle", () => {
 			const name = "memory_search";
@@ -599,7 +623,7 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 			const snapshot = await resumed.snapshot({
 				signal: AbortSignal.timeout(5000),
 			});
-			assertNoPrivateBody(snapshot);
+			checkSnapshot(snapshot);
 			for (const { handle } of granted.data)
 				assert.ok(
 					!JSON.stringify(snapshot).includes(handle),

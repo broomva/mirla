@@ -32,13 +32,27 @@ export function verifiedResponse(response) {
 	);
 }
 
-export function checkDescriptions(tools) {
-	// This fixture has no legitimate UUIDs in model-visible tool definitions.
-	if (
-		/[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}/i.test(
-			JSON.stringify(tools),
+// Synthetic tool handles are UUIDv4. Message metadata may have its own IDs.
+const handlePattern =
+	/[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}/i;
+export function checkInstructions(prompt) {
+	for (const message of prompt) {
+		if (
+			message.role === "system" &&
+			handlePattern.test(JSON.stringify(message.content))
 		)
-	)
+			throw Error("Handle in temporary instructions");
+	}
+}
+
+export function checkSnapshot(snapshot) {
+	assertNoPrivateBody(snapshot);
+	if (JSON.stringify(snapshot).includes("scoped-recall-confirmed"))
+		throw Error("Recall confirmation persisted");
+}
+
+export function checkDescriptions(tools) {
+	if (handlePattern.test(JSON.stringify(tools)))
 		throw Error("Unexpected private tool description");
 	for (const tool of tools) {
 		const prefix = `Authorized synthetic private check: ${tool.name.replace("_", ".")} `;
@@ -57,7 +71,9 @@ const catalogNames = new Set([
 	"skills.load",
 	"computer.run",
 ]);
-export function validCatalog(rows) {
+export function validCatalog(response) {
+	if (response?.ok !== true) return false;
+	const rows = response.data;
 	if (!Array.isArray(rows) || rows.length > catalogNames.size) return false;
 	const names = new Set();
 	const handles = new Set();

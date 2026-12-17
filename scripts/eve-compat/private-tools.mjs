@@ -23,7 +23,7 @@ function request(ctx, action, handle) {
 export default defineDynamic(async (ctx) => {
 	// Cache public names only. Repeat authorization outside memo on every model call.
 	const current = await request(ctx, "list");
-	if (!current.ok || !validCatalog(current.data)) return {};
+	if (!validCatalog(current)) return {};
 	let hit = true;
 	const liveNames = current.data.map((row) => row.name);
 	const names = await ctx.memo([ctx.session.id, liveNames], async () => {

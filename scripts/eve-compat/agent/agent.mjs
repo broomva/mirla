@@ -3,6 +3,7 @@ import { defineAgent } from "eve";
 import {
 	assertNoPrivateBody,
 	checkDescriptions,
+	checkInstructions,
 	checkProjection,
 } from "../privacy.mjs";
 
@@ -98,6 +99,7 @@ function buildPlan(options) {
 		)
 			throw Error("Docker settings reached Eve");
 		assertNoPrivateBody([options.prompt, options.tools]);
+		checkInstructions(options.prompt);
 		checkDescriptions(options.tools ?? []);
 		for (const result of toolResults) checkProjection(result.value);
 		const names = (options.tools ?? []).map((tool) => tool.name).sort();
