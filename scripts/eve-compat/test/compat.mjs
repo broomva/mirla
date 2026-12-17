@@ -38,7 +38,16 @@ import {
 } from "../protocol.mjs";
 
 const { MIRLA_DOCKER_SOCKET: socket, MIRLA_TEST_IMAGE: image } = process.env;
+const initiative = new URL(import.meta.url).searchParams.has("initiative");
 const privateMode = image !== undefined || socket !== undefined;
+if (initiative && !process.env.MIRLA_TEST_SOCKET)
+	throw Error(
+		"Use bash scripts/check.sh eve-initiative with disposable PostgreSQL.",
+	);
+if (initiative && privateMode)
+	throw Error(
+		"Use bash scripts/check.sh eve-initiative without Docker settings in the Node process.",
+	);
 if (
 	privateMode &&
 	(!process.env.MIRLA_TEST_SOCKET ||
@@ -57,7 +66,11 @@ const admin = randomBytes(32).toString("hex");
 const EVE_BIN = join(COMPAT_ROOT, "node_modules", ".bin", "eve");
 const WORKER_CONTROL_SCRIPT = join(
 	COMPAT_ROOT,
-	privateMode ? "private-server.mjs" : "worker-control-server.mjs",
+	initiative
+		? "initiative-server.mjs"
+		: privateMode
+			? "private-server.mjs"
+			: "worker-control-server.mjs",
 );
 
 const BUILTIN_TOOL_NAMES = [
@@ -300,9 +313,11 @@ function makeClient(baseUrl, token, extra = {}) {
 	});
 }
 
-const suite = privateMode
-	? "PA-03–07/14/15/19–22 private Eve tools and recovery"
-	: "PA-01/02/12/13/16/19 isolated Eve compatibility proof";
+const suite = initiative
+	? "PA-10/11/17/23–28 local approval and delegated work"
+	: privateMode
+		? "PA-03–07/14/15/19–22 private Eve tools and recovery"
+		: "PA-01/02/12/13/16/19 isolated Eve compatibility proof";
 
 describe(suite, () => {
 	const authSecret = randomBytes(32).toString("hex");
@@ -337,6 +352,11 @@ describe(suite, () => {
 			cpSync(join(COMPAT_ROOT, file), join(tempRoot, file), {
 				recursive: true,
 			});
+		if (initiative)
+			cpSync(
+				join(COMPAT_ROOT, "approval.mjs"),
+				join(tempRoot, "agent/tools/mirla_worker_control.mjs"),
+			);
 		if (privateMode) {
 			mkdirSync(join(tempRoot, "agent/instructions"));
 			cpSync(
@@ -373,7 +393,7 @@ describe(suite, () => {
 			`eve build failed:\n${build.stdout}\n${build.stderr}`,
 		);
 
-		if (privateMode) return;
+		if (privateMode || initiative) return;
 		bunControl = await startBunWorkerControl({
 			adminKey: admin,
 			secret: controlSecret,
@@ -997,6 +1017,204 @@ describe(suite, () => {
 				JSON.stringify({ before, after, digests: await invoke("digests") }),
 			);
 		});
+		return;
+	}
+	if (initiative) {
+		for (const mode of ["supersede", "approve", "deny", "retire"]) {
+			test(`restart while paused with ${mode}`, async (t) => {
+				const { baseUrl, command, restart } = await isolatedHost(t);
+				const { session, delivery } = await makeClient(
+					baseUrl,
+					tokenA,
+				).sessions.create({ message: "no-effect: setup" });
+				assert.equal((await delivery.result()).status, "completed");
+				const adminCall = async (action) => {
+					const response = await command(action, { session: session.id });
+					assert.equal(response.status, 200);
+					return response.data;
+				};
+				const initial = await adminCall("bind");
+				assert.deepEqual(initial, {
+					spent: 0,
+					held: 0,
+					requests: 0,
+					replies: 0,
+					wakes: 0,
+					notices: 0,
+				});
+				const paused = await (
+					await session.send("Check the citation")
+				).result();
+				assert.equal(paused.status, "awaiting-input");
+				assert.equal(paused.interactions.length, 1);
+				const [{ interactionId, request }] = paused.interactions;
+				assert.equal(request.kind, "approval");
+				assert.match(interactionId, /\S/);
+				await restart();
+				const resumed = makeClient(baseUrl, tokenA).sessions.attach(session.id);
+				await expectMissingSession(
+					makeClient(baseUrl, tokenB).sessions.attach(session.id),
+				);
+				assert.deepEqual(await adminCall("state"), initial);
+				const pausedEvents = (await resumed.snapshot()).events;
+				assert.equal(
+					pausedEvents.filter(
+						(e) =>
+							e.type === "turn.paused" &&
+							e.data.awaiting.some((a) => a.interactionId === interactionId),
+					).length,
+					1,
+				);
+				if (mode === "supersede" || mode === "retire") await adminCall(mode);
+				const answer = {
+					interactionId,
+					optionId: mode === "deny" ? "deny" : "approve",
+				};
+				const result = await (await resumed.respond([answer])).result({
+					signal: AbortSignal.timeout(12000),
+				});
+				assert.equal(result.status, "completed");
+				const answeredEvents = (await resumed.snapshot()).events;
+				if (mode === "deny") {
+					const requests = pausedEvents.filter(
+						(e) =>
+							e.type === "interaction.opened" &&
+							e.data.interactionId === interactionId,
+					);
+					assert.equal(requests.length, 1);
+					const deniedCall = requests[0].data.subject.callId;
+					assert.match(deniedCall, /\S/);
+					assert.deepEqual(
+						answeredEvents
+							.filter(
+								(e) =>
+									e.type === "call.settled" && e.data.callId === deniedCall,
+							)
+							.map((e) => e.data.outcome),
+						["rejected"],
+					);
+				}
+				const submitted = answeredEvents.filter(
+					(e) =>
+						e.type === "response.submitted" &&
+						e.data.interactionId === interactionId,
+				);
+				assert.equal(submitted.length, 1);
+				assert.equal(submitted[0].data.value.optionId, answer.optionId);
+				assert.equal(submitted[0].data.deliveryId, result.deliveryId);
+				assert.deepEqual(await adminCall("attempts"), {
+					attempts: mode === "deny" ? 0 : 1,
+				});
+				const after = await adminCall("state");
+				if (mode === "approve") {
+					assert.equal(
+						result.reply,
+						'worker-result:{"status":200,"result":"verified"}',
+					);
+					assert.ok(after.spent > 0 && after.spent <= 50);
+					assert.deepEqual(after, {
+						spent: after.spent,
+						held: 0,
+						requests: 1,
+						replies: 1,
+						wakes: 1,
+						notices: 0,
+					});
+				} else if (mode === "retire") {
+					assert.equal(
+						result.reply,
+						'worker-result:{"status":403,"result":"peer unavailable"}',
+					);
+					assert.ok(after.spent > 0 && after.spent <= 50);
+					assert.deepEqual(after, {
+						...initial,
+						wakes: 1,
+						requests: 1,
+						spent: after.spent,
+					});
+				} else {
+					if (mode === "supersede")
+						assert.equal(
+							result.reply,
+							'worker-result:{"status":409,"result":"superseded","revision":2}',
+						);
+					assert.deepEqual(after, initial);
+				}
+				// A new approved call on the same session must never reopen a consumed grant.
+				if (mode === "approve") {
+					const retry = await (
+						await resumed.send("Check the citation")
+					).result();
+					assert.equal(retry.status, "awaiting-input");
+					const [next] = retry.interactions;
+					assert.notEqual(next.interactionId, interactionId);
+					const stale = await (await resumed.respond([answer])).result();
+					const events = (await resumed.snapshot()).events;
+					// Eve 1.10 treats this stale answer as new input and withdraws
+					// the open interaction. A completed delivery is not an approval.
+					const start = events.findIndex(
+						(e) =>
+							e.type === "delivery.admitted" &&
+							e.data.deliveryId === stale.deliveryId,
+					);
+					assert.ok(start >= 0);
+					const opened = events
+						.slice(0, start)
+						.filter(
+							(e) =>
+								e.type === "interaction.opened" &&
+								e.data.interactionId === next.interactionId,
+						);
+					assert.equal(opened.length, 1);
+					const pendingCall = opened[0].data.subject.callId;
+					assert.match(pendingCall, /\S/);
+					const facts = events.slice(start);
+					assert.equal(
+						facts.some((e) => e.type === "response.submitted"),
+						false,
+					);
+					assert.deepEqual(
+						facts
+							.filter(
+								(e) =>
+									e.type === "interaction.settled" &&
+									e.data.interactionId === next.interactionId,
+							)
+							.map((e) => [e.data.outcome, e.data.reason]),
+						[["withdrawn", "superseded-by-message"]],
+					);
+					assert.deepEqual(
+						facts
+							.filter((e) => e.type === "call.settled")
+							.map((e) => [e.data.callId, e.data.outcome]),
+						[[pendingCall, "rejected"]],
+					);
+					assert.deepEqual(await adminCall("attempts"), { attempts: 1 });
+					assert.deepEqual(await adminCall("state"), after);
+					const fresh = await (
+						await resumed.send("Check the citation")
+					).result();
+					assert.equal(fresh.status, "awaiting-input");
+					const [again] = fresh.interactions;
+					assert.equal(
+						new Set([interactionId, next.interactionId, again.interactionId])
+							.size,
+						3,
+					);
+					const replay = await (
+						await resumed.respond([
+							{ interactionId: again.interactionId, optionId: "approve" },
+						])
+					).result();
+					assert.equal(
+						replay.reply,
+						'worker-result:{"status":409,"result":"consumed"}',
+					);
+					assert.deepEqual(await adminCall("attempts"), { attempts: 2 });
+					assert.deepEqual(await adminCall("state"), after);
+				}
+			});
+		}
 		return;
 	}
 	test("health, defaultTools off, operator info separation, and unauthenticated denial (PA-01/02)", async () => {

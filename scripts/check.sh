@@ -18,13 +18,15 @@ if [[ $mode == terminal || $mode == dialogue ]]; then
   if [[ $mode == dialogue ]]; then dialogue=true; else terminal=true; fi
   mode=full
 fi
+initiative=false
+if [[ $mode == eve-initiative ]]; then initiative=true; mode=eve; fi
 private=false
 if [[ $mode == eve-private ]]; then
   private=true
   mode=eve
   [[ -S ${MIRLA_DOCKER_SOCKET:-} && ${MIRLA_TEST_IMAGE:-} =~ ^sha256:[0-9a-f]{64}$ ]] || fail "Set the local Docker socket and pinned test image."
 fi
-[[ $mode == fast || $mode == full || $mode == eve ]] || fail "Expected fast, full, dialogue, terminal, eve or eve-private. Run bun run check or bun run check:fast."
+[[ $mode == fast || $mode == full || $mode == eve ]] || fail "Expected fast, full, dialogue, terminal, eve, eve-initiative or eve-private. Run bun run check or bun run check:fast."
 shift
 for tool in biome tsc turbo; do
   [[ -x node_modules/.bin/$tool ]] || fail "Missing $tool. Run bun install --frozen-lockfile."
@@ -50,6 +52,12 @@ run_tests() {
     return
   fi
   if [[ $mode == eve ]]; then
+    if $initiative; then
+      local -a local_only=(env -i PATH="$PATH" MIRLA_TEST_SOCKET="$MIRLA_TEST_SOCKET")
+      "${local_only[@]}" node --test --test-timeout=60000 scripts/eve-compat/test/initiative.mjs
+      "${local_only[@]}" bun --no-env-file test apps/worker/index.test.ts apps/worker/handoff.test.ts apps/worker/journey.test.ts
+      return
+    fi
     if $private; then
       local -a isolated=(env -i PATH="$PATH" MIRLA_TEST_SOCKET="$MIRLA_TEST_SOCKET" MIRLA_DOCKER_SOCKET="$MIRLA_DOCKER_SOCKET" MIRLA_TEST_IMAGE="$MIRLA_TEST_IMAGE")
       "${isolated[@]}" bun --no-env-file test scripts/eve-compat/artifact.test.ts scripts/eve-compat/catalog.test.ts scripts/eve-compat/cancellation.test.mjs
