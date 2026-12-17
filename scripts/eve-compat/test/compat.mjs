@@ -444,6 +444,26 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 				/Recall confirmation persisted/,
 			);
 		});
+		test("recall confirmation belongs only in system content, never a tool schema", () => {
+			const marker = "scoped-recall-confirmed";
+			const prompt = [{ role: "system", content: marker }];
+			const tool = {
+				name: "memory_search",
+				description:
+					"Authorized synthetic private check: memory.search memo-hit",
+				inputSchema: { type: "object" },
+			};
+			assert.equal(checkInstructions(prompt), true);
+			assert.equal(checkDescriptions([tool]), true);
+			const leaked = {
+				...tool,
+				inputSchema: { ...tool.inputSchema, description: marker },
+			};
+			assert.throws(
+				() => checkDescriptions([leaked]),
+				/Recall marker outside system content/,
+			);
+		});
 		test("model descriptions reject even a transient handle", () => {
 			const name = "memory_search";
 			const description =

@@ -62,7 +62,10 @@ export function checkSnapshot(snapshot) {
 }
 
 export function checkDescriptions(tools) {
-	if (handlePattern.test(JSON.stringify(tools)))
+	const serialized = JSON.stringify(tools);
+	if (serialized.includes(recallMarker))
+		throw Error("Recall marker outside system content");
+	if (handlePattern.test(serialized))
 		throw Error("Unexpected private tool description");
 	let memoHit;
 	for (const tool of tools) {
