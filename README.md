@@ -48,6 +48,8 @@ For [free-form synthetic messages](scripts/eve-compat/README.md#free-form-synthe
 
 For the optional [Eve comparison](scripts/eve-compat/README.md), use Node 26 and npm 11.19 alongside Bun. Run `(cd scripts/eve-compat && npm ci --ignore-scripts --no-audit --no-fund)` and then `bash scripts/check.sh eve`. Use `bash scripts/check.sh eve-initiative` for [approval restart and delegation](scripts/eve-compat/README.md#approval-and-delegation). With the [local Docker prerequisites](packages/sandbox/README.md#local-tests), run [the private tools comparison](scripts/eve-compat/README.md#private-tools) using `bash scripts/check.sh eve-private`.
 
+The [synthetic spreadsheet exercise](evals/personal/AGENTS.md#portable-spreadsheet-exercise) runs a scripted comparison in local Docker and checks the reopened workbook and report against public fixtures.
+
 Run `bun run check apps/agent` for the [portable tool exercise](apps/agent/AGENTS.md#synthetic-replay) with a scripted model, private workspace, memory, skills and a recoverable follow-up. Isolated compute requires the optional local Docker settings. The [portable agent dialogue](evals/personal/AGENTS.md#portable-agent-dialogue) exercises two file revisions, a quiet turn and local replies through `createAgent` with disposable PostgreSQL. It can [reconcile an interrupted second inference](evals/personal/AGENTS.md#recover-an-interrupted-portable-read-response) with an independent receipt. Run [the reconnect terminal](scripts/eve-compat/README.md#reconnect-after-an-interrupted-model-response) with `--portable` to exercise that path through local Eve. The default uses a separate worker fixture.
 
 ```sh

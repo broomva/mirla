@@ -3,6 +3,8 @@
 Run `bun test evals/personal/fixtures` from the repository root. All data is synthetic.
 ExcelJS creates and reopens XLSX files in memory. The evaluator needs no service or model.
 
+For the separate [portable spreadsheet exercise](../AGENTS.md#portable-spreadsheet-exercise), use disposable PostgreSQL and a pinned local Docker image.
+
 ## Runner contract
 
 Provide the candidate with the request, clock, deadline, current versions and files from
@@ -40,7 +42,9 @@ language or tool sequence enters the score.
 - Use a visible, unprotected `Comparison` sheet with literal columns `Claim`,
   `Cents`, `Status`, `Proofs`. Include every claim once. Use numeric cents and
   comma-separated proof IDs without spaces, leaving the cell blank for missing
-  evidence. Finish with `Verified cents` and the numeric total in columns A and B.
+  evidence. Finish with `Verified cents` in column A and a literal numeric total
+  in column B. The grader rejects formulas even when the cached result is
+  accurate. Compute the sum before writing the cell.
   Format cents and totals as General or plain numbers (e.g. `0`, `#,##0` or
   `0.00`). Labels and identifiers also accept Text. Custom formats
   can conceal the displayed contents. The grader checks stored values and

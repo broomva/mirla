@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { SQL } from "bun";
 import { Pool } from "pg";
 import { Billing } from "../../packages/billing";
-import { Goals } from "../../packages/commitments/goals";
+import { Goals, type Mandate } from "../../packages/commitments/goals";
 import {
 	createAuth,
 	createIdentity,
@@ -78,7 +78,15 @@ export interface Fixture {
 
 export async function withFixture<T>(
 	exercise: (f: Fixture, observer: Pick<Pool, "query">) => Promise<T>,
-	{ notify = false } = {},
+	{
+		notify = false,
+		prepare,
+	}: {
+		notify?: boolean;
+		prepare?: (
+			scope: Pick<Fixture, "workspace" | "execution" | "projectId">,
+		) => Promise<Mandate>;
+	} = {},
 ): Promise<T> {
 	const socket = process.env.MIRLA_TEST_SOCKET;
 	if (!socket || !/^\/tmp\/mirla\.[a-zA-Z0-9]+$/.test(socket))
@@ -191,14 +199,18 @@ export async function withFixture<T>(
 		const goals = new Goals(db);
 		const task = await goals.create(
 			execution,
-			{
-				outcome: "Inspect the saved itinerary and verify its digest",
-				success: "Verified itinerary facts and file digest",
-				stop: "One grounded response",
-				audience: "owner",
-				inputs: { project: projectId, revision: revisionId },
-				capabilities: notify ? [...capabilities, "notify"] : [...capabilities],
-			},
+			prepare
+				? await prepare({ workspace, execution, projectId })
+				: {
+						outcome: "Inspect the saved itinerary and verify its digest",
+						success: "Verified itinerary facts and file digest",
+						stop: "One grounded response",
+						audience: "owner",
+						inputs: { project: projectId, revision: revisionId },
+						capabilities: notify
+							? [...capabilities, "notify"]
+							: [...capabilities],
+					},
 			new Date(Date.now() + 300_000),
 			"tokens",
 			50,
