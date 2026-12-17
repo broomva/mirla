@@ -126,3 +126,21 @@ local(
 	},
 	30000,
 );
+
+local(
+	"Reject a report that changes during UTF-8 encoding before publication",
+	async () => {
+		const model = scripted((ctx) =>
+			ctx.evidence.length
+				? wait
+				: call("computer.run", {
+						code: String.raw`printf '%s' '{"workbook":"YQ==","report":"Meeting \ud800"}' > /stage/0`,
+						inputs: JSON.parse(ctx.assignment.inputs.pins),
+					}),
+		);
+		await expect(runMeeting("initial", computer(), model)).rejects.toThrow(
+			"Report must round-trip through UTF-8",
+		);
+	},
+	30000,
+);

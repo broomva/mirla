@@ -22,7 +22,12 @@ function decode(text: string) {
 	assert(typeof bundle.workbook === "string" && bundle.workbook.length);
 	const bytes = Buffer.from(bundle.workbook, "base64");
 	assert(bytes.toString("base64") === bundle.workbook);
-	return { workbook: bytes, report: Buffer.from(bundle.report) };
+	const report = Buffer.from(bundle.report, "utf8");
+	assert(
+		report.toString("utf8") === bundle.report,
+		"Report must round-trip through UTF-8",
+	);
+	return { workbook: bytes, report };
 }
 
 async function publish(
