@@ -181,9 +181,14 @@ export async function publishAndVerify(
 export async function runArtifact(
 	f: Fixture,
 	computer: Computer,
-	check: () => Promise<void> = () => requireAuthority(f),
+	check: (phase: "compute" | "release") => Promise<void> = () =>
+		requireAuthority(f),
 ): Promise<ComputerResult> {
-	return assertComputerResult(
-		await compute(computer, f.workspace, f.execution, artifactInput(f), check),
+	const result = assertComputerResult(
+		await compute(computer, f.workspace, f.execution, artifactInput(f), () =>
+			check("compute"),
+		),
 	);
+	await check("release");
+	return result;
 }

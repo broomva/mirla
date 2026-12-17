@@ -255,12 +255,11 @@ describe.skipIf(!hasPostgres || !dockerComputer)(
 		test("authorization withdrawal before output release and before publication blocks release and leaves no artifact", async () => {
 			const computer = requireDocker();
 			await withFixture(async (f) => {
-				let checks = 0;
+				let releasing = false;
 				await expect(
-					runArtifact(f, computer, async () => {
-						checks++;
-						if (checks === 6) {
-							// Withdraw after container finishes, before output release.
+					runArtifact(f, computer, async (phase) => {
+						if (phase === "release") {
+							releasing = true;
 							await f.db`update identity_goal set state='revoked'
 								where person_id=${f.execution.personId}
 								and workspace_id=${f.execution.workspaceId}
@@ -269,7 +268,10 @@ describe.skipIf(!hasPostgres || !dockerComputer)(
 						await requireAuthority(f);
 					}),
 				).rejects.toThrow("Authorization withdrawn");
-				expect(checks).toBe(6);
+				expect(releasing).toBe(true);
+				const [published] =
+					await f.db`select count(*)::int as total from workspace_revision where project_id=${f.projectId} and path=${ARTIFACT_PATH}`;
+				expect(published.total).toBe(0);
 
 				await expect(
 					f.workspace.export(f.execution, f.revisionId),

@@ -588,9 +588,21 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 				403,
 			);
 			assert.equal((await probe({ session: randomUUID() })).status, 403);
+			const original = await probe();
+			assert.equal(original.status, 200);
+			assert.equal(original.data.length, 5);
+			await invoke("refresh");
 			const granted = await probe();
 			assert.equal(granted.status, 200);
 			assert.equal(granted.data.length, 5);
+			for (const { handle } of original.data) {
+				assert.ok(
+					!granted.data.some((row) => row.handle === handle),
+					"Handle survived refresh",
+				);
+				assert.equal((await probe({ action: "read", handle })).status, 403);
+			}
+			assert.deepEqual(await invoke("reads"), []);
 			assert.equal(
 				(await probe({ action: "read", handle: randomUUID() })).status,
 				403,

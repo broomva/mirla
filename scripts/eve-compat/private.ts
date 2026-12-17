@@ -153,7 +153,6 @@ export async function privateComparison(
 		);
 		const goals = new Goals(db);
 		const operation = crypto.randomUUID();
-		const computeHandle = crypto.randomUUID();
 		let owner: string | undefined;
 		let executions = 0;
 		let published: Awaited<ReturnType<typeof publishAndVerify>> | undefined;
@@ -199,14 +198,23 @@ export async function privateComparison(
 			const entries = await catalog.current();
 			if (entries.length !== 4) throw new CatalogAccessDenied();
 		};
-		let issued = await catalog.list();
-		assert.equal(issued.length, 4);
+		async function issue() {
+			const entries = await catalog.list();
+			if (!entries.length) return;
+			assert.equal(entries.length, 4);
+			return { entries, computeHandle: crypto.randomUUID() };
+		}
+		let issued = await issue();
+		assert(issued);
 		async function route(path: string, body: Record<string, unknown>) {
 			switch (path) {
 				case "/control/v1/admit":
 					if (owner || typeof body.session !== "string" || !body.session)
 						return answer(409);
 					owner = body.session;
+					return answer(200);
+				case "/control/v1/refresh":
+					issued = await issue();
 					return answer(200);
 				case "/control/v1/rebind": {
 					if (
@@ -220,8 +228,8 @@ export async function privateComparison(
 					owner = body.session;
 					deniedHooks.clear();
 					const setup = { sourceDenied: false };
-					issued = await observation.run(setup, () => catalog.list());
-					assert.equal(issued.length, 0);
+					issued = await observation.run(setup, issue);
+					assert.equal(issued, undefined);
 					assert(setup.sourceDenied);
 					return answer(200);
 				}
@@ -292,7 +300,8 @@ export async function privateComparison(
 		async function operate(body: Record<string, unknown>) {
 			await check();
 			// Discovery and recall share the same issuance. Neither rotates a live tool during execution.
-			const entries = issued;
+			if (!issued) return answer(403);
+			const { entries, computeHandle } = issued;
 			if (body.action === "list")
 				return answer(200, [
 					...entries,
@@ -306,7 +315,6 @@ export async function privateComparison(
 					return answer(409);
 				executions++;
 				const result = await runArtifact(scoped, computer, check);
-				await check();
 				published = await publishAndVerify(scoped, result);
 				assert.equal(published.sha256, baseline.output);
 				// The destination accepted the artifact. No settlement until independent lookup.
