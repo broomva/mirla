@@ -181,6 +181,9 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 					expect(await (await request("recover")).json()).toEqual(pending);
 				f.workspace.history = history;
 				expect(attempts).toHaveLength(2);
+				for (let i = 0; i < 2; i++)
+					expect(await (await request("recover")).json()).toEqual(pending);
+				expect(attempts).toHaveLength(4);
 				f.workspace.export = async (...args) => {
 					const file = await exportRevision(...args);
 					const { buffer, byteOffset, byteLength } = file.content;
@@ -211,7 +214,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 						settled: 1,
 					});
 				expect(attempts).toEqual(
-					Array(5 + 2 * contradictions.length).fill(attempts[0]),
+					Array(7 + 2 * contradictions.length).fill(attempts[0]),
 				);
 				const rows =
 					await f.db`select revision_id from workspace_revision join workspace_publication using(revision_id) where project_id=${f.projectId} and path=${ARTIFACT_PATH}`;
