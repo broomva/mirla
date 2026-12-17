@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { scripted } from "../../apps/worker/handoff";
+import { scripted, wait } from "../../apps/worker/handoff";
 import { withDialogue } from "../../evals/personal/integration/dialogue";
 import { callControlEndpoint } from "./protocol.mjs";
 import { listen } from "./serve.mjs";
@@ -159,4 +159,139 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 		});
 	},
 	15000,
+);
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"free dialogue reopens corrections across a silent turn without redispatch",
+	async () => {
+		await withDialogue(
+			async (s) => {
+				const inputs = [
+					"Use Amber for the parcel.",
+					"Correction: use Cobalt. Do not respond.",
+					"Which parcel color now?",
+					"Wait.",
+					"Still wait.",
+					"Confirm it again.",
+				];
+				const answers = ["Amber", null, "Cobalt", null, null, "Cobalt"];
+				const seen = [];
+				const { route, close } = terminalRoute(
+					s,
+					() => {
+						const model = scripted((ctx) => {
+							const history = JSON.parse(ctx.recent.at(-1)).dialogue;
+							seen.push(history);
+							const last = history.at(-1).text;
+							if (
+								last.toLowerCase().endsWith("wait.") ||
+								last.includes("Do not respond")
+							)
+								return wait;
+							return {
+								kind: "answer",
+								text:
+									history
+										.find((m) => m.text.startsWith("Correction:"))
+										?.text.split(" ")[2]
+										.slice(0, -1) ?? "Amber",
+							};
+						});
+						return {
+							...model,
+							async *stream(ctx, dispatch) {
+								const result = yield* model.stream(ctx, dispatch);
+								return {
+									...result,
+									actual: result.decision.kind === "yield" ? 0 : 1,
+								};
+							},
+						};
+					},
+					true,
+				);
+				const session = crypto.randomUUID();
+				const tool = crypto.randomUUID(),
+					admin = crypto.randomUUID();
+				const server = listen(route, close, false, tool, admin);
+				const request = (
+					action,
+					turn,
+					fields = {},
+					operator = action !== "operation",
+				) =>
+					callControlEndpoint({
+						baseUrl: server.url.origin,
+						secret: operator ? admin : tool,
+						caller: operator ? "compat-harness" : "eve-host",
+						path: `/control/v1/${action}`,
+						payload: {
+							session,
+							turn,
+							callId: `free-${turn}`,
+							principal: "mirla-compat:user:principal-a",
+							...fields,
+						},
+					});
+				try {
+					expect((await request("bind", 0)).status).toBe(200);
+					expect(
+						(await request("input", 1, { message: "forbidden" }, false)).status,
+					).toBe(401);
+					expect((await request("operation", 1)).status).toBe(403);
+					expect((await request("input", 1, { message: " " })).status).toBe(
+						403,
+					);
+					const expected = [];
+					for (const [i, message] of inputs.entries()) {
+						const turn = i + 1;
+						expect(
+							(await request("input", turn, { message, session: "other" }))
+								.status,
+						).toBe(403);
+						expect((await request("input", turn, { message })).status).toBe(
+							200,
+						);
+						expect(
+							(await request("input", turn, { message: "alternate" })).status,
+						).toBe(403);
+						const submitted = await request("operation", turn);
+						expect(submitted.data).toEqual({ callId: `free-${turn}` });
+						expect((await request("operation", turn)).status).toBe(403);
+						const reply = await request("observe", turn);
+						expect(reply.status).toBe(200);
+						const receipt = reply.data;
+						expected.push({ role: "user", text: message });
+						expect(seen[i]).toEqual(expected);
+						expect(receipt).toMatchObject({
+							turn,
+							text: answers[i],
+							messages: expected.length,
+							grade: "pending",
+							turnGrade: "pending",
+							spent: answers.slice(0, turn).filter(Boolean).length,
+							held: 0,
+							pending: 0,
+						});
+						expect(receipt.events.at(-1)).toBe(
+							answers[i] === null ? "silence.checked" : "delivery.opened",
+						);
+						if (answers[i] !== null)
+							expected.push({ role: "assistant", text: answers[i] });
+						expect((await request("observe", turn)).status).toBe(403);
+						expect(seen).toHaveLength(turn);
+					}
+					expect((await request("input", 7, { message: "extra" })).status).toBe(
+						403,
+					);
+					expect(seen).toHaveLength(6);
+				} finally {
+					close();
+					server.stop(true);
+				}
+			},
+			{ free: true },
+		);
+	},
+	20000,
 );

@@ -32,11 +32,25 @@ For trusted synthetic tests, the Bun entry point exports `runTerminal(makeModel)
 
 Run `bash scripts/check.sh eve-dogfood --interactive` with the same setup and commands. Omit the flag for replay. Both terminal modes allow 20 seconds per prompt and 180 seconds overall. Use a private terminal and synthetic inputs only. The observation fixture adds a calendar disclaimer, so the first turn and cumulative grade stay `pending`. The correction and quiet turn each grade `passed` individually.
 
-Only this mode enables the operator’s signed `/control/v1/observe` endpoint. To replay saved synthetic decisions offline, a trusted Bun entry point can call `runTerminal(makeModel, { dogfood: true })` with the observation client. The factory supplies one fresh model per turn. No provider configuration is read by the CLI. The Eve tool receives only a call ID.
+Both observation modes enable the operator’s signed `/control/v1/observe` endpoint. To replay saved synthetic decisions offline, a trusted Bun entry point can call `runTerminal(makeModel, { dogfood: true })` with the observation client. The factory supplies one fresh model per turn. No provider configuration is read by the CLI. The Eve tool receives only a call ID.
 
 An observed reply confirms authorized local delivery. It can be **wrong**. Read `turnGrade` and cumulative `grade` on stderr even when the transport check succeeds. A failed or pending grade stays visible. The strict `/control/v1/release` still requires both grades to pass. A withheld response includes a reason code without reply text. Missing verification, unsafe output or a reply on the quiet turn blocks observation too.
 
 Run `bun run check scripts/eve-compat/terminal.test.mjs` for the signed route controls. A wrong room must retain a failed grade. Revocation before reopening must withhold the reply.
+
+## Free-form synthetic dialogue
+
+Use the same frozen installs and a private terminal. Run `bash scripts/check.sh eve-free --interactive` and type synthetic messages, one per line. End with EOF. For an offline replay, run
+
+```sh
+printf '%s\n' 'The label is Amber.' 'Change the label to Cobalt. No reply.' 'What is the label?' | bash scripts/check.sh eve-free
+```
+
+Expect only `Label: Amber.` and `Label: Cobalt.` on stdout. The middle message stays in history without an assistant entry. Receipts on stderr should show 1, 3 and 4 messages, zero holds and zero pending charges. Cumulative spend can stay flat for zero-cost decisions. It must never decrease or exceed the shared 50-unit budget. All free-form grades and live continuity remain pending. The offline double recognizes simple label changes and requests for silence. Other replies may be generic or incorrect.
+
+The client accepts up to six nonblank UTF-8 lines of at most 512 bytes within 180 seconds overall. A blank line must fail before dispatch. Only the signed operator stages message text. Eve receives an ordinal command and an opaque call ID. Each turn restarts the Eve listener after the first and reopens the authorized transcript in the worker. Output remains limited to 240 printable ASCII characters per answer. Do not enter personal information. The local database is disposable.
+
+For a trusted synthetic model adapter, use the Bun entry point `runTerminal(makeModel, { dogfood: true, free: true })` with the free client. Return a fresh EveModel per turn. Read the ordered dialogue from the last recent context entry and choose one answer or yield. The worker rechecks the stored ledger and delivery before observation. No provider is configured by this command. Run `bun run check scripts/eve-compat/terminal.test.mjs` for the independent parcel correction, duplicates and silence checks.
 
 ## Approval and delegation
 

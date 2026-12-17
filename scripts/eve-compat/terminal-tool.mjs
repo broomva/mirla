@@ -4,7 +4,13 @@ import { callControlEndpoint } from "../../protocol.mjs";
 
 export default defineTool({
 	description: "Submit one local synthetic dialogue turn.",
-	inputSchema: z.strictObject({ turn: z.number().int().min(1).max(3) }),
+	inputSchema: z.strictObject({
+		turn: z
+			.number()
+			.int()
+			.min(1)
+			.max(process.env.MIRLA_TERMINAL === "free" ? 6 : 3),
+	}),
 	async execute({ turn }, ctx) {
 		const response = await callControlEndpoint({
 			baseUrl: process.env.MIRLA_CONTROL_URL,

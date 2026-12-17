@@ -41,6 +41,7 @@ const { MIRLA_DOCKER_SOCKET: socket, MIRLA_TEST_IMAGE: image } = process.env;
 const terminal = new URL(import.meta.url).searchParams.has("terminal");
 const dogfood =
 	terminal && new URL(import.meta.url).searchParams.has("dogfood");
+const free = dogfood && new URL(import.meta.url).searchParams.has("free");
 const initiative = new URL(import.meta.url).searchParams.has("initiative");
 const privateMode = image !== undefined || socket !== undefined;
 if (terminal && (privateMode || initiative || !process.env.MIRLA_TEST_SOCKET))
@@ -178,7 +179,11 @@ async function stopChild(child, signal = "SIGTERM", graceMs = 3000) {
 async function startBunWorkerControl({ secret, adminKey }) {
 	const child = spawn(
 		"bun",
-		["--no-env-file", WORKER_CONTROL_SCRIPT, ...(dogfood ? ["--dogfood"] : [])],
+		[
+			"--no-env-file",
+			WORKER_CONTROL_SCRIPT,
+			...(free ? ["--free"] : dogfood ? ["--dogfood"] : []),
+		],
 		{
 			cwd: COMPAT_ROOT,
 			env: {
@@ -275,7 +280,7 @@ async function startEveServer({
 				NITRO_PORT: String(port),
 				EVE_TELEMETRY_DISABLED: "1",
 				EVE_SCHEDULES_DISABLED: "1",
-				MIRLA_TERMINAL: terminal ? "1" : "0",
+				MIRLA_TERMINAL: free ? "free" : terminal ? "1" : "0",
 				MIRLA_PRIVATE_COMPARISON: privateMode ? "1" : "0",
 				MIRLA_PAUSE_AFTER_RECEIPT: pause ? "1" : "0",
 				WORKFLOW_LOCAL_DATA_DIR: join(hostRoot, ".eve", ".workflow-data"),
@@ -1050,6 +1055,7 @@ describe(suite, () => {
 							makeClient(baseUrl, tokenB).sessions.attach(id),
 						),
 					dogfood,
+					free,
 				);
 			},
 		);
