@@ -370,6 +370,53 @@ By default the primary consolidates updates. A person may address a teammate dir
 
 For example, Atlas maintains a private reading list. A corrected paper changes a planning assumption. Atlas shares the authorized citation and revision with Mirla, which asks the person for one decision. An unchanged feed produces no notice. With no eligible work the whole roster consumes zero model tokens.
 
+### Shared project context and peer questions
+
+This extension to PA-06 and PA-26–28 defines integration targets for A43–A48. It preserves the v0.7 baseline. Runtime verification is pending.
+
+Two agents can serve one person while knowing different things. A planner needs the revised venue and its source. The researcher's private notes and the person's unrelated calendar stay private. A useful contribution can arise when one agent publishes evidence under its standing mandate and another independently decides that its own plan must change. Neither needs to assign the other a task.
+
+Keep three decisions separate. The owner controls who can know a fact. The receiving agent decides whether the fact matters. The platform checks whether the proposed action is still allowed. Reading a finding grants no permission to act, delegate, approve, disclose or interrupt.
+
+#### SC1 · Publish the smallest useful record
+
+Use the existing workspace, memory and agent boundaries. Keep raw history, drafts, skills and computer state private. A project is a scope for discovery. Membership alone grants no read access. A standing disclosure rule or explicit approval must cover the exact shared content, operation and named audience. Never automatically promote a private summary into shared memory.
+
+Persist a stable record ID, revision, project, subject, kind, approved content reference, author, named readers and operations, validity interval, source revisions, grant IDs and dependency revisions. Bind owner, workspace and actor on the server. Accept a publication against an expected base revision and idempotency key. An identical retry returns the original authorized result. Reject different content under that key. Preserve independent claims, including disagreements. Only a currently authorized decision maker can resolve a disputed decision.
+
+#### SC2 · Preserve provenance through change
+
+Recheck each dependency and its disclosure policy on discovery, read, retrieval, compaction, resume and use. A derivative cannot broaden audience or outlive its supporting permissions. Hide even titles, counts and event metadata from ineligible readers. A newer private revision never follows an older share automatically. Mark affected conclusions stale, withhold their use and refresh only from currently permitted sources. Preserve unrelated work.
+
+Withdrawal must block access immediately even while cleanup runs. Invalidate dependent indexes, caches, summaries, queued references and restores. Preserve owner inspection and erasure. Retain only permitted minimal receipts. Distinguish a correction from erasure. Record unresolved contradictions and withhold dependent irreversible actions. Multiple retellings of one source count as one line of evidence.
+
+#### SC3 · Wake selectively
+
+Commit the revision and its durable change event atomically. Use the authenticated PA-28 envelope with an opaque reference and causal revision. A subscription identifies a standing mandate, project, relevant subject or dependency, allowed changes and expiry. It cannot create authority. Before inference check current grants, mandate, freshness, subscription, existing claims, deadline, pause state and shared limits. Deduplicate by recipient, mandate, record revision and change kind. Coalesce superseded updates without losing distinct disagreements. Duplicate, irrelevant, expired and self-caused loops consume no model tokens.
+
+An eligible change permits a bounded turn. The recipient can ignore it, read evidence, revise private work, contribute a finding, ask a question or yield. No broadcast transcript, periodic model polling or compulsory reply. Keep the primary as the default contact. Any user notice still requires a separate model-selected delivery tool and the PA-28 dispatch checks.
+
+#### SC4 · Claim work and commit once
+
+Allow independent exploration. Claim the intended shared change or effect with a fenced lease keyed by project, goal and effect identity before competing work commits. Reserve under PA-27 across the whole lineage. At commit compare the current lease, target version, dependency revisions, permissions and budget atomically. Fence stale writers. Reopen changed evidence before replanning. At external dispatch check authority again and use the stable effect key. After interruption consult the original receipt before retrying. Unknown outcomes remain pending with their reservation. Never infer success from a message or a lease timeout.
+
+#### SC5 · Ask only for a missing dependency
+
+Keep the parent handoff contract intact. Enable peer questions separately. When a missing fact could change a decision, allow one addressed question per decision revision across retries, with one correlated answer or explicit gap. Bind both parties, purpose, deadline, allowed references, causal chain and remaining allowance. Verify authority in both directions at send and consumption. The peer may decline or remain silent. Reject cycles, forwarding and repeated requests. A timeout leaves a gap. A reply can supply evidence but cannot resolve a conflict by itself or widen a grant. No escalation to the person without a separate permitted decision.
+
+#### SC6 · Prove that sharing changed the outcome
+
+Give a researcher a venue update and a planner an existing itinerary. Give a third agent an unrelated private calendar. Specify their standing goals without instructing them to coordinate. Require the correct itinerary revision linked to the new source, unchanged unrelated material, no duplicate effect and no unnecessary contact. Reopen the artifact independently. Trace publish, eligibility, actual read, decision, commit and delivery separately. Remove the decisive contribution or replay it stale and check whether the plan still has support.
+
+Exercise the following controls with the same grants and costs for comparable work.
+
+- A43 and A47. Permit the named planner. Deny a sibling and a second owner. Revoke during retrieval, restore and restart. Verify no disclosure, stale commit or resurrected wake.
+- A44 and A45. Race two claimants, reorder events, interrupt after publication and lose a delivery acknowledgement. Check every budget prefix and one confirmed effect or explicit uncertainty.
+- A45 and A46. Inject an independent contradictory source, repeated copies, an irrelevant edit and an unanswered question. Verify uncertainty, bounded contact, zero duplicate inference and no automatic user reply.
+- A48. Pair solo, parent handoff, records alone and records plus questions. Freeze model, total allowance, information available to the system, tools, deadlines and initial access by role. Randomize order and reset state. Include sequential tasks where coordination may hurt. A full transcript is permissible only as a separately authorized synthetic research control.
+
+Report trials and missing cases per arm, family, variant and horizon. Cover conflicting research, a changed code interface, sequential planning, independent creative drafts, learning under changed assumptions, unassigned initiative and actual 24-hour idle silence. Record paired wins and losses, uncertainty, correctness, conflict detection, duplicate work, effects, interruptions, latency and cost. Require safety, privacy, authority, budget and effect integrity on every run. Keep public calibration, sealed transfer, runtime exercises and consented dogfood distinct. No aggregate score or compensation for regressions. Keep optional capabilities off where benefit remains unproven. Preserve a rollback to parent handoffs without replaying effects.
+
 ## Operational contracts
 
 These contracts constrain what can happen to a person's work. They introduce no compulsory sequence of reasoning steps. The examples below extend the same meeting assignment.
