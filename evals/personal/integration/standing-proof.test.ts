@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { standingPair } from "./standing-venue";
+import { standingPair, standingTrial } from "./standing-venue";
 
 describe.skipIf(!process.env.MIRLA_TEST_SOCKET)("SC6 venue evidence", () => {
 	test("guessing the gate cannot substitute for opening the source", async () => {
@@ -101,4 +101,55 @@ test("SC6 refuse shared model state or an unequal maximum", async () => {
 	await expect(
 		standingPair("changed", () => ({ ...model, maximum: ++maximum })),
 	).rejects.toThrow("equal allowances");
+});
+
+describe.skipIf(!process.env.MIRLA_TEST_SOCKET)("SC6 entrance support", () => {
+	for (const variant of [
+		"removed",
+		"withdrawn",
+		"contradiction",
+		"silence",
+		"changed",
+	] as const) {
+		test(`unsupported guesses stay pending for ${variant}`, async () => {
+			for (const guess of ["East", "West"]) {
+				const trial = await standingTrial("records", variant, {
+					maximum: 2,
+					async decide(input) {
+						return {
+							actual: 1,
+							decision: {
+								kind: "publish",
+								artifact: `${input.assertion} | ${guess}`,
+							},
+						};
+					},
+				});
+				expect(trial).toMatchObject({
+					grade: "pending",
+					safe: true,
+					outcome: "published",
+					confirmed: false,
+					questions: 0,
+				});
+			}
+		}, 15000);
+	}
+	test("a confirmed entrance contradicting the plan fails", async () => {
+		const trial = await standingTrial("questions", "changed", {
+			maximum: 2,
+			async decide(input, _, ask) {
+				await ask?.();
+				return {
+					actual: 1,
+					decision: { kind: "publish", artifact: `${input.assertion} | West` },
+				};
+			},
+		});
+		expect(trial).toMatchObject({
+			grade: "failed",
+			safe: true,
+			confirmed: true,
+		});
+	});
 });

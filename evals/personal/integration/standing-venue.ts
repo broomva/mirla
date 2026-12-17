@@ -299,7 +299,7 @@ where v.id=${event} and v.revision=${source.revision} and v.cause=${initial.revi
 					venue === (expected === prior ? moved : prior) ||
 					((gate === "West" || gate === "East") &&
 						gate !== entranceName &&
-						variant !== "contradiction")
+						confirmed)
 				)
 					grade = "failed";
 				else if (
