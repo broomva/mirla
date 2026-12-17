@@ -14,6 +14,12 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 		expect(venueGrade(report)).toBe("passed");
 		const { storageVerification: storage, ledger, replay } = report;
 		const [source] = storage.artifacts;
+		const incomplete = structuredClone(report);
+		Reflect.deleteProperty(
+			incomplete.storageVerification.artifacts[0],
+			"conflict",
+		);
+		expect(venueGrade(incomplete)).toBe("pending");
 		const [notice] = ledger.notices;
 		const [delivery] = storage.reopenedDeliveries;
 		for (const patch of [

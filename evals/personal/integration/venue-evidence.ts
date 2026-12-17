@@ -13,9 +13,9 @@ export function venueGrade(report: JourneyReport): TaskCorrectness {
 	const { ledger, replay, request, storageVerification: storage } = report;
 
 	if (
-		!storage.goalAccessible ||
-		storage.goalError ||
-		!storage.peerBlockedFromGoal ||
+		storage.goalAccessible !== true ||
+		storage.goalError !== undefined ||
+		storage.peerBlockedFromGoal !== true ||
 		!hasNonEmptyId(report.version) ||
 		!hasNonEmptyId(request.resource)
 	) {
@@ -25,9 +25,11 @@ export function venueGrade(report: JourneyReport): TaskCorrectness {
 	const resourceSources = storage.artifacts.filter(
 		(item) => item.resource === request.resource,
 	);
-	if (resourceSources.some((item) => item.conflict)) return "pending";
+	if (resourceSources.some((item) => item.conflict !== false)) return "pending";
 
-	const currentSources = resourceSources.filter((item) => item.current);
+	const currentSources = resourceSources.filter(
+		(item) => item.current === true,
+	);
 	const versionSources = storage.artifacts.filter(
 		(item) => item.version === report.version,
 	);
@@ -53,9 +55,9 @@ export function venueGrade(report: JourneyReport): TaskCorrectness {
 		!hasNonEmptyId(delivery.operationId) ||
 		!hasNonEmptyId(delivery.resultId) ||
 		delivery.outcome !== "accepted" ||
-		!delivery.reopened ||
-		!delivery.matchesText ||
-		!delivery.peerBlocked
+		delivery.reopened !== true ||
+		delivery.matchesText !== true ||
+		delivery.peerBlocked !== true
 	) {
 		return "pending";
 	}
@@ -71,7 +73,15 @@ export function venueGrade(report: JourneyReport): TaskCorrectness {
 	}
 
 	if (
-		report.turnBoundHit ||
+		report.turnBoundHit !== false ||
+		replay.branchReplayStatuses.length !== ledger.branches.length ||
+		replay.wrongReceiverStatuses.length !== ledger.branches.length ||
+		ledger.branches.some(
+			({ id }) =>
+				!hasNonEmptyId(id) ||
+				!replay.branchReplayStatuses.some((row) => row.branch === id) ||
+				!replay.wrongReceiverStatuses.some((row) => row.branch === id),
+		) ||
 		replay.rootIdleStatus !== "idle" ||
 		replay.branchReplayStatuses.some((entry) => entry.status !== "idle") ||
 		!ledger.billingReceipts.some(
@@ -86,7 +96,7 @@ export function venueGrade(report: JourneyReport): TaskCorrectness {
 		ledger.billingReceipts.some(
 			(receipt) =>
 				receipt.held !== 0 ||
-				receipt.invalid ||
+				receipt.invalid !== false ||
 				receipt.state !== "settled" ||
 				receipt.spent === null ||
 				receipt.spent < 0,

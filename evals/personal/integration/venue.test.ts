@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { call, messages, scripted, wait } from "../../../apps/worker/handoff";
 import { venueBaselines, venueTrial } from "./venue";
 
+import { venueGrade } from "./venue-evidence";
+
 function control(
 	arm: "solo" | "parent",
 	mode: "use" | "ignore" | "remove" = "use",
@@ -72,6 +74,18 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)("SC6 venue calibration", () => {
 			expect(t.report.ledger.held).toBe(0);
 			expect(t.report.ledger.notices).toHaveLength(1);
 			expect(t.report.turnBoundHit).toBe(false);
+			if (!solo) {
+				const { replay } = t.report;
+				for (const patch of [
+					{ branchReplayStatuses: [] },
+					{ wrongReceiverStatuses: [] },
+					{ branchReplayStatuses: [{ branch: "other", status: "idle" }] },
+				]) {
+					expect(
+						venueGrade({ ...t.report, replay: { ...replay, ...patch } }),
+					).toBe("pending");
+				}
+			}
 		}
 	}, 30000);
 	test("an accepted solo answer cannot fill a missing parent trial", async () => {
