@@ -154,6 +154,69 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			});
 		});
 
+		test("loss of a trailing key cannot erase spend or permit redispatch", async () => {
+			await withDialogue(async (s) => {
+				await connect(s, answer(first))(1, prompts[0]);
+				await connect(s, answer(second))(2, prompts[1]);
+				await s.db`delete from dialogue where turn=2`;
+				let calls = 0;
+				const send = connect(
+					s,
+					scripted(() => {
+						calls++;
+						return { kind: "answer", text: second };
+					}),
+				);
+				const results = [];
+				for (const turn of [1, 2])
+					results.push(
+						await send(turn, prompts[turn - 1]).then(
+							() => true,
+							() => false,
+						),
+					);
+				expect(results).toEqual([false, false]);
+				expect(calls).toBe(0);
+				expect(await s.db`select * from delivery_receipt`).toHaveLength(2);
+			});
+		});
+		test("invalid later statuses cannot masquerade as settlement", async () => {
+			await withDialogue(async (s) => {
+				await connect(s, answer(first))(1, prompts[0]);
+				await connect(s, answer(second))(2, prompts[1]);
+				for (const status of ["", "unknown"]) {
+					await expect(
+						s.db`update dialogue set status=${status} where turn=2`,
+					).rejects.toThrow();
+				}
+			});
+		});
+		test("a zero-cost first call cannot disguise a second model hold", async () => {
+			await withDialogue(async (s) => {
+				await connect(s, answer(first))(1, prompts[0]);
+				const model = answer(second);
+				let calls = 0;
+				let replayed = false;
+				await connect(s, {
+					...model,
+					async *stream(ctx, d) {
+						const result = yield* model.stream(ctx, d);
+						if (++calls === 1)
+							return {
+								actual: 0,
+								decision: { kind: "effort" as const, level: "default" },
+							};
+						replayed = await connect(s, answer(first))(1, prompts[0]).then(
+							() => true,
+							() => false,
+						);
+						return result;
+					},
+				})(2, prompts[1]);
+				expect(calls).toBe(2);
+				expect(replayed).toBe(false);
+			});
+		});
 		test("replay returns its original delivery during another billed turn", async () => {
 			await withDialogue(async (s) => {
 				const initial = await connect(s, answer(first))(1, prompts[0]);

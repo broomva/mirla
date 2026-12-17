@@ -55,12 +55,13 @@ async function provision({ db, host, root }: Team): Promise<Session> {
 	const [link] =
 		await db`insert into identity_link(person_id,channel,subject,proof_id) values('owner','local','terminal',${crypto.randomUUID()}) returning link_id`;
 	const session = crypto.randomUUID();
-	await db`create table conversation(id uuid primary key, owner_id uuid not null, link uuid not null)`;
+	await db`create table conversation(id uuid primary key, owner_id uuid not null, link uuid not null,
+ executions uuid[] not null default '{}')`;
 	await db`insert into conversation values(${session},${root.executionId},${link.link_id})`;
 	// Retain the key when session revocation deletes its execution. A foreign
 	// key here would block revocation or erase evidence of an unfinished turn.
 	await db`create table dialogue(session uuid, turn int, message text not null, execution uuid not null unique,
- status text, calls jsonb, primary key(session,turn))`;
+ status text check(status in ('complete','waiting')), calls jsonb, primary key(session,turn))`;
 	return {
 		db,
 		host,
@@ -84,7 +85,7 @@ async function admit(s: Session, turn: number, message: string) {
 			return null;
 		}
 		const [count] =
-			await tx`select count(*)::int as n from dialogue where session=${s.session} and status is not null`;
+			await tx`select cardinality(executions) as n from conversation where id=${s.session} for update`;
 		assert.equal(count.n, turn - 1);
 		await readHistory(tx, s, turn - 1, "prior");
 		const goalId = crypto.randomUUID();
@@ -105,6 +106,12 @@ async function admit(s: Session, turn: number, message: string) {
 		assert(e.agentId && e.agentRevision);
 		await tx`insert into agent_assignment(execution_id,person_id,agent_id,agent_revision)
  values(${e.executionId},${e.personId},${e.agentId},${e.agentRevision})`;
+		// Claim the ordinal independently of the transcript. Losing the last
+		// message must never make its key available for a second dispatch.
+		const claimed =
+			await tx`update conversation set executions=array_append(executions,${e.executionId}::uuid)
+ where id=${s.session} and cardinality(executions)=${turn - 1} returning id`;
+		assert.equal(claimed.length, 1, "Previously admitted turn");
 		await tx`insert into dialogue(session,turn,message,execution,status) values(${s.session},${turn},${message},${e.executionId},null)`;
 		await new Goals(joined(tx)).create(
 			e,
@@ -140,7 +147,9 @@ async function readHistory(
 	// in the same snapshot as their costs, without replaying later messages.
 	const usage = { spent: 0, held: 0, pending: 0 };
 	const rows = await tx`select d.turn,d.message,d.status,d.calls,charges.*,
- (select count(*)::int from dialogue where session=${s.session}) as session_turns,
+ cardinality(c.executions) as session_turns, c.executions[d.turn] as admitted,
+ (select count(*)::int from commitment_effect f join commitment_task t on t.id=f.task
+ where t.goal=g.id and f.capability='compute') as computations,
  exists(select from billing_usage u join commitment_effect f using(operation_id) join commitment_task t on t.id=f.task
  where u.person_id=x.person_id and u.workspace_id=x.workspace_id and u.goal_id=x.goal_id
  and u.grant_revision=x.grant_revision and u.state='started' and not u.invalid and u.resource='tokens'
@@ -155,13 +164,13 @@ async function readHistory(
  r.result,r.operation_id,r.link,r.outcome,g.id,
  exists(select from billing_receipts b join commitment_effect f using(operation_id) join commitment_task t on f.task=t.id
  where b.operation_id=r.operation_id and b.state='settled' and b.goal_id=g.goal_id and b.grant_revision=x.grant_revision
- and t.goal=g.id and f.revision=g.revision and f.capability='notify') as settled from dialogue d join identity_execution x on d.execution=x.execution_id
+ and t.goal=g.id and f.revision=g.revision and f.capability='notify') as settled from dialogue d join conversation c on c.id=d.session join identity_execution x on d.execution=x.execution_id
  join commitment_goal g using(person_id,workspace_id,goal_id)
  cross join lateral (select coalesce(sum(spent),0)::int as spent,coalesce(sum(held),0)::int as held,
  count(*) filter(where state in ('reserved','started','pending'))::int as pending from billing_usage b
  where b.person_id=x.person_id and b.workspace_id=x.workspace_id and b.goal_id=x.goal_id) charges
  left join delivery_receipt r on r.goal=g.id and d.turn<=${turn}
- where d.session=${s.session} and (d.turn<=${turn} or ${mode === "receipt"}) order by d.turn for share of d,x,g`;
+ where d.session=${s.session} and (d.turn<=${turn} or ${mode === "receipt"}) order by d.turn for share of d,x,g,c`;
 	assert(rows.length >= turn);
 	// A missing execution or goal can drop a trailing key without leaving an ordinal gap.
 	assert.equal(
@@ -182,6 +191,7 @@ async function readHistory(
 		assert((await pin(tx, e, true)).notify);
 		assert(
 			row.turn === i + 1 &&
+				row.admitted === row.execution &&
 				row.revision === 1 &&
 				row.message === row.mandate.outcome,
 		);
@@ -198,6 +208,7 @@ async function readHistory(
 				row.turn === rows.length &&
 					row.state === "active" &&
 					row.running &&
+					row.computations === 1 &&
 					row.pending === 1 &&
 					row.held > 0 &&
 					row.spent === 0,
