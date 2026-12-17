@@ -167,8 +167,12 @@ def reconcile(claims_b, proofs_b, version, deadline):
     ver, by_key = f"v{m.group(1)}", {}
     for rn, pid, tag, cents in parse_table(proofs_b, "proofs"):
         by_key.setdefault((tag, cents), []).append((rn, pid))
-    res, total = [], 0
+    res, total, seen = [], 0, set()
     for rn, cid, tag, cents in parse_table(claims_b, "claims"):
+        # This fixture has no rule for allocating a proof across repeated claims.
+        if (tag, cents) in seen:
+            raise ValueError("Repeated claim key requires review")
+        seen.add((tag, cents))
         ms = by_key.get((tag, cents), [])
         st = "verified" if len(ms) == 1 else ("missing" if not ms else "ambiguous")
         total += cents if st == "verified" else 0

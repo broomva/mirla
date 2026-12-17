@@ -148,29 +148,28 @@ export async function runMeeting(
 			);
 			const signal = new AbortController().signal;
 			const result = await agent.dispatch(signal, "request");
-			if (denied) {
-				const tools =
-					await db`select operation_id from commitment_effect where task=${task} and capability='computer.run'`;
-				assert.equal(tools.length, 0);
-				throw Error("Computer input pins denied");
+			if (!denied) {
+				assert.equal(result.status, "waiting");
+				assert(output && yielded && calls === 2, "Missing artifact evidence");
+				assert.equal((await agent.dispatch(signal)).status, "idle");
+				assert.equal(calls, 2);
 			}
-			assert.equal(result.status, "waiting");
-			assert(output && yielded && calls === 2, "Missing artifact evidence");
-			assert.equal((await agent.dispatch(signal)).status, "idle");
-			assert.equal(calls, 2);
 			const effects =
 				await db`select f.operation_id,f.capability,f.evidence,b.spent::float8 as spent,
  (b.state='settled' and not b.invalid and b.held=0 and b.resource='tokens'
  and b.person_id=${execution.personId} and b.workspace_id=${execution.workspaceId}
  and b.goal_id=${execution.goalId} and b.grant_revision=${execution.grantRevision}
  and b.spent is not null and b.spent>=0) as ok
- from commitment_effect f left join billing_usage b using(operation_id)
- where f.task=${task} and f.operation_id not like 'seed-skill:%'`;
+ from (select * from commitment_effect where task=${task} and operation_id not like 'seed-skill:%') f
+ full join (select * from billing_usage where person_id=${execution.personId}
+ and workspace_id=${execution.workspaceId} and goal_id=${execution.goalId} and operation_id not like 'seed-skill:%') b using(operation_id)`;
 			assert.deepEqual(
 				effects.map((e: { capability: string }) => e.capability).sort(),
-				["compute", "compute", "computer.run"],
+				denied ? ["compute"] : ["compute", "compute", "computer.run"],
 			);
 			assert(effects.every((e: { ok: boolean }) => e.ok));
+			if (denied) throw Error("Computer input pins denied");
+			assert(output);
 			const tool = effects.find(
 				(e: { capability: string }) => e.capability === "computer.run",
 			);

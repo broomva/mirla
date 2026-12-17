@@ -20,7 +20,7 @@ In a focused Bun test, call `runMeeting(scenario, computer, model, edit?)` with 
 2. Write one UTF-8 JSON object to `/stage/0` within 16 KiB. Use exactly `workbook` for canonical Base64 XLSX and `report` for Markdown in the [interchange format](fixtures/README.md#evidence-format). On the second inference, inspect the transient result at `ctx.recent.at(-1)` and yield. Missing or unsettled evidence prevents publication.
 3. Check the returned input and output revision IDs, operation, spend and optional restored revision. The disposable database disappears on return. Keep any captured bytes local.
 
-This measures two independent synthetic runs. The host supplies publication, version checks and the edit. The scripted computation exercises the transport and calculation with known layouts. Autonomous method selection, continuous revision handling, atomic publication of a pair, sealed transfer and the separate reusable conversion request remain unverified. Only use trusted synthetic submissions with this local evaluator.
+This measures two independent synthetic runs. The host supplies publication, version checks and the edit. The scripted computation exercises the transport and calculation with known layouts. Repeated claim keys stop the exercise because the fixture provides no rule for sharing one proof across claims. Autonomous method selection, continuous revision handling, atomic publication of a pair, sealed transfer and the separate reusable conversion request remain unverified. Only use trusted synthetic submissions with this local evaluator.
 
 ## Public benchmark replay
 

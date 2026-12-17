@@ -39,9 +39,15 @@ for (const scenario of ["initial", "changed"] as const) {
 				new URL("./meeting-candidate.py", import.meta.url),
 				"utf8",
 			);
+			expect(program).not.toMatch(/^PY$/m);
 			const model = scripted((ctx) => {
 				if (ctx.evidence.length) return wait;
 				const { sourceVersion, deadline, pins } = ctx.assignment.inputs;
+				if (
+					!/^[12]$/.test(sourceVersion) ||
+					!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(deadline)
+				)
+					throw Error("Invalid synthetic parameters");
 				return call("computer.run", {
 					code: `/usr/bin/python3 -IS - '${sourceVersion}' '${deadline}' <<'PY'
 ${program}
