@@ -630,7 +630,21 @@ describe(suite, () => {
 			const { session, delivery } = await client.sessions.create({
 				message: "no-effect: setup",
 			});
-			assert.equal((await delivery.result()).status, "completed");
+			const coldDenied = {
+				names: [],
+				warm: false,
+				compact: false,
+				privateContext: false,
+				memoHit: false,
+			};
+			async function inspectFirstTurn(turn) {
+				const result = await turn.result({
+					signal: AbortSignal.timeout(10000),
+				});
+				assert.equal(result.status, "completed");
+				assert.deepEqual(JSON.parse(result.reply), coldDenied);
+			}
+			await inspectFirstTurn(delivery);
 			const invoke = async (action, payload = {}) => {
 				const r = await command(action, payload);
 				assert.equal(r.status, 200, action);
@@ -807,17 +821,14 @@ describe(suite, () => {
 			const fresh = await client.sessions.create({
 				message: "no-effect: fresh",
 			});
-			assert.equal((await fresh.delivery.result()).status, "completed");
+			await inspectFirstTurn(fresh.delivery);
+			await inspectSaved(fresh.session, 0);
 			await invoke("rebind", { session: fresh.session.id });
 			assert.deepEqual(await invoke("denials"), {
 				sourceDenied: false,
 				hooks: [],
 			});
-			assert.deepEqual(await inspect(fresh.session, "catalog"), {
-				...denied,
-				warm: false,
-				compact: false,
-			});
+			assert.deepEqual(await inspect(fresh.session, "catalog"), coldDenied);
 			assert.deepEqual(await invoke("denials"), rejected);
 			// Four reads, the interrupted compute and one post-compaction read.
 			await inspectSaved(resumed, 6);

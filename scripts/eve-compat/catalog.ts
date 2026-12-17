@@ -142,7 +142,10 @@ function boundResult(
 // An invalid clock must put every finite grant past its deadline.
 function checkedTime(now: () => number) {
 	const value = now();
-	return Number.isSafeInteger(value) ? value : Infinity;
+	return Number.isSafeInteger(value) &&
+		Number.isFinite(new Date(value).getTime())
+		? value
+		: Infinity;
 }
 
 export function authorizedExpiry(

@@ -109,6 +109,7 @@ export async function publishAndVerify(
 	f: Fixture,
 	result: ComputerResult,
 	check?: () => Promise<void>,
+	onPublished?: (artifact: PublishedArtifact) => void,
 ): Promise<PublishedArtifact> {
 	const verified = assertComputerResult(result);
 	const outputBytes = Buffer.from(verified.text, "utf8");
@@ -163,6 +164,8 @@ export async function publishAndVerify(
 	const status = await f.workspace.publish(f.execution, staged.revisionId);
 	if (status !== "published") throw Error(`Artifact publish failed: ${status}`);
 
+	// Retain the accepted destination even if the first verification read fails.
+	onPublished?.({ revisionId: staged.revisionId, sha256: expected.sha256 });
 	const reopened = await f.workspace.export(f.execution, staged.revisionId);
 	if (
 		reopened.revisionId !== staged.revisionId ||

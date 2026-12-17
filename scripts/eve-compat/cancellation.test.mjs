@@ -8,6 +8,49 @@ import { listen } from "./serve.mjs";
 describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 	"signed private tool cancellation",
 	() => {
+		test("transient export denial after publication retains the revision for recovery", async () => {
+			await privateComparison(async (route, _fail, f) => {
+				const session = crypto.randomUUID();
+				const scope = { session, principal: "mirla-compat:user:principal-a" };
+				const signal = AbortSignal.timeout(15000);
+				const request = (action, body = {}) =>
+					route(`/control/v1/${action}`, body, signal);
+				expect((await request("admit", { session })).status).toBe(200);
+				const list = await (
+					await request("operation", { ...scope, action: "list" })
+				).json();
+				const { handle } = list.find((row) => row.name === "computer.run");
+				const reopen = f.workspace.export;
+				const attempts = [];
+				f.workspace.export = async (execution, id) => {
+					if (id !== f.revisionId) {
+						attempts.push(id);
+						if (attempts.length === 1) throw Error("Workspace access denied");
+					}
+					return reopen(execution, id);
+				};
+				expect(
+					(await request("operation", { ...scope, action: "read", handle }))
+						.status,
+				).toBe(403);
+				expect(attempts).toHaveLength(1);
+				expect(await (await request("state")).json()).toEqual({
+					executions: 1,
+					held: 1,
+					settled: 0,
+				});
+				for (let i = 0; i < 2; i++)
+					expect(await (await request("recover")).json()).toEqual({
+						executions: 1,
+						held: 0,
+						settled: 1,
+					});
+				expect(attempts).toEqual([attempts[0], attempts[0]]);
+				const rows =
+					await f.db`select revision_id from workspace_revision join workspace_publication using(revision_id) where project_id=${f.projectId} and path=${ARTIFACT_PATH}`;
+				expect(rows.map((row) => row.revision_id)).toEqual([attempts[0]]);
+			});
+		}, 30000);
 		for (const boundary of ["history", "stage", "publish"]) {
 			test(`disconnect after ${boundary} preserves the actual destination state`, async () => {
 				await privateComparison(async (route, fail, f) => {

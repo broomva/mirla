@@ -259,7 +259,11 @@ export async function privateComparison(
 						hooks: [...deniedHooks].sort(),
 					});
 				case "/control/v1/digests":
-					assert(published && published.sha256 === baseline.output);
+					assert(
+						published &&
+							published.sha256 === baseline.output &&
+							(await ledger()).settled,
+					);
 					return answer(200, baseline);
 				case "/control/v1/state":
 					return answer(200, await ledger());
@@ -358,8 +362,15 @@ export async function privateComparison(
 				executions++;
 				try {
 					const result = await runArtifact(scoped, computer, check);
-					published = await publishAndVerify(scoped, result, check);
-					assert.equal(published.sha256, baseline.output);
+					const verified = await publishAndVerify(
+						scoped,
+						result,
+						check,
+						(artifact) => {
+							published = artifact;
+						},
+					);
+					assert.equal(verified.sha256, baseline.output);
 				} finally {
 					// Once started, even cancelled work stays pending until independent lookup.
 					const lookups: string[] = [];

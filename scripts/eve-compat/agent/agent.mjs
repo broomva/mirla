@@ -85,6 +85,8 @@ function buildPlan(options) {
 	const latestToolResult = toolResults.at(-1);
 
 	if (
+		lastUser === "no-effect: setup" ||
+		lastUser === "no-effect: fresh" ||
 		lastUser === "catalog" ||
 		lastUser === "compact catalog" ||
 		lastUser.startsWith("read ")
@@ -101,12 +103,15 @@ function buildPlan(options) {
 			throw Error("Docker settings reached Eve");
 		assertNoPrivateBody([options.prompt, options.tools]);
 		// The harness supplies only fingerprints, kept outside model inputs.
-		const hashes = JSON.parse(readFileSync("issued-handles.json", "utf8"));
+		const setup = lastUser === "no-effect: setup";
+		const hashes = setup
+			? []
+			: JSON.parse(readFileSync("issued-handles.json", "utf8"));
 		// Two complete issuances of five tools must be represented across restart.
 		if (
 			!Array.isArray(hashes) ||
-			hashes.length !== 10 ||
-			new Set(hashes).size !== 10 ||
+			hashes.length !== (setup ? 0 : 10) ||
+			new Set(hashes).size !== hashes.length ||
 			!hashes.every(
 				(hash) => typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash),
 			)

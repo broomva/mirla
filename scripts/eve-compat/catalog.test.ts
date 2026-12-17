@@ -567,6 +567,8 @@ describe("eve-compat dynamic catalog", () => {
 			Infinity,
 			0.5,
 			Number.MIN_SAFE_INTEGER - 1,
+			-8_640_000_000_000_001,
+			8_640_000_000_000_001,
 		]) {
 			const { catalog, state, advance, now } = makeHarness();
 			const entries = await catalog.list();
