@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import {
+	cpSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -27,9 +34,19 @@ import {
 	verifyControlRequest,
 } from "../protocol.mjs";
 
-const privateMode = Boolean(
-	process.env.MIRLA_TEST_IMAGE && process.env.MIRLA_TEST_SOCKET,
-);
+const { MIRLA_DOCKER_SOCKET: socket, MIRLA_TEST_IMAGE: image } = process.env;
+const privateMode = image !== undefined || socket !== undefined;
+if (
+	privateMode &&
+	(!process.env.MIRLA_TEST_SOCKET ||
+		!socket ||
+		!statSync(socket, { throwIfNoEntry: false })?.isSocket() ||
+		!/^sha256:[0-9a-f]{64}$/.test(image ?? ""))
+) {
+	throw Error(
+		"Use bash scripts/check.sh eve-private with a local Docker socket and pinned test image.",
+	);
+}
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const COMPAT_ROOT = resolve(__dirname, "..");
 const tempRoot = mkdtempSync(join(tmpdir(), "mirla-eve-compat-"));
@@ -431,9 +448,19 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 			const name = "memory_search";
 			const description =
 				"Authorized synthetic private check: memory.search memo-hit";
-			checkDescriptions([
-				{ name, description, inputSchema: { type: "object" } },
-			]);
+			const hit = { name, description, inputSchema: { type: "object" } };
+			const fill = {
+				name: "workspace_read",
+				description:
+					"Authorized synthetic private check: workspace.read memo-fill",
+			};
+			assert.equal(checkDescriptions([hit]), true);
+			assert.equal(checkDescriptions([fill]), false);
+			assert.equal(checkDescriptions([]), false);
+			assert.throws(
+				() => checkDescriptions([hit, fill]),
+				/Inconsistent private tool memo state/,
+			);
 			assert.throws(
 				() =>
 					checkDescriptions([
@@ -472,6 +499,8 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 				/Unexpected private content/,
 			);
 			checkProjection({ verified: true });
+			assert.equal(verifiedResponse(null), false);
+			assert.equal(verifiedResponse(undefined), false);
 			assert.equal(verifiedResponse({ ok: true, data: leaked }), false);
 			assert.equal(
 				verifiedResponse({ ok: true, data: { verified: true } }),

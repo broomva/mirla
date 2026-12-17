@@ -26,7 +26,7 @@ export function checkProjection(value) {
 
 export function verifiedResponse(response) {
 	return (
-		response.ok === true &&
+		response?.ok === true &&
 		validProjection(response.data) &&
 		response.data.verified
 	);
@@ -64,14 +64,17 @@ export function checkSnapshot(snapshot) {
 export function checkDescriptions(tools) {
 	if (handlePattern.test(JSON.stringify(tools)))
 		throw Error("Unexpected private tool description");
+	let memoHit;
 	for (const tool of tools) {
 		const prefix = `Authorized synthetic private check: ${tool.name.replace("_", ".")} `;
-		if (
-			tool.description !== `${prefix}memo-hit` &&
-			tool.description !== `${prefix}memo-fill`
-		)
+		const hit = tool.description === `${prefix}memo-hit`;
+		if (!hit && tool.description !== `${prefix}memo-fill`)
 			throw Error("Unexpected private tool description");
+		if (memoHit !== undefined && memoHit !== hit)
+			throw Error("Inconsistent private tool memo state");
+		memoHit = hit;
 	}
+	return memoHit ?? false;
 }
 
 const catalogNames = new Set([
