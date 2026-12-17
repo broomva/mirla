@@ -27,7 +27,7 @@ export function checkProjection(value) {
 }
 
 // This fixture makes one serial tool call per read turn.
-export function checkCurrentResult(prompt, name) {
+export function checkCurrentResult(prompt, name, expectedId) {
 	const start = prompt.findLastIndex((message) => message.role === "user");
 	const parts = (message) =>
 		Array.isArray(message.content) ? message.content : [];
@@ -48,6 +48,7 @@ export function checkCurrentResult(prompt, name) {
 		!parts(turn.at(-1)).includes(result) ||
 		typeof call.toolCallId !== "string" ||
 		!call.toolCallId.trim() ||
+		call.toolCallId !== expectedId ||
 		call.toolName !== name ||
 		result.toolName !== name ||
 		result.toolCallId !== call.toolCallId ||

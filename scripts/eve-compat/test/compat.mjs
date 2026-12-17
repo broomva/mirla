@@ -434,7 +434,12 @@ describe(suite, () => {
 				{ role: "assistant", content: [call] },
 				{ role: "tool", content: results },
 			];
-			checkCurrentResult(prompt(result), name);
+			checkCurrentResult(prompt(result), name, "current");
+			// Compaction can remove all other evidence of a previously valid pair.
+			assert.throws(
+				() => checkCurrentResult(prompt(result), name, "next"),
+				/Mismatched private tool result/,
+			);
 			for (const wrong of [
 				[{ ...result, toolCallId: "previous" }],
 				[{ ...result, output: { ...result.output, type: "error-json" } }],
@@ -446,11 +451,16 @@ describe(suite, () => {
 				[],
 			])
 				assert.throws(
-					() => checkCurrentResult(prompt(...wrong), name),
+					() => checkCurrentResult(prompt(...wrong), name, "current"),
 					/private tool result/,
 				);
 			assert.throws(
-				() => checkCurrentResult([...prompt(result), ...prompt(result)], name),
+				() =>
+					checkCurrentResult(
+						[...prompt(result), ...prompt(result)],
+						name,
+						"current",
+					),
 				/private tool result/,
 			);
 		});
@@ -795,7 +805,15 @@ describe(suite, () => {
 					"Unexpected recall or tool completion order",
 				);
 			};
+			// Reads are serial. Keep the expected ID outside compactable model history
+			// and unchanged while the interrupted delivery resumes.
+			const beginRead = () =>
+				writeFileSync(
+					join(hostRoot, "expected-call-id"),
+					`read-${randomUUID()}`,
+				);
 			const inspect = async (target, message) => {
+				if (message.startsWith("read ")) beginRead();
 				await checkSteps();
 				const r = await (await target.send(message)).result({
 					signal: AbortSignal.timeout(10000),
@@ -839,6 +857,7 @@ describe(suite, () => {
 			}
 			await inspectSaved(session, 4);
 			await checkSteps();
+			beginRead();
 			const active = await session.send("read computer_run");
 			let barrier = false;
 			for await (const e of active.stream({

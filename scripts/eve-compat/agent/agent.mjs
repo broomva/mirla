@@ -127,8 +127,9 @@ function buildPlan(options) {
 		if (lastUser.startsWith("read ")) {
 			if (!privateContext) throw Error("Missing scoped recall on read");
 			const toolName = lastUser.slice(5);
+			const toolCallId = readFileSync("expected-call-id", "utf8");
 			if (options.prompt.at(-1)?.role === "tool") {
-				checkCurrentResult(options.prompt, toolName);
+				checkCurrentResult(options.prompt, toolName, toolCallId);
 				if (
 					toolName === "computer_run" &&
 					process.env.MIRLA_PAUSE_AFTER_RECEIPT === "1"
@@ -144,7 +145,7 @@ function buildPlan(options) {
 			return {
 				kind: "tool-call",
 				toolName,
-				toolCallId: `read-${crypto.randomUUID()}`,
+				toolCallId,
 				input: {},
 			};
 		}

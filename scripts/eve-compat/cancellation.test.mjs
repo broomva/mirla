@@ -24,6 +24,14 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 						handle: list.find((row) => row.name === name).handle,
 					});
 				const payload = f.memory.payload;
+				for (const kind of [undefined, "error"]) {
+					f.memory.payload = async (...args) => ({
+						...(await payload(...args)),
+						kind,
+					});
+					expect((await operation({ action: "recall" })).status).toBe(403);
+					expect((await read("memory.search")).status).toBe(403);
+				}
 				for (const assertion of [undefined, "", "Venue Hall C at noon"]) {
 					f.memory.payload = async (...args) => {
 						const result = await payload(...args);
