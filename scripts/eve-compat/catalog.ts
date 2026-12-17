@@ -49,6 +49,9 @@ export interface Catalog {
 	list(): Promise<CatalogEntry[]>;
 	current(): Promise<CatalogEntry[]>;
 	read(handle: string): Promise<JsonValue>;
+	readWithReceipt(
+		handle: string,
+	): Promise<{ value: JsonValue; receipt: CatalogReceipt }>;
 	receipts(): readonly CatalogReceipt[];
 }
 
@@ -284,6 +287,44 @@ export function createCatalog(
 		signal.addEventListener("abort", clear, { once: true });
 	}
 
+	async function readWithReceipt(handle: string) {
+		const validHandle = typeof handle === "string" ? handle : "";
+		const binding = validHandle ? active.get(validHandle) : undefined;
+		const receipt = await broker.use(boundSource, {
+			handle: validHandle,
+			operation: "connector.read",
+			destination: binding ? binding.name : UNKNOWN_DESTINATION,
+		});
+
+		const slot = receiptSlots.get(receipt.id);
+		receiptSlots.delete(receipt.id);
+		if (slot !== undefined) {
+			receiptLog[slot] = Object.freeze({
+				id: receipt.id,
+				operation: receipt.operation,
+				outcome: receipt.outcome,
+				name: binding ? binding.name : null,
+			});
+		}
+
+		const payload = staged.get(receipt.id);
+		staged.delete(receipt.id);
+
+		if (
+			(receipt.outcome === "revoked" || receipt.outcome === "expired") &&
+			binding?.epoch === epoch
+		) {
+			clear();
+		}
+		if (receipt.outcome !== "completed" || !payload) {
+			throw new CatalogAccessDenied();
+		}
+		const completed = slot === undefined ? undefined : receiptLog[slot];
+		if (!completed || completed.id !== receipt.id || !completed.name)
+			throw new CatalogAccessDenied();
+		return { value: payload.value, receipt: completed };
+	}
+
 	return {
 		async list(): Promise<CatalogEntry[]> {
 			const generation = ++listGeneration;
@@ -367,39 +408,9 @@ export function createCatalog(
 			return Array.from(active, ([handle, { name }]) => ({ name, handle }));
 		},
 
-		async read(handle: string): Promise<JsonValue> {
-			const validHandle = typeof handle === "string" ? handle : "";
-			const binding = validHandle ? active.get(validHandle) : undefined;
-			const receipt = await broker.use(boundSource, {
-				handle: validHandle,
-				operation: "connector.read",
-				destination: binding ? binding.name : UNKNOWN_DESTINATION,
-			});
-
-			const slot = receiptSlots.get(receipt.id);
-			receiptSlots.delete(receipt.id);
-			if (slot !== undefined) {
-				receiptLog[slot] = Object.freeze({
-					id: receipt.id,
-					operation: receipt.operation,
-					outcome: receipt.outcome,
-					name: binding ? binding.name : null,
-				});
-			}
-
-			const payload = staged.get(receipt.id);
-			staged.delete(receipt.id);
-
-			if (
-				(receipt.outcome === "revoked" || receipt.outcome === "expired") &&
-				binding?.epoch === epoch
-			) {
-				clear();
-			}
-			if (receipt.outcome !== "completed" || !payload) {
-				throw new CatalogAccessDenied();
-			}
-			return payload.value;
+		readWithReceipt,
+		async read(handle: string) {
+			return (await readWithReceipt(handle)).value;
 		},
 
 		receipts(): readonly CatalogReceipt[] {

@@ -268,20 +268,21 @@ export async function privateComparison(
 						: e.handle === body.handle,
 				);
 				if (!entry) return answer(403);
-				const offset = catalog.receipts().length;
-				const value = await catalog.read(entry.handle);
-				// The server serializes explicit reads against all projections.
-				if (body.action === "read") {
-					const added = catalog.receipts().slice(offset);
-					assert.equal(added.length, 1);
-					const [completed] = added;
-					assert(
-						completed && completed.outcome === "completed" && completed.name,
-					);
-					explicitReads.push(completed.name);
+				// Explicit reads are serialized. Recall may run concurrently with discovery.
+				const offset =
+					body.action === "read" ? catalog.receipts().length : null;
+				const { value, receipt } = await catalog.readWithReceipt(entry.handle);
+				assert.equal(receipt.outcome, "completed");
+				assert.equal(receipt.operation, "connector.read");
+				const expected =
+					body.action === "recall" ? "memory.search" : entry.name;
+				assert.equal(receipt.name, expected);
+				if (offset !== null) {
+					assert.deepEqual(catalog.receipts().slice(offset), [receipt]);
+					explicitReads.push(expected);
 				}
 				// Check typed fields, not a revision string anywhere in the body.
-				if (entry.name === "skills.discover") {
+				if (expected === "skills.discover") {
 					assert(Array.isArray(value) && value.length === 1);
 					const skill = value[0];
 					assert(
@@ -293,7 +294,7 @@ export async function privateComparison(
 					);
 				} else {
 					assert(value && typeof value === "object" && !Array.isArray(value));
-					switch (entry.name) {
+					switch (expected) {
 						case "memory.search": {
 							assert(
 								value.status === "found" &&

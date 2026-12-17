@@ -424,6 +424,25 @@ describe("eve-compat dynamic catalog", () => {
 		).toHaveLength(1);
 	});
 
+	test("concurrent reads keep each result paired with its own broker receipt", async () => {
+		const { catalog } = makeHarness();
+		const entries = await catalog.list();
+		const [memory, file] = await Promise.all([
+			catalog.readWithReceipt(handleFor(entries, "memory.search")),
+			catalog.readWithReceipt(handleFor(entries, "workspace.read")),
+		]);
+		expect(memory.value).toMatchObject({ status: "found" });
+		expect(file.value).toMatchObject({ revisionId: REVISION_ID });
+		expect(memory.receipt.name).toBe("memory.search");
+		expect(file.receipt.name).toBe("workspace.read");
+		expect(memory.receipt.id).not.toBe(file.receipt.id);
+		expect(catalog.receipts()).toHaveLength(2);
+		for (const { receipt } of [memory, file]) {
+			expect(receipt.outcome).toBe("completed");
+			expect(catalog.receipts()).toContainEqual(receipt);
+		}
+	});
+
 	test("concurrent projections preserve the handles until authority shrinks", async () => {
 		const { catalog, state } = makeHarness();
 		const issued = await catalog.list();

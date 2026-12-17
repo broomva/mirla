@@ -18,3 +18,14 @@ export function checkProjection(value) {
 	)
 		throw Error("Unexpected private tool result");
 }
+
+export function checkDescriptions(tools) {
+	for (const tool of tools) {
+		const prefix = `Authorized synthetic private check: ${tool.name.replace("_", ".")} `;
+		if (
+			tool.description !== `${prefix}memo-hit` &&
+			tool.description !== `${prefix}memo-fill`
+		)
+			throw Error("Unexpected private tool description");
+	}
+}

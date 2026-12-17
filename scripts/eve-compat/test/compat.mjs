@@ -8,7 +8,11 @@ import { dirname, join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client, ClientError, SessionNotActiveError } from "eve/client";
-import { assertNoPrivateBody, checkProjection } from "../privacy.mjs";
+import {
+	assertNoPrivateBody,
+	checkDescriptions,
+	checkProjection,
+} from "../privacy.mjs";
 import {
 	assertLoopbackUrl,
 	callControlEndpoint,
@@ -368,6 +372,19 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 	});
 
 	if (privateMode) {
+		test("model descriptions reject even a transient handle", () => {
+			const name = "memory_search";
+			const description =
+				"Authorized synthetic private check: memory.search memo-hit";
+			checkDescriptions([{ name, description }]);
+			assert.throws(
+				() =>
+					checkDescriptions([
+						{ name, description: `${description} ${randomUUID()}` },
+					]),
+				/Unexpected private tool description/,
+			);
+		});
 		test("advice alone fails both model and snapshot controls", () => {
 			const leaked = {
 				verified: true,
