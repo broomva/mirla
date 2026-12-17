@@ -85,7 +85,7 @@ function buildPlan(options) {
 	const latestToolResult = toolResults.at(-1);
 
 	if (
-		lastUser === "no-effect: setup" ||
+		lastUser === "no-effect: private setup" ||
 		lastUser === "no-effect: fresh" ||
 		lastUser === "catalog" ||
 		lastUser === "compact catalog" ||
@@ -103,7 +103,7 @@ function buildPlan(options) {
 			throw Error("Docker settings reached Eve");
 		assertNoPrivateBody([options.prompt, options.tools]);
 		// The harness supplies only fingerprints, kept outside model inputs.
-		const setup = lastUser === "no-effect: setup";
+		const setup = lastUser === "no-effect: private setup";
 		const hashes = setup
 			? []
 			: JSON.parse(readFileSync("issued-handles.json", "utf8"));

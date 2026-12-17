@@ -628,7 +628,7 @@ describe(suite, () => {
 				await isolatedHost(t, true);
 			const client = makeClient(baseUrl, tokenA);
 			const { session, delivery } = await client.sessions.create({
-				message: "no-effect: setup",
+				message: "no-effect: private setup",
 			});
 			const coldDenied = {
 				names: [],
