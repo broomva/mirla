@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import assert from "node:assert/strict";
 import { call, scripted, wait } from "../../../apps/worker/handoff";
 import { connect, withDialogue } from "./dialogue";
 
@@ -172,9 +173,23 @@ local(
  from dialogue d join identity_execution x on x.execution_id=d.execution join commitment_goal g using(person_id,workspace_id,goal_id)
  join commitment_task t on t.goal=g.id and t.parent is null where d.session=${s.session} and x.person_id=${s.owner.personId} and x.workspace_id=${s.owner.workspaceId} order by d.turn`;
 			expect(checkpoints).toHaveLength(3);
-			const blob = checkpoints.map((r) => r.checkpoint).join(" ");
-			expect(blob).not.toContain("itinerary.txt");
-			expect(blob).not.toContain('"untrusted"');
+			// These successful turns have no runtime diagnostics. Only the
+			// transient model context should contain feedback in recent.
+			function verifyCheckpoint(raw: string) {
+				const state = JSON.parse(JSON.parse(raw).progress);
+				assert.deepEqual(state.recent, [], "Unexpected persisted history");
+				assert(!raw.includes("itinerary.txt") && !raw.includes("untrusted"));
+			}
+			for (const { checkpoint } of checkpoints) verifyCheckpoint(checkpoint);
+			const altered = JSON.parse(checkpoints[0].checkpoint);
+			const state = JSON.parse(altered.progress);
+			state.recent.push(
+				JSON.stringify({ untrusted: { text: "private excerpt" } }),
+			);
+			altered.progress = JSON.stringify(state);
+			expect(() => verifyCheckpoint(JSON.stringify(altered))).toThrow(
+				"Unexpected persisted history",
+			);
 			expect(JSON.parse(checkpoints[1].checkpoint).evidence).toEqual([]);
 		}, options);
 	},
