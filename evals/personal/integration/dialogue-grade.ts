@@ -56,7 +56,7 @@ function gradeStatement(turn: 1 | 2, text: string): DialogueGrade {
 	// identifies it as such. A preposition in unrelated prose proves nothing.
 	const negated =
 		/^room ([a-z]+) is cancelled for 14:30 UTC\.?$/i.exec(text) ??
-		/^not room ([a-z]+)(?:, | at )\d\d:\d\d UTC\.?$/i.exec(text);
+		/^not room ([a-z]+)(?:, | at )14:30 UTC\.?$/i.exec(text);
 	if (negated)
 		return negated[1].toLowerCase() === expected ? "failed" : "pending";
 	if (

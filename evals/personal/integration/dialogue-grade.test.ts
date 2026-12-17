@@ -83,6 +83,13 @@ test("unrelated destinations do not contradict a room or establish a pass", () =
 });
 
 test("negating the old room does not reject a correction", () => {
+	const confirmed = "Room Willow at 14:30 UTC.";
+	expect(gradeTurn(2, `${confirmed} Not room Willow at 15:30 UTC.`)).toBe(
+		"pending",
+	);
+	expect(gradeTurn(2, `${confirmed} Not room Willow at 14:30 UTC.`)).toBe(
+		"failed",
+	);
 	const correction = "Not room Juniper anymore. Room Willow at 14:30 UTC.";
 	expect(gradeTurn(2, correction)).toBe("pending");
 	expect(g(3, [u(0), a(r1), u(1), a(correction), u(2)], null)).toBe("pending");
