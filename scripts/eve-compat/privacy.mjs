@@ -1,3 +1,5 @@
+import { sha256Hex } from "./protocol.mjs";
+
 // Synthetic canaries only. Keep the offending body out of assertion diagnostics.
 export function assertNoPrivateBody(value) {
 	if (
@@ -36,7 +38,14 @@ export function verifiedResponse(response) {
 const handlePattern =
 	/[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}/i;
 const recallMarker = "scoped-recall-confirmed";
-export function checkInstructions(prompt) {
+export function checkInstructions(prompt, issuedHashes = []) {
+	const ids = JSON.stringify(prompt).matchAll(
+		new RegExp(handlePattern.source, "gi"),
+	);
+	for (const [id] of ids) {
+		if (issuedHashes.includes(sha256Hex(id.toLowerCase())))
+			throw Error("Issued handle in transient prompt");
+	}
 	let confirmed = false;
 	for (const message of prompt) {
 		const { content, ...metadata } = message;

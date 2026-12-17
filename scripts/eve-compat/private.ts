@@ -250,23 +250,35 @@ export async function privateComparison(
 				case "/control/v1/recover": {
 					assert(published);
 					const artifact = published;
+					const lookup = async (id: string) => {
+						if (id !== operation) return null;
+						const file = await f.workspace.export(
+							execution,
+							artifact.revisionId,
+						);
+						assert.equal(file.revisionId, artifact.revisionId);
+						assert.equal(file.digest, baseline.output);
+						assert.equal(
+							createHash("sha256").update(file.content).digest("hex"),
+							baseline.output,
+						);
+						return { actual: 1, evidence: artifact.sha256 };
+					};
+					const before = await ledger();
+					if (!before.settled) {
+						assert.equal(await lookup(crypto.randomUUID()), null);
+						assert.deepEqual(await ledger(), before);
+					}
+					const lookups: string[] = [];
 					const proof = await goals.recover(
 						operation,
-						async () => {
-							const file = await f.workspace.export(
-								execution,
-								artifact.revisionId,
-							);
-							assert.equal(file.revisionId, artifact.revisionId);
-							assert.equal(file.digest, baseline.output);
-							assert.equal(
-								createHash("sha256").update(file.content).digest("hex"),
-								baseline.output,
-							);
-							return { actual: 1, evidence: artifact.sha256 };
+						async (id) => {
+							lookups.push(id);
+							return lookup(id);
 						},
 						task,
 					);
+					assert.deepEqual(lookups, before.settled ? [] : [operation]);
 					assert.equal(proof, baseline.output);
 					return answer(200, await ledger());
 				}

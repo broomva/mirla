@@ -8,6 +8,7 @@ import {
 	rmSync,
 	statSync,
 	symlinkSync,
+	writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -30,6 +31,7 @@ import {
 	createReplayGuard,
 	createSyntheticJwt,
 	MAX_CLOCK_SKEW_MS,
+	sha256Hex,
 	signControlRequest,
 	verifyControlRequest,
 } from "../protocol.mjs";
@@ -416,6 +418,20 @@ describe(suite, () => {
 
 		test("saved history rejects known handles and out-of-order settlements", () => {
 			const handle = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+			const hashes = [sha256Hex(handle)];
+			const system = { role: "system", content: "scoped-recall-confirmed" };
+			assert.equal(
+				checkInstructions([{ ...system, id: randomUUID() }], hashes),
+				true,
+			);
+			for (const message of [
+				{ ...system, metadata: { handle } },
+				{ role: "user", content: handle.toUpperCase() },
+			])
+				assert.throws(
+					() => checkInstructions([message], hashes),
+					/Issued handle/,
+				);
 			const history = [{ metadata: { id: randomUUID() } }];
 			checkSnapshot({ history }, [handle]);
 			assert.throws(
@@ -608,7 +624,7 @@ describe(suite, () => {
 			);
 		});
 		test("private tools, withdrawal, compaction and recovery", async (t) => {
-			const { baseUrl, command, restart, toolKey, controlUrl } =
+			const { baseUrl, command, restart, toolKey, controlUrl, hostRoot } =
 				await isolatedHost(t, true);
 			const client = makeClient(baseUrl, tokenA);
 			const { session, delivery } = await client.sessions.create({
@@ -657,6 +673,16 @@ describe(suite, () => {
 			assert.equal(
 				(await probe({ action: "read", handle: randomUUID() })).status,
 				403,
+			);
+			const handles = [...original.data, ...granted.data].map(
+				(row) => row.handle,
+			);
+			writeFileSync(
+				join(hostRoot, "issued-handles.json"),
+				JSON.stringify(
+					handles.map((handle) => sha256Hex(handle.toLowerCase())),
+				),
+				{ mode: 0o600, flag: "wx" },
 			);
 			const inspect = async (target, message) => {
 				const catalog = message === "catalog" || message === "compact catalog";
@@ -731,9 +757,6 @@ describe(suite, () => {
 				privateContext: true,
 				memoHit: true,
 			});
-			const handles = [...original.data, ...granted.data].map(
-				(row) => row.handle,
-			);
 			async function inspectSaved(target, count) {
 				const snapshot = await target.snapshot({
 					signal: AbortSignal.timeout(5000),
@@ -1066,6 +1089,7 @@ describe(suite, () => {
 		}
 		return {
 			baseUrl: server.baseUrl,
+			hostRoot: options.hostRoot,
 			toolKey,
 			controlUrl: worker.url,
 			command,

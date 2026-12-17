@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { MockLanguageModelV4 } from "ai/test";
 import { defineAgent } from "eve";
 import {
@@ -99,7 +100,19 @@ function buildPlan(options) {
 		)
 			throw Error("Docker settings reached Eve");
 		assertNoPrivateBody([options.prompt, options.tools]);
-		const privateContext = checkInstructions(options.prompt);
+		// The harness supplies only fingerprints, kept outside model inputs.
+		const hashes = JSON.parse(readFileSync("issued-handles.json", "utf8"));
+		// Two complete issuances of five tools must be represented across restart.
+		if (
+			!Array.isArray(hashes) ||
+			hashes.length !== 10 ||
+			new Set(hashes).size !== 10 ||
+			!hashes.every(
+				(hash) => typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash),
+			)
+		)
+			throw Error("Incomplete handle fingerprints");
+		const privateContext = checkInstructions(options.prompt, hashes);
 		const memoHit = checkDescriptions(options.tools ?? [], {
 			authorizedRead: lastUser.startsWith("read "),
 		});
