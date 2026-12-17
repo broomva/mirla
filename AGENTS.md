@@ -40,7 +40,7 @@ Read the destination workspace’s AGENTS.md before editing, including when star
 | Execution, authority, data, budgets, isolation      | [Packages guide](packages/AGENTS.md)                                                                                             |
 | Product promises and acceptance scenarios           | [Architecture](docs/specs/personal-agent.md#architecture) and [scenarios](docs/specs/personal-agent.md#acceptance-criteria)      |
 | Outcome grading                                     | [Evaluation portfolio](docs/specs/personal-agent.md#evaluation-portfolio), [personal evaluation guide](evals/personal/AGENTS.md) |
-| Local Eve terminal, approvals and private tools     | [Eve setup, focused check and failure controls](scripts/eve-compat/README.md)                                                    |
+| Local Eve terminal, observation and approvals       | [Eve setup, focused check and failure controls](scripts/eve-compat/README.md)                                                    |
 | Provider independence                               | [Contract](docs/specs/personal-agent.md#domain-providers) and [architecture tests](tests/architecture.test.ts)                   |
 | Task graph, CI, recurring mistakes                  | [Turbo tasks](turbo.json), [workflow](.github/workflows/check.yml), [controls and replay](METALAYER.md)                          |
 

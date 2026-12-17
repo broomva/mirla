@@ -19,8 +19,10 @@ if [[ $mode == terminal || $mode == dialogue ]]; then
   mode=full
 fi
 eve_terminal=false
-if [[ $mode == eve-terminal ]]; then
-  [[ $# == 1 || ( $# == 2 && $2 == --interactive ) ]] || fail "Use eve-terminal with optional --interactive."
+terminal_suite=terminal
+if [[ $mode == eve-terminal || $mode == eve-dogfood ]]; then
+  if [[ $mode == eve-dogfood ]]; then terminal_suite=dogfood; fi
+  [[ $# == 1 || ( $# == 2 && $2 == --interactive ) ]] || fail "Use $mode with optional --interactive."
   eve_terminal=true
   diagnostics=2
   mode=eve
@@ -33,7 +35,7 @@ if [[ $mode == eve-private ]]; then
   mode=eve
   [[ -S ${MIRLA_DOCKER_SOCKET:-} && ${MIRLA_TEST_IMAGE:-} =~ ^sha256:[0-9a-f]{64}$ ]] || fail "Set the local Docker socket and pinned test image."
 fi
-[[ $mode == fast || $mode == full || $mode == eve ]] || fail "Expected fast, full, dialogue, terminal, eve, eve-terminal, eve-initiative or eve-private. Run bun run check or bun run check:fast."
+[[ $mode == fast || $mode == full || $mode == eve ]] || fail "Expected fast, full, dialogue, terminal, eve, eve-terminal, eve-dogfood, eve-initiative or eve-private. Run bun run check or bun run check:fast."
 shift
 for tool in biome tsc turbo; do
   [[ -x node_modules/.bin/$tool ]] || fail "Missing $tool. Run bun install --frozen-lockfile."
@@ -61,7 +63,7 @@ run_tests() {
   if [[ $mode == eve ]]; then
     if $eve_terminal; then
       env -i PATH="$PATH" MIRLA_TEST_SOCKET="$MIRLA_TEST_SOCKET" MIRLA_INTERACTIVE="${1:-}" \
-        node --test --test-isolation=none --test-timeout=90000 scripts/eve-compat/test/terminal.mjs 3>&1 >&2
+        node --test --test-isolation=none --test-timeout=180000 "scripts/eve-compat/test/$terminal_suite.mjs" 3>&1 >&2
       return
     fi
     if $initiative; then
