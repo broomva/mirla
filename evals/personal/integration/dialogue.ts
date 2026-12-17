@@ -57,6 +57,8 @@ async function provision({ db, host, root }: Team): Promise<Session> {
 	const session = crypto.randomUUID();
 	await db`create table conversation(id uuid primary key, owner_id uuid not null, link uuid not null)`;
 	await db`insert into conversation values(${session},${root.executionId},${link.link_id})`;
+	// Retain the key when session revocation deletes its execution. A foreign
+	// key here would block revocation or erase evidence of an unfinished turn.
 	await db`create table dialogue(session uuid, turn int, message text not null, execution uuid not null unique,
  status text, calls jsonb, primary key(session,turn))`;
 	return {
@@ -138,6 +140,7 @@ async function readHistory(
 	// in the same snapshot as their costs, without replaying later messages.
 	const usage = { spent: 0, held: 0, pending: 0 };
 	const rows = await tx`select d.turn,d.message,d.status,d.calls,charges.*,
+ (select count(*)::int from dialogue where session=${s.session}) as session_turns,
  (select jsonb_object_agg(u.operation_id,u.spent) from billing_usage u
  join commitment_effect f using(operation_id) join commitment_task t on t.id=f.task
  where u.person_id=x.person_id and u.workspace_id=x.workspace_id and u.goal_id=x.goal_id
@@ -155,6 +158,12 @@ async function readHistory(
  left join delivery_receipt r on r.goal=g.id and d.turn<=${turn}
  where d.session=${s.session} and (d.turn<=${turn} or ${mode === "receipt"}) order by d.turn for share of d,x,g`;
 	assert(rows.length >= turn);
+	// A missing execution or goal can drop a trailing key without leaving an ordinal gap.
+	assert.equal(
+		rows.length,
+		mode === "receipt" ? rows[0].session_turns : turn,
+		"Incomplete dialogue evidence",
+	);
 	const history: Message[] = [];
 	let delivery: string | null = null;
 	const reader = new Delivery(joined(tx));

@@ -133,6 +133,27 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			});
 		});
 
+		test("a missing later execution cannot shrink a replay ledger", async () => {
+			await withDialogue(async (s) => {
+				await connect(s, answer(first))(1, prompts[0]);
+				await connect(s, answer(second))(2, prompts[1]);
+				let calls = 0;
+				const replay = connect(
+					s,
+					scripted(() => {
+						calls++;
+						return wait;
+					}),
+				);
+				expect((await replay(1, prompts[0])).spent).toBe(2);
+				await s.db`update dialogue set execution=${crypto.randomUUID()} where turn=2`;
+				await expect(replay(1, prompts[0])).rejects.toThrow(
+					"Incomplete dialogue evidence",
+				);
+				expect(calls).toBe(0);
+			});
+		});
+
 		test("replay returns its original delivery during another billed turn", async () => {
 			await withDialogue(async (s) => {
 				const initial = await connect(s, answer(first))(1, prompts[0]);
