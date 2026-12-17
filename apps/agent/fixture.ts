@@ -78,6 +78,7 @@ export interface Fixture {
 
 export async function withFixture<T>(
 	exercise: (f: Fixture, observer: Pick<Pool, "query">) => Promise<T>,
+	{ notify = false } = {},
 ): Promise<T> {
 	const socket = process.env.MIRLA_TEST_SOCKET;
 	if (!socket || !/^\/tmp\/mirla\.[a-zA-Z0-9]+$/.test(socket))
@@ -116,6 +117,11 @@ export async function withFixture<T>(
  `)
 			.simple();
 
+		if (notify) {
+			await db`update identity_person set notify=true where person_id='owner'`;
+			await db`update identity_workspace set notify=true where workspace_id='space'`;
+			await db`update identity_goal set notify=true where goal_id='goal'`;
+		}
 		const [admitted] =
 			await db`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id)
  select person_id,workspace_id,goal_id,revision,'session' from identity_authority
@@ -191,7 +197,7 @@ export async function withFixture<T>(
 				stop: "One grounded response",
 				audience: "owner",
 				inputs: { project: projectId, revision: revisionId },
-				capabilities: [...capabilities],
+				capabilities: notify ? [...capabilities, "notify"] : [...capabilities],
 			},
 			new Date(Date.now() + 300_000),
 			"tokens",

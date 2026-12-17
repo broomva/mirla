@@ -29,8 +29,14 @@ export interface AgentHost
 	start(turn: Parameters<Host["start"]>[0]): Adapters;
 }
 type Services =
-	| (ReadServices & { computer?: Computer })
-	| { file: Pick<ReadServices["workspace"], "export">; computer?: never };
+	| (ReadServices & { computer?: Computer; file?: never })
+	| {
+			file: Pick<ReadServices["workspace"], "export">;
+			computer?: never;
+			workspace?: never;
+			memory?: never;
+			skills?: never;
+	  };
 
 function bounded(name: string, id: string, value: unknown) {
 	const json = serializeFeedback(name, id, value);
@@ -52,10 +58,9 @@ function local(
 	execution: Execution,
 ): ReturnType<Host["start"]> {
 	const { model, profile, identity, reply } = adapters;
-	const reads =
-		"file" in services
-			? new Map([["workspace.read", workspaceReader(services.file, execution)]])
-			: readers(services, execution);
+	const reads = services.file
+		? new Map([["workspace.read", workspaceReader(services.file, execution)]])
+		: readers(services, execution);
 	const tools = new Map<string, () => EveTool>();
 	// This closure belongs to one lease. Durable observations carry no private payload.
 	let pending: ((context: Context, d: Dispatch) => Promise<string>) | undefined;
@@ -189,6 +194,16 @@ export function createAgent(
 	services: Services,
 	files: Execution | null = null,
 ) {
+	if ("file" in services) {
+		if (
+			typeof services.file?.export !== "function" ||
+			["workspace", "memory", "skills", "computer"].some(
+				(key) => key in services,
+			)
+		)
+			throw Error("Expected an isolated file reader");
+		services = { file: services.file };
+	}
 	const { db, clock, key, leaseMs } = host;
 	return createWorker(
 		{

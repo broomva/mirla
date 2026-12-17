@@ -162,6 +162,11 @@ local(
 			expect(first.text).toBe("Local confirmation.");
 			expect(first.readId).toBeNull();
 			expect(first.spent).toBe(1);
+			await s.db`update dialogue set feedback_digest=repeat('a',64) where session=${s.session} and turn=1`;
+			await expect(connect(s, model)(1, "Please confirm")).rejects.toThrow(
+				"Unexpected private feedback",
+			);
+			await s.db`update dialogue set feedback_digest=null where session=${s.session} and turn=1`;
 			const start = s.host.start;
 			s.host.start = (turn) => ({
 				...start(turn),

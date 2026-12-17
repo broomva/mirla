@@ -243,6 +243,8 @@ async function readHistory(
 				row.message === row.mandate.outcome,
 		);
 		if (row.turn === turn && mode === "running") assert.equal(row.status, null);
+		if (!s.portable || row.status === null || row.read_id === null)
+			assert.equal(row.feedback_digest, null, "Unexpected private feedback");
 		let readCost = 0;
 		if (s.source) {
 			const pinned = row.mandate.inputs.itinerary;

@@ -223,6 +223,12 @@ for (const kind of ["unknown", "stale"] as const)
 				const turn = kind === "stale" ? 2 : 1;
 				const source = s.source;
 				if (!source) throw Error("Missing fixture");
+				const open = source.export;
+				let attempts = 0;
+				source.export = async (id) => {
+					attempts++;
+					return open(id);
+				};
 				const current = await s.db.begin((tx) => source.pin(tx));
 				expect(current).not.toBe(forged);
 				const proposals: { capabilities: string[]; pin: string }[] = [];
@@ -239,6 +245,7 @@ for (const kind of ["unknown", "stale"] as const)
 						}),
 					)(turn, "Look up the itinerary"),
 				).rejects.toThrow();
+				expect(attempts).toBe(0);
 				expect(proposals).toEqual([
 					{ capabilities: ["workspace.read"], pin: current },
 				]);
