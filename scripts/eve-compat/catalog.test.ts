@@ -817,6 +817,14 @@ test("a denied release is a 403 while unexpected failures remain fatal", async (
 		expect(await response.json()).toEqual({});
 	}
 	await expect(
+		authorizedResponse(
+			async () => {
+				throw Error("Input access unavailable");
+			},
+			async () => {},
+		),
+	).rejects.toThrow("Input access unavailable");
+	await expect(
 		authorizedResponse(async () => {
 			throw Error("Unexpected failure");
 		}),

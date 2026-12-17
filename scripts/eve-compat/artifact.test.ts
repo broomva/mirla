@@ -13,6 +13,8 @@ import {
 	runArtifact,
 } from "./artifact";
 
+import { authorizedResponse } from "./private";
+
 const NL = String.fromCharCode(10);
 const hasPostgres = Boolean(process.env.MIRLA_TEST_SOCKET);
 const dockerComputer = localComputer();
@@ -173,6 +175,16 @@ describe.skipIf(!hasPostgres)("artifact controls with PostgreSQL", () => {
 			await expect(
 				runArtifact(f, dockerComputer ?? missingDocker, async () => {}),
 			).rejects.toThrow("Input access unavailable");
+
+			const denied = await authorizedResponse(
+				async () => {
+					await runArtifact(f, dockerComputer ?? missingDocker, async () => {});
+					return new Response();
+				},
+				() => requireAuthority(f),
+			);
+			expect(denied.status).toBe(403);
+			expect(await denied.json()).toEqual({});
 
 			await expect(publishAndVerify(f, expected)).rejects.toThrow(
 				"Authorization withdrawn",

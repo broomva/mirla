@@ -24,10 +24,26 @@ const answer = (status: number, data: unknown = {}) =>
 
 // Expected withdrawals can occur at dispatch or during the final release check.
 // Keep assertion and storage failures visible to the fixture's fatal handler.
-export async function authorizedResponse(run: () => Promise<Response>) {
+export async function authorizedResponse(
+	run: () => Promise<Response>,
+	recheck?: () => Promise<void>,
+) {
 	try {
 		return await run();
-	} catch (error) {
+	} catch (failure) {
+		let error = failure;
+		// The computer masks both storage faults and revoked workspace reads.
+		if (
+			recheck &&
+			error instanceof Error &&
+			error.message === "Input access unavailable"
+		) {
+			try {
+				await recheck();
+			} catch (cause) {
+				error = cause;
+			}
+		}
 		if (
 			error instanceof CatalogAccessDenied ||
 			(error instanceof Error &&
@@ -228,7 +244,7 @@ export async function privateComparison(
 				body.principal !== "mirla-compat:user:principal-a"
 			)
 				return answer(403);
-			const response = await authorizedResponse(() => operate(body));
+			const response = await authorizedResponse(() => operate(body), check);
 			if (
 				response.status === 403 &&
 				(body.action === "list" || body.action === "recall")

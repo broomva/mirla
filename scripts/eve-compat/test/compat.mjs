@@ -12,6 +12,7 @@ import {
 	assertNoPrivateBody,
 	checkDescriptions,
 	checkProjection,
+	validCatalog,
 } from "../privacy.mjs";
 import {
 	assertLoopbackUrl,
@@ -372,6 +373,25 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 	});
 
 	if (privateMode) {
+		test("malformed discovery cannot expose a partial catalog", () => {
+			const entry = { name: "memory.search", handle: randomUUID() };
+			assert.ok(validCatalog([entry]));
+			assert.ok(validCatalog([]));
+			for (const data of [
+				null,
+				{},
+				[null],
+				[entry, {}],
+				[{ ...entry, handle: 42 }],
+				[{ ...entry, handle: "bad" }],
+				[{ ...entry, name: "unknown" }],
+				[{ ...entry, extra: true }],
+				[entry, { ...entry, handle: randomUUID() }],
+				[entry, { ...entry, name: "skills.load" }],
+			]) {
+				assert.equal(validCatalog(data), false);
+			}
+		});
 		test("model descriptions reject even a transient handle", () => {
 			const name = "memory_search";
 			const description =
