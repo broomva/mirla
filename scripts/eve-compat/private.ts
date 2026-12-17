@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 
 import { createAgent } from "../../apps/agent";
@@ -125,7 +126,8 @@ export async function privateComparison(
 		const source = await provision(f);
 		const scoped = { ...f, execution: source };
 		const controller = new AbortController();
-		let sourceDenials = 0;
+		// Concurrent projections must each observe their own storage denial.
+		const observation = new AsyncLocalStorage<{ sourceDenied: boolean }>();
 		const explicitReads: string[] = [];
 		const recallReceipts = new Set<string>();
 		const deniedHooks = new Set<string>();
@@ -135,8 +137,13 @@ export async function privateComparison(
 				identity: {
 					async recheck(e) {
 						const authority = await f.identity.recheck(e);
-						if (e.executionId === source.executionId && authority === null)
-							sourceDenials++;
+						const current = observation.getStore();
+						if (
+							current &&
+							e.executionId === source.executionId &&
+							authority === null
+						)
+							current.sourceDenied = true;
 						return authority;
 					},
 				},
@@ -201,7 +208,7 @@ export async function privateComparison(
 						return answer(409);
 					owner = body.session;
 					return answer(200);
-				case "/control/v1/rebind":
+				case "/control/v1/rebind": {
 					if (
 						!owner ||
 						typeof body.session !== "string" ||
@@ -212,18 +219,19 @@ export async function privateComparison(
 					// Re-issue for the new binding. A prior denial cannot stand in for a fresh check.
 					owner = body.session;
 					deniedHooks.clear();
-					sourceDenials = 0;
-					issued = await catalog.list();
+					const setup = { sourceDenied: false };
+					issued = await observation.run(setup, () => catalog.list());
 					assert.equal(issued.length, 0);
-					assert(sourceDenials > 0);
+					assert(setup.sourceDenied);
 					return answer(200);
+				}
 				case "/control/v1/recalls":
 					return answer(200, { count: recallReceipts.size });
 				case "/control/v1/reads":
 					return answer(200, explicitReads);
 				case "/control/v1/denials":
 					return answer(200, {
-						sourceDenied: sourceDenials > 0,
+						sourceDenied: deniedHooks.size > 0,
 						hooks: [...deniedHooks].sort(),
 					});
 				case "/control/v1/digests":
@@ -268,9 +276,13 @@ export async function privateComparison(
 				body.principal !== "mirla-compat:user:principal-a"
 			)
 				return answer(403);
-			const response = await authorizedResponse(() => operate(body), check);
+			const request = { sourceDenied: false };
+			const response = await observation.run(request, () =>
+				authorizedResponse(() => operate(body), check),
+			);
 			if (
 				response.status === 403 &&
+				request.sourceDenied &&
 				(body.action === "list" || body.action === "recall")
 			) {
 				deniedHooks.add(body.action);

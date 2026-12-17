@@ -684,6 +684,10 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 			});
 			assert.equal((await fresh.delivery.result()).status, "completed");
 			await invoke("rebind", { session: fresh.session.id });
+			assert.deepEqual(await invoke("denials"), {
+				sourceDenied: false,
+				hooks: [],
+			});
 			assert.deepEqual(await inspect(fresh.session, "catalog"), {
 				...denied,
 				warm: false,

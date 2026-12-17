@@ -387,12 +387,14 @@ export function createCatalog(
 		// Reauthorize the same handles without superseding concurrent recall.
 		async current() {
 			const previous = epoch;
-			if (!active.size) return [];
+			if (signal.aborted) return [];
 			const expiry = authorizedExpiry(
 				await combinedAuthority(boundSource),
 				now,
 			);
-			if (previous !== epoch || previous.signal.aborted) return [];
+			// An empty catalog still checks live authority, but only list() can issue.
+			if (!active.size || previous !== epoch || previous.signal.aborted)
+				return [];
 			if (expiry === null || expiry < deadline || now() >= deadline) {
 				clear();
 				return [];

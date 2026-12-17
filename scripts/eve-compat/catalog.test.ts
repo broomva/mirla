@@ -444,6 +444,23 @@ describe("eve-compat dynamic catalog", () => {
 		}
 	});
 
+	test("empty projections recheck both grants independently without issuing handles", async () => {
+		const { catalog, state } = makeHarness();
+		const live = state.sourceAuthority;
+		state.sourceAuthority = null;
+		expect(await catalog.list()).toEqual([]);
+		state.rechecks.length = 0;
+		expect(await Promise.all([catalog.current(), catalog.current()])).toEqual([
+			[],
+			[],
+		]);
+		expect(state.rechecks.filter((e) => e.sourceId !== null)).toHaveLength(2);
+		expect(state.rechecks.filter((e) => e.sourceId === null)).toHaveLength(2);
+		state.sourceAuthority = live;
+		expect(await catalog.current()).toEqual([]);
+		expect(await catalog.list()).toHaveLength(CATALOG_NAMES.length);
+	});
+
 	test("concurrent projections preserve the handles until authority shrinks", async () => {
 		const { catalog, state } = makeHarness();
 		const issued = await catalog.list();
