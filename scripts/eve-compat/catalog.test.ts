@@ -440,6 +440,29 @@ describe("eve-compat dynamic catalog", () => {
 		expect(state.adapterCalls).toHaveLength(0);
 	});
 
+	test("identity outage denies reads without leaking errors and requires fresh issuance", async () => {
+		const { catalog, state } = makeHarness();
+		const entries = await catalog.list();
+		const handle = handleFor(entries, "memory.search");
+		state.identityOutage = true;
+		const error = await catalog.read(handle).catch((caught) => caught);
+		expect(error).toBeInstanceOf(CatalogAccessDenied);
+		expect(error.message).toBe("Catalog read denied");
+		expect(String(error)).not.toContain(CANARY);
+		expect(catalog.receipts()[0]).toMatchObject({
+			name: "memory.search",
+			outcome: "revoked",
+		});
+		expect(await catalog.list()).toEqual([]);
+		state.identityOutage = false;
+		await expect(catalog.read(handle)).rejects.toThrow(CatalogAccessDenied);
+		expect(state.adapterCalls).toHaveLength(0);
+		const fresh = handleFor(await catalog.list(), "memory.search");
+		expect(await catalog.read(fresh)).toMatchObject({ status: "found" });
+		expect(state.adapterCalls).toHaveLength(1);
+		expect(JSON.stringify(catalog.receipts())).not.toContain(CANARY);
+	});
+
 	test("withdrawing direct or source authority before read rejects before adapter and invalidates sibling handles", async () => {
 		const { catalog, state } = makeHarness();
 		const entries = await catalog.list();
