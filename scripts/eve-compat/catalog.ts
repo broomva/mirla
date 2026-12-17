@@ -397,7 +397,9 @@ export function createCatalog(
 				clear();
 				return [];
 			}
-			return Array.from(active, ([handle, { name }]) => ({ name, handle }));
+			return Array.from(active, ([handle, { name }]) =>
+				Object.freeze({ name, handle }),
+			);
 		},
 
 		readWithReceipt,

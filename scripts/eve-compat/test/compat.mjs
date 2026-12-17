@@ -624,6 +624,19 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 				signal: AbortSignal.timeout(5000),
 			});
 			checkSnapshot(snapshot);
+			// Four reads, the interrupted compute and one post-compaction read.
+			const callIds = (type) =>
+				snapshot.events
+					.filter((event) => event.type === type)
+					.map((event) => event.data.callId);
+			const requested = callIds("call.requested");
+			assert.equal(requested.length, 6);
+			assert.ok(
+				requested.every((id) => typeof id === "string" && id.length > 0),
+			);
+			assert.equal(new Set(requested).size, requested.length);
+			assert.deepEqual(callIds("call.started"), requested);
+			assert.deepEqual(callIds("call.settled"), requested);
 			for (const { handle } of granted.data)
 				assert.ok(
 					!JSON.stringify(snapshot).includes(handle),

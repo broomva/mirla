@@ -447,10 +447,15 @@ describe("eve-compat dynamic catalog", () => {
 	test("concurrent projections preserve the handles until authority shrinks", async () => {
 		const { catalog, state } = makeHarness();
 		const issued = await catalog.list();
-		expect(await Promise.all([catalog.current(), catalog.current()])).toEqual([
-			issued,
-			issued,
+		const projections = await Promise.all([
+			catalog.current(),
+			catalog.current(),
 		]);
+		expect(projections).toEqual([issued, issued]);
+		for (const entries of [issued, ...projections]) {
+			expect(entries).toHaveLength(CATALOG_NAMES.length);
+			expect(entries.every((entry) => Object.isFrozen(entry))).toBe(true);
+		}
 		if (!state.sourceAuthority) throw Error("Missing control");
 		state.sourceAuthority.expiresAt = new Date(60000);
 		expect(await catalog.current()).toEqual([]);

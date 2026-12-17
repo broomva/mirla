@@ -117,7 +117,7 @@ function buildPlan(options) {
 			return {
 				kind: "tool-call",
 				toolName,
-				toolCallId: `read-${userMessages.length}`,
+				toolCallId: `read-${crypto.randomUUID()}`,
 				input: {},
 			};
 		}
