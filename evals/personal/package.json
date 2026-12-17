@@ -6,6 +6,11 @@
 		"test": "bun --no-env-file test"
 	},
 	"devDependencies": {
+		"@mirla/billing": "workspace:*",
+		"@mirla/commitments": "workspace:*",
+		"@mirla/delivery": "workspace:*",
+		"@mirla/identity": "workspace:*",
+		"@mirla/runtime": "workspace:*",
 		"@mirla/worker": "workspace:*",
 		"exceljs": "4.4.0"
 	}

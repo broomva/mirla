@@ -1,0 +1,392 @@
+// One disposable server-side conversation. Each completed answer closes its
+// own worker goal. Never recover a previous revision's runtime checkpoint.
+import assert from "node:assert/strict";
+import { readSync } from "node:fs";
+import type { SQL, TransactionSQL } from "bun";
+import { createWorker, type Host } from "../../../apps/worker";
+import { scripted, syntheticTeam, wait } from "../../../apps/worker/handoff";
+import { joined } from "../../../apps/worker/tools";
+import { Goals } from "../../../packages/commitments/goals";
+import { pin } from "../../../packages/commitments/goals/authority";
+import { Delivery } from "../../../packages/delivery";
+import type { Execution } from "../../../packages/identity";
+import type { EveModel } from "../../../packages/runtime";
+import { gradeDialogue, prompts } from "./dialogue-grade";
+
+type Message = { role: "user" | "assistant"; text: string };
+type Team = Parameters<Parameters<typeof syntheticTeam>[1]>[0];
+type Event =
+	| "request.accepted"
+	| "history.opened"
+	| "model.started"
+	| "model.finished"
+	| "worker.returned"
+	| "ledger.checked"
+	| "delivery.opened"
+	| "silence.checked"
+	| "request.replayed";
+type Session = {
+	db: SQL;
+	host: Host;
+	owner: Execution;
+	session: string;
+	link: string;
+};
+
+async function authorize(tx: TransactionSQL, s: Session) {
+	const a = await pin(tx, s.owner, true);
+	assert(a.notify);
+	const [scope] =
+		await tx`select g.id from commitment_goal g join identity_link l on l.person_id=g.person_id
+ where g.person_id=${s.owner.personId} and g.workspace_id=${s.owner.workspaceId} and g.goal_id=${s.owner.goalId}
+ and exists(select from conversation where id=${s.session} and owner_id=${s.owner.executionId} and link=l.link_id)
+ and g.status='active' and g.revision=1 and g.deadline>clock_timestamp()
+ and l.link_id=${s.link} and l.channel='local' and l.revoked_at is null for share`;
+	assert(scope, "Dialogue no longer available");
+}
+
+async function provision({ db, host, root }: Team): Promise<Session> {
+	await db`update identity_person set notify=true where person_id='owner'`;
+	await db`update identity_workspace set notify=true where workspace_id='space'`;
+	await db`update identity_goal set notify=true where goal_id='goal'`;
+	const [owner] =
+		await db`update identity_execution set grant_revision=(select revision from identity_authority where goal_id='goal')
+ where execution_id=${root.executionId} returning grant_revision as "grantRevision"`;
+	const [link] =
+		await db`insert into identity_link(person_id,channel,subject,proof_id) values('owner','local','terminal',${crypto.randomUUID()}) returning link_id`;
+	const session = crypto.randomUUID();
+	await db`create table conversation(id uuid primary key, owner_id uuid not null, link uuid not null)`;
+	await db`insert into conversation values(${session},${root.executionId},${link.link_id})`;
+	await db`create table dialogue(session uuid, turn int, message text not null, execution uuid not null unique,
+ status text, primary key(session,turn))`;
+	return {
+		db,
+		host,
+		owner: { ...root, grantRevision: owner.grantRevision },
+		session,
+		link: link.link_id,
+	};
+}
+
+// The client supplies only an ordinal idempotency key and the new message.
+async function admit(s: Session, turn: number, message: string) {
+	return s.db.begin(async (tx) => {
+		await authorize(tx, s);
+		const [prior] =
+			await tx`select * from dialogue where session=${s.session} and turn=${turn}`;
+		if (prior) {
+			assert(
+				prior.message === message && prior.status,
+				"Conflicting or unfinished request",
+			);
+			return null;
+		}
+		const [count] =
+			await tx`select count(*)::int as n from dialogue where session=${s.session} and status is not null`;
+		assert.equal(count.n, turn - 1);
+		await readHistory(tx, s, turn - 1, true);
+		const goalId = crypto.randomUUID();
+		await tx`insert into identity_goal(person_id,workspace_id,goal_id,work,notify,expires_at)
+ values('owner','space',${goalId},true,true,now()+interval '5 minutes')`;
+		const [row] =
+			await tx`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id)
+ select person_id,workspace_id,goal_id,revision,'session' from identity_authority where goal_id=${goalId}
+ returning execution_id as "executionId",grant_revision as "grantRevision"`;
+		const e: Execution = {
+			...s.owner,
+			goalId,
+			executionId: row.executionId,
+			grantRevision: row.grantRevision,
+		};
+		assert(e.agentId && e.agentRevision);
+		await tx`insert into agent_assignment(execution_id,person_id,agent_id,agent_revision)
+ values(${e.executionId},${e.personId},${e.agentId},${e.agentRevision})`;
+		await tx`insert into dialogue values(${s.session},${turn},${message},${e.executionId},null)`;
+		await new Goals(joined(tx)).create(
+			e,
+			{
+				outcome: message,
+				success: "Respect the latest user request",
+				stop: "One response or yield",
+				audience: "owner",
+				inputs: {},
+				capabilities: ["compute", "notify"],
+			},
+			new Date(Date.now() + 240000),
+			"tokens",
+			50,
+		);
+		await tx`insert into delivery_policy(goal,evidence,preferences,interruption_cost,allowed,link,channel,opens_at,closes_at,fresh_until,zone)
+ select id,${goalId},'Requested replies only','Local',true,${s.link},'local',now()-interval '1 minute',deadline,deadline,'UTC' from commitment_goal where goal_id=${goalId}`;
+		return e;
+	});
+}
+
+async function reopen(s: Session, turn: number, finished: boolean) {
+	return s.db.begin((tx) => readHistory(tx, s, turn, finished));
+}
+async function readHistory(
+	tx: TransactionSQL,
+	s: Session,
+	turn: number,
+	finished: boolean,
+) {
+	await authorize(tx, s);
+	const rows =
+		await tx`select d.turn,d.message,d.status,x.goal_id,x.grant_revision,d.execution,g.status as state,g.revision,g.mandate,
+ r.result,r.operation_id,r.link,r.outcome,g.id,
+ exists(select from billing_receipts b join commitment_effect f using(operation_id) join commitment_task t on f.task=t.id
+ where b.operation_id=r.operation_id and b.state='settled' and b.goal_id=g.goal_id and b.grant_revision=x.grant_revision
+ and t.goal=g.id and f.revision=g.revision and f.capability='notify') as settled from dialogue d join identity_execution x on d.execution=x.execution_id
+ join commitment_goal g using(person_id,workspace_id,goal_id)
+ left join delivery_receipt r on r.goal=g.id
+ where d.session=${s.session} and d.turn<=${turn} order by d.turn for share of d,x,g`;
+	assert.equal(rows.length, turn);
+	const history: Message[] = [];
+	let delivery: string | null = null;
+	const reader = new Delivery(joined(tx));
+	for (const [i, row] of rows.entries()) {
+		const e = {
+			...s.owner,
+			executionId: row.execution,
+			goalId: row.goal_id,
+			grantRevision: row.grant_revision,
+		};
+		assert((await pin(tx, e, true)).notify);
+		assert(
+			row.turn === i + 1 &&
+				row.revision === 1 &&
+				row.message === row.mandate.outcome,
+		);
+		history.push({ role: "user", text: row.message });
+		if (row.status === "complete") {
+			assert(
+				row.state === "complete" &&
+					row.outcome === "accepted" &&
+					row.link === s.link &&
+					row.settled === true &&
+					row.result &&
+					row.operation_id,
+			);
+			const saved = await reader.retrieve(e, row.result);
+			assert(saved?.artifact);
+			if (row.turn === turn) delivery = saved.artifact;
+			else history.push({ role: "assistant", text: saved.artifact });
+		} else {
+			assert(
+				row.state === "active" &&
+					!row.outcome &&
+					(row.turn === turn && !finished
+						? row.status === null
+						: row.status === "waiting"),
+			);
+		}
+	}
+	const [usage] =
+		await tx`select coalesce(sum(spent),0)::int as spent,coalesce(sum(held),0)::int as held,
+ count(*) filter(where state in ('reserved','started','pending'))::int as pending from billing_usage`;
+	return {
+		history,
+		delivery,
+		usage,
+		operation: (rows.at(-1)?.operation_id ?? null) as string | null,
+	};
+}
+
+export function connect(s: Session, model: EveModel) {
+	return async (
+		turn: number,
+		message: string,
+		signal = new AbortController().signal,
+	) => {
+		signal.throwIfAborted();
+		assert(
+			Number.isInteger(turn) &&
+				turn >= 1 &&
+				turn <= 3 &&
+				typeof message === "string" &&
+				message.trim() &&
+				message.length <= 1024,
+		);
+		const events: Event[] = [];
+		let observed: Message[] | undefined;
+		let dispatched: string | undefined;
+		const e = await admit(s, turn, message);
+		const delivery = new Delivery(s.db);
+		if (e) {
+			events.push("request.accepted");
+			const host: Host = {
+				...s.host,
+				targets: undefined,
+				start(t) {
+					const base = s.host.start(t);
+					return {
+						...base,
+						profile: model.profile,
+						lookup: (id) => delivery.lookup(id),
+						model: {
+							profile: model.profile,
+							levels: model.levels,
+							async *stream(ctx, d) {
+								await d.guard();
+								const { history } = await reopen(s, turn, false);
+								observed = history;
+								events.push("history.opened");
+								d.signal.throwIfAborted();
+								events.push("model.started");
+								const result = yield* model.stream(
+									{
+										...ctx,
+										recent: [
+											...ctx.recent,
+											JSON.stringify({ dialogue: history }),
+										],
+									},
+									d,
+								);
+								events.push("model.finished");
+								return result;
+							},
+						},
+						delivery: {
+							maximum: 1,
+							async run(text, d) {
+								assert.deepEqual(
+									(await reopen(s, turn, false)).history,
+									observed,
+								);
+								dispatched = d.id;
+								await d.guard();
+								await s.db`update delivery_policy set reply_execution=${e.executionId},reply_fence=${t.claim.lease.fence}
+ where goal=(select id from commitment_goal where goal_id=${e.goalId}) and reply_execution is null and reply_fence is null`;
+								const review = await delivery.review(e);
+								const saved = await delivery.save(
+									e,
+									t.claim.lease,
+									review.revision,
+									text,
+									{
+										work: false,
+										notify: true,
+										reason: "Reply to a local request",
+										changed: review.evidence,
+										whyNow: "User turn",
+										nextDecision: "Review reply",
+									},
+								);
+								// Pin the conversation and prior grants through local acceptance.
+								return s.db.begin(async (tx) => {
+									await readHistory(tx, s, turn - 1, true);
+									return new Delivery(joined(tx))
+										.tool(e, t.claim.lease, saved)
+										.run(text, d);
+								});
+							},
+						},
+					};
+				},
+			};
+			const { status } = await createWorker(host, e).dispatch(
+				signal,
+				"request",
+			);
+			events.push("worker.returned");
+			assert(
+				status === "complete" || status === "waiting",
+				"Unsettled dialogue turn",
+			);
+			await s.db`update dialogue set status=${status} where execution=${e.executionId}`;
+			const idle = await createWorker(host, e).dispatch(signal);
+			assert.equal(idle.status, "idle");
+		} else events.push("request.replayed");
+		const {
+			history,
+			delivery: text,
+			usage,
+			operation,
+		} = await reopen(s, turn, true);
+		signal.throwIfAborted();
+		assert(usage.held === 0 && usage.pending === 0);
+		if (e) {
+			assert.deepEqual(history, observed);
+			assert.equal(operation, dispatched ?? null);
+		}
+		events.push(
+			"ledger.checked",
+			text === null ? "silence.checked" : "delivery.opened",
+		);
+		return {
+			session: s.session,
+			turn,
+			operation,
+			events,
+			history,
+			text,
+			grade: gradeDialogue(turn, history, text),
+			spent: usage.spent as number,
+			held: usage.held as number,
+			pending: usage.pending as number,
+		};
+	};
+}
+
+export async function withDialogue(
+	exercise: (session: Session) => Promise<void>,
+) {
+	assert(
+		/^\/tmp\/mirla\.[0-9a-f]{32}$/.test(process.env.MIRLA_TEST_SOCKET ?? ""),
+	);
+	await syntheticTeam(
+		scripted(() => wait),
+		async (team) => exercise(await provision(team)),
+	);
+}
+
+if (import.meta.main) {
+	try {
+		const args = process.argv.slice(2);
+		assert(!args.length || (args.length === 1 && args[0] === "--interactive"));
+		await withDialogue(async (s) => {
+			const commands = ["brief", "correct", "quiet"];
+			const byte = Buffer.alloc(1);
+			for (const [index, command] of commands.entries()) {
+				if (args.length) {
+					process.stderr.write(`${command}> `);
+					// Read one bounded line without keeping stdin open after the last prompt.
+					for (const expected of Buffer.from(`${command}\n`)) {
+						assert(readSync(0, byte, 0, 1, null) === 1 && byte[0] === expected);
+					}
+				}
+				const model = scripted((ctx) => {
+					const { dialogue } = JSON.parse(ctx.recent.at(-1) ?? "{}");
+					if (dialogue.at(-1).text === prompts[2]) return wait;
+					return {
+						kind: "answer",
+						text:
+							dialogue.length === 1
+								? "Meeting room Juniper, 14:30 UTC."
+								: "Meeting room Willow, 14:30 UTC.",
+					};
+				});
+				const { history, text, ...report } = await connect(s, model)(
+					index + 1,
+					prompts[index],
+				);
+				assert.equal(report.grade, "passed");
+				if (text !== null) console.log(text);
+				process.stderr.write(
+					`${JSON.stringify({
+						...report,
+						messages: history.length,
+						liveContinuity: "pending",
+					})}\n`,
+				);
+			}
+		});
+	} catch {
+		console.error(
+			"Dialogue incomplete. Check the synthetic fixture and worker.",
+		);
+		process.exitCode = 1;
+	}
+}

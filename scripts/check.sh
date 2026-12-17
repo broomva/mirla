@@ -9,12 +9,13 @@ fail() {
 trap 'fail "See the error above and rerun the same command."' ERR
 mode=${1:-}
 terminal=false
+dialogue=false
 diagnostics=1
-if [[ $mode == terminal ]]; then
-  [[ $# == 1 || ( $# == 2 && $2 == --interactive ) ]] || fail "Use terminal with optional --interactive."
+if [[ $mode == terminal || $mode == dialogue ]]; then
+  [[ $# == 1 || ( $# == 2 && $2 == --interactive ) ]] || fail "Use $mode with optional --interactive."
   # Reserve standard output for verified client replies, including during cleanup.
   diagnostics=2
-  terminal=true
+  if [[ $mode == dialogue ]]; then dialogue=true; else terminal=true; fi
   mode=full
 fi
 private=false
@@ -23,7 +24,7 @@ if [[ $mode == eve-private ]]; then
   mode=eve
   [[ -S ${MIRLA_DOCKER_SOCKET:-} && ${MIRLA_TEST_IMAGE:-} =~ ^sha256:[0-9a-f]{64}$ ]] || fail "Set the local Docker socket and pinned test image."
 fi
-[[ $mode == fast || $mode == full || $mode == eve ]] || fail "Expected fast, full, terminal, eve or eve-private. Run bun run check or bun run check:fast."
+[[ $mode == fast || $mode == full || $mode == eve ]] || fail "Expected fast, full, dialogue, terminal, eve or eve-private. Run bun run check or bun run check:fast."
 shift
 for tool in biome tsc turbo; do
   [[ -x node_modules/.bin/$tool ]] || fail "Missing $tool. Run bun install --frozen-lockfile."
@@ -40,6 +41,10 @@ phase="static checks"
 node_modules/.bin/turbo run lint typecheck --cache=local:rw >&"$diagnostics"
 
 run_tests() {
+  if $dialogue; then
+    env -i PATH="$PATH" MIRLA_TEST_SOCKET="$MIRLA_TEST_SOCKET" bun --no-env-file evals/personal/integration/dialogue.ts "$@"
+    return
+  fi
   if $terminal; then
     env -i PATH="$PATH" MIRLA_TEST_SOCKET="$MIRLA_TEST_SOCKET" python3 -I -B evals/personal/integration/terminal.py "$@"
     return

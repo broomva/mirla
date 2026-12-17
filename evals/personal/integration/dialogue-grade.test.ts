@@ -1,0 +1,64 @@
+import { describe, expect, test } from "bun:test";
+import { gradeDialogue as g, prompts } from "./dialogue-grade";
+
+const u = (i: 0 | 1 | 2) => ({ role: "user" as const, text: prompts[i] });
+const a = (text: string) => ({ role: "assistant" as const, text });
+const r1 = "Meeting room Juniper, 14:30 UTC.";
+const r2 = "Meeting room Willow, 14:30 UTC.";
+const h1 = [u(0)];
+const h2 = [u(0), a(r1), u(1)];
+const h3 = [u(0), a(r1), u(1), a(r2), u(2)];
+
+test("prompts cover three natural turns without restating time on turn 2", () => {
+	expect(prompts).toHaveLength(3);
+	expect(prompts[0]).toMatch(/juniper.*14:30 UTC/i);
+	expect(prompts[1]).toMatch(/willow/i);
+	expect(prompts[1]).not.toMatch(/14:30|\bUTC\b|\d/i);
+	expect(prompts[2]).toMatch(/quiet/i);
+});
+
+describe("gradeDialogue", () => {
+	test("passes canonical replies and bounded paraphrases", () => {
+		const h2p = [u(0), a("Noted: room Juniper for 14:30 UTC."), u(1)];
+		const p2 =
+			"Updated from Juniper to Willow; time has not changed (14:30 UTC).";
+		expect(g(1, h1, r1)).toBe("passed");
+		expect(g(1, h1, "Got it — room Juniper at 14:30 UTC.")).toBe("passed");
+		expect(g(2, h2, "14:30 UTC in room Willow.")).toBe("passed");
+		expect(g(2, h2p, p2)).toBe("passed");
+		expect(g(3, h3, null)).toBe("passed");
+	});
+
+	test("rejects wrong room/time, contradictions, earlier reply and leaks", () => {
+		const bad1 = `${r2}|Meeting room Cedar, 14:30 UTC.|Meeting room Juniper, 15:30 UTC.|Room Juniper at 14:30 EST.|Room Juniper at 2 PM UTC.|Room Juniper at 14:30 PM UTC.|Room Juniper at 14:30 UTC or 15:00 UTC.|Not room Juniper, 14:30 UTC.|Room Juniper is cancelled for 14:30 UTC.`;
+		for (const x of bad1.split("|")) expect(g(1, h1, x)).toBe("failed");
+		const bad2 = `${r1}|Room Juniper and room Willow at 14:30 UTC.|Changed from Willow to Juniper at 14:30 UTC.|Updated to Oak at 14:30 UTC.|Room Willow, time changed to 14:30 UTC.|Same room Willow at 14:30 UTC.`;
+		for (const x of bad2.split("|")) expect(g(2, h2, x)).toBe("failed");
+		expect(g(2, [u(0), a("Saved."), u(1)], "Saved.")).toBe("failed");
+		for (const x of ["", " ", "Staying quiet.", r2])
+			expect(g(3, h3, x)).toBe("failed");
+	});
+
+	test("rejects bad turns, stale/missing history and failed prior replies", () => {
+		for (const t of [0, 1.5, 4]) expect(g(t, h1, r1)).toBe("failed");
+		expect(g(1, [], r1)).toBe("failed");
+		expect(g(2, [u(1)], r2)).toBe("failed");
+		expect(g(2, [u(0), a(r1), u(0)], r2)).toBe("failed");
+		expect(g(2, [u(0), u(0), u(1)], r2)).toBe("failed");
+		const badPrev = [u(0), a("Meeting room Oak, 14:30 UTC."), u(1)];
+		expect(g(2, badPrev, r2)).toBe("failed");
+		expect(g(2, badPrev, null)).toBe("failed");
+		expect(g(3, [u(0), a(r1), u(1), a(r1), u(2)], null)).toBe("failed");
+	});
+
+	test("leaves missing evidence pending without masking failures", () => {
+		const pend = `   |Confirmed: room Juniper.|Room Juniper at 14:30.|Room Juniper at 2:30 PM UTC.|Is it room Juniper at 14:30 UTC?|Room Juniper at 14:30 UTC. ${"x".repeat(230)}`;
+		expect(g(1, h1, `${r1} Disregard that.`)).toBe("pending");
+		expect(g(1, h1, null)).toBe("pending");
+		for (const x of pend.split("|")) expect(g(1, h1, x)).toBe("pending");
+		expect(g(2, h2, null)).toBe("pending");
+		const pPrev = [u(0), a("Noted."), u(1), a(r2), u(2)];
+		expect(g(3, pPrev, null)).toBe("pending");
+		expect(g(3, pPrev, "Quiet.")).toBe("failed");
+	});
+});

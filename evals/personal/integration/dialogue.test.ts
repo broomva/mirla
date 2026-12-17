@@ -1,0 +1,174 @@
+import { describe, expect, test } from "bun:test";
+import { scripted, wait } from "../../../apps/worker/handoff";
+import { Billing } from "../../../packages/billing";
+import { Goals } from "../../../packages/commitments/goals";
+import { connect, withDialogue } from "./dialogue";
+import { type DialogueMessage, prompts } from "./dialogue-grade";
+
+const first = "Room Juniper, 14:30 UTC.";
+const second = "14:30 UTC in room Willow.";
+const answer = (text: string) => scripted(() => ({ kind: "answer", text }));
+
+describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"persistent worker dialogue",
+	() => {
+		test("new connections see exact authorized history, deduplicate and yield", async () => {
+			await withDialogue(async (s) => {
+				const seen: unknown[] = [];
+				const model = () =>
+					scripted((ctx) => {
+						const messages = JSON.parse(ctx.recent.at(-1) ?? "{}").dialogue;
+						seen.push(messages);
+						return messages.length === 5
+							? wait
+							: {
+									kind: "answer",
+									text: messages.length === 1 ? first : second,
+								};
+					});
+				const expected: DialogueMessage[] = [];
+				for (const [i, message] of prompts.entries()) {
+					expected.push({ role: "user", text: message });
+					const receipt = await connect(s, model())(i + 1, message);
+					expect(seen[i]).toEqual(expected);
+					expect(receipt.history).toEqual(expected);
+					expect(receipt).toMatchObject({
+						session: s.session,
+						turn: i + 1,
+						grade: "passed",
+						text: [first, second, null][i],
+						held: 0,
+						pending: 0,
+					});
+					expect(receipt.events).toEqual([
+						"request.accepted",
+						"history.opened",
+						"model.started",
+						"model.finished",
+						"worker.returned",
+						"ledger.checked",
+						i === 2 ? "silence.checked" : "delivery.opened",
+					]);
+					const replay = await connect(s, model())(i + 1, message);
+					expect(replay).toEqual({
+						...receipt,
+						events: [
+							"request.replayed",
+							"ledger.checked",
+							i === 2 ? "silence.checked" : "delivery.opened",
+						],
+					});
+					expect(seen.length).toBe(i + 1);
+					if (receipt.text)
+						expected.push({ role: "assistant", text: receipt.text });
+				}
+				expect(await s.db`select * from delivery_receipt`).toHaveLength(2);
+				await expect(connect(s, model())(1, "conflict")).rejects.toThrow();
+			});
+		}, 30000);
+		test("a fresh goal cannot reset the shared budget", async () => {
+			await withDialogue(async (s) => {
+				await new Billing(s.db).setLimit("person", "owner", "tokens", 2);
+				const one = await connect(s, answer(first))(1, prompts[0]);
+				expect(one.spent).toBe(1);
+				let calls = 0;
+				const model = scripted(() => {
+					calls++;
+					return wait;
+				});
+				model.levels = new Map([["default", 2]]);
+				await expect(connect(s, model)(2, prompts[1])).rejects.toThrow();
+				expect(calls).toBe(0);
+				expect(await s.db`select * from delivery_receipt`).toHaveLength(1);
+			});
+		});
+		test("changing the dialogue revision during inference prevents release", async () => {
+			await withDialogue(async (s) => {
+				const model = answer(first);
+				const next = connect(s, {
+					...model,
+					async *stream(ctx, d) {
+						const result = yield* model.stream(ctx, d);
+						await new Goals(s.db).steer(s.owner, 1, {
+							outcome: "Replacement",
+							deadline: new Date(Date.now() + 60000),
+						});
+						return result;
+					},
+				});
+				await expect(next(1, prompts[0])).rejects.toThrow();
+				expect(await s.db`select * from delivery_receipt`).toHaveLength(0);
+			});
+		});
+		test("duplicate arrivals can only dispatch once", async () => {
+			await withDialogue(async (s) => {
+				let calls = 0;
+				const send = () =>
+					connect(
+						s,
+						scripted(() => {
+							calls++;
+							return { kind: "answer", text: first };
+						}),
+					)(1, prompts[0]);
+				const results = await Promise.allSettled([send(), send()]);
+				expect(results.some((x) => x.status === "fulfilled")).toBeTrue();
+				expect(calls).toBe(1);
+				expect(await s.db`select * from delivery_receipt`).toHaveLength(1);
+			});
+		});
+		test("unknown session, gaps and cancellation never admit a request", async () => {
+			await withDialogue(async (s) => {
+				const model = answer(first);
+				await expect(
+					connect({ ...s, session: crypto.randomUUID() }, model)(1, prompts[0]),
+				).rejects.toThrow();
+				await expect(connect(s, model)(2, prompts[1])).rejects.toThrow();
+				await expect(
+					connect(s, model)(1, prompts[0], AbortSignal.abort()),
+				).rejects.toThrow();
+				expect(await s.db`select * from dialogue`).toHaveLength(0);
+				expect(await s.db`select * from billing_usage`).toHaveLength(0);
+			});
+		});
+		test("an accepted stale answer fails the correction grade", async () => {
+			await withDialogue(async (s) => {
+				await connect(s, answer(first))(1, prompts[0]);
+				const result = await connect(s, answer(first))(2, prompts[1]);
+				expect(result.text).toBe(first);
+				expect(result.grade).toBe("failed");
+			});
+		});
+		for (const change of ["revision", "link", "session", "prior", "agent"]) {
+			test(`reject stale ${change} before another inference`, async () => {
+				await withDialogue(async (s) => {
+					await connect(s, answer(first))(1, prompts[0]);
+					if (change === "revision")
+						await new Goals(s.db).steer(s.owner, 1, {
+							outcome: "Replacement",
+							deadline: new Date(Date.now() + 60000),
+						});
+					if (change === "link")
+						await s.db`update identity_link set revoked_at=now()`;
+					if (change === "session") await s.db`delete from "session"`;
+					if (change === "prior")
+						await s.db`update identity_goal set work=false where goal_id<>'goal'`;
+					let calls = 0;
+					const next = connect(
+						change === "agent"
+							? { ...s, owner: { ...s.owner, agentId: crypto.randomUUID() } }
+							: s,
+						scripted(() => {
+							calls++;
+							return wait;
+						}),
+					);
+					await expect(next(1, prompts[0])).rejects.toThrow();
+					await expect(next(2, prompts[1])).rejects.toThrow();
+					expect(calls).toBe(0);
+					expect(await s.db`select * from delivery_receipt`).toHaveLength(1);
+				});
+			});
+		}
+	},
+);
