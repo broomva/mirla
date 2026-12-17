@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { localComputer } from "../../apps/agent/synthetic";
-import { ARTIFACT_PATH } from "./artifact";
+import { ARTIFACT_PATH, withdrawFiles } from "./artifact";
 import { privateComparison } from "./private";
 import { callControlEndpoint } from "./protocol.mjs";
 import { listen } from "./serve.mjs";
@@ -15,6 +15,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 				const signal = AbortSignal.timeout(15000);
 				const request = (action, body = {}) =>
 					route(`/control/v1/${action}`, body, signal);
+				expect((await request("refresh")).status).toBe(409);
 				expect((await request("admit", { session })).status).toBe(200);
 				const list = await (
 					await request("operation", { ...scope, action: "list" })
@@ -25,7 +26,8 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 				f.workspace.export = async (execution, id) => {
 					if (id !== f.revisionId) {
 						attempts.push(id);
-						if (attempts.length === 1) throw Error("Workspace access denied");
+						expect(execution.sourceId).toBe("files");
+						if (attempts.length <= 2) throw Error("Workspace access denied");
 					}
 					return reopen(execution, id);
 				};
@@ -39,20 +41,31 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 					held: 1,
 					settled: 0,
 				});
+				expect(await (await request("recover")).json()).toEqual({
+					executions: 1,
+					held: 1,
+					settled: 0,
+				});
 				for (let i = 0; i < 2; i++)
 					expect(await (await request("recover")).json()).toEqual({
 						executions: 1,
 						held: 0,
 						settled: 1,
 					});
-				expect(attempts).toEqual([attempts[0], attempts[0]]);
+				expect(attempts).toEqual([attempts[0], attempts[0], attempts[0]]);
 				const rows =
 					await f.db`select revision_id from workspace_revision join workspace_publication using(revision_id) where project_id=${f.projectId} and path=${ARTIFACT_PATH}`;
 				expect(rows.map((row) => row.revision_id)).toEqual([attempts[0]]);
 			});
 		}, 30000);
-		for (const boundary of ["history", "stage", "publish"]) {
-			test(`disconnect after ${boundary} preserves the actual destination state`, async () => {
+		for (const [boundary, withdraw] of [
+			["history", false],
+			["stage", false],
+			["publish", false],
+			["publish", "before"],
+			["publish", "during"],
+		]) {
+			test(`disconnect after ${boundary}, withdrawal=${withdraw}, preserves the actual destination state`, async () => {
 				await privateComparison(async (route, fail, f) => {
 					const access = crypto.randomUUID();
 					const admin = crypto.randomUUID();
@@ -133,13 +146,29 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 							held: 1,
 							settled: 0,
 						});
+						if (withdraw === "before") {
+							expect((await send("withdraw", {})).status).toBe(200);
+							expect(await f.identity.recheck(f.execution)).not.toBeNull();
+						}
+						const exports = [];
+						const reopen = f.workspace.export;
+						f.workspace.export = async (e, id) => {
+							exports.push(e.sourceId);
+							const result = await reopen(e, id);
+							if (withdraw === "during") await withdrawFiles(f);
+							return result;
+						};
+						const settled = withdraw ? 0 : row.published;
 						for (let i = 0; i < 2; i++) {
 							const recovered = await send("recover", {});
 							expect(recovered.status).toBe(200);
+							expect(exports).toEqual(
+								settled || withdraw === "during" ? ["files"] : [],
+							);
 							expect(recovered.data).toEqual({
 								executions: 1,
-								held: 1 - row.published,
-								settled: row.published,
+								held: 1 - settled,
+								settled,
 							});
 						}
 					} finally {

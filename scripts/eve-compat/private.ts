@@ -13,7 +13,11 @@ import {
 	runArtifact,
 	withdrawFiles,
 } from "./artifact";
-import { CatalogAccessDenied, createCatalog } from "./catalog";
+import {
+	authorizedExpiry,
+	CatalogAccessDenied,
+	createCatalog,
+} from "./catalog";
 
 function requiredComputer() {
 	const computer = localComputer();
@@ -161,6 +165,7 @@ export async function privateComparison(
 		const goals = new Goals(db);
 		const operation = crypto.randomUUID();
 		let owner: string | undefined;
+		let admitting = false;
 		let executions = 0;
 		let published: Awaited<ReturnType<typeof publishAndVerify>> | undefined;
 		// Check all token charges for both owners, independent of the operation filter.
@@ -216,8 +221,8 @@ export async function privateComparison(
 			assert.equal(entries.length, 4);
 			return { entries, computeHandle: crypto.randomUUID() };
 		}
-		let issued = await issue();
-		assert(issued);
+		// Setup runs before there are any handles to fingerprint.
+		let issued: Awaited<ReturnType<typeof issue>>;
 		async function route(
 			path: string,
 			body: Record<string, unknown>,
@@ -225,11 +230,24 @@ export async function privateComparison(
 		) {
 			switch (path) {
 				case "/control/v1/admit":
-					if (owner || typeof body.session !== "string" || !body.session)
+					if (
+						owner ||
+						admitting ||
+						typeof body.session !== "string" ||
+						!body.session
+					)
 						return answer(409);
-					owner = body.session;
-					return answer(200);
+					admitting = true;
+					try {
+						issued = await issue();
+						if (!issued) return answer(403);
+						owner = body.session;
+						return answer(200);
+					} finally {
+						admitting = false;
+					}
 				case "/control/v1/refresh":
+					if (!owner) return answer(409);
 					issued = await issue();
 					return answer(200);
 				case "/control/v1/rebind": {
@@ -270,12 +288,30 @@ export async function privateComparison(
 				case "/control/v1/recover": {
 					if (!executions) return answer(409);
 					const artifact = published;
-					const lookup = async (id: string) => {
-						if (id !== operation || !artifact) return null;
-						const file = await f.workspace.export(
-							execution,
-							artifact.revisionId,
+					const authorized = async () => {
+						const grants = await Promise.all([
+							f.identity.recheck(source),
+							f.identity.recheck(execution),
+						]);
+						return grants.every(
+							(grant) => authorizedExpiry(grant, Date.now) !== null,
 						);
+					};
+					const lookup = async (id: string) => {
+						if (id !== operation || !artifact || !(await authorized()))
+							return null;
+						// Reopen with the same file execution that published the artifact.
+						const file = await f.workspace
+							.export(source, artifact.revisionId)
+							.catch((error) => {
+								if (
+									error instanceof Error &&
+									error.message === "Workspace access denied"
+								)
+									return null;
+								throw error;
+							});
+						if (!file || !(await authorized())) return null;
 						assert.equal(file.revisionId, artifact.revisionId);
 						assert.equal(file.digest, baseline.output);
 						assert.equal(
@@ -306,7 +342,8 @@ export async function privateComparison(
 					}
 					const proof = await goals.recover(operation, observeLookup, task);
 					assert.deepEqual(lookups, before.settled ? [] : [operation]);
-					assert.equal(proof, artifact ? baseline.output : null);
+					if (proof === null) assert.deepEqual(await ledger(), before);
+					else assert.equal(proof, baseline.output);
 					return answer(200, await ledger());
 				}
 				case "/control/v1/withdraw":
