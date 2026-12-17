@@ -23,3 +23,32 @@ rules:
         args: ["actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"]
       - why: A local action is part of the reviewed checkout
         args: ["./.github/actions/example"]
+  - id: independent-reply-grade
+    rule: Require a positive independent fixture grade before accepting a local reply.
+    source: Synthetic meeting replay with accepted but incorrect or ungraded answers
+    level: test
+    runs_in: [agent, ci]
+    enforcer:
+      path: evals/personal/integration/verify.py
+    applies: [python3, -I, -B, "{root}/evals/personal/integration/verify.py"]
+    proofs:
+      - {
+          from: Accepted incorrect answer,
+          args: [failed],
+          expect_output: Require independent correctness,
+        }
+      - {
+          from: Accepted ungraded answer,
+          args: [pending],
+          expect_output: Require independent correctness,
+        }
+      - {
+          from: Stale room with passing label,
+          args: [wrong-answer],
+          expect_output: Match the current fixture,
+        }
+    controls:
+      - {
+          why: Reopened and graded replies followed by a silent yield,
+          args: [valid],
+        }
