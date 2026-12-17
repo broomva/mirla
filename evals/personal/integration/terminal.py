@@ -13,6 +13,13 @@ sys.path.insert(0, str(HERE))
 from verify import check_turn, check_release
 
 
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate worker field")
+    return fields
+
+
 def read_response(stream):
     deadline = time.monotonic() + 30
     line = bytearray()
@@ -27,7 +34,7 @@ def read_response(stream):
         if b"\n" in line:
             if line.count(b"\n") != 1 or not line.endswith(b"\n"):
                 break
-            return json.loads(line.decode("utf-8"))
+            return json.loads(line.decode("utf-8"), object_pairs_hook=unique_fields)
     raise ValueError("Invalid worker frame")
 
 

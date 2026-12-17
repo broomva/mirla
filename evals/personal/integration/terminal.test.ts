@@ -14,7 +14,7 @@ test("synthetic terminal controls", async () => {
 			"-s",
 			directory,
 			"-p",
-			"test_client.py",
+			"test_*.py",
 		],
 		{ stderr: "inherit" },
 	);

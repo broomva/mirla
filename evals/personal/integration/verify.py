@@ -80,11 +80,13 @@ def replay(case):
     elif case == "other-session":
         receipts[1]["session"] = str(uuid4())
     elif case != "valid":
-        raise RuntimeError("Unknown control")
+        raise SystemExit(2)
     check_release(seen, receipts)
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 2:
+        sys.exit(2)
     try:
         replay(sys.argv[1] if len(sys.argv) > 1 else "valid")
     except ValueError as error:
