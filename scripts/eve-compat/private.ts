@@ -319,6 +319,7 @@ export async function privateComparison(
 								!Number.isFinite(row.publishedAt.getTime()) ||
 								row.digest !== baseline.output ||
 								artifact.sha256 !== baseline.output ||
+								!Array.isArray(row.provenance?.inputs) ||
 								row.provenance.inputs.length !== 1 ||
 								row.provenance.inputs[0] !== f.revisionId ||
 								!(await authorized())

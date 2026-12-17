@@ -166,6 +166,7 @@ export async function publishAndVerify(
 
 	// Retain the accepted destination even if the first verification read fails.
 	onPublished?.({ revisionId: staged.revisionId, sha256: expected.sha256 });
+	await check?.();
 	const reopened = await f.workspace.export(f.execution, staged.revisionId);
 	if (
 		reopened.revisionId !== staged.revisionId ||

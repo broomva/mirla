@@ -103,6 +103,9 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 					{ publishedAt: null },
 					{ revisionId: crypto.randomUUID() },
 					{ provenance: { inputs: [crypto.randomUUID()] } },
+					{ provenance: { inputs: { 0: f.revisionId, length: 1 } } },
+					{ provenance: null },
+					{ provenance: {} },
 					{ projectId: crypto.randomUUID() },
 					{ path: "different.txt" },
 				]) {
@@ -157,6 +160,15 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 						},
 						{ once: true },
 					);
+					const exports = [];
+					const reopen = f.workspace.export;
+					f.workspace.export = async (e, id) => {
+						if (id === f.revisionId) return reopen(e, id);
+						exports.push(e.sourceId);
+						const result = await reopen(e, id);
+						if (withdraw === "during") await withdrawFiles(f);
+						return result;
+					};
 					const original = f.workspace[boundary];
 					f.workspace[boundary] = async (...args) => {
 						const value = await original(...args);
@@ -215,6 +227,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 						expect(row.staged).toBe(boundary === "history" ? 0 : 1);
 						expect(row.published).toBe(boundary === "publish" ? 1 : 0);
 						expect(status).toBe(499);
+						expect(exports).toEqual([]);
 						expect((await send("state", {})).data).toEqual({
 							executions: 1,
 							held: 1,
@@ -224,14 +237,6 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 							expect((await send("withdraw", {})).status).toBe(200);
 							expect(await f.identity.recheck(f.execution)).not.toBeNull();
 						}
-						const exports = [];
-						const reopen = f.workspace.export;
-						f.workspace.export = async (e, id) => {
-							exports.push(e.sourceId);
-							const result = await reopen(e, id);
-							if (withdraw === "during") await withdrawFiles(f);
-							return result;
-						};
 						const settled = withdraw ? 0 : row.published;
 						for (let i = 0; i < 2; i++) {
 							const recovered = await send("recover", {});

@@ -54,11 +54,16 @@ export function checkInstructions(prompt, issuedHashes = []) {
 			handlePattern.test(JSON.stringify(content))
 		)
 			throw Error("Handle in temporary instructions");
-		if (JSON.stringify(metadata).includes(recallMarker))
+		if (JSON.stringify(metadata).toLowerCase().includes(recallMarker))
 			throw Error("Recall marker outside system content");
-		if (!JSON.stringify(content)?.includes(recallMarker)) continue;
+		const markers = JSON.stringify(content)?.match(
+			new RegExp(recallMarker, "gi"),
+		);
+		if (!markers) continue;
 		if (message.role !== "system" || typeof content !== "string")
 			throw Error("Recall marker outside system content");
+		if (markers.some((marker) => marker !== recallMarker))
+			throw Error("Recall marker has unexpected casing");
 		confirmed = true;
 	}
 	return confirmed;
@@ -83,7 +88,7 @@ export function checkDescriptions(tools, { authorizedRead = false } = {}) {
 			throw Error("Unexpected read catalog");
 	}
 	const serialized = JSON.stringify(tools);
-	if (serialized.includes(recallMarker))
+	if (serialized.toLowerCase().includes(recallMarker))
 		throw Error("Recall marker outside system content");
 	if (handlePattern.test(serialized))
 		throw Error("Unexpected private tool description");

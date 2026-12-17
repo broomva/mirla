@@ -547,6 +547,21 @@ describe(suite, () => {
 			};
 			assert.equal(checkInstructions(prompt), true);
 			assert.equal(checkDescriptions([tool]), true);
+			for (const variant of [marker.toUpperCase(), "Scoped-Recall-Confirmed"]) {
+				for (const message of [
+					{ role: "user", content: variant },
+					{ role: "system", content: variant },
+					{ role: "system", content: marker, metadata: { value: variant } },
+				])
+					assert.throws(() => checkInstructions([message]), /Recall marker/);
+				assert.throws(
+					() =>
+						checkDescriptions([
+							{ ...tool, inputSchema: { nested: { description: variant } } },
+						]),
+					/Recall marker/,
+				);
+			}
 			const leaked = {
 				...tool,
 				inputSchema: { ...tool.inputSchema, description: marker },
