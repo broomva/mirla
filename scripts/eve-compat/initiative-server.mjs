@@ -187,17 +187,25 @@ await syntheticTeam(model, async ({ host, root, peer, db, task }) => {
 			});
 			return rows;
 		}
+		async function parentWakes() {
+			const rows =
+				await db`select processed from commitment_event where task=${task} and revision=1 and event_id=${`child/${branch}`}`;
+			return rows.map((row) => row.processed);
+		}
 		const settled = await childReceipts(false);
+		assert.deepEqual(await parentWakes(), []);
 		await goals.wake(peer, branch, 1, "resume");
 		assert.equal(await runBranch(host, peer, branch, 1, signal), "complete");
 		assert.equal(calls, before);
 		assert.deepEqual(await childReceipts(true), settled);
+		assert.deepEqual(await parentWakes(), [false]);
 		// Do not forward a completion hook. A new worker reopens the durable inbox.
 		assert.equal(
 			(await createWorker(host, root).dispatch(signal)).status,
 			"waiting",
 		);
 		assert.ok(reopened);
+		assert.deepEqual(await parentWakes(), [true]);
 		assert.equal(
 			(
 				await db`select from commitment_task t join commitment_event ev on ev.task=t.parent and ev.revision=t.revision
