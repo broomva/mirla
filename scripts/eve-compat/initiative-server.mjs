@@ -206,10 +206,12 @@ await syntheticTeam(model, async ({ host, root, peer, db, task }) => {
 			1,
 		);
 		const final = await ledger();
+		const beforeIdle = calls;
 		assert.equal(
 			(await createWorker(host, root).dispatch(signal)).status,
 			"idle",
 		);
+		assert.equal(calls, beforeIdle);
 		assert.deepEqual(await ledger(), final);
 		return answer(200, { result: "verified" });
 	}
