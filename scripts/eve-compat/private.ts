@@ -197,6 +197,7 @@ export async function privateComparison(
 			await goals.available(execution, lease);
 			const entries = await catalog.current();
 			if (entries.length !== 4) throw new CatalogAccessDenied();
+			controller.signal.throwIfAborted();
 		};
 		async function issue() {
 			const entries = await catalog.list();
@@ -328,7 +329,7 @@ export async function privateComparison(
 					return answer(409);
 				executions++;
 				const result = await runArtifact(scoped, computer, check);
-				published = await publishAndVerify(scoped, result);
+				published = await publishAndVerify(scoped, result, check);
 				assert.equal(published.sha256, baseline.output);
 				// The destination accepted the artifact. No settlement until independent lookup.
 				const lookups: string[] = [];

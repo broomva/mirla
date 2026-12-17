@@ -33,7 +33,9 @@ node_modules/.bin/turbo run lint typecheck --cache=local:rw
 run_tests() {
   if [[ $mode == eve ]]; then
     if $private; then
-      env -i PATH="$PATH" MIRLA_TEST_SOCKET="$MIRLA_TEST_SOCKET" MIRLA_DOCKER_SOCKET="$MIRLA_DOCKER_SOCKET" MIRLA_TEST_IMAGE="$MIRLA_TEST_IMAGE" node --test --test-timeout=60000 scripts/eve-compat/test/compat.mjs
+      local -a isolated=(env -i PATH="$PATH" MIRLA_TEST_SOCKET="$MIRLA_TEST_SOCKET" MIRLA_DOCKER_SOCKET="$MIRLA_DOCKER_SOCKET" MIRLA_TEST_IMAGE="$MIRLA_TEST_IMAGE")
+      "${isolated[@]}" bun --no-env-file test scripts/eve-compat/artifact.test.ts
+      "${isolated[@]}" node --test --test-timeout=60000 scripts/eve-compat/test/compat.mjs
       return
     fi
     env -i PATH="$PATH" MIRLA_TEST_SOCKET="$MIRLA_TEST_SOCKET" node --test --test-timeout=30000 scripts/eve-compat/test/compat.mjs

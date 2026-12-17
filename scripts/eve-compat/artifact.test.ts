@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { type Computer, compute } from "../../apps/agent/computer";
 import { type Fixture, withFixture } from "../../apps/agent/fixture";
 import { localComputer } from "../../apps/agent/synthetic";
+import { Goals } from "../../packages/commitments/goals";
 import { digest } from "../../packages/sandbox";
 import {
 	ARTIFACT_PATH,
@@ -128,6 +129,52 @@ describe.skipIf(!hasPostgres)("artifact controls with PostgreSQL", () => {
 			expect(history).toHaveLength(0);
 		});
 	}, 30000);
+
+	for (const stop of ["abort before staging", "expire lease after staging"]) {
+		test(`${stop} prevents publication under a live grant`, async () => {
+			await withFixture(async (f) => {
+				const goals = new Goals(f.db);
+				const claim = await goals.claim(f.execution, f.task, 1, 60000);
+				if (!claim) throw Error("Expected active lease");
+				const controller = new AbortController();
+				const check = async () => {
+					controller.signal.throwIfAborted();
+					await goals.available(f.execution, claim.lease);
+				};
+				await check();
+				const original = await f.workspace.export(f.execution, f.revisionId);
+				const abort = stop === "abort before staging";
+				const workspace = {
+					...f.workspace,
+					async history(...args: Parameters<typeof f.workspace.history>) {
+						const history = await f.workspace.history(...args);
+						if (abort) controller.abort(Error("Cancelled"));
+						return history;
+					},
+					async stage(...args: Parameters<typeof f.workspace.stage>) {
+						const staged = await f.workspace.stage(...args);
+						if (!abort)
+							await f.db`update commitment_task set lease_end=clock_timestamp() where id=${f.task}`;
+						return staged;
+					},
+				};
+				await expect(
+					publishAndVerify(
+						{ ...f, workspace },
+						expectedArtifact(original.content),
+						check,
+					),
+				).rejects.toThrow(abort ? "Cancelled" : "Stale lease");
+				const history = await f.workspace.history(
+					f.execution,
+					f.projectId,
+					ARTIFACT_PATH,
+				);
+				expect(history).toHaveLength(abort ? 0 : 1);
+				expect(history.every((row) => row.publishedAt === null)).toBe(true);
+			});
+		}, 30000);
+	}
 
 	test("withdrawal after staging blocks publication even with the direct session still valid", async () => {
 		await withFixture(async (f) => {

@@ -108,6 +108,7 @@ export function artifactInput(f: Fixture): string {
 export async function publishAndVerify(
 	f: Fixture,
 	result: ComputerResult,
+	check?: () => Promise<void>,
 ): Promise<PublishedArtifact> {
 	const verified = assertComputerResult(result);
 	const outputBytes = Buffer.from(verified.text, "utf8");
@@ -142,6 +143,7 @@ export async function publishAndVerify(
 			row.path === ARTIFACT_PATH && row.current && row.publishedAt !== null,
 	);
 
+	await check?.();
 	const staged = await f.workspace.stage(f.execution, {
 		projectId: f.projectId,
 		baseId: head?.revisionId ?? null,
@@ -157,6 +159,7 @@ export async function publishAndVerify(
 	if (staged.revisionId === f.revisionId || staged.digest !== expected.sha256)
 		throw Error("Staged artifact mismatch");
 
+	await check?.();
 	const status = await f.workspace.publish(f.execution, staged.revisionId);
 	if (status !== "published") throw Error(`Artifact publish failed: ${status}`);
 
