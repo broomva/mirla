@@ -49,12 +49,11 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 					expect((await read("skills.discover")).status).toBe(403);
 				}
 				f.skills.discover = discover;
-				expect(await (await request("recalls")).json()).toEqual({ count: 0 });
-				expect(await (await request("reads")).json()).toEqual([]);
+				expect(await (await request("steps")).json()).toEqual([]);
 				expect((await operation({ action: "recall" })).status).toBe(200);
 				expect((await read("skills.discover")).status).toBe(200);
-				expect(await (await request("recalls")).json()).toEqual({ count: 1 });
-				expect(await (await request("reads")).json()).toEqual([
+				expect(await (await request("steps")).json()).toEqual([
+					"recall",
 					"skills.discover",
 				]);
 			});

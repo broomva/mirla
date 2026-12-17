@@ -698,7 +698,7 @@ describe(suite, () => {
 				);
 				assert.equal((await probe({ action: "read", handle })).status, 403);
 			}
-			assert.deepEqual(await invoke("reads"), []);
+			assert.deepEqual(await invoke("steps"), []);
 			assert.equal(
 				(await probe({ action: "read", handle: randomUUID() })).status,
 				403,
@@ -713,33 +713,36 @@ describe(suite, () => {
 				),
 				{ mode: 0o600, flag: "wx" },
 			);
-			const expectedReads = [];
+			const expectedSteps = [];
+			const checkSteps = async (...steps) => {
+				expectedSteps.push(...steps);
+				assert.deepEqual(
+					await invoke("steps"),
+					expectedSteps,
+					"Unexpected recall or tool completion order",
+				);
+			};
 			const inspect = async (target, message) => {
-				const catalog = message === "catalog" || message === "compact catalog";
-				const before = await invoke("recalls");
-				assert.deepEqual(await invoke("reads"), expectedReads);
+				await checkSteps();
 				const r = await (await target.send(message)).result({
 					signal: AbortSignal.timeout(10000),
 				});
 				assert.equal(r.status, "completed");
-				if (!catalog)
-					expectedReads.push(message.slice("read ".length).replace("_", "."));
-				assert.deepEqual(await invoke("reads"), expectedReads);
 				const reply = JSON.parse(r.reply);
-				const after = await invoke("recalls");
-				const fresh = after.count - before.count;
-				if (catalog)
-					assert.equal(
-						fresh > 0,
-						reply.privateContext,
-						"Catalog recall must match a fresh memory search",
+				if (message.startsWith("read ")) {
+					await checkSteps(
+						"recall",
+						message.slice(5).replace("_", "."),
+						"recall",
 					);
-				else
-					assert.equal(
-						fresh,
-						2,
-						"Read request and result each need a fresh memory search",
-					);
+				} else if (!reply.privateContext) {
+					await checkSteps();
+				} else if (message === "compact catalog") {
+					// Eve resolves instructions on both sides of the checkpoint.
+					await checkSteps("recall", "recall");
+				} else {
+					await checkSteps("recall");
+				}
 				return reply;
 			};
 			const names = [
@@ -761,7 +764,7 @@ describe(suite, () => {
 					verified: true,
 				});
 			}
-			const recalls = await invoke("recalls");
+			await checkSteps();
 			const active = await session.send("read computer_run");
 			let barrier = false;
 			for await (const e of active.stream({
@@ -773,11 +776,7 @@ describe(suite, () => {
 				}
 			}
 			assert.ok(barrier);
-			assert.equal(
-				(await invoke("recalls")).count - recalls.count,
-				2,
-				"Compute request and result each need a fresh memory search",
-			);
+			await checkSteps("recall", "computer.run", "recall");
 			const before = await invoke("state");
 			assert.deepEqual(before, { executions: 1, settled: 0, held: 1 });
 			await restart();
@@ -788,6 +787,7 @@ describe(suite, () => {
 			assert.equal(recovered.deliveryId, active.deliveryId);
 			assert.equal(recovered.sessionId, session.id);
 			assert.deepEqual(JSON.parse(recovered.reply), { verified: true });
+			await checkSteps("recall");
 			const resumed = client.sessions.attach(session.id);
 			assert.deepEqual(await invoke("state"), before);
 			const after = await invoke("recover");
@@ -828,13 +828,17 @@ describe(suite, () => {
 				privateContext: true,
 				memoHit: true,
 			});
-			assert.deepEqual(expectedReads, [
-				"memory.search",
-				"skills.discover",
-				"skills.load",
-				"workspace.read",
-				"memory.search",
-			]);
+			assert.deepEqual(
+				expectedSteps.filter((step) => step !== "recall"),
+				[
+					"memory.search",
+					"skills.discover",
+					"skills.load",
+					"workspace.read",
+					"computer.run",
+					"memory.search",
+				],
+			);
 			await inspectSaved(resumed, 6);
 			await invoke("withdraw");
 
@@ -865,6 +869,7 @@ describe(suite, () => {
 			// Four reads, the interrupted compute and one post-compaction read.
 			await inspectSaved(resumed, 6);
 			await inspectSaved(fresh.session, 0);
+			await checkSteps();
 			assert.deepEqual(await invoke("state"), after);
 			console.log(
 				"Verified artifact parity and interrupted operation",

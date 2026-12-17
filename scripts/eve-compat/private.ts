@@ -140,7 +140,7 @@ export async function privateComparison(
 			sourceDenied: boolean;
 			signal: AbortSignal;
 		}>();
-		const explicitReads: string[] = [];
+		const steps: string[] = [];
 		const recallReceipts = new Set<string>();
 		const deniedHooks = new Set<string>();
 		const catalog = createCatalog(
@@ -268,10 +268,8 @@ export async function privateComparison(
 					assert(setup.sourceDenied);
 					return answer(200);
 				}
-				case "/control/v1/recalls":
-					return answer(200, { count: recallReceipts.size });
-				case "/control/v1/reads":
-					return answer(200, explicitReads);
+				case "/control/v1/steps":
+					return answer(200, steps);
 				case "/control/v1/denials":
 					return answer(200, {
 						sourceDenied: deniedHooks.size > 0,
@@ -441,6 +439,7 @@ export async function privateComparison(
 						},
 					);
 					assert.equal(verified.sha256, baseline.output);
+					explicitRead = "computer.run";
 				} finally {
 					// Once started, even cancelled work stays pending until independent lookup.
 					const lookups: string[] = [];
@@ -544,8 +543,16 @@ export async function privateComparison(
 				}
 			}
 			await check();
-			if (recallId) recallReceipts.add(recallId);
-			if (explicitRead) explicitReads.push(explicitRead);
+			// The signed server serializes tool execution against recall. Only expose
+			// the order of validated completions, never the underlying receipt IDs.
+			if (recallId) {
+				assert(!recallReceipts.has(recallId));
+				recallReceipts.add(recallId);
+				steps.push("recall");
+			} else {
+				assert(explicitRead);
+				steps.push(explicitRead);
+			}
 			return answer(200, { verified: true });
 		}
 		try {
