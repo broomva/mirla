@@ -196,18 +196,47 @@ async function readHistory(
 			);
 		}
 	}
-	const [usage] =
-		await tx`select coalesce(sum(spent),0)::int as spent,coalesce(sum(held),0)::int as held,
- count(*) filter(where state in ('reserved','started','pending'))::int as pending from billing_usage b
- where b.person_id=${s.owner.personId} and b.workspace_id=${s.owner.workspaceId}
- and exists(select from dialogue d join identity_execution x on d.execution=x.execution_id
- where d.session=${s.session} and x.goal_id=b.goal_id)`;
 	return {
 		history,
 		delivery,
-		usage,
 		operation: (rows.at(-1)?.operation_id ?? null) as string | null,
 	};
+}
+
+async function readUsage(tx: TransactionSQL, s: Session, turn: number) {
+	// Read each contribution with its execution in one snapshot. A replay
+	// opens only the requested history but reports the whole session ledger.
+	const usage = { spent: 0, held: 0, pending: 0 };
+
+	const ledger =
+		await tx`select d.turn,d.execution,x.goal_id,x.grant_revision,g.revision,u.*
+ from dialogue d join identity_execution x on d.execution=x.execution_id
+ join commitment_goal g using(person_id,workspace_id,goal_id)
+ cross join lateral (select coalesce(sum(spent),0)::int as spent,coalesce(sum(held),0)::int as held,
+ count(*) filter(where state in ('reserved','started','pending'))::int as pending from billing_usage b
+ where b.person_id=x.person_id and b.workspace_id=x.workspace_id and b.goal_id=x.goal_id) u
+ where d.session=${s.session} order by d.turn for share of d,x,g`;
+	assert(ledger.length >= turn);
+	for (const [i, entry] of ledger.entries()) {
+		assert(entry.turn === i + 1 && entry.revision === 1);
+		if (entry.turn > turn) {
+			const authority = await pin(
+				tx,
+				{
+					...s.owner,
+					executionId: entry.execution,
+					goalId: entry.goal_id,
+					grantRevision: entry.grant_revision,
+				},
+				true,
+			);
+			assert(authority.notify);
+		}
+		usage.spent += entry.spent;
+		usage.held += entry.held;
+		usage.pending += entry.pending;
+	}
+	return usage;
 }
 
 export function connect(s: Session, model: EveModel) {
@@ -339,9 +368,9 @@ export function connect(s: Session, model: EveModel) {
 			const {
 				history,
 				delivery: text,
-				usage,
 				operation,
 			} = await readHistory(tx, s, turn, true);
+			const usage = await readUsage(tx, s, turn);
 			signal.throwIfAborted();
 			// A replay reports the current ledger, including holds from later turns.
 			if (e) {

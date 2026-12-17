@@ -117,6 +117,22 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				expect(await s.db`select * from delivery_receipt`).toHaveLength(0);
 			});
 		});
+		test("an earlier replay cannot expose usage after a later goal loses access", async () => {
+			await withDialogue(async (s) => {
+				await connect(s, answer(first))(1, prompts[0]);
+				await connect(s, answer(second))(2, prompts[1]);
+				const replay = connect(s, answer(first));
+				expect((await replay(1, prompts[0])).spent).toBe(2);
+				const revoked =
+					await s.db`update identity_goal set work=false where goal_id in
+ (select x.goal_id from dialogue d join identity_execution x on d.execution=x.execution_id
+ where d.session=${s.session} and d.turn=2) returning goal_id`;
+				expect(revoked).toHaveLength(1);
+				await expect(replay(1, prompts[0])).rejects.toThrow();
+				expect(await s.db`select * from delivery_receipt`).toHaveLength(2);
+			});
+		});
+
 		test("replay returns its original delivery during another billed turn", async () => {
 			await withDialogue(async (s) => {
 				const initial = await connect(s, answer(first))(1, prompts[0]);
