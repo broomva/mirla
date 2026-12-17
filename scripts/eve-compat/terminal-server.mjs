@@ -285,10 +285,24 @@ export function terminalRoute(s, makeModel, dogfood = false, lookup, write) {
 
 export async function runTerminal(
 	makeModel,
-	{ dogfood = false, free = false, itinerary = false, lookup } = {},
+	{
+		dogfood = false,
+		free = false,
+		itinerary = false,
+		portable = false,
+		lookup,
+	} = {},
 ) {
 	assert.equal(typeof dogfood, "boolean");
 	assert(typeof free === "boolean" && (!free || dogfood));
+	assert.equal(typeof portable, "boolean");
+	if (portable)
+		assert(
+			free &&
+				itinerary === true &&
+				typeof lookup === "function" &&
+				typeof makeModel === "function",
+		);
 	await withDialogue(
 		async (s) => {
 			const { route, close } = terminalRoute(
@@ -300,10 +314,10 @@ export async function runTerminal(
 			);
 			await serve(route, close);
 		},
-		{ free, itinerary },
+		{ free, itinerary, portable },
 	);
 }
-function offlineModel() {
+function offlineModel(portable = false) {
 	return scripted((ctx) => {
 		const { dialogue } = JSON.parse(ctx.recent.at(-1));
 		const last = dialogue.at(-1).text;
@@ -313,7 +327,27 @@ function offlineModel() {
 			/itinerary/i.test(last)
 		) {
 			if (!ctx.evidence.length)
-				return { kind: "call", name: "workspace.read", input: "{}" };
+				return {
+					kind: "call",
+					name: "workspace.read",
+					input: portable
+						? JSON.stringify({ revisionId: ctx.assignment.inputs.itinerary })
+						: "{}",
+				};
+			if (portable) {
+				const feedback = JSON.parse(ctx.recent.at(-2));
+				assert.equal(feedback.name, "workspace.read");
+				assert.equal(
+					feedback.untrusted.revisionId,
+					ctx.assignment.inputs.itinerary,
+				);
+				assert.deepEqual(JSON.parse(ctx.evidence[0]), {
+					name: "workspace.read",
+					id: feedback.id,
+					status: "private",
+				});
+				return { kind: "answer", text: feedback.untrusted.text };
+			}
 			return {
 				kind: "answer",
 				text: JSON.parse(ctx.evidence[0]).untrusted.text,
@@ -332,12 +366,12 @@ function offlineModel() {
 }
 // An independent in-memory adapter receipt survives the sending client.
 // Simulate loss of the first post-read decision before the worker sees it.
-function interruptedAdapter() {
+function interruptedAdapter(portable) {
 	const receipts = new Map();
 	return {
 		lookup: async (id) => receipts.get(id) ?? null,
 		makeModel() {
-			const model = offlineModel();
+			const model = offlineModel(portable);
 			const stream = model.stream;
 			model.stream = async function* (ctx, dispatch) {
 				const result = yield* stream(ctx, dispatch);
@@ -347,6 +381,13 @@ function interruptedAdapter() {
 						operation: dispatch.id,
 						profile: model.profile,
 						readEvidence: ctx.evidence[0],
+						...(portable
+							? {
+									feedbackDigest: createHash("sha256")
+										.update(ctx.recent.at(-2))
+										.digest("hex"),
+								}
+							: {}),
 						history: JSON.parse(ctx.recent.at(-1)).dialogue,
 					});
 					throw Error("Synthetic adapter interruption");
@@ -361,12 +402,22 @@ if (import.meta.main) {
 	const flag = process.argv[2];
 	assert(
 		process.argv.length <= 3 &&
-			[undefined, "--dogfood", "--free", "--read", "--reconnect"].includes(
-				flag,
-			),
+			[
+				undefined,
+				"--dogfood",
+				"--free",
+				"--read",
+				"--reconnect",
+				"--portable",
+			].includes(flag),
 	);
-	const adapter = flag === "--reconnect" ? interruptedAdapter() : undefined;
+	const portable = flag === "--portable";
+	const adapter =
+		portable || flag === "--reconnect"
+			? interruptedAdapter(portable)
+			: undefined;
 	await runTerminal(adapter?.makeModel, {
+		portable,
 		lookup: adapter?.lookup,
 		dogfood: !!flag,
 		free: flag === "--free" || flag === "--read" || !!adapter,

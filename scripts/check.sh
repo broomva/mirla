@@ -21,11 +21,19 @@ fi
 eve_terminal=false
 terminal_suite=terminal
 if [[ $mode == eve-reconnect || $mode == eve-terminal || $mode == eve-read || $mode == eve-free || $mode == eve-dogfood ]]; then
-  if [[ $mode == eve-reconnect ]]; then terminal_suite=reconnect; fi
+  usage="$mode [--interactive]"
+  if [[ $mode == eve-reconnect ]]; then
+    terminal_suite=reconnect
+    if [[ ${2:-} == --portable ]]; then
+      terminal_suite=portable-reconnect
+      shift
+    fi
+    usage="eve-reconnect [--portable] [--interactive]"
+  fi
   if [[ $mode == eve-read ]]; then terminal_suite=read; fi
   if [[ $mode == eve-free ]]; then terminal_suite=free; fi
   if [[ $mode == eve-dogfood ]]; then terminal_suite=dogfood; fi
-  [[ $# == 1 || ( $# == 2 && $2 == --interactive ) ]] || fail "Use $mode with optional --interactive."
+  [[ $# == 1 || ( $# == 2 && $2 == --interactive ) ]] || fail "Use $usage."
   eve_terminal=true
   diagnostics=2
   mode=eve
