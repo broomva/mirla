@@ -296,7 +296,11 @@ function makeClient(baseUrl, token, extra = {}) {
 	});
 }
 
-describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
+const suite = privateMode
+	? "PA-03–07/14/15/19–22 private Eve tools and recovery"
+	: "PA-01/02/12/13/16/19 isolated Eve compatibility proof";
+
+describe(suite, () => {
 	const authSecret = randomBytes(32).toString("hex");
 	const controlSecret = randomBytes(32).toString("hex");
 
