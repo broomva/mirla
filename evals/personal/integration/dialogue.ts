@@ -306,14 +306,24 @@ export async function reconcileDialogue(
 			await tx`select cardinality(executions) as n from conversation where id=${s.session} for update`;
 		await authorize(tx, s);
 		if (session?.n !== turn) return null;
+		// The goal lock conflicts with the foreign-key checks on new delivery
+		// rows. Skip a busy writer, then inspect evidence in a fresh snapshot.
+		const locked = await tx`select g.id from dialogue d
+ join identity_execution x on x.execution_id=d.execution
+ join commitment_goal g using(person_id,workspace_id,goal_id)
+ join delivery_policy p on p.goal=g.id
+ join commitment_task t on t.goal=g.id and t.parent is null
+ where d.session=${s.session} and d.turn=${turn} and d.status is null
+ for update of g,t,p skip locked`;
+		if (locked.length !== 1) return null;
 		const rows =
-			await tx`select t.fence,d.proof,d.message,d.execution,x.goal_id,x.grant_revision,t.id,t.checkpoint->>'progress' as progress,
+			await tx`select t.checkpoint::text as checkpoint,t.fence,d.proof,d.message,d.execution,x.goal_id,x.grant_revision,t.id,t.checkpoint->>'progress' as progress,
  f.operation_id,b.maximum::int as maximum
  from dialogue d join identity_execution x on x.execution_id=d.execution
  join commitment_goal g using(person_id,workspace_id,goal_id)
  join commitment_task t on t.goal=g.id and t.parent is null
  join commitment_effect f on f.task=t.id join billing_usage b using(operation_id)
- where d.session=${s.session} and d.turn=${turn} and d.status is null
+ where g.id=${locked[0].id} and d.session=${s.session} and d.turn=${turn} and d.status is null
  and (not d.recovering or d.previous_fence<>t.fence)
  and not exists(select from delivery_receipt dr where dr.goal=g.id)
  and not exists(select from delivery_result dr where dr.goal=g.id)
@@ -364,7 +374,7 @@ export async function reconcileDialogue(
 			history,
 			fence: r.fence as string,
 			proof: r.proof as string | null,
-			progress: r.progress as string,
+			checkpoint: r.checkpoint as string,
 			operation: r.operation_id as string,
 			maximum: r.maximum as number,
 			profile: state.profile as string,
@@ -425,7 +435,7 @@ export async function reconcileDialogue(
 		.update(
 			JSON.stringify([
 				candidate.e.executionId,
-				candidate.progress,
+				candidate.checkpoint,
 				candidate.maximum,
 				receipt.operation,
 				receipt.profile,
@@ -541,9 +551,12 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 								assert.deepEqual((await reopen(s, turn)).history, observed);
 								dispatched = d.id;
 								await d.guard();
-								const bound =
-									await s.db`update delivery_policy set reply_execution=${e.executionId},reply_fence=${t.claim.lease.fence}
- where goal=(select id from commitment_goal where person_id=${e.personId}
+								const bound = await s.db`with owner as (
+ select goal from commitment_task where id=${t.claim.lease.task}
+ and execution=${e.executionId} and fence=${t.claim.lease.fence}
+ and lease_end>clock_timestamp() for update)
+ update delivery_policy set reply_execution=${e.executionId},reply_fence=${t.claim.lease.fence}
+ where goal=(select goal from owner) and goal=(select id from commitment_goal where person_id=${e.personId}
  and workspace_id=${e.workspaceId} and goal_id=${e.goalId})
  and reply_execution is null and reply_fence is null returning goal`;
 								assert.equal(bound.length, 1, "Reply policy unavailable");

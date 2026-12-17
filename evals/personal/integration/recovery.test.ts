@@ -175,6 +175,56 @@ where d.session=${s.session} and d.turn=2 and t.parent is null and t.fence is no
 					await db`update dialogue set previous_fence=${task.fence} where session=${s.session} and turn=2`;
 					await noLookup();
 					await db`update dialogue set previous_fence=${task.previous_fence} where session=${s.session} and turn=2`;
+					if (mode === "twice") {
+						// A different connection still owns an uncommitted reply bind.
+						await db.begin(async (tx) => {
+							await tx`update delivery_policy set reply_execution=${task.execution},reply_fence=${task.fence} where goal=${task.goal}`;
+							const result = await reconcileDialogue(s, 2, async () => {
+								reads++;
+								return null;
+							});
+							expect(result).toEqual({ status: "pending" });
+							expect(reads).toBe(0);
+							await tx`update delivery_policy set reply_execution=null,reply_fence=null where goal=${task.goal}`;
+						});
+						// Start the competing bind after inspection, before reservation.
+						const writer = await db.reserve();
+						try {
+							await writer`begin`;
+							const result = await reconcileDialogue(s, 2, async (id) => {
+								await writer`update delivery_policy set reply_execution=${task.execution},reply_fence=${task.fence} where goal=${task.goal}`;
+								return read(id);
+							});
+							expect(result).toEqual({ status: "pending" });
+						} finally {
+							await writer`rollback`;
+							writer.release();
+						}
+						await expectBlocked();
+						const [saved] =
+							await db`insert into delivery_result(goal,goal_revision,fence,grant_revision,policy,evidence,artifact,judgment)
+ select goal,1,${task.fence},${task.grant_revision},revision,evidence,'Uncertain output','{}'::jsonb from delivery_policy where goal=${task.goal} returning id`;
+						await noLookup();
+						await db`delete from delivery_result where id=${saved.id}`;
+						const [receipt] =
+							await db`insert into delivery_receipt(operation_id,goal,outcome)
+ select operation_id,${task.goal},'abandoned' from commitment_effect where task=${task.id} returning operation_id`;
+						expect(
+							await reconcileDialogue(s, 2, async () => {
+								reads++;
+								return null;
+							}),
+						).toEqual({ status: "pending" });
+						expect(reads).toBe(0);
+						await db`delete from delivery_receipt where operation_id=${receipt.operation_id}`;
+						const [original] =
+							await db`update commitment_task set checkpoint=checkpoint || '{"extra":true}'::jsonb where id=${task.id} returning checkpoint-'extra' as checkpoint`;
+						expect(await reconcileDialogue(s, 2, read)).toEqual({
+							status: "pending",
+						});
+						await db`update commitment_task set checkpoint=${original.checkpoint} where id=${task.id}`;
+						await expectBlocked();
+					}
 					// A bound reply may already be in flight. Never resume it here.
 					await db`update delivery_policy set reply_execution=${task.execution},reply_fence=${task.fence} where goal=${task.goal}`;
 					await noLookup();
