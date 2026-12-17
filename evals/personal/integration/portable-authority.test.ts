@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import assert from "node:assert/strict";
 import { call, scripted, wait } from "../../../apps/worker/handoff";
 import { connect, reconcileDialogue, withDialogue } from "./dialogue";
 
@@ -75,6 +76,32 @@ local(
 			expect(receipt.spent).toBe(3);
 			expect(receipt.held).toBe(0);
 			expect(receipt.readId).toBeTruthy();
+			const tasks = await s.db`select t.checkpoint from dialogue d
+ join identity_execution x on x.execution_id=d.execution
+ join commitment_goal g using(person_id,workspace_id,goal_id)
+ join commitment_task t on t.goal=g.id and t.parent is null
+ where d.session=${s.session} and d.turn=1`;
+			expect(tasks).toHaveLength(1);
+			const { checkpoint } = tasks[0];
+			const verify = (value: { evidence: string[]; progress: string }) => {
+				assert.deepEqual(value.evidence, [
+					JSON.stringify({
+						name: "workspace.read",
+						id: receipt.readId,
+						status: "private",
+					}),
+				]);
+				assert(
+					!JSON.stringify(value).includes("Venue Hall B, 09:00 UTC."),
+					"Persisted private file text",
+				);
+			};
+			verify(checkpoint);
+			const state = JSON.parse(checkpoint.progress);
+			state.recent.push("Venue Hall B, 09:00 UTC.");
+			expect(() =>
+				verify({ ...checkpoint, progress: JSON.stringify(state) }),
+			).toThrow("Persisted private file text");
 			await s.db`update dialogue set feedback_digest=null where session=${s.session}`;
 			await expect(send(1, "Check quietly")).rejects.toThrow(
 				"Private feedback changed",
