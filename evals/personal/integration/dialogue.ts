@@ -169,6 +169,9 @@ async function reopenForRead(s: Session, turn: number) {
 async function reopen(s: Session, turn: number) {
 	return s.db.begin((tx) => readHistory(tx, s, turn, "running"));
 }
+function privateMarker(id: string) {
+	return JSON.stringify({ name: "workspace.read", id, status: "private" });
+}
 async function readHistory(
 	tx: TransactionSQL,
 	s: Session,
@@ -268,13 +271,8 @@ async function readHistory(
 				);
 				readCost = read.cost;
 				const expected = await s.source.expected(tx, pinned, read.operation_id);
-				const marker = JSON.stringify({
-					name: "workspace.read",
-					id: read.operation_id,
-					status: "private",
-				});
 				assert.deepEqual(JSON.parse(read.evidence), {
-					evidence: s.portable ? marker : expected,
+					evidence: s.portable ? privateMarker(read.operation_id) : expected,
 				});
 				if (s.portable) {
 					const digest = createHash("sha256").update(expected).digest("hex");
@@ -872,8 +870,13 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 								const { history, readId, readDigest } = await reopen(s, turn);
 								observed = history;
 								d.signal.throwIfAborted();
-								if (s.portable && readId) {
-									assert(calls.size === 1 && !readOperation && readDigest);
+								if (s.portable && calls.size === 0) {
+									assert(!readId && ctx.evidence.length === 0);
+								} else if (s.portable) {
+									assert(
+										calls.size === 1 && !readOperation && readId && readDigest,
+									);
+									assert.deepEqual(ctx.evidence, [privateMarker(readId)]);
 									const feedback = ctx.recent.at(-1);
 									assert(
 										feedback &&

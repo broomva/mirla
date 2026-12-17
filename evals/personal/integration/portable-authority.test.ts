@@ -4,7 +4,12 @@ import { connect, reconcileDialogue, withDialogue } from "./dialogue";
 
 const local = test.skipIf(!process.env.MIRLA_TEST_SOCKET);
 const options = { free: true, itinerary: true, portable: true };
-for (const change of ["withdraw", "correct", "revoke"] as const) {
+for (const change of [
+	"withdraw",
+	"correct",
+	"revoke",
+	"lost receipt",
+] as const) {
 	local(
 		`Portable dialogue stops after ${change} during read refresh`,
 		async () => {
@@ -19,6 +24,8 @@ for (const change of ["withdraw", "correct", "revoke"] as const) {
 					if (++exports === 2) {
 						if (change === "revoke")
 							await s.db`update identity_link set revoked_at=clock_timestamp() where link_id=${s.link}`;
+						else if (change === "lost receipt")
+							await s.db`delete from commitment_effect where capability='workspace.read'`;
 						else await source[change]();
 					}
 					return file;
@@ -41,7 +48,7 @@ for (const change of ["withdraw", "correct", "revoke"] as const) {
 				expect(await s.db`select from delivery_receipt`).toHaveLength(0);
 				expect(
 					await s.db`select from commitment_effect where capability='workspace.read'`,
-				).toHaveLength(1);
+				).toHaveLength(change === "lost receipt" ? 0 : 1);
 			}, options);
 		},
 		20000,
