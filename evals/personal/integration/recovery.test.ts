@@ -3,7 +3,7 @@ import { scripted, wait } from "../../../apps/worker/handoff";
 import { connect, reconcileDialogue, withDialogue } from "./dialogue";
 import { prompts } from "./dialogue-grade";
 
-for (const mode of ["resume", "revoke", "unknown"])
+for (const mode of ["resume", "yield", "revoke", "unknown"])
 	test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 		`expired model call requires a matching receipt before resuming once (${mode})`,
 		async () => {
@@ -56,14 +56,17 @@ for (const mode of ["resume", "revoke", "unknown"])
 					started: 1,
 				});
 				await db`select pg_sleep(greatest(0,extract(epoch from lease_end-clock_timestamp()))+0.01) from commitment_task where fence is not null`;
+				let unexpected = 0;
 				const send = connect(
 					s,
 					scripted(() => {
+						unexpected++;
 						throw Error("Unexpected inference");
 					}),
 				);
 				for (const k of [2, 3, 1])
 					await expect(send(k, prompts[k - 1])).rejects.toThrow();
+				expect(unexpected).toBe(0);
 				if (mode === "unknown") {
 					expect(await reconcileDialogue(s, 2, read)).toEqual({
 						status: "pending",
@@ -123,9 +126,11 @@ for (const mode of ["resume", "revoke", "unknown"])
 					"model.reconciled",
 					"worker.returned",
 					"ledger.checked",
-					"delivery.opened",
+					mode === "yield" ? "silence.checked" : "delivery.opened",
 				]);
-				expect(recovered.result.grade).toBe("passed");
+				expect(recovered.result.grade).toBe(
+					mode === "yield" ? "pending" : "passed",
+				);
 				const charges =
 					await db`select b.operation_id,b.spent::int as spent,b.held::int as held,b.state from billing_usage b join synthetic_model m on b.operation_id=m.id`;
 				expect(charges).toHaveLength(1);
@@ -139,13 +144,17 @@ for (const mode of ["resume", "revoke", "unknown"])
 				});
 				const replay = await send(2, prompts[1]);
 				expect(replay.operation).toBe(recovered.result.operation);
-				expect(replay.text).toBe("Room Willow, 14:30 UTC.");
+				expect(unexpected).toBe(0);
+				expect(replay.text).toBe(
+					mode === "yield" ? null : "Room Willow, 14:30 UTC.",
+				);
 				expect(await state()).toEqual({
 					held: 0,
 					spent: 2,
-					deliveries: 2,
+					deliveries: mode === "yield" ? 1 : 2,
 					started: 0,
 				});
+				if (mode === "yield") return;
 				const quiet = await connect(
 					s,
 					scripted(() => wait),

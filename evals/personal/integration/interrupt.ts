@@ -38,7 +38,10 @@ from conversation c join identity_execution x on x.execution_id=c.owner_id join 
 					profile: "synthetic",
 					actual: 1,
 					history,
-					decision: { kind: "answer", text: "Room Willow, 14:30 UTC." },
+					decision:
+						mode === "yield"
+							? { kind: "yield", question: "Await evidence" }
+							: { kind: "answer", text: "Room Willow, 14:30 UTC." },
 				};
 				await db`insert into synthetic_model values(${dispatch.id},${receipt})`;
 				process.exit(86);
