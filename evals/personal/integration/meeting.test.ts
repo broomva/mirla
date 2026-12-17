@@ -190,20 +190,25 @@ local(
 const diagnostic =
 	"Comparison requires a literal numeric total in column B. Formulas and cached results are unsupported.";
 
-for (const [mode, scenario, count, spend] of [
+for (const [mode, scenario, count, spend, budget, maximum = 1] of [
 	["valid", "initial", 2, 3],
-	["repair", "initial", 3, 5],
-	["repair", "changed", 3, 5],
+	["repair", "initial", 3, 5, 5],
+	["repair", "changed", 3, 5, 5],
 	["yield", "changed", 2, 3],
 	["twice", "initial", 3, 5],
 	["over-cap", "changed", 3, 5],
 	["withdraw", "initial", 2, 3],
-	["budget", "changed", 2, 3],
+	["budget", "changed", 2, 3, 3],
+	["budget", "initial", 2, 3, 4],
+	["budget", "changed", 2, 3, 4],
+	// The adapter spends one but may reserve two for each decision.
+	["budget", "initial", 2, 3, 6, 2],
+	["repair", "initial", 3, 5, 7, 2],
 	["disconnect", "initial", 2, 2],
 	["swap", "changed", 2, 3],
 ] as const) {
 	local(
-		`Same-task format correction: ${mode} (${scenario})`,
+		`Same-task format correction: ${mode} (${scenario}, budget ${budget ?? "default"})`,
 		async () => {
 			const program = readFileSync(
 				new URL("./meeting-candidate.py", import.meta.url),
@@ -234,16 +239,20 @@ for (const [mode, scenario, count, spend] of [
 					)
 						return wait;
 				}
-				const literal = mode === "valid" || (mode === "repair" && calls === 2);
+				// Budget cases deliberately request a valid retry even when told to yield.
+				const literal =
+					mode === "valid" ||
+					((mode === "repair" || mode === "budget") && calls === 2);
 				return computation(
 					ctx,
 					literal ? program : formula,
 					mode === "swap" && calls === 2,
 				);
 			});
+			model.levels = new Map([["default", maximum]]);
 			const result = await runMeetingCorrection(scenario, computer(), model, {
 				edit,
-				budget: mode === "budget" ? 3 : undefined,
+				budget,
 				withdrawOnRetry: mode === "withdraw",
 			});
 			expect(calls).toBe(count);
@@ -252,7 +261,7 @@ for (const [mode, scenario, count, spend] of [
 				[
 					JSON.stringify({
 						formatIssue: firstIssue,
-						retryAllowed: !!firstIssue,
+						retryAllowed: !!firstIssue && mode !== "budget",
 					}),
 				],
 			];

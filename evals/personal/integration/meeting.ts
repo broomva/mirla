@@ -13,6 +13,14 @@ type Pin = { revisionId: string; sha256: string };
 const sha = (bytes: string | Uint8Array) =>
 	createHash("sha256").update(bytes).digest("hex");
 
+function matchesPins(input: string, pins: Pin[]) {
+	try {
+		return isDeepStrictEqual(JSON.parse(input).inputs, pins);
+	} catch {
+		return false;
+	}
+}
+
 function decode(text: string) {
 	const bundle = JSON.parse(text);
 	assert.deepEqual(Object.keys(bundle).sort(), ["report", "workbook"]);
@@ -156,7 +164,12 @@ async function exercise(
 			let issue: string | null = null;
 			let calls = 0;
 			let yielded = false;
-			let denied = false;
+			let denied: "budget" | "denied" | undefined;
+			// Remaining excludes the current decision's hold. A call resets effort
+			// to default, and the portable computer requires one additional unit.
+			const canFinish = (remaining: number) =>
+				remaining >= 1 + (model.levels.get("default") ?? Infinity);
+			let retry: "unfunded" | "offered" | "admitted" = "unfunded";
 			const agent = createAgent(
 				{
 					db,
@@ -167,22 +180,27 @@ async function exercise(
 						identity: f.identity,
 						profile: model.profile,
 						lookup: async () => null,
-						async policy(p) {
+						async policy(p, ctx) {
 							if (p.kind === "model") return denied ? "deny" : "allow";
 							if (
-								p.kind === "call" &&
-								p.name === "computer.run" &&
-								(!output || (issue && operations.length === 1))
+								p.kind !== "call" ||
+								p.name !== "computer.run" ||
+								(output && (!issue || operations.length !== 1)) ||
+								!matchesPins(p.input, pins)
 							) {
-								try {
-									if (isDeepStrictEqual(JSON.parse(p.input).inputs, pins))
-										return "allow";
-								} catch {
-									/* Invalid JSON cannot select inputs. */
-								}
+								denied = "denied";
+								return "deny";
 							}
-							denied = true;
-							return "deny";
+							// Later guards for the same operation already include its
+							// reservation or the final decision's hold.
+							if (output && retry !== "admitted") {
+								if (retry !== "offered" || !canFinish(ctx.remaining)) {
+									denied = "budget";
+									return "deny";
+								}
+								retry = "admitted";
+							}
+							return "allow";
 						},
 						model: {
 							profile: model.profile,
@@ -212,12 +230,18 @@ async function exercise(
 									output = { id, text: untrusted.text };
 									if (correction) {
 										issue = await formatIssue(output.text);
+										if (
+											issue &&
+											operations.length === 1 &&
+											canFinish(ctx.remaining)
+										)
+											retry = "offered";
 										ctx = {
 											...ctx,
 											recent: [
 												JSON.stringify({
 													formatIssue: issue,
-													retryAllowed: !!issue && operations.length === 1,
+													retryAllowed: retry === "offered",
 												}),
 											],
 										};
@@ -235,7 +259,7 @@ async function exercise(
 									result.decision.kind !== "call" &&
 									result.decision.kind !== "yield"
 								)
-									denied = true;
+									denied = "denied";
 								if (!correction)
 									assert.equal(
 										result.decision.kind,
@@ -273,11 +297,8 @@ async function exercise(
 					effects.some((row: { ok: boolean }) => !row.ok);
 				return {
 					status: pending ? ("pending" as const) : ("stopped" as const),
-					reason: denied
-						? "denied"
-						: result.status === "waiting"
-							? "yield"
-							: result.status,
+					reason:
+						denied ?? (result.status === "waiting" ? "yield" : result.status),
 					issue: issue as string | null,
 					calls,
 					usage: effects.map(
