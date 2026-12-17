@@ -116,12 +116,18 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 				}
 				f.workspace.history = history;
 				const exportRevision = f.workspace.export;
-				f.workspace.export = async (...args) => ({
-					...(await exportRevision(...args)),
-					path: "different.txt",
-				});
-				for (let i = 0; i < 2; i++)
-					expect(await (await request("recover")).json()).toEqual(pending);
+				const contradictions = [
+					{ path: "different.txt" },
+					{ projectId: crypto.randomUUID() },
+				];
+				for (const change of contradictions) {
+					f.workspace.export = async (...args) => ({
+						...(await exportRevision(...args)),
+						...change,
+					});
+					for (let i = 0; i < 2; i++)
+						expect(await (await request("recover")).json()).toEqual(pending);
+				}
 				f.workspace.export = exportRevision;
 				for (let i = 0; i < 2; i++)
 					expect(await (await request("recover")).json()).toEqual({
@@ -129,7 +135,9 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 						held: 0,
 						settled: 1,
 					});
-				expect(attempts).toEqual(Array(5).fill(attempts[0]));
+				expect(attempts).toEqual(
+					Array(3 + 2 * contradictions.length).fill(attempts[0]),
+				);
 				const rows =
 					await f.db`select revision_id from workspace_revision join workspace_publication using(revision_id) where project_id=${f.projectId} and path=${ARTIFACT_PATH}`;
 				expect(rows.map((row) => row.revision_id)).toEqual([attempts[0]]);

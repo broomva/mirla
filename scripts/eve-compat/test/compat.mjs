@@ -713,13 +713,18 @@ describe(suite, () => {
 				),
 				{ mode: 0o600, flag: "wx" },
 			);
+			const expectedReads = [];
 			const inspect = async (target, message) => {
 				const catalog = message === "catalog" || message === "compact catalog";
 				const before = await invoke("recalls");
+				assert.deepEqual(await invoke("reads"), expectedReads);
 				const r = await (await target.send(message)).result({
 					signal: AbortSignal.timeout(10000),
 				});
 				assert.equal(r.status, "completed");
+				if (!catalog)
+					expectedReads.push(message.slice("read ".length).replace("_", "."));
+				assert.deepEqual(await invoke("reads"), expectedReads);
 				const reply = JSON.parse(r.reply);
 				const after = await invoke("recalls");
 				assert.equal(
@@ -743,13 +748,10 @@ describe(suite, () => {
 				privateContext: true,
 				memoHit: false,
 			});
-			const expectedReads = [];
 			for (const name of names.slice(1)) {
 				assert.deepEqual(await inspect(session, `read ${name}`), {
 					verified: true,
 				});
-				expectedReads.push(name.replace("_", "."));
-				assert.deepEqual(await invoke("reads"), expectedReads);
 			}
 			const recalls = await invoke("recalls");
 			const active = await session.send("read computer_run");
@@ -814,8 +816,11 @@ describe(suite, () => {
 				privateContext: true,
 				memoHit: true,
 			});
-			assert.deepEqual(await invoke("reads"), [
-				...expectedReads,
+			assert.deepEqual(expectedReads, [
+				"memory.search",
+				"skills.discover",
+				"skills.load",
+				"workspace.read",
 				"memory.search",
 			]);
 			await inspectSaved(resumed, 6);

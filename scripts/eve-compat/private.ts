@@ -330,6 +330,9 @@ export async function privateComparison(
 								artifact.revisionId,
 							);
 							if (
+								// History binds the globally unique revision to its project.
+								// The current export omits projectId. Reject contradictory metadata if supplied.
+								("projectId" in file && file.projectId !== row.projectId) ||
 								file.revisionId !== row.revisionId ||
 								file.path !== row.path ||
 								file.size !== row.size ||
