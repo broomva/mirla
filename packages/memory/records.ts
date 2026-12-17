@@ -6,6 +6,7 @@ import {
 	denied,
 	type Identity,
 } from "@mirla/workspace/access";
+import type { TransactionSQL } from "bun";
 import type { Pool, PoolClient } from "pg";
 
 export interface RecordRef {
@@ -60,7 +61,7 @@ type Row = Omit<Finding, "dependency"> & {
 	current: boolean;
 };
 async function resolve(
-	client: PoolClient,
+	client: PoolClient | TransactionSQL,
 	e: Pick<
 		Execution,
 		"personId" | "workspaceId" | "goalId" | "grantRevision" | "agentId"
@@ -72,23 +73,25 @@ async function resolve(
 	const chain: Row[] = [];
 	let next: string | null = revision;
 	while (next) {
-		const result: { rows: Row[] } = await client.query(
-			`select d.grant_id as revision,d.record_id as "recordId",d.project_id as "projectId",
+		const query = `select d.grant_id as revision,d.record_id as "recordId",d.project_id as "projectId",
  d.author,d.reader,d.summary,d.dependency as parent,d.base,d.request_id as request,d.current,
  least(d.expires_at,m.expires_at) as "expiresAt",m.original,m.subject,m.assertion,'finding' as kind
  ${live} and d.grant_id=$5 and d.${publish && !chain.length ? "author" : "reader"}=$6
- and ($7 or d.current) for share of d,m,h,p,a,r`,
-			[
-				e.personId,
-				e.workspaceId,
-				e.goalId,
-				e.grantRevision,
-				next,
-				chain[0]?.reader ?? e.agentId,
-				publish && !chain.length,
-			],
-		);
-		const row: Row = result.rows[0];
+ and ($7 or d.current) for share of d,m,h,p,a,r`;
+		const values = [
+			e.personId,
+			e.workspaceId,
+			e.goalId,
+			e.grantRevision,
+			next,
+			chain[0]?.reader ?? e.agentId,
+			publish && !chain.length,
+		];
+		const rows =
+			typeof client === "function"
+				? await client.unsafe(query, values)
+				: (await client.query(query, values)).rows;
+		const row: Row = rows[0];
 		if (
 			!row ||
 			chain.some((x) => x.recordId === row.recordId) ||
@@ -123,7 +126,7 @@ export function createRecords(db: Pool, identity: Identity) {
 			);
 			const ids = await client.query(
 				`select grant_id from memory_disclosure where
- person_id=$1 and workspace_id=$2 and goal_id=$3 and reader=$4 and current
+ person_id=$1 and workspace_id=$2 and goal_id=$3 and reader=$4 and current and withdrawn_at is null and expires_at>clock_timestamp()
  and ($5::uuid is null or project_id=$5) and ($6::uuid is null or (record_id=$6 and grant_id=$7))
  order by grant_id`,
 				[
@@ -309,4 +312,15 @@ export function createRecords(db: Pool, identity: Identity) {
 			);
 		},
 	};
+}
+
+// Caller must already hold the authenticated direct task and assignment locks.
+export async function pinFinding(
+	tx: TransactionSQL,
+	e: Execution,
+	revision: string,
+) {
+	if (e.sourceId !== null || !e.agentId) denied();
+	const chain = await resolve(tx, e, null, revision);
+	return chain?.[0] ?? null;
 }

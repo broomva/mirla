@@ -787,6 +787,7 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 			{ collection: "private" },
 			claim("draft", "private"),
 		);
+		await expect(s.grant(priv.revision)).rejects.toThrow("denied");
 		if (!b.agentId) throw Error("Missing other owner");
 		await expect(
 			s.grant(s.note.revision, null, undefined, bob.headers),
@@ -1043,6 +1044,15 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 			} else {
 				const staged = await workspace.stage(a, change);
 				expect(await workspace.publish(a, staged.revisionId)).toBe("published");
+			}
+			if (mutation === "replace") {
+				await expect(
+					records.approve(alice.headers, scope, {
+						...approval,
+						revision: source.note.revision,
+					}),
+				).rejects.toThrow("denied");
+				expect(await records.inspect(alice.headers, scope)).toHaveLength(4);
 			}
 			await expect(records.publish(a, plan.grant, plan.key)).rejects.toThrow(
 				"denied",
