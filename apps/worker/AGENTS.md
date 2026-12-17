@@ -70,3 +70,11 @@ Run `bun run check apps/worker/findings.test.ts packages/memory`. Compare the ne
 If local publication rolls back after compute settlement, a newer eligible correction can retire the old turn once its lease expires. The dispatcher checks the original operation, settled charge and fence under the goal lock. It never repeats the old decision. Withhold the receipt in the rollback test and verify that even a later correction cannot start.
 
 A subscription starts from the locked current revision. Publication timestamps do not determine succession. After steering fences the old mandate, require a fresh subscription for a newly admitted root. Test a clock rollback, an expired lease and upstream withdrawal separately.
+
+### Scoped peer questions
+
+For SC5 apply [019](../../packages/agents/migrations/019_peer_question.sql) after 018. Enable `records.ask` on the dedicated root and pass a trusted [PeerRoute](peer.ts) after the lease duration in `dispatchFinding`. The model may call its third argument, `await ask()`, once to confirm a separate approved dependency from the same project and author. A successful answer contains the subject, assertion and revision. Treat null as a gap. Never substitute the original finding for a missing answer.
+
+The local responder receives only question, revision and cause IDs. Return `"answer"`, `"decline"`, `"conflict"` or null for silence within the supplied deadline. The host must bound its callback. A hung adapter leaves the decision pending. This path adds no peer inference, free-form messages, timers or delivery. Different current assertions on the same dependency subject block publication conservatively. This check does not interpret natural language.
+
+Run `bun run check apps/worker/peer.test.ts apps/worker/peer-denial.test.ts apps/worker/findings.test.ts apps/worker/handoff.test.ts`. Compare the reopened plan with the same input when the planner skips the question. Supersede the answer before publication and verify that the old plan remains current. Omit the route to retain ordinary standing decisions.
