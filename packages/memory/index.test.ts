@@ -877,6 +877,42 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 			view(baseId, next),
 		]);
 	});
+	test("SC2 approval rejects a cycle or a withdrawn ancestor before creating a grant", async () => {
+		const { a, records, planner, source, grant, note } = await recordSetup();
+		const first = await records.publish(
+			a,
+			await grant(note.revision),
+			crypto.randomUUID(),
+		);
+		const approve = async (
+			dependency: RecordRef,
+			base: RecordRef | null = null,
+		) =>
+			records.approve(alice.headers, scope, {
+				revision: (await source("Check site")).revision,
+				readerId: planner.agentId as string,
+				expiresAt,
+				base,
+				dependency,
+			});
+		const second = await records.publish(
+			a,
+			await approve(first),
+			crypto.randomUUID(),
+		);
+		const third = await records.publish(
+			a,
+			await approve(second),
+			crypto.randomUUID(),
+		);
+		expect((await records.open(planner, third))?.dependency).toEqual(second);
+		await expect(approve(second, first)).rejects.toThrow("denied");
+		expect(
+			await records.withdraw(alice.headers, scope, first.revision),
+		).toBeTrue();
+		await expect(approve(second)).rejects.toThrow("denied");
+		expect(await records.inspect(alice.headers, scope)).toHaveLength(3);
+	});
 	for (const mutation of ["expiry", "author", "reader"] as const)
 		test(`SC1 ${mutation} invalidates both access and replay`, async () => {
 			const { a, records, planner, grant, note, projectId } =

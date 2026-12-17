@@ -61,8 +61,11 @@ type Row = Omit<Finding, "dependency"> & {
 };
 async function resolve(
 	client: PoolClient,
-	e: Execution,
-	bounds: AccessBounds,
+	e: Pick<
+		Execution,
+		"personId" | "workspaceId" | "goalId" | "grantRevision" | "agentId"
+	>,
+	bounds: AccessBounds | null,
 	revision: string,
 	publish = false,
 ) {
@@ -98,7 +101,7 @@ async function resolve(
 		next = row.parent;
 	}
 	for (const row of chain) {
-		bounds.requireUntil(row.expiresAt);
+		bounds?.requireUntil(row.expiresAt);
 		if (row.expiresAt < chain[0].expiresAt) chain[0].expiresAt = row.expiresAt;
 	}
 	return chain;
@@ -176,33 +179,37 @@ export function createRecords(db: Pool, identity: Identity) {
 				if (!source || (source.parent && !dependency)) denied();
 				for (const ref of [base, dependency]) {
 					if (ref === null) continue;
-					const match = await client.query(
-						`select d.summary,d.expires_at ${live} and d.current and d.grant_id=$5 and d.record_id=$6 and d.reader=$7 and d.author=$8 and d.project_id=$9 for share of d,m,h,p,a,r`,
-						[
-							person,
+					const chain = await resolve(
+						client,
+						{
+							personId: person,
 							workspaceId,
 							goalId,
-							source.revision,
-							id(ref.revision),
-							id(ref.recordId),
-							readerId,
-							source.agent_id,
-							source.project_id,
-						],
+							grantRevision: source.revision,
+							agentId: readerId,
+						},
+						null,
+						id(ref.revision),
 					);
-					if (!match.rowCount) denied();
+					if (
+						!chain ||
+						chain[0].recordId !== id(ref.recordId) ||
+						chain[0].author !== source.agent_id ||
+						chain[0].projectId !== source.project_id
+					)
+						denied();
 					if (ref === dependency) {
-						if (source.parent && match.rows[0].summary !== source.parent)
-							denied();
-						if (match.rows[0].expires_at < source.expiry)
-							source.expiry = match.rows[0].expires_at;
+						if (chain.some((row) => row.recordId === base?.recordId)) denied();
+						if (source.parent && chain[0].summary !== source.parent) denied();
+						if (chain[0].expiresAt < source.expiry)
+							source.expiry = chain[0].expiresAt;
 					}
 				}
 				const {
 					rows: [grant],
 				} = await client.query(
 					`insert into memory_disclosure(person_id,workspace_id,goal_id,authority,author,author_revision,reader,reader_revision,project_id,summary,record_id,base,dependency,expires_at)
- values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) returning grant_id`,
+ select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14 where $14::timestamptz>clock_timestamp() returning grant_id`,
 					[
 						person,
 						workspaceId,
@@ -220,6 +227,7 @@ export function createRecords(db: Pool, identity: Identity) {
 						source.expiry,
 					],
 				);
+				if (!grant) denied();
 				return grant.grant_id as string;
 			});
 		},
