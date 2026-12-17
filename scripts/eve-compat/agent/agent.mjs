@@ -100,7 +100,9 @@ function buildPlan(options) {
 			throw Error("Docker settings reached Eve");
 		assertNoPrivateBody([options.prompt, options.tools]);
 		const privateContext = checkInstructions(options.prompt);
-		const memoHit = checkDescriptions(options.tools ?? []);
+		const memoHit = checkDescriptions(options.tools ?? [], {
+			authorizedRead: lastUser.startsWith("read "),
+		});
 		for (const result of toolResults) checkProjection(result.value);
 		const names = (options.tools ?? []).map((tool) => tool.name).sort();
 		if (lastUser.startsWith("read ")) {

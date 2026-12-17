@@ -440,9 +440,34 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 			);
 			checkSnapshot({ events: [{ id: message.id }] });
 			assert.throws(
+				() => checkSnapshot({ history: [message] }),
+				/Recall confirmation persisted/,
+			);
+			assert.throws(
 				() => checkSnapshot({ events: [{ data: message.content }] }),
 				/Recall confirmation persisted/,
 			);
+		});
+		test("explicit reads require the complete catalog on every model step", () => {
+			const tools = [
+				"memory.search",
+				"skills.discover",
+				"skills.load",
+				"computer.run",
+				"workspace.read",
+			].map((name) => ({
+				name: name.replace(".", "_"),
+				description: `Authorized synthetic private check: ${name} memo-hit`,
+			}));
+			assert.equal(checkDescriptions(tools, { authorizedRead: true }), true);
+			for (const invalid of [
+				tools.slice(0, -1),
+				[...tools.slice(0, -1), tools[0]],
+			])
+				assert.throws(
+					() => checkDescriptions(invalid, { authorizedRead: true }),
+					/Unexpected read catalog/,
+				);
 		});
 		test("recall confirmation belongs only in system content, never a tool schema", () => {
 			const marker = "scoped-recall-confirmed";
@@ -643,6 +668,9 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 				privateContext: true,
 				memoHit: true,
 			});
+			checkSnapshot(
+				await resumed.snapshot({ signal: AbortSignal.timeout(5000) }),
+			);
 			// Compact while authorized, then warm a new tool result on the checkpoint.
 			assert.deepEqual(await inspect(resumed, "compact catalog"), {
 				names,

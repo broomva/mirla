@@ -61,7 +61,15 @@ export function checkSnapshot(snapshot) {
 		throw Error("Recall confirmation persisted");
 }
 
-export function checkDescriptions(tools) {
+export function checkDescriptions(tools, { authorizedRead = false } = {}) {
+	if (authorizedRead) {
+		const offered = new Set(tools.map((tool) => tool.name));
+		if (
+			tools.length !== catalogNames.size ||
+			[...catalogNames].some((name) => !offered.has(name.replace(".", "_")))
+		)
+			throw Error("Unexpected read catalog");
+	}
 	const serialized = JSON.stringify(tools);
 	if (serialized.includes(recallMarker))
 		throw Error("Recall marker outside system content");
