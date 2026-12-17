@@ -11,7 +11,7 @@ import { pin } from "../../../packages/commitments/goals/authority";
 import { Delivery } from "../../../packages/delivery";
 import type { Execution } from "../../../packages/identity";
 import type { EveModel } from "../../../packages/runtime";
-import { gradeDialogue, prompts } from "./dialogue-grade";
+import { gradeDialogue, gradeTurn, prompts } from "./dialogue-grade";
 
 type Message = { role: "user" | "assistant"; text: string };
 type Team = Parameters<Parameters<typeof syntheticTeam>[1]>[0];
@@ -213,6 +213,7 @@ export function connect(s: Session, model: EveModel) {
 		let dispatched: string | undefined;
 		const e = await admit(s, turn, message);
 		const delivery = new Delivery(s.db);
+		let settled: string | undefined;
 		if (e) {
 			events.push("request.accepted");
 			const host: Host = {
@@ -295,38 +296,48 @@ export function connect(s: Session, model: EveModel) {
 				status === "complete" || status === "waiting",
 				"Unsettled dialogue turn",
 			);
-			await s.db`update dialogue set status=${status} where execution=${e.executionId}`;
+			settled = status;
 			const idle = await createWorker(host, e).dispatch(signal);
 			assert.equal(idle.status, "idle");
 		} else events.push("request.replayed");
-		const {
-			history,
-			delivery: text,
-			usage,
-			operation,
-		} = await reopen(s, turn, true);
-		signal.throwIfAborted();
-		assert(usage.held === 0 && usage.pending === 0);
-		if (e) {
-			assert.deepEqual(history, observed);
-			assert.equal(operation, dispatched ?? null);
-		}
-		events.push(
-			"ledger.checked",
-			text === null ? "silence.checked" : "delivery.opened",
-		);
-		return {
-			session: s.session,
-			turn,
-			operation,
-			events,
-			history,
-			text,
-			grade: gradeDialogue(turn, history, text),
-			spent: usage.spent as number,
-			held: usage.held as number,
-			pending: usage.pending as number,
-		};
+		// No replay or successor may observe a settled key until the idle
+		// check and the evidence comparisons have all succeeded.
+		return s.db.begin(async (tx) => {
+			if (e) {
+				const updated =
+					await tx`update dialogue set status=${settled ?? null} where execution=${e.executionId} and status is null returning status`;
+				assert(updated.length === 1 && updated[0].status);
+			}
+			const {
+				history,
+				delivery: text,
+				usage,
+				operation,
+			} = await readHistory(tx, s, turn, true);
+			signal.throwIfAborted();
+			assert(usage.held === 0 && usage.pending === 0);
+			if (e) {
+				assert.deepEqual(history, observed);
+				assert.equal(operation, dispatched ?? null);
+			}
+			events.push(
+				"ledger.checked",
+				text === null ? "silence.checked" : "delivery.opened",
+			);
+			return {
+				session: s.session,
+				turn,
+				operation,
+				events,
+				history,
+				text,
+				turnGrade: gradeTurn(turn, text),
+				grade: gradeDialogue(turn, history, text),
+				spent: usage.spent as number,
+				held: usage.held as number,
+				pending: usage.pending as number,
+			};
+		});
 	};
 }
 

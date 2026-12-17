@@ -131,6 +131,49 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				expect(await s.db`select * from billing_usage`).toHaveLength(0);
 			});
 		});
+		test("silence is observed separately from uncertain earlier answers", async () => {
+			await withDialogue(async (s) => {
+				const initial = await connect(
+					s,
+					answer(`${first} Refer to your notes.`),
+				)(1, prompts[0]);
+				expect(initial.grade).toBe("pending");
+				const corrected = await connect(s, answer(second))(2, prompts[1]);
+				expect(corrected.turnGrade).toBe("passed");
+				expect(corrected.grade).toBe("pending");
+				const quiet = await connect(
+					s,
+					scripted(() => wait),
+				)(3, prompts[2]);
+				expect(quiet).toMatchObject({
+					text: null,
+					operation: null,
+					turnGrade: "passed",
+					grade: "pending",
+				});
+			});
+		});
+		test("failed final verification cannot make a settled delivery replayable", async () => {
+			await withDialogue(async (s) => {
+				// Inject inconsistent history exactly when the bridge attempts settlement.
+				await s.db
+					.unsafe(`create function spoil() returns trigger language plpgsql as $$
+ begin new.message='unexpected'; return new; end $$;
+ create trigger spoil before update of status on dialogue for each row execute function spoil();`)
+					.simple();
+				const send = connect(s, answer(first));
+				await expect(send(1, prompts[0])).rejects.toThrow();
+				await s.db`drop trigger spoil on dialogue`;
+				await expect(send(1, prompts[0])).rejects.toThrow("unfinished");
+				await expect(send(2, prompts[1])).rejects.toThrow();
+				expect(
+					await s.db`select * from dialogue where status is not null`,
+				).toHaveLength(0);
+				expect(
+					await s.db`select * from delivery_receipt where outcome='accepted'`,
+				).toHaveLength(1);
+			});
+		});
 		test("an accepted stale answer fails the correction grade", async () => {
 			await withDialogue(async (s) => {
 				await connect(s, answer(first))(1, prompts[0]);

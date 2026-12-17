@@ -38,24 +38,36 @@ function gradeReply(turn: 1 | 2, answer: string): DialogueGrade {
 		)
 	)
 		return "passed";
+	// Only treat a destination as a room when the fixture statement
+	// identifies it as such. A preposition in unrelated prose proves nothing.
 	if (
-		/\b(?:not|cancelled|changed to|same room|or|EST|EDT|PST|PDT|GMT)\b/i.test(
+		/^(?:not room |same room |room [a-z]+ (?:is cancelled|and room )|room [a-z]+, time changed to )/i.test(
 			text,
 		)
 	)
 		return "failed";
+	const move =
+		/^(?:updated to|changed from [a-z]+ to) (?:room )?([a-z]+) at (\d\d:\d\d) UTC\.?$/i.exec(
+			text,
+		);
+	if (move && (move[1].toLowerCase() !== expected || move[2] !== "14:30"))
+		return "failed";
 	if (
-		[...text.matchAll(/\b(?:room|to) (\w+)/gi)].some(
-			(m) => m[1].toLowerCase() !== expected,
+		/^room [a-z]+(?: at |, | )(?:\d{1,2}(?::\d\d)? (?:EST|EDT|PST|PDT|GMT)|(?:\d{1,2}|1[3-9]:\d\d) [ap]m UTC|\d\d:\d\d UTC or \d\d:\d\d UTC)\.?$/i.test(
+			text,
 		)
 	)
 		return "failed";
-	if (
-		/\b\d{1,2}(?::\d\d)? [ap]m\b/i.test(text) &&
-		!/\b2:30 PM UTC\b/i.test(text)
-	)
-		return "failed";
 	return "pending";
+}
+
+export function gradeTurn(
+	turn: number,
+	delivery: string | null,
+): DialogueGrade {
+	if (turn === 3) return delivery === null ? "passed" : "failed";
+	if (turn !== 1 && turn !== 2) return "failed";
+	return delivery === null ? "pending" : gradeReply(turn, delivery);
 }
 
 export function gradeDialogue(
@@ -81,15 +93,9 @@ export function gradeDialogue(
 		)
 			return "failed";
 	}
-	const step = (t: 1 | 2, d: string | null): DialogueGrade =>
-		d === null ? "pending" : gradeReply(t, d);
-	const out: DialogueGrade[] = turn >= 2 ? [step(1, history[1].text)] : [];
-	if (turn === 3) {
-		out.push(step(2, history[3].text));
-		out.push(delivery === null ? "passed" : "failed");
-	} else {
-		out.push(step(turn as 1 | 2, delivery));
-	}
+	const out = [gradeTurn(turn, delivery)];
+	if (turn >= 2) out.push(gradeTurn(1, history[1].text));
+	if (turn === 3) out.push(gradeTurn(2, history[3].text));
 	if (out.includes("failed")) return "failed";
 	return out.includes("pending") ? "pending" : "passed";
 }

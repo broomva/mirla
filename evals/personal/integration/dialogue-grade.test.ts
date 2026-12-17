@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { gradeDialogue as g, prompts } from "./dialogue-grade";
+import { gradeDialogue as g, gradeTurn, prompts } from "./dialogue-grade";
 
 const u = (i: 0 | 1 | 2) => ({ role: "user" as const, text: prompts[i] });
 const a = (text: string) => ({ role: "assistant" as const, text });
@@ -61,4 +61,23 @@ describe("gradeDialogue", () => {
 		expect(g(3, pPrev, null)).toBe("pending");
 		expect(g(3, pPrev, "Quiet.")).toBe("failed");
 	});
+});
+
+test("unrelated destinations do not contradict a room or establish a pass", () => {
+	for (const extra of [
+		"Add to your notes.",
+		"Refer to the agenda.",
+		"No update to calendar entries.",
+		"Do not forward to anyone.",
+	]) {
+		expect(gradeTurn(1, `${r1} ${extra}`)).toBe("pending");
+		expect(gradeTurn(2, `${r2} ${extra}`)).toBe("pending");
+	}
+	expect(gradeTurn(2, "Updated to Cedar at 14:30 UTC.")).toBe("failed");
+	expect(gradeTurn(2, "Changed from Juniper to room Oak at 14:30 UTC.")).toBe(
+		"failed",
+	);
+	expect(gradeTurn(2, "Room Juniper at 14:30 UTC.")).toBe("failed");
+	expect(gradeTurn(3, null)).toBe("passed");
+	expect(gradeTurn(3, "OK")).toBe("failed");
 });
