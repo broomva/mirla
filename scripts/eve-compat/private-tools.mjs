@@ -1,7 +1,7 @@
 // Copied into the disposable Eve build in place of the citation bridge.
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
-import { validCatalog } from "../../privacy.mjs";
+import { validCatalog, verifiedResponse } from "../../privacy.mjs";
 import { callControlEndpoint } from "../../protocol.mjs";
 
 function request(ctx, action, handle) {
@@ -41,7 +41,7 @@ export default defineDynamic(async (ctx) => {
 					async execute(_, tool) {
 						const response = await request(tool, "read", handle);
 						return {
-							verified: response.ok && response.data?.verified === true,
+							verified: verifiedResponse(response),
 						};
 					},
 				}),

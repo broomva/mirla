@@ -148,6 +148,25 @@ export async function privateComparison(
 		let owner: string | undefined;
 		let executions = 0;
 		let published: Awaited<ReturnType<typeof publishAndVerify>> | undefined;
+		// Check all token charges for both owners, independent of the operation filter.
+		async function checkBalances(spent: number, reserved: number) {
+			const { rows } = await observer.query(
+				`select kind, spent, reserved, available from billing_balances
+                where resource='tokens' and ((kind='person' and owner_id=$1)
+                    or (kind='workspace' and owner_id=$2)) order by kind`,
+				[execution.personId, execution.workspaceId],
+			);
+			assert.deepEqual(
+				rows,
+				["person", "workspace"].map((kind) => ({
+					kind,
+					spent,
+					reserved,
+					available: 50 - spent - reserved,
+				})),
+			);
+		}
+		await checkBalances(0, 0);
 		async function ledger() {
 			const sql =
 				"select state, (state='settled')::int as settled,held::int,spent::int from billing_usage where operation_id=$1";
@@ -159,6 +178,7 @@ export async function privateComparison(
 			assert.deepEqual({ ...row }, rows[0]);
 			assert.equal(row.state, row.settled ? "settled" : "pending");
 			assert.equal(row.spent ?? 0, row.settled);
+			await checkBalances(row.settled, row.held);
 			return { executions, settled: row.settled, held: row.held };
 		}
 		const claim = await goals.claim(execution, task, 1, 120000);
@@ -329,7 +349,13 @@ export async function privateComparison(
 						}
 						case "workspace.read":
 							assert(
-								value.revisionId === f.revisionId && value.digest === f.sha256,
+								value.revisionId === f.revisionId &&
+									value.digest === f.sha256 &&
+									value.truncated === false &&
+									typeof value.text === "string" &&
+									Buffer.byteLength(value.text) === value.size &&
+									createHash("sha256").update(value.text).digest("hex") ===
+										f.sha256,
 							);
 							break;
 						case "skills.load":

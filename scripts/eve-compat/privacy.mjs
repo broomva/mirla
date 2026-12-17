@@ -8,7 +8,7 @@ export function assertNoPrivateBody(value) {
 		throw Error("Unexpected private content");
 }
 
-export function checkProjection(value) {
+function validProjection(value) {
 	if (
 		!value ||
 		typeof value !== "object" ||
@@ -16,10 +16,30 @@ export function checkProjection(value) {
 		Object.keys(value).length !== 1 ||
 		typeof value.verified !== "boolean"
 	)
-		throw Error("Unexpected private tool result");
+		return false;
+	return Object.hasOwn(value, "verified");
+}
+
+export function checkProjection(value) {
+	if (!validProjection(value)) throw Error("Unexpected private tool result");
+}
+
+export function verifiedResponse(response) {
+	return (
+		response.ok === true &&
+		validProjection(response.data) &&
+		response.data.verified
+	);
 }
 
 export function checkDescriptions(tools) {
+	// This fixture has no legitimate UUIDs in model-visible tool definitions.
+	if (
+		/[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}/i.test(
+			JSON.stringify(tools),
+		)
+	)
+		throw Error("Unexpected private tool description");
 	for (const tool of tools) {
 		const prefix = `Authorized synthetic private check: ${tool.name.replace("_", ".")} `;
 		if (

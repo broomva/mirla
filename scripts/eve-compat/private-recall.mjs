@@ -1,4 +1,5 @@
 import { defineDynamic, defineInstructions } from "eve/instructions";
+import { verifiedResponse } from "../../privacy.mjs";
 import { callControlEndpoint } from "../../protocol.mjs";
 
 // Recall is a current projection, never a captured message or a memo.
@@ -15,7 +16,7 @@ export default defineDynamic(async (ctx) => {
 			action: "recall",
 		},
 	});
-	return r.ok && r.data?.verified === true
+	return verifiedResponse(r)
 		? defineInstructions({ role: "system", content: "scoped-recall-confirmed" })
 		: null;
 });

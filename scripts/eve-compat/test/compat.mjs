@@ -13,6 +13,7 @@ import {
 	checkDescriptions,
 	checkProjection,
 	validCatalog,
+	verifiedResponse,
 } from "../privacy.mjs";
 import {
 	assertLoopbackUrl,
@@ -396,7 +397,16 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 			const name = "memory_search";
 			const description =
 				"Authorized synthetic private check: memory.search memo-hit";
-			checkDescriptions([{ name, description }]);
+			checkDescriptions([
+				{ name, description, inputSchema: { type: "object" } },
+			]);
+			assert.throws(
+				() =>
+					checkDescriptions([
+						{ name, description, inputSchema: { description: randomUUID() } },
+					]),
+				/Unexpected private tool description/,
+			);
 			assert.throws(
 				() =>
 					checkDescriptions([
@@ -428,6 +438,15 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 				/Unexpected private content/,
 			);
 			checkProjection({ verified: true });
+			assert.equal(verifiedResponse({ ok: true, data: leaked }), false);
+			assert.equal(
+				verifiedResponse({ ok: true, data: { verified: true } }),
+				true,
+			);
+			assert.equal(
+				verifiedResponse({ ok: false, data: { verified: true } }),
+				false,
+			);
 		});
 		test("private tools, withdrawal, compaction and recovery", async (t) => {
 			const { baseUrl, command, restart, toolKey, controlUrl } =
