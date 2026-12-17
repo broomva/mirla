@@ -7,6 +7,7 @@ import {
 import { createWorkspace } from "@mirla/workspace";
 import { Pool } from "pg";
 import { createMemory } from "./index";
+import { createRecords, type RecordRef } from "./records";
 
 const expiresAt = new Date(Date.now() + 3600000);
 function claim(subject: string, assertion: string) {
@@ -107,6 +108,7 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 			"migrations/004_memory.sql",
 			"../agents/migrations/011_agents.sql",
 			"../workspace/migrations/013_agent_isolation.sql",
+			"migrations/017_records.sql",
 		])
 			await db.query(await Bun.file(`${import.meta.dir}/${file}`).text());
 		alice = await signup("alice");
@@ -728,4 +730,338 @@ describe.skipIf(!host)("PA-06 / PA-14 local PostgreSQL", () => {
 		).toBe("unavailable");
 		await expect(workspace.preview(resumed, baseId)).rejects.toThrow("denied");
 	});
+
+	const view = (
+		original: string,
+		{ recordId, revision }: RecordRef,
+		assertion = "Room 4B",
+	) => ({ subject: "venue", assertion, original, recordId, revision });
+	async function teammate(name: string) {
+		const { rows } = await db.query<{ id: string }>(
+			"insert into agent_identity(person_id,name,responsibility) values($1,$2,'Coordinate') returning agent_id as id",
+			[alice.id, name],
+		);
+		await db.query("update agent_roster set primary_id=$2 where person_id=$1", [
+			alice.id,
+			rows[0].id,
+		]);
+		const e = await admit();
+		expect(e.agentId).toBe(rows[0].id);
+		return e;
+	}
+	async function recordSetup() {
+		const ctx = await setup();
+		const memory = createMemory(db, service);
+		const records = createRecords(db, service);
+		const source = (text: string) =>
+			memory.remember(
+				ctx.a,
+				{ collection: "project", original: ctx.baseId },
+				claim("venue", text),
+			);
+		const note = await source("Room 4B");
+		const unrelated = await teammate("Auditor");
+		const planner = await teammate("Planner");
+		if (!planner.agentId) throw Error("Missing planner");
+		const plannerId = planner.agentId;
+		const grant = (
+			revision: string,
+			base: RecordRef | null = null,
+			readerId = plannerId,
+			headers = alice.headers,
+		) =>
+			records.approve(headers, scope, {
+				revision,
+				readerId,
+				expiresAt,
+				base,
+				dependency: null,
+			});
+		return { ...ctx, memory, records, source, note, unrelated, planner, grant };
+	}
+	test("SC1 approved project records isolate readers, enforce idempotency and fence base races", async () => {
+		const s = await recordSetup();
+		const { a, b, baseId, projectId, records, planner } = s;
+		const priv = await s.memory.remember(
+			a,
+			{ collection: "private" },
+			claim("draft", "private"),
+		);
+		if (!b.agentId) throw Error("Missing other owner");
+		await expect(
+			s.grant(s.note.revision, null, undefined, bob.headers),
+		).rejects.toThrow();
+		await expect(s.grant(s.note.revision, null, b.agentId)).rejects.toThrow();
+		const grantId = await s.grant(s.note.revision);
+		expect(await records.discover(planner, projectId)).toEqual([]);
+		for (const actor of [b, planner, s.unrelated])
+			await expect(
+				records.publish(actor, grantId, crypto.randomUUID()),
+			).rejects.toThrow();
+		await expect(
+			records.publish(a, crypto.randomUUID(), crypto.randomUUID()),
+		).rejects.toThrow();
+		const key = crypto.randomUUID();
+		const first = await records.publish(a, grantId, key);
+		expect(await records.publish(a, grantId, key)).toEqual(first);
+		const extra = await s.grant((await s.source("Room 4C")).revision);
+		await expect(records.publish(a, extra, key)).rejects.toThrow();
+		const firstView = view(baseId, first);
+		expect(await records.open(planner, first)).toMatchObject(firstView);
+		expect(await records.discover(planner, projectId)).toMatchObject([
+			firstView,
+		]);
+		for (const other of [b, s.unrelated]) {
+			expect(await records.open(other, first)).toBeNull();
+			expect(await records.discover(other, projectId)).toEqual([]);
+		}
+		await expect(workspace.download(planner, baseId)).rejects.toThrow("denied");
+		for (const rev of [s.note.revision, priv.revision])
+			expect((await s.memory.open(planner, rev)).status).toBe("unavailable");
+		for (const text of ["Room 4B", "private"])
+			expect((await s.memory.payload(planner, { text })).status).toBe(
+				"missing",
+			);
+		const [leftGrant, rightGrant] = await Promise.all([
+			s.grant((await s.source("Room 5A")).revision, first),
+			s.grant((await s.source("Room 5B")).revision, first),
+		]);
+		const settled = await Promise.allSettled([
+			records.publish(a, leftGrant, crypto.randomUUID()),
+			records.publish(a, rightGrant, crypto.randomUUID()),
+		]);
+		const won = settled.filter((r) => r.status === "fulfilled");
+		expect(won).toHaveLength(1);
+		if (won[0]?.status !== "fulfilled") throw Error("Missing winner");
+		const current = won[0].value;
+		const winView = view(
+			baseId,
+			current,
+			settled[0].status === "fulfilled" ? "Room 5A" : "Room 5B",
+		);
+		expect(current.recordId).toBe(first.recordId);
+		expect(current.revision).not.toBe(first.revision);
+		expect(await records.open(planner, first)).toBeNull();
+		expect(await records.open(planner, current)).toMatchObject(winView);
+		expect(await records.discover(planner, projectId)).toMatchObject([winView]);
+	});
+	test("SC1 withdrawal blocks new and restarted reads, rejects publish retries and prevents revival", async () => {
+		const s = await recordSetup();
+		const { a, baseId, projectId, records, planner } = s;
+		const grantId = await s.grant(s.note.revision);
+		const key = crypto.randomUUID();
+		const ref = await records.publish(a, grantId, key);
+		expect(await records.open(planner, ref)).toMatchObject(view(baseId, ref));
+		expect(await records.withdraw(bob.headers, scope, grantId)).toBeFalse();
+		expect(await records.withdraw(alice.headers, scope, grantId)).toBeTrue();
+		const fresh = await admit();
+		expect(fresh.agentId).toBe(planner.agentId);
+		const restarted = createRecords(db, service);
+		const absent = async (r = restarted, e = fresh) => {
+			expect(await r.open(e, ref)).toBeNull();
+			expect(await r.discover(e, projectId)).toEqual([]);
+		};
+		await absent(records, planner);
+		await absent();
+		for (const req of [key, crypto.randomUUID()])
+			await expect(records.publish(a, grantId, req)).rejects.toThrow();
+		const renewed = await s.grant(s.note.revision);
+		expect(renewed).not.toBe(grantId);
+		await absent();
+		await expect(records.publish(a, grantId, key)).rejects.toThrow();
+		const next = await records.publish(a, renewed, crypto.randomUUID());
+		expect(next.revision).not.toBe(ref.revision);
+		expect(await restarted.open(fresh, ref)).toBeNull();
+		expect(await restarted.open(fresh, next)).toMatchObject(view(baseId, next));
+		expect(await restarted.discover(fresh, projectId)).toMatchObject([
+			view(baseId, next),
+		]);
+	});
+	test("SC2 approval rejects a cycle or a withdrawn ancestor before creating a grant", async () => {
+		const { a, records, planner, source, grant, note } = await recordSetup();
+		const first = await records.publish(
+			a,
+			await grant(note.revision),
+			crypto.randomUUID(),
+		);
+		const approve = async (
+			dependency: RecordRef,
+			base: RecordRef | null = null,
+		) =>
+			records.approve(alice.headers, scope, {
+				revision: (await source("Check site")).revision,
+				readerId: planner.agentId as string,
+				expiresAt,
+				base,
+				dependency,
+			});
+		const second = await records.publish(
+			a,
+			await approve(first),
+			crypto.randomUUID(),
+		);
+		const third = await records.publish(
+			a,
+			await approve(second),
+			crypto.randomUUID(),
+		);
+		expect((await records.open(planner, third))?.dependency).toEqual(second);
+		await expect(approve(second, first)).rejects.toThrow("denied");
+		expect(
+			await records.withdraw(alice.headers, scope, first.revision),
+		).toBeTrue();
+		await expect(approve(second)).rejects.toThrow("denied");
+		expect(await records.inspect(alice.headers, scope)).toHaveLength(3);
+	});
+	for (const mutation of ["expiry", "author", "reader"] as const)
+		test(`SC1 ${mutation} invalidates both access and replay`, async () => {
+			const { a, records, planner, grant, note, projectId } =
+				await recordSetup();
+			const approved = await grant(note.revision);
+			const key = crypto.randomUUID();
+			const [ref, duplicate] = await Promise.all([
+				records.publish(a, approved, key),
+				records.publish(a, approved, key),
+			]);
+			expect(duplicate).toEqual(ref);
+			expect((await records.open(planner, ref))?.assertion).toBe("Room 4B");
+			if (mutation === "expiry") {
+				await db.query(
+					"update memory_disclosure set expires_at=clock_timestamp() where grant_id=$1",
+					[approved],
+				);
+			} else {
+				await db.query(
+					"update agent_identity set responsibility='New scope' where agent_id=$1",
+					[mutation === "author" ? a.agentId : planner.agentId],
+				);
+			}
+			const fresh = await admit();
+			expect(await records.open(fresh, ref)).toBeNull();
+			expect(await records.discover(fresh, projectId)).toEqual([]);
+			await expect(records.publish(a, approved, key)).rejects.toThrow("denied");
+		});
+	for (const mutation of ["withdraw", "erase", "replace"] as const)
+		test(`SC2 ${mutation} invalidates descendants across restart`, async () => {
+			const { a, baseId, projectId, change } = await setup();
+			const planner = await teammate("Planner");
+			if (!planner.agentId) throw Error("Missing planner");
+			const readerId = planner.agentId;
+			const records = createRecords(db, service);
+			const memory = createMemory(db, service);
+			const add = async (text: string, dependency: RecordRef | null = null) => {
+				const note = await memory.remember(
+					a,
+					{ collection: "project", original: baseId },
+					claim("venue", text),
+				);
+				const grant = await records.approve(alice.headers, scope, {
+					revision: note.revision,
+					readerId,
+					expiresAt,
+					base: null,
+					dependency,
+				});
+				const key = crypto.randomUUID();
+				return { note, grant, key, ref: await records.publish(a, grant, key) };
+			};
+			const source = await add("Cedar");
+			const derived = await memory.derive(
+				a,
+				source.note.revision,
+				claim("venue", "Use Cedar"),
+			);
+			const approval = {
+				revision: derived.revision,
+				readerId,
+				expiresAt,
+				base: null,
+				dependency: null,
+			};
+			await expect(
+				records.approve(alice.headers, scope, approval),
+			).rejects.toThrow("denied");
+			const granted = await records.approve(alice.headers, scope, {
+				...approval,
+				dependency: source.ref,
+			});
+			const derivative = {
+				ref: await records.publish(a, granted, crypto.randomUUID()),
+			};
+			const plan = await add("Check Cedar access", derivative.ref);
+			const other = await add("Juniper");
+			expect(await records.inspect(bob.headers, scope)).toEqual([]);
+			const grants = await records.inspect(alice.headers, scope);
+			expect(grants).toHaveLength(4);
+			expect(JSON.stringify(grants)).not.toContain("Cedar");
+			expect(grants.find((g) => g.revision === granted)?.dependency).toBe(
+				source.grant,
+			);
+			expect(
+				(await records.discover(planner, projectId))
+					.map((x) => x.assertion)
+					.sort(),
+			).toEqual(["Cedar", "Check Cedar access", "Juniper", "Use Cedar"]);
+			expect((await records.open(planner, plan.ref))?.dependency).toEqual(
+				derivative.ref,
+			);
+			if (mutation === "withdraw") {
+				const lock = await db.connect();
+				const pending = async () => {
+					await lock.query("begin");
+					await lock.query(
+						"select from agent_assignment where execution_id=$1 for update",
+						[planner.executionId],
+					);
+					const result = records.open(planner, plan.ref);
+					try {
+						const until = Date.now() + 2000;
+						while (
+							!(
+								await lock.query(
+									"select from pg_locks where not granted and pg_backend_pid()=any(pg_blocking_pids(pid)) limit 1",
+								)
+							).rowCount
+						) {
+							if (Date.now() > until) throw Error("Missing read wait");
+							await Bun.sleep(5);
+						}
+						expect(
+							await records.withdraw(alice.headers, scope, source.grant),
+						).toBeTrue();
+					} finally {
+						await lock.query("rollback");
+						lock.release();
+					}
+					return result;
+				};
+				expect(await pending()).toBeNull();
+			} else if (mutation === "erase") {
+				expect(
+					await memory.ownerForget(alice.headers, scope, source.note.revision),
+				).toBeTrue();
+			} else {
+				const staged = await workspace.stage(a, change);
+				expect(await workspace.publish(a, staged.revisionId)).toBe("published");
+			}
+			await expect(records.publish(a, plan.grant, plan.key)).rejects.toThrow(
+				"denied",
+			);
+			await db.end();
+			connect();
+			const fresh = createRecords(db, service);
+			const resumed = await admit();
+			if (mutation === "erase") {
+				const history = await fresh.inspect(alice.headers, scope);
+				expect(
+					history.find((g) => g.revision === source.grant)?.summary,
+				).toBeNull();
+				expect(history.find((g) => g.revision === granted)?.summary).toBeNull();
+			}
+			for (const item of [source, derivative, plan])
+				expect(await fresh.open(resumed, item.ref)).toBeNull();
+			expect(
+				(await fresh.discover(resumed, projectId)).map((x) => x.revision),
+			).toEqual(mutation === "replace" ? [] : [other.ref.revision]);
+		});
 });
