@@ -100,6 +100,42 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				expect(await s.db`select * from delivery_receipt`).toHaveLength(0);
 			});
 		});
+		test("replay returns its original delivery during another billed turn", async () => {
+			await withDialogue(async (s) => {
+				const initial = await connect(s, answer(first))(1, prompts[0]);
+				const model = answer(second);
+				let replays = 0;
+				let replay: unknown;
+				const result = await connect(s, {
+					...model,
+					async *stream(ctx, d) {
+						// The second inference has started but cannot settle until this returns.
+						replay = await connect(
+							s,
+							scripted(() => {
+								replays++;
+								return wait;
+							}),
+						)(1, prompts[0]).catch((error) => error);
+						return yield* model.stream(ctx, d);
+					},
+				})(2, prompts[1]);
+				expect(replay).toEqual({
+					...initial,
+					events: ["request.replayed", "ledger.checked", "delivery.opened"],
+					held: 1,
+					pending: 1,
+				});
+				expect(replays).toBe(0);
+				expect(result).toMatchObject({
+					spent: 2,
+					held: 0,
+					pending: 0,
+					grade: "passed",
+				});
+				expect(await s.db`select * from delivery_receipt`).toHaveLength(2);
+			});
+		});
 		test("duplicate arrivals can only dispatch once", async () => {
 			await withDialogue(async (s) => {
 				let calls = 0;

@@ -315,8 +315,9 @@ export function connect(s: Session, model: EveModel) {
 				operation,
 			} = await readHistory(tx, s, turn, true);
 			signal.throwIfAborted();
-			assert(usage.held === 0 && usage.pending === 0);
+			// A replay reports the current ledger, including holds from later turns.
 			if (e) {
+				assert(usage.held === 0 && usage.pending === 0);
 				assert.deepEqual(history, observed);
 				assert.equal(operation, dispatched ?? null);
 			}
