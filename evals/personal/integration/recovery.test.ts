@@ -71,14 +71,18 @@ for (const mode of ["resume", "yield", "revoke", "unknown"])
 						throw Error("Unexpected inference");
 					}),
 				);
-				for (const k of [2, 3, 1])
-					await expect(send(k, prompts[k - 1])).rejects.toThrow();
-				expect(unexpected).toBe(0);
+				const expectBlocked = async () => {
+					for (const k of [2, 3, 1])
+						await expect(send(k, prompts[k - 1])).rejects.toThrow();
+					expect(unexpected).toBe(0);
+					expect(await state()).toEqual(before);
+				};
+				await expectBlocked();
 				if (mode === "unknown") {
 					expect(await reconcileDialogue(s, 2, read)).toEqual({
 						status: "pending",
 					});
-					expect(await state()).toEqual(before);
+					await expectBlocked();
 					return;
 				}
 				if (mode === "revoke") {
