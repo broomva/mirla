@@ -304,11 +304,12 @@ export async function privateComparison(
 								f.projectId,
 								ARTIFACT_PATH,
 							);
-							const row = history.find(
+							const matches = history.filter(
 								(entry) => entry.revisionId === artifact.revisionId,
 							);
+							if (matches.length !== 1) return null;
+							const [row] = matches;
 							if (
-								!row ||
 								row.projectId !== f.projectId ||
 								row.path !== ARTIFACT_PATH ||
 								!(row.publishedAt instanceof Date) ||

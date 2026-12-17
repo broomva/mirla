@@ -113,7 +113,15 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 					for (let i = 0; i < 2; i++)
 						expect(await (await request("recover")).json()).toEqual(pending);
 				}
-				f.workspace.history = history;
+				for (const validFirst of [true, false]) {
+					f.workspace.history = async (...args) => {
+						const rows = await history(...args);
+						const disputed = rows.map((row) => ({ ...row, publishedAt: null }));
+						return validFirst ? [...rows, ...disputed] : [...disputed, ...rows];
+					};
+					for (let i = 0; i < 2; i++)
+						expect(await (await request("recover")).json()).toEqual(pending);
+				}
 				const exportRevision = f.workspace.export;
 				// A matching text digest cannot replace byte and size evidence.
 				f.workspace.history = async (...args) =>
