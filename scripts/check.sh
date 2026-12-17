@@ -18,6 +18,13 @@ if [[ $mode == terminal || $mode == dialogue ]]; then
   if [[ $mode == dialogue ]]; then dialogue=true; else terminal=true; fi
   mode=full
 fi
+eve_terminal=false
+if [[ $mode == eve-terminal ]]; then
+  [[ $# == 1 || ( $# == 2 && $2 == --interactive ) ]] || fail "Use eve-terminal with optional --interactive."
+  eve_terminal=true
+  diagnostics=2
+  mode=eve
+fi
 initiative=false
 if [[ $mode == eve-initiative ]]; then initiative=true; mode=eve; fi
 private=false
@@ -26,14 +33,14 @@ if [[ $mode == eve-private ]]; then
   mode=eve
   [[ -S ${MIRLA_DOCKER_SOCKET:-} && ${MIRLA_TEST_IMAGE:-} =~ ^sha256:[0-9a-f]{64}$ ]] || fail "Set the local Docker socket and pinned test image."
 fi
-[[ $mode == fast || $mode == full || $mode == eve ]] || fail "Expected fast, full, dialogue, terminal, eve, eve-initiative or eve-private. Run bun run check or bun run check:fast."
+[[ $mode == fast || $mode == full || $mode == eve ]] || fail "Expected fast, full, dialogue, terminal, eve, eve-terminal, eve-initiative or eve-private. Run bun run check or bun run check:fast."
 shift
 for tool in biome tsc turbo; do
   [[ -x node_modules/.bin/$tool ]] || fail "Missing $tool. Run bun install --frozen-lockfile."
 done
 
 if [[ $mode == eve ]]; then
-  [[ $# == 0 ]] || fail "The Eve comparison takes no arguments."
+  [[ $# == 0 || $eve_terminal == true ]] || fail "The Eve comparison takes no arguments."
   node_major=$(node -p 'process.versions.node.split(".")[0]') || fail "Could not determine the Node version. Use Node 26 for the Eve comparison."
   [[ $node_major == 26 ]] || fail "Use Node 26 for the Eve comparison."
   [[ -x scripts/eve-compat/node_modules/.bin/eve ]] || fail "Run npm ci in scripts/eve-compat."
@@ -52,6 +59,11 @@ run_tests() {
     return
   fi
   if [[ $mode == eve ]]; then
+    if $eve_terminal; then
+      env -i PATH="$PATH" MIRLA_TEST_SOCKET="$MIRLA_TEST_SOCKET" MIRLA_INTERACTIVE="${1:-}" \
+        node --test --test-isolation=none --test-timeout=90000 scripts/eve-compat/test/terminal.mjs 3>&1 >&2
+      return
+    fi
     if $initiative; then
       local -a local_only=(env -i PATH="$PATH" MIRLA_TEST_SOCKET="$MIRLA_TEST_SOCKET")
       "${local_only[@]}" node --test --test-timeout=60000 scripts/eve-compat/test/initiative.mjs

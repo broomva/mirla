@@ -20,6 +20,14 @@ The last command runs ten uncached tests. The standard Bun checks and CI omit th
 
 The local host retains the session binding in memory. This exercise does not cover loss of both processes, production identity mapping, arbitrary effects, token-by-token continuation of a partial response, framework retry accounting or live model quality. Only the synthetic operation and Bun resume are metered. Keep [adoption](../../docs/specs/execution-frameworks.md) pending.
 
+## Worker terminal
+
+After the two frozen installs above, run `bash scripts/check.sh eve-terminal --interactive`. Enter `brief`, `correct` and `quiet` in order, within 20 seconds of each prompt. Omit the flag for automatic input. Expect two lines on stdout, first Juniper and then Willow at 14:30 UTC. The quiet turn emits only a diagnostic receipt on stderr. Entering `correct` first must fail with empty stdout.
+
+The [client](terminal-client.mjs) reconnects with a fresh Eve client and restarts the local Eve listener between commands. It verifies ordered delivery and tool events, rejects reordered events and a mismatched reply, and checks a second principal cannot read the session. The [tool](terminal-tool.mjs) passes a turn number and session, principal and call identifiers to the [local bridge](terminal-server.mjs). Eve receives only a call identifier as the tool result. A separate signed operator request reopens the [worker dialogue](../../evals/personal/AGENTS.md#reconnecting-dialogue) and checks ordered history, local delivery, fixture grades and usage before printing. A wrong session, wrong call or repeated release must fail.
+
+For trusted synthetic tests, the Bun entry point exports `runTerminal(makeModel)`. The factory returns a fresh [EveModel](../../packages/runtime/index.ts) per command. The CLI fixes both models to local doubles and expects one synthetic unit per turn. It accepts only printable single-line fixture answers. The Bun bridge remains running throughout. This exercises local worker continuity and replay. Live inference, recovery of the bridge itself and external delivery remain unverified.
+
 ## Approval and delegation
 
 Run `bash scripts/check.sh eve-initiative` from the root with the same dependencies. The [approval build](test/initiative.mjs) uses Eve 1.10.0 with synthetic decisions and disabled schedules. The [tool](approval.mjs) requires approval on every call. A separate signed test administrator binds one synthetic session to one citation check at revision one. [Mirla](initiative-server.mjs) owns the worker, wakeups and shared limit of 50 units.
