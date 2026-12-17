@@ -9,7 +9,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 	"signed private tool cancellation",
 	() => {
 		test("valid IDs cannot confirm incomplete or contradictory recall and discovery", async () => {
-			await privateComparison(async (route, _fail, f) => {
+			await privateComparison(async (route, _fail, f, catalog) => {
 				const session = crypto.randomUUID();
 				const scope = { session, principal: "mirla-compat:user:principal-a" };
 				const signal = AbortSignal.timeout(15000);
@@ -44,6 +44,26 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 					expect((await read("memory.search")).status).toBe(403);
 				}
 				f.memory.payload = payload;
+				// Also exercise the host after the shared reader has validated the payload.
+				const readWithReceipt = catalog.readWithReceipt;
+				for (const change of [
+					{ kind: undefined },
+					{ kind: "error" },
+					{ more: undefined },
+					{ more: true },
+				]) {
+					catalog.readWithReceipt = async (handle) => {
+						const { value, receipt } = await readWithReceipt(handle);
+						expect(value.kind).toBe("data");
+						expect(value.more).toBe(false);
+						const altered = JSON.parse(JSON.stringify({ ...value, ...change }));
+						return { value: altered, receipt };
+					};
+					expect((await operation({ action: "recall" })).status).toBe(403);
+					expect((await read("memory.search")).status).toBe(403);
+					expect(await (await request("steps")).json()).toEqual([]);
+				}
+				catalog.readWithReceipt = readWithReceipt;
 				const discover = f.skills.discover;
 				for (const change of [
 					{ subject: undefined, required: undefined },
@@ -59,9 +79,11 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 				f.skills.discover = discover;
 				expect(await (await request("steps")).json()).toEqual([]);
 				expect((await operation({ action: "recall" })).status).toBe(200);
+				expect((await read("memory.search")).status).toBe(200);
 				expect((await read("skills.discover")).status).toBe(200);
 				expect(await (await request("steps")).json()).toEqual([
 					"recall",
+					"memory.search",
 					"skills.discover",
 				]);
 			});

@@ -16,6 +16,7 @@ import {
 } from "./artifact";
 import {
 	authorizedExpiry,
+	type Catalog,
 	CatalogAccessDenied,
 	createCatalog,
 } from "./catalog";
@@ -125,7 +126,12 @@ async function portable(f: Fixture) {
 }
 
 export async function privateComparison(
-	serve: (route: Route, fail: () => void, fixture: Fixture) => Promise<void>,
+	serve: (
+		route: Route,
+		fail: () => void,
+		fixture: Fixture,
+		catalog: Pick<Catalog, "readWithReceipt">,
+	) => Promise<void>,
 ) {
 	const computer = requiredComputer();
 	const baseline = await withFixture(portable);
@@ -499,6 +505,8 @@ export async function privateComparison(
 					assert(value && typeof value === "object" && !Array.isArray(value));
 					switch (expected) {
 						case "memory.search": {
+							if (value.kind !== "data" || value.more !== false)
+								return answer(403);
 							assert(
 								value.status === "found" &&
 									Array.isArray(value.items) &&
@@ -558,7 +566,7 @@ export async function privateComparison(
 			return answer(200, { verified: true });
 		}
 		try {
-			await serve(route, () => controller.abort(), f);
+			await serve(route, () => controller.abort(), f, catalog);
 		} finally {
 			controller.abort();
 		}
