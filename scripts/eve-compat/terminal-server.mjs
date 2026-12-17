@@ -133,7 +133,8 @@ export function terminalRoute(s, makeModel, dogfood = false, lookup, write) {
 					operation,
 					output: record.sink.status(),
 				});
-			} catch {
+			} catch (error) {
+				if (signal?.aborted && error === signal.reason) return deny();
 				closed = true;
 				return withhold("verification_failed");
 			}

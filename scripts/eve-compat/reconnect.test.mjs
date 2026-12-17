@@ -198,20 +198,37 @@ async function exercise(scenario, s) {
 				check(await send("output", key), 403);
 				expect(writes).toHaveLength(0);
 			} else {
+				const controller = new AbortController();
+				const checking = route("/control/v1/output", key, controller.signal);
+				controller.abort();
+				expect((await checking).status).toBe(403);
+				check(await send("output", key), 200, evidence("unknown"));
 				const actions = [];
+				let statuses;
 				const admin = async (action, body) => {
 					actions.push(action);
+					if (scenario === "concurrent" && action === "display") {
+						const responses = await Promise.all([
+							route("/control/v1/display", body),
+							route("/control/v1/display", body),
+						]);
+						statuses = responses.map((r) => r.status);
+						return { status: 200 };
+					}
 					const response = await send(action, body);
 					if (action === "display" || scenario === "lost-status")
 						throw Error("Synthetic transport failure");
 					return response;
 				};
-				const confirmed =
-					scenario === "recovered" || scenario === "lost-status";
+				const confirmed = ["recovered", "concurrent", "lost-status"].includes(
+					scenario,
+				);
 				const result = confirmOutput(admin, key, s.session, operation, text);
-				if (scenario === "recovered") expect(await result).toBe("confirmed");
+				if (scenario === "recovered" || scenario === "concurrent")
+					expect(await result).toBe("confirmed");
 				else await expect(result).rejects.toThrow("Terminal output unknown");
 				expect(actions).toEqual(["display", "output"]);
+				if (scenario === "concurrent") expect(statuses).toEqual([200, 403]);
 				expect(writes).toEqual([Buffer.from(`${text}\n`)]);
 				// The bridge can still have a full count when the client lost both replies.
 				for (let i = 0; i < 2; i++)
@@ -247,6 +264,7 @@ async function exercise(scenario, s) {
 for (const scenario of [
 	"recovered",
 	"lost-status",
+	"concurrent",
 	"silent",
 	"short",
 	"lost-count",

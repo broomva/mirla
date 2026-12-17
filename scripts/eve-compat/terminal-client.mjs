@@ -196,6 +196,7 @@ async function replay(
 			assert.deepEqual(resumed.data, { callId });
 		}
 		let output = "unknown";
+		let reported = false;
 		try {
 			const released = await admin(action, key);
 			if (released.status === 422) {
@@ -214,6 +215,7 @@ async function replay(
 				process.stderr.write(
 					`${JSON.stringify({ turn, withheld, grade, turnGrade })}\n`,
 				);
+				reported = true;
 				throw Error("Local reply withheld");
 			}
 			assert.equal(released.status, 200);
@@ -326,7 +328,7 @@ async function replay(
 				})}\n`,
 			);
 		} catch (error) {
-			if (reconnect) {
+			if (reconnect && !reported) {
 				process.stderr.write(`${JSON.stringify({ turn, callId, output })}\n`);
 			}
 			throw error;
