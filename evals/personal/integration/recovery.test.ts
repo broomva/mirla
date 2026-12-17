@@ -18,29 +18,36 @@ for (const mode of ["resume", "yield", "revoke", "unknown"])
 						text: "Room Juniper, 14:30 UTC.",
 					})),
 				)(1, prompts[0]);
-				const child = Bun.spawn(
-					[
-						process.execPath,
-						"--no-env-file",
-						`${import.meta.dir}/interrupt.ts`,
-						database,
-						s.session,
-						mode,
-					],
-					{
-						env: { MIRLA_TEST_SOCKET: process.env.MIRLA_TEST_SOCKET },
-						stdin: "ignore",
-						stdout: "ignore",
-						stderr: "inherit",
-					},
-				);
-				const timeout = setTimeout(() => child.kill(), 7000);
-				try {
-					expect(await child.exited).toBe(86);
-				} finally {
-					clearTimeout(timeout);
-					if (child.exitCode === null) child.kill();
+				async function interrupt(scenario: string, code: number) {
+					const child = Bun.spawn(
+						[
+							process.execPath,
+							"--no-env-file",
+							`${import.meta.dir}/interrupt.ts`,
+							database,
+							s.session,
+							scenario,
+						],
+						{
+							env: { MIRLA_TEST_SOCKET: process.env.MIRLA_TEST_SOCKET },
+							stdin: "ignore",
+							stdout: "ignore",
+							stderr: "inherit",
+						},
+					);
+					const timeout = setTimeout(() => child.kill(), 7000);
+					try {
+						expect(await child.exited).toBe(code);
+					} finally {
+						clearTimeout(timeout);
+						if (child.exitCode === null) child.kill();
+					}
 				}
+				if (mode === "resume") {
+					await interrupt("unkown", 64);
+					expect(await db`select * from synthetic_model`).toHaveLength(0);
+				}
+				await interrupt(mode, 86);
 				const read = async (id: string) =>
 					(await db`select receipt from synthetic_model where id=${id}`)[0]
 						?.receipt ?? null;
@@ -85,6 +92,31 @@ for (const mode of ["resume", "yield", "revoke", "unknown"])
 					expect(await state()).toEqual(before);
 					return;
 				}
+				if (mode === "resume") {
+					const [task] =
+						await db`select id,checkpoint from commitment_task where fence is not null`;
+					const original = task.checkpoint;
+					for (const profile of [undefined, null, " ", "", 42]) {
+						const progress = JSON.stringify({
+							...JSON.parse(original.progress),
+							profile,
+						});
+						await db`update commitment_task set checkpoint=${{ ...original, progress }} where id=${task.id}`;
+						expect(
+							await reconcileDialogue(s, 2, async (id) => ({
+								...(await read(id)),
+								profile,
+							})),
+						).toEqual({ status: "pending" });
+						expect(
+							(
+								await db`select recovering from dialogue where session=${s.session} and turn=2`
+							)[0].recovering,
+						).toBe(false);
+						expect(await state()).toEqual(before);
+					}
+					await db`update commitment_task set checkpoint=${original} where id=${task.id}`;
+				}
 				for (const lookup of [
 					async () => {
 						throw Error("Lookup unavailable");
@@ -111,9 +143,20 @@ for (const mode of ["resume", "yield", "revoke", "unknown"])
 					});
 					expect(await state()).toEqual(before);
 				}
+				// Both contenders must inspect the pending turn before either can claim it.
+				let arrivals = 0;
+				let release!: () => void;
+				const ready = new Promise<void>((resolve) => {
+					release = resolve;
+				});
+				const concurrentRead = async (id: string) => {
+					if (++arrivals === 2) release();
+					await ready;
+					return read(id);
+				};
 				const results = await Promise.all([
-					reconcileDialogue(s, 2, read),
-					reconcileDialogue(s, 2, read),
+					reconcileDialogue(s, 2, concurrentRead),
+					reconcileDialogue(s, 2, concurrentRead),
 				]);
 				expect(results.map((r) => r.status).sort()).toEqual([
 					"pending",

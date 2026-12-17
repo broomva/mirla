@@ -15,6 +15,8 @@ if (import.meta.main) {
 			/^\/tmp\/mirla\.[0-9a-f]{32}$/.test(path) &&
 			/^team_[0-9a-f]{32}$/.test(database),
 	);
+	if (!["resume", "yield", "unknown", "revoke"].includes(mode))
+		process.exit(64);
 	const db = new SQL({ path, username: "synthetic", port: 5432, database });
 	try {
 		const [row] =

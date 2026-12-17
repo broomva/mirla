@@ -322,7 +322,13 @@ export async function reconcileDialogue(
  for update of t`;
 		if (rows.length !== 1) return null;
 		const [r] = rows;
-		const state = JSON.parse(r.progress);
+		const state = (() => {
+			try {
+				return JSON.parse(r.progress);
+			} catch {
+				return null;
+			}
+		})();
 		const e = {
 			...s.owner,
 			executionId: r.execution,
@@ -330,6 +336,8 @@ export async function reconcileDialogue(
 			grantRevision: r.grant_revision,
 		};
 		if (
+			typeof state?.profile !== "string" ||
+			!state.profile.trim() ||
 			state.reason !== "dispatch" ||
 			state.grant !== e.grantRevision ||
 			state.agentId !== e.agentId ||
@@ -338,7 +346,7 @@ export async function reconcileDialogue(
 			state.revision !== 1 ||
 			state.pending?.revision !== 1 ||
 			state.pending.id !== r.operation_id ||
-			state.pending.proposal.kind !== "model" ||
+			state.pending.proposal?.kind !== "model" ||
 			state.pending.proposal.level !== "default"
 		)
 			return null;
