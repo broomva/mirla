@@ -58,7 +58,7 @@ async function provision({ db, host, root }: Team): Promise<Session> {
 	await db`create table conversation(id uuid primary key, owner_id uuid not null, link uuid not null)`;
 	await db`insert into conversation values(${session},${root.executionId},${link.link_id})`;
 	await db`create table dialogue(session uuid, turn int, message text not null, execution uuid not null unique,
- status text, primary key(session,turn))`;
+ status text, calls jsonb, primary key(session,turn))`;
 	return {
 		db,
 		host,
@@ -103,7 +103,7 @@ async function admit(s: Session, turn: number, message: string) {
 		assert(e.agentId && e.agentRevision);
 		await tx`insert into agent_assignment(execution_id,person_id,agent_id,agent_revision)
  values(${e.executionId},${e.personId},${e.agentId},${e.agentRevision})`;
-		await tx`insert into dialogue values(${s.session},${turn},${message},${e.executionId},null)`;
+		await tx`insert into dialogue(session,turn,message,execution,status) values(${s.session},${turn},${message},${e.executionId},null)`;
 		await new Goals(joined(tx)).create(
 			e,
 			{
@@ -134,8 +134,13 @@ async function readHistory(
 	finished: boolean,
 ) {
 	await authorize(tx, s);
-	const rows =
-		await tx`select d.turn,d.message,d.status,x.goal_id,x.grant_revision,d.execution,g.status as state,g.revision,g.mandate,
+	const rows = await tx`select d.turn,d.message,d.status,d.calls,
+ (select jsonb_object_agg(u.operation_id,u.spent) from billing_usage u
+ join commitment_effect f using(operation_id) join commitment_task t on t.id=f.task
+ where u.person_id=x.person_id and u.workspace_id=x.workspace_id and u.goal_id=x.goal_id
+ and u.grant_revision=x.grant_revision and u.state='settled' and not u.invalid and u.resource='tokens'
+ and t.goal=g.id and f.revision=g.revision and f.capability='compute') as billed,
+ x.goal_id,x.grant_revision,d.execution,g.status as state,g.revision,g.mandate,
  r.result,r.operation_id,r.link,r.outcome,g.id,
  exists(select from billing_receipts b join commitment_effect f using(operation_id) join commitment_task t on f.task=t.id
  where b.operation_id=r.operation_id and b.state='settled' and b.goal_id=g.goal_id and b.grant_revision=x.grant_revision
@@ -160,6 +165,13 @@ async function readHistory(
 				row.revision === 1 &&
 				row.message === row.mandate.outcome,
 		);
+		if (row.status !== null) {
+			assert(
+				row.calls && Object.keys(row.calls).length > 0,
+				"Missing model observation",
+			);
+			assert.deepEqual(row.billed, row.calls, "Missing model settlement");
+		}
 		history.push({ role: "user", text: row.message });
 		if (row.status === "complete") {
 			assert(
@@ -218,6 +230,7 @@ export function connect(s: Session, model: EveModel) {
 		let dispatched: string | undefined;
 		const e = await admit(s, turn, message);
 		const delivery = new Delivery(s.db);
+		const calls = new Map<string, number>();
 		let settled: string | undefined;
 		if (e) {
 			events.push("request.accepted");
@@ -250,6 +263,8 @@ export function connect(s: Session, model: EveModel) {
 									},
 									d,
 								);
+								assert(!calls.has(d.id));
+								calls.set(d.id, result.actual);
 								events.push("model.finished");
 								return result;
 							},
@@ -318,7 +333,7 @@ export function connect(s: Session, model: EveModel) {
 		return s.db.begin(async (tx) => {
 			if (e) {
 				const updated =
-					await tx`update dialogue set status=${settled ?? null} where execution=${e.executionId} and status is null returning status`;
+					await tx`update dialogue set status=${settled ?? null},calls=${Object.fromEntries(calls)} where execution=${e.executionId} and status is null returning status`;
 				assert(updated.length === 1 && updated[0].status);
 			}
 			const {
