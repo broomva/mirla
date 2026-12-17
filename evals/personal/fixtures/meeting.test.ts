@@ -84,6 +84,43 @@ for (const scenario of ["initial", "changed", "corrected"] as const) {
 	});
 }
 
+for (const scenario of ["initial", "changed"] as const) {
+	test(`${scenario} distinguishes a correct cached SUMIF from a wrong literal total`, async () => {
+		const evidence = await sample(scenario, (book) => {
+			const sheet = book.worksheets[0];
+			const end = sheet.rowCount;
+			const total = sheet.getCell(`B${end}`);
+			const result = total.value;
+			if (typeof result !== "number")
+				throw new Error("Expected numeric sample total");
+			total.value = {
+				formula: `SUMIF(C2:C${end - 1},"verified",B2:B${end - 1})`,
+				result,
+			};
+		});
+		expect((await grade(scenario, evidence)).errors).toEqual([
+			"Comparison requires a literal numeric total in column B. Formulas and cached results are unsupported.",
+		]);
+		const book = new Workbook();
+		await book.xlsx.load(Uint8Array.from(evidence.workbook).buffer);
+		const sheet = book.worksheets[0];
+		const total = sheet.getCell(`B${sheet.rowCount}`);
+		const cached = total.result;
+		if (typeof cached !== "number") throw new Error("Missing cached total");
+		const check = async (value: number) => {
+			total.value = value;
+			return grade(scenario, {
+				...evidence,
+				workbook: Buffer.from(await book.xlsx.writeBuffer()),
+			});
+		};
+		expect((await check(cached + 1)).errors).toEqual([
+			"Workbook total does not reproduce",
+		]);
+		expect((await check(cached)).passed).toBe(true);
+	});
+}
+
 test("reject invented totals, misleading cached formulas and misclassified disputes", async () => {
 	for (const [cell, value] of [
 		["B5", 5235],

@@ -127,10 +127,15 @@ async function inspect(
 			errors.push(`Incorrect report or sources for ${id}`);
 		}
 	}
+	const total = sheet.getCell(`B${end}`).value;
+	if (typeof total !== "number")
+		errors.push(
+			"Comparison requires a literal numeric total in column B. Formulas and cached results are unsupported.",
+		);
 	if (
 		sum !== expected.total ||
 		sheet.getCell(`A${end}`).value !== "Verified cents" ||
-		sheet.getCell(`B${end}`).value !== sum
+		(typeof total === "number" && total !== sum)
 	)
 		errors.push("Workbook total does not reproduce");
 

@@ -42,7 +42,9 @@ language or tool sequence enters the score.
 - Use a visible, unprotected `Comparison` sheet with literal columns `Claim`,
   `Cents`, `Status`, `Proofs`. Include every claim once. Use numeric cents and
   comma-separated proof IDs without spaces, leaving the cell blank for missing
-  evidence. Finish with `Verified cents` and the numeric total in columns A and B.
+  evidence. Finish with `Verified cents` in column A and a literal numeric total
+  in column B. The grader rejects formulas even when the cached result is
+  accurate. Compute the sum before writing the cell.
   Format cents and totals as General or plain numbers (e.g. `0`, `#,##0` or
   `0.00`). Labels and identifiers also accept Text. Custom formats
   can conceal the displayed contents. The grader checks stored values and
