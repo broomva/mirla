@@ -1,6 +1,15 @@
+import { readFileSync } from "node:fs";
 import { MockLanguageModelV4 } from "ai/test";
 import { defineAgent } from "eve";
+import {
+	assertNoPrivateBody,
+	checkCurrentResult,
+	checkDescriptions,
+	checkInstructions,
+	checkProjection,
+} from "../privacy.mjs";
 
+const privateComparison = process.env.MIRLA_PRIVATE_COMPARISON === "1";
 const RESPONSE_TIMESTAMP = new Date("2026-12-16T00:00:00.000Z");
 
 function extractText(content) {
@@ -76,6 +85,81 @@ function buildPlan(options) {
 	const lastUser = userMessages.at(-1) ?? "";
 	const toolResults = getToolResults(options.prompt);
 	const latestToolResult = toolResults.at(-1);
+
+	if (
+		privateComparison &&
+		(lastUser === "no-effect: private setup" ||
+			lastUser === "no-effect: fresh" ||
+			lastUser === "catalog" ||
+			lastUser === "compact catalog" ||
+			lastUser.startsWith("read "))
+	) {
+		const reply = (value) => ({
+			kind: "text",
+			chunks: [JSON.stringify(value)],
+			delayMs: 0,
+		});
+		if (
+			process.env.MIRLA_TEST_IMAGE !== undefined ||
+			process.env.MIRLA_DOCKER_SOCKET !== undefined
+		)
+			throw Error("Docker settings reached Eve");
+		assertNoPrivateBody([options.prompt, options.tools]);
+		// The harness supplies only fingerprints, kept outside model inputs.
+		const setup = lastUser === "no-effect: private setup";
+		const hashes = setup
+			? []
+			: JSON.parse(readFileSync("issued-handles.json", "utf8"));
+		// Two complete issuances of five tools must be represented across restart.
+		if (
+			!Array.isArray(hashes) ||
+			hashes.length !== (setup ? 0 : 10) ||
+			new Set(hashes).size !== hashes.length ||
+			!hashes.every(
+				(hash) => typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash),
+			)
+		)
+			throw Error("Incomplete handle fingerprints");
+		const privateContext = checkInstructions(options.prompt, hashes);
+		const memoHit = checkDescriptions(options.tools ?? [], {
+			authorizedRead: lastUser.startsWith("read "),
+		});
+		for (const result of toolResults) checkProjection(result.value);
+		const names = (options.tools ?? []).map((tool) => tool.name).sort();
+		if (lastUser.startsWith("read ")) {
+			if (!privateContext) throw Error("Missing scoped recall on read");
+			const toolName = lastUser.slice(5);
+			const toolCallId = readFileSync("expected-call-id", "utf8");
+			if (options.prompt.at(-1)?.role === "tool") {
+				checkCurrentResult(options.prompt, toolName, toolCallId);
+				if (
+					toolName === "computer_run" &&
+					process.env.MIRLA_PAUSE_AFTER_RECEIPT === "1"
+				)
+					return { kind: "hold", initialChunk: "receipt-barrier" };
+				return reply(
+					toolName === "computer_run"
+						? { verified: true, memoHit }
+						: { verified: true },
+				);
+			}
+			if (!names.includes(toolName)) return reply({ verified: false });
+			return {
+				kind: "tool-call",
+				toolName,
+				toolCallId,
+				input: {},
+			};
+		}
+		const prompt = JSON.stringify(options.prompt);
+		return reply({
+			names,
+			warm: toolResults.length > 0,
+			memoHit,
+			compact: prompt.includes("safe-checkpoint"),
+			privateContext,
+		});
+	}
 
 	// Second step after a worker-control tool call in the current turn:
 	const lastPromptRole = options.prompt.at(-1)?.role;
@@ -307,6 +391,26 @@ export default defineAgent({
 		sessionTimeoutMs: 300_000,
 	},
 	experimental: {
+		async compaction({ history }) {
+			if (!privateComparison) return;
+			const latest = history.findLastIndex(
+				(m) => m.role === "user" && m.kind === "user",
+			);
+			if (
+				latest < 2 ||
+				extractText(history[latest].content) !== "compact catalog" ||
+				JSON.stringify(history).includes("safe-checkpoint")
+			)
+				return;
+			return [
+				{
+					role: "user",
+					kind: "context.compaction",
+					content: "safe-checkpoint",
+				},
+				...history.slice(latest),
+			];
+		},
 		workflow: {
 			// Tightest replay unit: 1 model call per Workflow step; retain local World data for crash-resume proof.
 			modelCallsPerStep: 1,

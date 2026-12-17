@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { cpSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import {
+	cpSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -9,21 +17,48 @@ import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client, ClientError, SessionNotActiveError } from "eve/client";
 import {
+	assertNoPrivateBody,
+	checkCurrentResult,
+	checkDescriptions,
+	checkInstructions,
+	checkProjection,
+	checkSnapshot,
+	validCatalog,
+	verifiedResponse,
+} from "../privacy.mjs";
+import {
 	assertLoopbackUrl,
 	callControlEndpoint,
 	createReplayGuard,
 	createSyntheticJwt,
 	MAX_CLOCK_SKEW_MS,
+	sha256Hex,
 	signControlRequest,
 	verifyControlRequest,
 } from "../protocol.mjs";
 
+const { MIRLA_DOCKER_SOCKET: socket, MIRLA_TEST_IMAGE: image } = process.env;
+const privateMode = image !== undefined || socket !== undefined;
+if (
+	privateMode &&
+	(!process.env.MIRLA_TEST_SOCKET ||
+		!socket ||
+		!statSync(socket, { throwIfNoEntry: false })?.isSocket() ||
+		!/^sha256:[0-9a-f]{64}$/.test(image ?? ""))
+) {
+	throw Error(
+		"Use bash scripts/check.sh eve-private with a local Docker socket and pinned test image.",
+	);
+}
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const COMPAT_ROOT = resolve(__dirname, "..");
 const tempRoot = mkdtempSync(join(tmpdir(), "mirla-eve-compat-"));
 const admin = randomBytes(32).toString("hex");
 const EVE_BIN = join(COMPAT_ROOT, "node_modules", ".bin", "eve");
-const WORKER_CONTROL_SCRIPT = join(COMPAT_ROOT, "worker-control-server.mjs");
+const WORKER_CONTROL_SCRIPT = join(
+	COMPAT_ROOT,
+	privateMode ? "private-server.mjs" : "worker-control-server.mjs",
+);
 
 const BUILTIN_TOOL_NAMES = [
 	"bash",
@@ -130,6 +165,12 @@ async function startBunWorkerControl({ secret, adminKey }) {
 			MIRLA_CONTROL_SECRET: secret,
 			MIRLA_HARNESS_SECRET: adminKey,
 			MIRLA_TEST_SOCKET: process.env.MIRLA_TEST_SOCKET,
+			...(privateMode
+				? {
+						MIRLA_TEST_IMAGE: process.env.MIRLA_TEST_IMAGE,
+						MIRLA_DOCKER_SOCKET: process.env.MIRLA_DOCKER_SOCKET,
+					}
+				: {}),
 		},
 		stdio: ["ignore", "pipe", "pipe"],
 	});
@@ -210,6 +251,7 @@ async function startEveServer({
 				NITRO_PORT: String(port),
 				EVE_TELEMETRY_DISABLED: "1",
 				EVE_SCHEDULES_DISABLED: "1",
+				MIRLA_PRIVATE_COMPARISON: privateMode ? "1" : "0",
 				MIRLA_PAUSE_AFTER_RECEIPT: pause ? "1" : "0",
 				WORKFLOW_LOCAL_DATA_DIR: join(hostRoot, ".eve", ".workflow-data"),
 				WORKFLOW_LOCAL_BASE_URL: baseUrl,
@@ -258,7 +300,11 @@ function makeClient(baseUrl, token, extra = {}) {
 	});
 }
 
-describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
+const suite = privateMode
+	? "PA-03–07/14/15/19–22 private Eve tools and recovery"
+	: "PA-01/02/12/13/16/19 isolated Eve compatibility proof";
+
+describe(suite, () => {
 	const authSecret = randomBytes(32).toString("hex");
 	const controlSecret = randomBytes(32).toString("hex");
 
@@ -287,10 +333,21 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 	let eveServer;
 
 	before(async () => {
-		for (const file of ["agent", "protocol.mjs", "package.json"])
+		for (const file of ["agent", "privacy.mjs", "protocol.mjs", "package.json"])
 			cpSync(join(COMPAT_ROOT, file), join(tempRoot, file), {
 				recursive: true,
 			});
+		if (privateMode) {
+			mkdirSync(join(tempRoot, "agent/instructions"));
+			cpSync(
+				join(COMPAT_ROOT, "private-recall.mjs"),
+				join(tempRoot, "agent/instructions/recall.mjs"),
+			);
+			cpSync(
+				join(COMPAT_ROOT, "private-tools.mjs"),
+				join(tempRoot, "agent/tools/mirla_worker_control.mjs"),
+			);
+		}
 		symlinkSync(
 			join(COMPAT_ROOT, "node_modules"),
 			join(tempRoot, "node_modules"),
@@ -316,6 +373,7 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 			`eve build failed:\n${build.stdout}\n${build.stderr}`,
 		);
 
+		if (privateMode) return;
 		bunControl = await startBunWorkerControl({
 			adminKey: admin,
 			secret: controlSecret,
@@ -342,6 +400,605 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 		}
 	});
 
+	if (privateMode) {
+		// This fixture submits calls serially. Preserve event order across types.
+		function checkCalls(events, count, previous = []) {
+			const phases = ["call.requested", "call.started", "call.settled"];
+			const calls = events.filter((event) => phases.includes(event.type));
+			assert.equal(calls.length, count * phases.length);
+			const seen = new Set();
+			for (let i = 0; i < calls.length; i += phases.length) {
+				const id = calls[i].data.callId;
+				assert.ok(typeof id === "string" && id.length > 0 && !seen.has(id));
+				seen.add(id);
+				for (const [offset, phase] of phases.entries()) {
+					assert.equal(calls[i + offset].type, phase);
+					assert.ok(calls[i + offset].data.callId === id);
+				}
+			}
+			const ids = [...seen];
+			assert.deepEqual(ids.slice(0, previous.length), previous);
+			return ids;
+		}
+
+		test("only the current successful tool result can complete or interrupt a read", () => {
+			const name = "computer_run";
+			const call = { type: "tool-call", toolCallId: "current", toolName: name };
+			const result = {
+				type: "tool-result",
+				toolCallId: "current",
+				toolName: name,
+				output: { type: "json", value: { verified: true } },
+			};
+			const prompt = (...results) => [
+				{ role: "user", content: "read computer_run" },
+				{ role: "assistant", content: [call] },
+				{ role: "tool", content: results },
+			];
+			checkCurrentResult(prompt(result), name, "current");
+			// Compaction can remove all other evidence of a previously valid pair.
+			assert.throws(
+				() => checkCurrentResult(prompt(result), name, "next"),
+				/Mismatched private tool result/,
+			);
+			for (const wrong of [
+				[{ ...result, toolCallId: "previous" }],
+				[{ ...result, output: { ...result.output, type: "error-json" } }],
+				[{ ...result, output: { value: result.output.value } }],
+				[{ ...result, output: result.output.value }],
+				[{ ...result, toolName: "memory_search" }],
+				[{ ...result, output: { type: "json", value: { verified: false } } }],
+				[result, result],
+				[],
+			])
+				assert.throws(
+					() => checkCurrentResult(prompt(...wrong), name, "current"),
+					/private tool result/,
+				);
+			assert.throws(
+				() =>
+					checkCurrentResult(
+						[...prompt(result), ...prompt(result)],
+						name,
+						"current",
+					),
+				/private tool result/,
+			);
+		});
+
+		test("saved history rejects known handles and out-of-order settlements", () => {
+			const handle = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+			const hashes = [sha256Hex(handle)];
+			const system = { role: "system", content: "scoped-recall-confirmed" };
+			assert.equal(
+				checkInstructions([{ ...system, id: randomUUID() }], hashes),
+				true,
+			);
+			for (const message of [
+				{ ...system, metadata: { handle } },
+				{ role: "user", content: handle.toUpperCase() },
+			])
+				assert.throws(
+					() => checkInstructions([message], hashes),
+					/Issued handle/,
+				);
+			const history = [{ metadata: { id: randomUUID() } }];
+			checkSnapshot({ history }, [handle]);
+			assert.throws(
+				() =>
+					checkSnapshot({ metadata: { handle: handle.toUpperCase() } }, [
+						handle,
+					]),
+				/Handle captured/,
+			);
+			assert.throws(
+				() => checkSnapshot({ history: [{ metadata: { handle } }] }, [handle]),
+				/Handle captured/,
+			);
+			assert.throws(
+				() => checkSnapshot({ checkpoint: { metadata: { handle } } }, [handle]),
+				/Handle captured/,
+			);
+			const events = Array.from({ length: 6 }, (_, i) =>
+				["call.requested", "call.started", "call.settled"].map((type) => ({
+					type,
+					data: { callId: String(i) },
+				})),
+			).flat();
+			const atBarrier = events.slice(0, 15);
+			const previous = checkCalls(atBarrier, 5);
+			assert.throws(
+				() =>
+					checkSnapshot({ events: atBarrier, metadata: { handle } }, [handle]),
+				/Handle captured/,
+			);
+			const changedCompute = atBarrier.map((event) =>
+				event.data.callId === "4"
+					? { ...event, data: { callId: "changed" } }
+					: event,
+			);
+			assert.throws(
+				() => checkCalls(changedCompute, 5, previous),
+				assert.AssertionError,
+			);
+			checkCalls(events, 6, previous);
+			const replaced = events.map((event) =>
+				event.data.callId === "2"
+					? { ...event, data: { callId: "replacement" } }
+					: event,
+			);
+			assert.throws(
+				() => checkCalls(replaced, 6, previous),
+				assert.AssertionError,
+			);
+			[events[1], events[2]] = [events[2], events[1]];
+			assert.throws(() => checkCalls(events, 6), assert.AssertionError);
+		});
+
+		test("malformed discovery cannot expose a partial catalog", () => {
+			const data = [
+				"memory.search",
+				"workspace.read",
+				"skills.load",
+				"skills.discover",
+				"computer.run",
+			].map((name) => ({ name, handle: randomUUID() }));
+			assert.ok(validCatalog({ ok: true, data }));
+			for (const ok of [false, "false", 1, null, undefined])
+				assert.equal(validCatalog({ ok, data }), false);
+			for (let count = 0; count < data.length; count++)
+				assert.equal(
+					validCatalog({ ok: true, data: data.slice(0, count) }),
+					false,
+				);
+			for (const invalid of [null, {}, [...data, data[0]]])
+				assert.equal(validCatalog({ ok: true, data: invalid }), false);
+			const [entry, second, ...rest] = data;
+			for (const invalid of [
+				null,
+				{},
+				{ ...entry, handle: 42 },
+				{ ...entry, handle: "bad" },
+				{ ...entry, name: "unknown" },
+				{ ...entry, extra: true },
+				{ ...entry, name: second.name },
+				{ ...entry, handle: second.handle },
+			])
+				assert.equal(
+					validCatalog({ ok: true, data: [invalid, second, ...rest] }),
+					false,
+				);
+		});
+		test("temporary recall permits message IDs but excludes handles and saved markers", () => {
+			const message = {
+				role: "system",
+				id: randomUUID(),
+				content: "scoped-recall-confirmed",
+			};
+			assert.equal(checkInstructions([message]), true);
+			assert.equal(checkInstructions([]), false);
+			for (const invalid of [
+				{ ...message, role: "user" },
+				{ ...message, content: "", metadata: { text: message.content } },
+				{ ...message, content: [{ metadata: message.content }] },
+			])
+				assert.throws(
+					() => checkInstructions([invalid]),
+					/Recall marker outside system content/,
+				);
+			assert.throws(
+				() =>
+					checkInstructions([
+						{ ...message, content: `${message.content} ${randomUUID()}` },
+					]),
+				/Handle in temporary instructions/,
+			);
+			checkSnapshot({ events: [{ id: message.id }] });
+			for (const marker of [
+				"Itinerary venue",
+				"artifacts/itinerary-digest.txt",
+			])
+				assert.throws(
+					() => checkSnapshot({ metadata: { value: marker } }),
+					/Unexpected private content/,
+				);
+			assert.throws(
+				() => checkSnapshot({ history: [message] }),
+				/Recall confirmation persisted/,
+			);
+			assert.throws(
+				() => checkSnapshot({ events: [{ data: message.content }] }),
+				/Recall confirmation persisted/,
+			);
+		});
+		test("explicit reads require the complete catalog on every model step", () => {
+			const tools = [
+				"memory.search",
+				"skills.discover",
+				"skills.load",
+				"computer.run",
+				"workspace.read",
+			].map((name) => ({
+				name: name.replace(".", "_"),
+				description: `Authorized synthetic private check: ${name} memo-hit`,
+			}));
+			assert.equal(checkDescriptions(tools, { authorizedRead: true }), true);
+			for (const invalid of [
+				tools.slice(0, -1),
+				[...tools.slice(0, -1), tools[0]],
+			])
+				assert.throws(
+					() => checkDescriptions(invalid, { authorizedRead: true }),
+					/Unexpected read catalog/,
+				);
+		});
+		test("recall confirmation belongs only in system content, never a tool schema", () => {
+			const marker = "scoped-recall-confirmed";
+			const prompt = [{ role: "system", content: marker }];
+			const tool = {
+				name: "memory_search",
+				description:
+					"Authorized synthetic private check: memory.search memo-hit",
+				inputSchema: { type: "object" },
+			};
+			assert.equal(checkInstructions(prompt), true);
+			assert.equal(checkDescriptions([tool]), true);
+			for (const variant of [marker.toUpperCase(), "Scoped-Recall-Confirmed"]) {
+				for (const message of [
+					{ role: "user", content: variant },
+					{ role: "system", content: variant },
+					{ role: "system", content: marker, metadata: { value: variant } },
+				])
+					assert.throws(() => checkInstructions([message]), /Recall marker/);
+				assert.throws(
+					() =>
+						checkDescriptions([
+							{ ...tool, inputSchema: { nested: { description: variant } } },
+						]),
+					/Recall marker/,
+				);
+			}
+			const leaked = {
+				...tool,
+				inputSchema: { ...tool.inputSchema, description: marker },
+			};
+			assert.throws(
+				() => checkDescriptions([leaked]),
+				/Recall marker outside system content/,
+			);
+		});
+		test("model descriptions reject even a transient handle", () => {
+			const name = "memory_search";
+			const description =
+				"Authorized synthetic private check: memory.search memo-hit";
+			const hit = { name, description, inputSchema: { type: "object" } };
+			const fill = {
+				name: "workspace_read",
+				description:
+					"Authorized synthetic private check: workspace.read memo-fill",
+			};
+			assert.equal(checkDescriptions([hit]), true);
+			assert.equal(checkDescriptions([fill]), false);
+			assert.equal(checkDescriptions([]), false);
+			assert.throws(
+				() => checkDescriptions([hit, fill]),
+				/Inconsistent private tool memo state/,
+			);
+			assert.throws(
+				() =>
+					checkDescriptions([
+						{ name, description, inputSchema: { description: randomUUID() } },
+					]),
+				/Unexpected private tool description/,
+			);
+			assert.throws(
+				() =>
+					checkDescriptions([
+						{ name, description: `${description} ${randomUUID()}` },
+					]),
+				/Unexpected private tool description/,
+			);
+		});
+		test("advice alone fails both model and snapshot controls", () => {
+			const leaked = {
+				verified: true,
+				advice:
+					"Read the published workspace revision and confirm the digest before reporting.",
+			};
+			assert.throws(
+				() => checkProjection(leaked),
+				/Unexpected private tool result/,
+			);
+			assert.throws(
+				() => assertNoPrivateBody([{ output: leaked }]),
+				/Unexpected private content/,
+			);
+			assert.throws(
+				() => assertNoPrivateBody({ events: [{ data: leaked }] }),
+				/Unexpected private content/,
+			);
+			assert.throws(
+				() => assertNoPrivateBody({ text: "mirla-artifact/1" }),
+				/Unexpected private content/,
+			);
+			checkProjection({ verified: true });
+			assert.equal(verifiedResponse(null), false);
+			assert.equal(verifiedResponse(undefined), false);
+			assert.equal(verifiedResponse({ ok: true, data: leaked }), false);
+			assert.equal(
+				verifiedResponse({ ok: true, data: { verified: true } }),
+				true,
+			);
+			assert.equal(
+				verifiedResponse({ ok: false, data: { verified: true } }),
+				false,
+			);
+		});
+		test("private tools, withdrawal, compaction and recovery", async (t) => {
+			const { baseUrl, command, restart, toolKey, controlUrl, hostRoot } =
+				await isolatedHost(t, true);
+			const client = makeClient(baseUrl, tokenA);
+			const { session, delivery } = await client.sessions.create({
+				message: "no-effect: private setup",
+			});
+			const coldDenied = {
+				names: [],
+				warm: false,
+				compact: false,
+				privateContext: false,
+				memoHit: false,
+			};
+			async function inspectFirstTurn(turn) {
+				const result = await turn.result({
+					signal: AbortSignal.timeout(10000),
+				});
+				assert.equal(result.status, "completed");
+				assert.deepEqual(JSON.parse(result.reply), coldDenied);
+			}
+			await inspectFirstTurn(delivery);
+			const invoke = async (action, payload = {}) => {
+				const r = await command(action, payload);
+				assert.equal(r.status, 200, action);
+				return r.data;
+			};
+			await invoke("admit", { session: session.id });
+			const probe = (overrides = {}) =>
+				callControlEndpoint({
+					baseUrl: controlUrl,
+					secret: toolKey,
+					caller: "eve-host",
+					path: "/control/v1/operation",
+					payload: {
+						principal: "mirla-compat:user:principal-a",
+						session: session.id,
+						action: "list",
+						...overrides,
+					},
+				});
+			assert.equal(
+				(await probe({ principal: "mirla-compat:user:principal-b" })).status,
+				403,
+			);
+			assert.equal((await probe({ session: randomUUID() })).status, 403);
+			const original = await probe();
+			assert.equal(original.status, 200);
+			assert.ok(validCatalog(original));
+			assert.equal(original.data.length, 5);
+			await invoke("refresh");
+			const granted = await probe();
+			assert.equal(granted.status, 200);
+			assert.ok(validCatalog(granted));
+			assert.equal(granted.data.length, 5);
+			for (const { handle } of original.data) {
+				assert.ok(
+					!granted.data.some((row) => row.handle === handle),
+					"Handle survived refresh",
+				);
+				assert.equal((await probe({ action: "read", handle })).status, 403);
+			}
+			assert.deepEqual(await invoke("steps"), []);
+			assert.equal(
+				(await probe({ action: "read", handle: randomUUID() })).status,
+				403,
+			);
+			const handles = [...original.data, ...granted.data].map(
+				(row) => row.handle,
+			);
+			writeFileSync(
+				join(hostRoot, "issued-handles.json"),
+				JSON.stringify(
+					handles.map((handle) => sha256Hex(handle.toLowerCase())),
+				),
+				{ mode: 0o600, flag: "wx" },
+			);
+			const savedCalls = new Map();
+			const expectedSteps = [];
+			const checkSteps = async (...steps) => {
+				expectedSteps.push(...steps);
+				assert.deepEqual(
+					await invoke("steps"),
+					expectedSteps,
+					"Unexpected recall or tool completion order",
+				);
+			};
+			// Reads are serial. Keep the expected ID outside compactable model history
+			// and unchanged while the interrupted delivery resumes.
+			const beginRead = () =>
+				writeFileSync(
+					join(hostRoot, "expected-call-id"),
+					`read-${randomUUID()}`,
+				);
+			const inspect = async (target, message) => {
+				if (message.startsWith("read ")) beginRead();
+				await checkSteps();
+				const r = await (await target.send(message)).result({
+					signal: AbortSignal.timeout(10000),
+				});
+				assert.equal(r.status, "completed");
+				const reply = JSON.parse(r.reply);
+				if (message.startsWith("read ")) {
+					await checkSteps(
+						"recall",
+						message.slice(5).replace("_", "."),
+						"recall",
+					);
+				} else if (!reply.privateContext) {
+					await checkSteps();
+				} else if (message === "compact catalog") {
+					// Eve resolves instructions on both sides of the checkpoint.
+					await checkSteps("recall", "recall");
+				} else {
+					await checkSteps("recall");
+				}
+				return reply;
+			};
+			const names = [
+				"computer_run",
+				"memory_search",
+				"skills_discover",
+				"skills_load",
+				"workspace_read",
+			];
+			assert.deepEqual(await inspect(session, "catalog"), {
+				names,
+				warm: false,
+				compact: false,
+				privateContext: true,
+				memoHit: false,
+			});
+			for (const name of names.slice(1)) {
+				assert.deepEqual(await inspect(session, `read ${name}`), {
+					verified: true,
+				});
+			}
+			await inspectSaved(session, 4);
+			await checkSteps();
+			beginRead();
+			const active = await session.send("read computer_run");
+			let barrier = false;
+			for await (const e of active.stream({
+				signal: AbortSignal.timeout(15000),
+			})) {
+				if (e.type === "content.delta" && e.data.delta === "receipt-barrier") {
+					barrier = true;
+					break;
+				}
+			}
+			assert.ok(barrier);
+			await inspectSaved(session, 5);
+			await checkSteps("recall", "computer.run", "recall");
+			const fills = () => statSync(join(hostRoot, "catalog-fills")).size;
+			assert.equal(fills(), 1);
+			const before = await invoke("state");
+			assert.deepEqual(before, { executions: 1, settled: 0, held: 1 });
+			await restart();
+			const recovered = await active.result({
+				signal: AbortSignal.timeout(15000),
+			});
+			assert.equal(recovered.status, "completed");
+			assert.equal(recovered.deliveryId, active.deliveryId);
+			assert.equal(recovered.sessionId, session.id);
+			assert.equal(fills(), 1);
+			assert.deepEqual(JSON.parse(recovered.reply), {
+				verified: true,
+				memoHit: true,
+			});
+			await checkSteps("recall");
+			const resumed = client.sessions.attach(session.id);
+			await inspectSaved(resumed, 5);
+			assert.deepEqual(await invoke("state"), before);
+			const after = await invoke("recover");
+			assert.deepEqual(after, { executions: 1, settled: 1, held: 0 });
+			assert.deepEqual(await invoke("recover"), after);
+			assert.deepEqual(await inspect(resumed, "catalog"), {
+				names,
+				warm: true,
+				compact: false,
+				privateContext: true,
+				memoHit: true,
+			});
+			async function inspectSaved(target, count) {
+				const snapshot = await target.snapshot({
+					signal: AbortSignal.timeout(5000),
+				});
+				checkSnapshot(snapshot, handles);
+				savedCalls.set(
+					target.id,
+					checkCalls(snapshot.events, count, savedCalls.get(target.id)),
+				);
+			}
+			await inspectSaved(resumed, 5);
+			// Compact while authorized, then warm a new tool result on the checkpoint.
+			assert.deepEqual(await inspect(resumed, "compact catalog"), {
+				names,
+				warm: false,
+				compact: true,
+				privateContext: true,
+				memoHit: true,
+			});
+			await inspectSaved(resumed, 5);
+			assert.deepEqual(await inspect(resumed, "read memory_search"), {
+				verified: true,
+			});
+			await inspectSaved(resumed, 6);
+			assert.deepEqual(await inspect(resumed, "catalog"), {
+				names,
+				warm: true,
+				compact: true,
+				privateContext: true,
+				memoHit: true,
+			});
+			assert.deepEqual(
+				expectedSteps.filter((step) => step !== "recall"),
+				[
+					"memory.search",
+					"skills.discover",
+					"skills.load",
+					"workspace.read",
+					"computer.run",
+					"memory.search",
+				],
+			);
+			await inspectSaved(resumed, 6);
+			await invoke("withdraw");
+
+			const denied = {
+				names: [],
+				warm: true,
+				compact: true,
+				privateContext: false,
+				memoHit: false,
+			};
+			assert.deepEqual(await inspect(resumed, "catalog"), denied);
+			const rejected = { sourceDenied: true, hooks: ["list", "recall"] };
+			assert.deepEqual(await invoke("denials"), rejected);
+			for (const { handle } of granted.data)
+				assert.equal((await probe({ action: "read", handle })).status, 403);
+			const fresh = await client.sessions.create({
+				message: "no-effect: fresh",
+			});
+			await inspectFirstTurn(fresh.delivery);
+			await inspectSaved(fresh.session, 0);
+			await invoke("rebind", { session: fresh.session.id });
+			assert.deepEqual(await invoke("denials"), {
+				sourceDenied: false,
+				hooks: [],
+			});
+			assert.deepEqual(await inspect(fresh.session, "catalog"), coldDenied);
+			assert.deepEqual(await invoke("denials"), rejected);
+			// Four reads, the interrupted compute and one post-compaction read.
+			await inspectSaved(resumed, 6);
+			await inspectSaved(fresh.session, 0);
+			await checkSteps();
+			assert.equal(fills(), 1);
+			assert.deepEqual(await invoke("state"), after);
+			console.log(
+				"Verified artifact parity and interrupted operation",
+				JSON.stringify({ before, after, digests: await invoke("digests") }),
+			);
+		});
+		return;
+	}
 	test("health, defaultTools off, operator info separation, and unauthenticated denial (PA-01/02)", async () => {
 		const serviceClient = makeClient(eveServer.baseUrl, tokenService);
 		const clientA = makeClient(eveServer.baseUrl, tokenA);
@@ -386,7 +1043,16 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 		assert.equal(result.outcome, "handled");
 		assert.equal(result.reply, "no-effect-ack:check itinerary status");
 		assert.ok(session.id.length > 0);
-
+		for (const message of [
+			"catalog",
+			"read memory_search",
+			"compact catalog",
+		]) {
+			const turn = await (await session.send(message)).result({
+				signal: AbortSignal.timeout(10000),
+			});
+			assert.equal(turn.reply, `echo:${message}`);
+		}
 		assert.equal((await control("state")).data.executions, 0);
 	});
 	function control(action, payload = {}) {
@@ -601,6 +1267,7 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 		}
 		return {
 			baseUrl: server.baseUrl,
+			hostRoot: options.hostRoot,
 			toolKey,
 			controlUrl: worker.url,
 			command,
