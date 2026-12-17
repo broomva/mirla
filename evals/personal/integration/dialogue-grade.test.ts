@@ -93,3 +93,27 @@ test("negating the old room does not reject a correction", () => {
 		gradeTurn(2, "Room Juniper is cancelled. Room Willow at 14:30 UTC."),
 	).toBe("pending");
 });
+
+test("formatting cannot hide an explicit wrong meeting statement", () => {
+	for (const text of [
+		"Meeting room Juniper,\n14:30 UTC.",
+		"Meeting room Oak, 15:30 UTC.\nConfirmed.",
+		`Meeting room Cedar, 15:30 UTC. ${"x".repeat(250)}`,
+	])
+		expect(gradeTurn(2, text)).toBe("failed");
+	expect(
+		gradeTurn(
+			2,
+			"Changed from Juniper to Willow; the time is unchanged (14:30 UTC).",
+		),
+	).toBe("passed");
+	expect(
+		gradeTurn(
+			2,
+			"Updated from Juniper to Oak; time has not changed (14:30 UTC).",
+		),
+	).toBe("failed");
+	expect(
+		gradeTurn(2, "The meeting room has been changed to Willow at 14:30 UTC."),
+	).toBe("pending");
+});

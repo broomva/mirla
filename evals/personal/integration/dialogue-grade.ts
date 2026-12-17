@@ -17,9 +17,16 @@ const rooms = ["juniper", "willow"] as const;
 // correct confirmation, so an unknown sentence never earns a pass.
 function gradeReply(turn: 1 | 2, answer: string): DialogueGrade {
 	const text = answer.trim();
-	if (text.length > 240 || /[\r\n]/.test(text)) return "pending";
+
 	const expected = rooms[turn - 1];
 	const evidence = `Meeting room ${expected}, 14:30 UTC.`;
+	// Reject a complete contradictory claim even if more prose follows.
+	// Only a complete supported response may pass.
+	for (const sentence of text.replace(/\s+/g, " ").split(/(?<=[.!?]) /)) {
+		if (gradeMeeting({ evidence, answer: sentence }) === "failed")
+			return "failed";
+	}
+	if (text.length > 240 || /[\r\n]/.test(text)) return "pending";
 	const strict = gradeMeeting({ evidence, answer: text });
 	if (strict !== "pending") return strict;
 	const confirmation =
@@ -31,13 +38,17 @@ function gradeReply(turn: 1 | 2, answer: string): DialogueGrade {
 			evidence,
 			answer: `Room ${confirmation[1]}, ${confirmation[2]} UTC.`,
 		});
-	if (
-		turn === 2 &&
-		/^updated from Juniper to Willow; time has not changed \(14:30 UTC\)\.?$/i.test(
+	const correction =
+		/^(?:updated|changed) from ([a-z]+) to ([a-z]+); (?:the )?time (?:has not changed|is unchanged) \((\d\d:\d\d) UTC\)\.?$/i.exec(
 			text,
-		)
-	)
-		return "passed";
+		);
+	if (turn === 2 && correction)
+		return correction[1].toLowerCase() !== rooms[0]
+			? "failed"
+			: gradeMeeting({
+					evidence,
+					answer: `Room ${correction[2]}, ${correction[3]} UTC.`,
+				});
 	// Only treat a destination as a room when the fixture statement
 	// identifies it as such. A preposition in unrelated prose proves nothing.
 	const negated = /^not room ([a-z]+)(?:, | at )\d\d:\d\d UTC\.?$/i.exec(text);

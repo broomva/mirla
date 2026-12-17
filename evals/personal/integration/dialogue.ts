@@ -87,10 +87,12 @@ async function admit(s: Session, turn: number, message: string) {
 		await readHistory(tx, s, turn - 1, true);
 		const goalId = crypto.randomUUID();
 		await tx`insert into identity_goal(person_id,workspace_id,goal_id,work,notify,expires_at)
- values('owner','space',${goalId},true,true,now()+interval '5 minutes')`;
+ values(${s.owner.personId},${s.owner.workspaceId},${goalId},true,true,now()+interval '5 minutes')`;
 		const [row] =
 			await tx`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id)
- select person_id,workspace_id,goal_id,revision,'session' from identity_authority where goal_id=${goalId}
+ select a.person_id,a.workspace_id,a.goal_id,a.revision,x.session_id
+ from identity_authority a join identity_execution x using(person_id,workspace_id)
+ where a.goal_id=${goalId} and x.execution_id=${s.owner.executionId}
  returning execution_id as "executionId",grant_revision as "grantRevision"`;
 		const e: Execution = {
 			...s.owner,
@@ -184,7 +186,10 @@ async function readHistory(
 	}
 	const [usage] =
 		await tx`select coalesce(sum(spent),0)::int as spent,coalesce(sum(held),0)::int as held,
- count(*) filter(where state in ('reserved','started','pending'))::int as pending from billing_usage`;
+ count(*) filter(where state in ('reserved','started','pending'))::int as pending from billing_usage b
+ where b.person_id=${s.owner.personId} and b.workspace_id=${s.owner.workspaceId}
+ and exists(select from dialogue d join identity_execution x on d.execution=x.execution_id
+ where d.session=${s.session} and x.goal_id=b.goal_id)`;
 	return {
 		history,
 		delivery,
@@ -297,7 +302,15 @@ export function connect(s: Session, model: EveModel) {
 				"Unsettled dialogue turn",
 			);
 			settled = status;
-			const idle = await createWorker(host, e).dispatch(signal);
+			const idle = await createWorker(
+				{
+					...host,
+					start() {
+						throw Error("Idle worker attempted dispatch");
+					},
+				},
+				e,
+			).dispatch(signal);
 			assert.equal(idle.status, "idle");
 		} else events.push("request.replayed");
 		// No replay or successor may observe a settled key until the idle
