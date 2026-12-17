@@ -46,7 +46,7 @@ Use the same frozen installs and a private terminal. Run `bash scripts/check.sh 
 printf '%s\n' 'The label is Amber.' 'Change the label to Cobalt. No reply.' 'What is the label?' | bash scripts/check.sh eve-free
 ```
 
-Expect only `Label: Amber.` and `Label: Cobalt.` on stdout. The middle message stays in history without an assistant entry. Receipts on stderr should show 1, 3 and 4 messages, zero holds and zero pending charges. All free-form grades and live continuity remain pending. The offline double recognizes simple label changes and requests for silence. Other replies may be generic or incorrect.
+Expect only `Label: Amber.` and `Label: Cobalt.` on stdout. The middle message stays in history without an assistant entry. Receipts on stderr should show 1, 3 and 4 messages, zero holds and zero pending charges. Cumulative spend can stay flat for zero-cost decisions. It must never decrease or exceed the shared 50-unit budget. All free-form grades and live continuity remain pending. The offline double recognizes simple label changes and requests for silence. Other replies may be generic or incorrect.
 
 The client accepts up to six nonblank UTF-8 lines of at most 512 bytes within 180 seconds overall. A blank line must fail before dispatch. Only the signed operator stages message text. Eve receives an ordinal command and an opaque call ID. Each turn restarts the Eve listener after the first and reopens the authorized transcript in the worker. Output remains limited to 240 printable ASCII characters per answer. Do not enter personal information. The local database is disposable.
 

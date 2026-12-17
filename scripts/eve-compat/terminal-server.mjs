@@ -8,7 +8,7 @@ import {
 	withDialogue,
 } from "../../evals/personal/integration/dialogue.ts";
 import { prompts } from "../../evals/personal/integration/dialogue-grade.ts";
-import { validMessage } from "./free-input.mjs";
+import { validMessage, validSpend } from "./free-input.mjs";
 import { serve } from "./serve.mjs";
 
 function synthetic(dogfood) {
@@ -114,12 +114,10 @@ export function terminalRoute(s, makeModel, dogfood = false) {
 			assert.equal(checked.session, s.session);
 			assert.equal(checked.turn, turn);
 			if (!free) assert.equal(checked.spent, turn);
-			else
-				assert(
-					Number.isSafeInteger(checked.spent) &&
-						checked.spent >= 0 &&
-						checked.spent <= 50 * turn,
-				);
+			else {
+				const previous = turn === 1 ? 0 : receipts[turn - 2].result.spent;
+				assert(validSpend(previous, checked.spent));
+			}
 			assert.equal(checked.held, 0);
 			assert.equal(checked.pending, 0);
 			const { grade, turnGrade, text, operation } = checked;

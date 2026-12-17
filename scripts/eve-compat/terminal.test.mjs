@@ -178,8 +178,8 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				const seen = [];
 				const { route, close } = terminalRoute(
 					s,
-					() =>
-						scripted((ctx) => {
+					() => {
+						const model = scripted((ctx) => {
 							const history = JSON.parse(ctx.recent.at(-1)).dialogue;
 							seen.push(history);
 							const last = history.at(-1).text;
@@ -196,7 +196,18 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 										?.text.split(" ")[2]
 										.slice(0, -1) ?? "Amber",
 							};
-						}),
+						});
+						return {
+							...model,
+							async *stream(ctx, dispatch) {
+								const result = yield* model.stream(ctx, dispatch);
+								return {
+									...result,
+									actual: result.decision.kind === "yield" ? 0 : 1,
+								};
+							},
+						};
+					},
 					true,
 				);
 				const session = crypto.randomUUID();
@@ -258,7 +269,7 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 							messages: expected.length,
 							grade: "pending",
 							turnGrade: "pending",
-							spent: turn,
+							spent: answers.slice(0, turn).filter(Boolean).length,
 							held: 0,
 							pending: 0,
 						});

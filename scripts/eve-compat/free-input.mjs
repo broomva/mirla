@@ -46,3 +46,14 @@ export async function* messages(stream) {
 	}
 	if (length) yield finish();
 }
+
+// The synthetic workspace shares 50 units across all goals. A free turn can cost zero.
+export function validSpend(previous, current) {
+	return (
+		Number.isSafeInteger(previous) &&
+		previous >= 0 &&
+		Number.isSafeInteger(current) &&
+		current >= previous &&
+		current <= 50
+	);
+}

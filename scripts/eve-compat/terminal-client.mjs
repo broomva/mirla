@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 
-import { messages } from "./free-input.mjs";
+import { messages, validSpend } from "./free-input.mjs";
 
 const interactive = process.env.MIRLA_INTERACTIVE === "--interactive";
 
@@ -64,6 +64,7 @@ async function replay(
 	const ops = new Set();
 	const calls = new Set();
 	const transcript = [];
+	let previousSpend = 0;
 	let turn = 0;
 	const inputs = free ? messages(process.stdin) : ["brief", "correct", "quiet"];
 	if (free && interactive)
@@ -145,10 +146,10 @@ async function replay(
 			assert.equal(r.turnGrade, "pending");
 		}
 		if (!free) assert.equal(r.spent, turn);
-		else
-			assert(
-				Number.isSafeInteger(r.spent) && r.spent >= 0 && r.spent <= 50 * turn,
-			);
+		else {
+			assert(validSpend(previousSpend, r.spent));
+			previousSpend = r.spent;
+		}
 		assert.equal(r.held, 0);
 		assert.equal(r.pending, 0);
 		if (dogfood) {

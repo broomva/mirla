@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { messages, validMessage } from "./free-input.mjs";
+import { messages, validMessage, validSpend } from "./free-input.mjs";
 
 async function collect(chunks) {
 	const result = [];
@@ -55,4 +55,12 @@ test("six messages stop dispatch without reading another chunk", async () => {
 		throw Error("read past limit");
 	}
 	assert.deepEqual(await collect(chunks()), ["1", "2", "3", "4", "5", "6"]);
+});
+
+test("free receipts preserve cumulative spending across zero-cost turns", () => {
+	assert(validSpend(0, 1));
+	assert(validSpend(1, 1));
+	assert(validSpend(1, 50));
+	for (const next of [0, 51, 1.5, NaN, null, "1"])
+		assert.equal(validSpend(1, next), false);
 });
