@@ -40,6 +40,8 @@ Turborepo follows direct dependencies in Bun workspace manifests. Inspect the gr
 
 ### Focused checks
 
+To repeat the dialogue across local Eve listener restarts, follow the [worker terminal setup](scripts/eve-compat/README.md#worker-terminal) and run `bash scripts/check.sh eve-terminal --interactive`.
+
 For the optional [Eve comparison](scripts/eve-compat/README.md), use Node 26 and npm 11.19 alongside Bun. Run `(cd scripts/eve-compat && npm ci --ignore-scripts --no-audit --no-fund)` and then `bash scripts/check.sh eve`. Use `bash scripts/check.sh eve-initiative` for [approval restart and delegation](scripts/eve-compat/README.md#approval-and-delegation). With the [local Docker prerequisites](packages/sandbox/README.md#local-tests), run [the private tools comparison](scripts/eve-compat/README.md#private-tools) using `bash scripts/check.sh eve-private`.
 
 Run `bun run check apps/agent` for the [portable tool exercise](apps/agent/AGENTS.md#synthetic-replay) with a scripted model, private workspace, memory, skills and a recoverable follow-up. Isolated compute requires the optional local Docker settings.
