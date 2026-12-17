@@ -382,20 +382,30 @@ export async function withDialogue(
 	);
 }
 
+// Consume the whole submitted line even on mismatch. Leave subsequent
+// lines to the caller and never retain more than one byte of input.
+export function readCommand(command: string, fd = 0) {
+	const byte = Buffer.alloc(1);
+	let matched = true;
+	let index = 0;
+	while (readSync(fd, byte, 0, 1, null) === 1) {
+		if (byte[0] === 10) return matched && index === command.length;
+		if (byte[0] !== command.charCodeAt(index++)) matched = false;
+	}
+	return false;
+}
+
 if (import.meta.main) {
 	try {
 		const args = process.argv.slice(2);
 		assert(!args.length || (args.length === 1 && args[0] === "--interactive"));
 		await withDialogue(async (s) => {
 			const commands = ["brief", "correct", "quiet"];
-			const byte = Buffer.alloc(1);
+
 			for (const [index, command] of commands.entries()) {
 				if (args.length) {
 					process.stderr.write(`${command}> `);
-					// Read one bounded line without keeping stdin open after the last prompt.
-					for (const expected of Buffer.from(`${command}\n`)) {
-						assert(readSync(0, byte, 0, 1, null) === 1 && byte[0] === expected);
-					}
+					assert(readCommand(command));
 				}
 				const model = scripted((ctx) => {
 					const { dialogue } = JSON.parse(ctx.recent.at(-1) ?? "{}");

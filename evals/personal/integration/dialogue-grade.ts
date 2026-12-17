@@ -62,13 +62,39 @@ function gradeReply(turn: 1 | 2, answer: string): DialogueGrade {
 	)
 		return "failed";
 	const move =
-		/^(?:updated to|changed from [a-z]+ to) (?:room )?([a-z]+) at (\d\d:\d\d) UTC\.?$/i.exec(
+		/^(?:updated to|changed from ([a-z]+) to) (?:room )?([a-z]+) at (\d\d:\d\d) UTC\.?$/i.exec(
 			text,
 		);
-	if (move && (move[1].toLowerCase() !== expected || move[2] !== "14:30"))
-		return "failed";
 	if (
-		/^(?:meeting )?room [a-z]+(?: at |, | )(?:\d{1,2}(?::\d\d)? (?:EST|EDT|PST|PDT|GMT)|(?:\d{1,2}|(?:0{1,2}|1[3-9]|[2-9]\d):\d\d) [ap]m UTC|\d\d:\d\d UTC or \d\d:\d\d UTC)\.?$/i.test(
+		move &&
+		((turn === 2 && move[1] && move[1].toLowerCase() !== rooms[0]) ||
+			move[2].toLowerCase() !== expected ||
+			move[3] !== "14:30")
+	)
+		return "failed";
+	const zone =
+		/^(?:meeting )?room ([a-z]+)(?: at |, | )(\d{1,2}):(\d\d) (EST|EDT|PST|PDT|GMT)\.?$/i.exec(
+			text,
+		);
+	if (zone) {
+		const hoursWest = new Map([
+			["EST", 5],
+			["EDT", 4],
+			["PST", 8],
+			["PDT", 7],
+			["GMT", 0],
+		]);
+		const offset = hoursWest.get(zone[4].toUpperCase());
+		if (
+			offset !== undefined &&
+			(zone[1].toLowerCase() !== expected ||
+				Number(zone[2]) + offset !== 14 ||
+				zone[3] !== "30")
+		)
+			return "failed";
+	}
+	if (
+		/^(?:meeting )?room [a-z]+(?: at |, | )(?:([0-9]{1,2}|(?:0{1,2}|1[3-9]|[2-9]\d):\d\d) [ap]m UTC|\d\d:\d\d UTC or \d\d:\d\d UTC)\.?$/i.test(
 			text,
 		)
 	)

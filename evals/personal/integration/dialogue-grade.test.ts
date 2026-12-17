@@ -130,3 +130,12 @@ test("malformed clocks and wrong zones fail with either room prefix", () => {
 		expect(gradeTurn(2, `${prefix} Willow at 2:30 PM UTC.`)).toBe("pending");
 	}
 });
+
+test("unsupported equivalent zones stay pending while wrong times fail", () => {
+	for (const time of ["14:30 GMT", "09:30 EST", "07:30 PDT"])
+		expect(gradeTurn(2, `Room Willow at ${time}.`)).toBe("pending");
+	expect(gradeTurn(2, "Room Willow at 14:30 EST.")).toBe("failed");
+	expect(gradeTurn(2, "Changed from Willow to Willow at 14:30 UTC.")).toBe(
+		"failed",
+	);
+});

@@ -36,6 +36,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 						session: s.session,
 						turn: i + 1,
 						grade: "passed",
+						spent: i + 1,
 						text: [first, second, null][i],
 						held: 0,
 						pending: 0,
@@ -338,3 +339,20 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	},
 	30000,
 );
+
+test("a command mismatch consumes exactly the submitted line", async () => {
+	const child = Bun.spawn(
+		[
+			process.execPath,
+			"--no-env-file",
+			"-e",
+			`import {readCommand} from ${JSON.stringify(`${import.meta.dir}/dialogue.ts`)}; console.log(readCommand("brief"),readCommand("correct"),readCommand("quiet"))`,
+		],
+		{
+			stdin: new Blob(["incorrect command\ncorrect\nquiet\n"]),
+			stdout: "pipe",
+		},
+	);
+	expect(await new Response(child.stdout).text()).toBe("false true true\n");
+	expect(await child.exited).toBe(0);
+});
