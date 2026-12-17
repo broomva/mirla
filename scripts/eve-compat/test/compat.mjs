@@ -393,6 +393,42 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 	});
 
 	if (privateMode) {
+		// This fixture submits calls serially. Preserve event order across types.
+		function checkCalls(events, count) {
+			const phases = ["call.requested", "call.started", "call.settled"];
+			const calls = events.filter((event) => phases.includes(event.type));
+			assert.equal(calls.length, count * phases.length);
+			const seen = new Set();
+			for (let i = 0; i < calls.length; i += phases.length) {
+				const id = calls[i].data.callId;
+				assert.ok(typeof id === "string" && id.length > 0 && !seen.has(id));
+				seen.add(id);
+				for (const [offset, phase] of phases.entries()) {
+					assert.equal(calls[i + offset].type, phase);
+					assert.ok(calls[i + offset].data.callId === id);
+				}
+			}
+		}
+
+		test("saved history rejects known handles and out-of-order settlements", () => {
+			const handle = randomUUID();
+			const history = [{ metadata: { id: randomUUID() } }];
+			checkSnapshot({ history }, [handle]);
+			assert.throws(
+				() => checkSnapshot({ history: [{ metadata: { handle } }] }, [handle]),
+				/Handle captured/,
+			);
+			const events = Array.from({ length: 6 }, (_, i) =>
+				["call.requested", "call.started", "call.settled"].map((type) => ({
+					type,
+					data: { callId: String(i) },
+				})),
+			).flat();
+			checkCalls(events, 6);
+			[events[1], events[2]] = [events[2], events[1]];
+			assert.throws(() => checkCalls(events, 6), assert.AssertionError);
+		});
+
 		test("malformed discovery cannot expose a partial catalog", () => {
 			const entry = { name: "memory.search", handle: randomUUID() };
 			assert.ok(validCatalog({ ok: true, data: [entry] }));
@@ -680,9 +716,17 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 				privateContext: true,
 				memoHit: true,
 			});
-			checkSnapshot(
-				await resumed.snapshot({ signal: AbortSignal.timeout(5000) }),
+			const handles = [...original.data, ...granted.data].map(
+				(row) => row.handle,
 			);
+			async function inspectSaved(target, count) {
+				const snapshot = await target.snapshot({
+					signal: AbortSignal.timeout(5000),
+				});
+				checkSnapshot(snapshot, handles);
+				checkCalls(snapshot.events, count);
+			}
+			await inspectSaved(resumed, 5);
 			// Compact while authorized, then warm a new tool result on the checkpoint.
 			assert.deepEqual(await inspect(resumed, "compact catalog"), {
 				names,
@@ -734,28 +778,9 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 				compact: false,
 			});
 			assert.deepEqual(await invoke("denials"), rejected);
-			const snapshot = await resumed.snapshot({
-				signal: AbortSignal.timeout(5000),
-			});
-			checkSnapshot(snapshot);
 			// Four reads, the interrupted compute and one post-compaction read.
-			const callIds = (type) =>
-				snapshot.events
-					.filter((event) => event.type === type)
-					.map((event) => event.data.callId);
-			const requested = callIds("call.requested");
-			assert.equal(requested.length, 6);
-			assert.ok(
-				requested.every((id) => typeof id === "string" && id.length > 0),
-			);
-			assert.equal(new Set(requested).size, requested.length);
-			assert.deepEqual(callIds("call.started"), requested);
-			assert.deepEqual(callIds("call.settled"), requested);
-			for (const { handle } of granted.data)
-				assert.ok(
-					!JSON.stringify(snapshot).includes(handle),
-					"Handle captured in snapshot",
-				);
+			await inspectSaved(resumed, 6);
+			await inspectSaved(fresh.session, 0);
 			assert.deepEqual(await invoke("state"), after);
 			console.log(
 				"Verified artifact parity and interrupted operation",
