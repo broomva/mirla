@@ -339,6 +339,31 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				});
 			});
 		});
+		test("losing the running request before local acceptance blocks delivery and retry", async () => {
+			await withDialogue(async (s) => {
+				await s.db
+					.unsafe(`create function lose_request() returns trigger language plpgsql as $$
+ begin delete from dialogue where execution=new.reply_execution; return new; end $$;
+ create trigger lose_request after update of reply_execution on delivery_policy
+ for each row when (new.reply_execution is not null) execute function lose_request();`)
+					.simple();
+				let calls = 0;
+				const send = connect(
+					s,
+					scripted(() => {
+						calls++;
+						return { kind: "answer", text: first };
+					}),
+				);
+				await expect(send(1, prompts[0])).rejects.toThrow();
+				await s.db`drop trigger lose_request on delivery_policy`;
+				await expect(send(1, prompts[0])).rejects.toThrow();
+				expect(calls).toBe(1);
+				expect(
+					await s.db`select * from delivery_receipt where outcome='accepted'`,
+				).toHaveLength(0);
+			});
+		});
 		test("failed final verification cannot make a settled delivery replayable", async () => {
 			await withDialogue(async (s) => {
 				// Inject inconsistent history exactly when the bridge attempts settlement.

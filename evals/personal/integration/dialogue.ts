@@ -74,6 +74,9 @@ async function provision({ db, host, root }: Team): Promise<Session> {
 // The client supplies only an ordinal idempotency key and the new message.
 async function admit(s: Session, turn: number, message: string) {
 	return s.db.begin(async (tx) => {
+		// Lock the session before its turns, in the same order as settlement.
+		const [count] =
+			await tx`select cardinality(executions) as n from conversation where id=${s.session} for update`;
 		await authorize(tx, s);
 		const [prior] =
 			await tx`select * from dialogue where session=${s.session} and turn=${turn}`;
@@ -84,8 +87,6 @@ async function admit(s: Session, turn: number, message: string) {
 			);
 			return null;
 		}
-		const [count] =
-			await tx`select cardinality(executions) as n from conversation where id=${s.session} for update`;
 		assert.equal(count.n, turn - 1);
 		await readHistory(tx, s, turn - 1, "prior");
 		const goalId = crypto.randomUUID();
@@ -142,6 +143,7 @@ async function readHistory(
 	turn: number,
 	mode: "prior" | "running" | "receipt",
 ) {
+	await tx`select id from conversation where id=${s.session} for share`;
 	await authorize(tx, s);
 	// Only the final receipt needs later contributions. Pin and verify them
 	// in the same snapshot as their costs, without replaying later messages.
@@ -176,7 +178,7 @@ async function readHistory(
  count(*) filter(where state in ('reserved','started','pending'))::int as pending from billing_usage b
  where b.person_id=x.person_id and b.workspace_id=x.workspace_id and b.goal_id=x.goal_id) charges
  left join delivery_receipt r on r.goal=g.id
- where d.session=${s.session} and (d.turn<=${turn} or ${mode === "receipt"}) order by d.turn for share of d,x,g,c`;
+ where d.session=${s.session} and (d.turn<=${turn} or ${mode === "receipt"}) order by d.turn for share of d,x,g`;
 	assert(rows.length >= turn);
 	// A missing execution or goal can drop a trailing key without leaving an ordinal gap.
 	assert.equal(
@@ -265,6 +267,7 @@ async function readHistory(
 		history,
 		delivery,
 		usage,
+		execution: rows[turn - 1]?.execution,
 		operation: (rows[turn - 1]?.operation_id ?? null) as string | null,
 	};
 }
@@ -351,12 +354,23 @@ export function connect(s: Session, model: EveModel) {
 										nextDecision: "Review reply",
 									},
 								);
-								// Pin the conversation and prior grants through local acceptance.
+								// Guard first, then lock the running request through acceptance.
+								// The worker guard uses a separate connection to check the lease.
 								return s.db.begin(async (tx) => {
-									await readHistory(tx, s, turn - 1, "prior");
-									return new Delivery(joined(tx))
-										.tool(e, t.claim.lease, saved)
-										.run(text, d);
+									const tool = new Delivery(joined(tx)).tool(
+										e,
+										t.claim.lease,
+										saved,
+									);
+									return tool.run(text, {
+										...d,
+										async guard() {
+											await d.guard();
+											const current = await readHistory(tx, s, turn, "running");
+											assert.equal(current.execution, e.executionId);
+											assert.deepEqual(current.history, observed);
+										},
+									});
 								});
 							},
 						},
@@ -388,6 +402,7 @@ export function connect(s: Session, model: EveModel) {
 		// check and the evidence comparisons have all succeeded.
 		return s.db.begin(async (tx) => {
 			if (e) {
+				await tx`select id from conversation where id=${s.session} for update`;
 				const updated =
 					await tx`update dialogue set status=${settled ?? null},calls=${Object.fromEntries(calls)} where execution=${e.executionId} and status is null returning status`;
 				assert(updated.length === 1 && updated[0].status);
