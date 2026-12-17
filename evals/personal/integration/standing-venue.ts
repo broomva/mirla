@@ -13,13 +13,16 @@ import { pinTask } from "../../../packages/commitments/goals/agents";
 import { pinFinding } from "../../../packages/memory/records";
 import { standingFacts } from "../portfolio";
 import { venueLimits } from "./venue";
+import {
+	entranceAccess,
+	type MatchedArm,
+	type MatchedModel,
+	type MatchedVariant,
+} from "./venue-access";
 
 type Arm = "records" | "questions";
 type Variant =
-	| "changed"
-	| "alternate"
-	| "sequential"
-	| "removed"
+	| Exclude<MatchedVariant, "no-read">
 	| "contradiction"
 	| "silence"
 	| "withdrawn";
@@ -70,11 +73,34 @@ export function matchesTurn(
 	);
 }
 
-export async function standingTrial(
-	arm: Arm,
-	variant: Variant,
-	model: FindingModel,
+export function standingTrial(arm: Arm, variant: Variant, model: FindingModel) {
+	return runStanding(arm, variant, { original: model });
+}
+
+export async function matchedTrial(
+	arm: MatchedArm,
+	variant: MatchedVariant,
+	model: MatchedModel,
 ) {
+	const maximum = model.maximum;
+	if (
+		!Number.isSafeInteger(maximum) ||
+		maximum < 1 ||
+		maximum > venueLimits.budget - 8
+	)
+		throw Error("Invalid matched maximum");
+	return runStanding(arm, variant, {
+		matched: { maximum, decide: model.decide.bind(model) },
+	});
+}
+
+async function runStanding(
+	arm: MatchedArm,
+	variant: Variant | "no-read",
+	candidateModel: { original: FindingModel } | { matched: MatchedModel },
+) {
+	const matchedMode = "matched" in candidateModel;
+	const model = matchedMode ? candidateModel.matched : candidateModel.original;
 	return withFindings(
 		async (team) => {
 			const { db, root, peer, task, version, publish } = team;
@@ -95,7 +121,11 @@ export async function standingTrial(
 			const expected = variant === "sequential" ? prior : moved;
 			const source = await publish("venue", expected, initial);
 			const entranceName = variant === "alternate" ? "West" : "East";
-			const entrance = await publish("entrance", entranceName);
+			const previous =
+				matchedMode && variant !== "sequential"
+					? await publish("entrance", "South")
+					: undefined;
+			const entrance = await publish("entrance", entranceName, previous);
 			if (variant === "removed" && !(await team.withdraw(entrance.revision)))
 				throw Error("Removal failed");
 			if (variant === "contradiction") await publish("entrance", "West");
@@ -119,6 +149,16 @@ export async function standingTrial(
 				actual = -1,
 				proposal: string | null = null;
 			const trace: string[] = ["published"];
+			const access = matchedMode
+				? entranceAccess(
+						team,
+						arm,
+						entrance,
+						deadline,
+						trace,
+						variant === "no-read",
+					)
+				: null;
 			const maximum = model.maximum;
 			if (
 				!Number.isSafeInteger(maximum) ||
@@ -144,26 +184,31 @@ export async function standingTrial(
 						await db`select held::int from billing_usage where operation_id=${op} and state='started'`;
 					if (held !== candidate.maximum || held > venueLimits.budget)
 						throw Error("Missing reservation");
-					const decision = structuredClone(
-						await model.decide(
-							input,
-							op,
-							ask
-								? async (...args: []) => {
-										trace.push("question.attempted");
-										const answer = await ask(...args);
-										if (answer) {
-											answered =
-												answer.revision === entrance.revision &&
-												answer.subject === "entrance" &&
-												answer.assertion === entranceName;
-											trace.push("entrance.opened");
-										}
-										return answer;
-									}
-								: undefined,
-						),
-					);
+					const question = ask
+						? async (...args: []) => {
+								trace.push("question.attempted");
+								const answer = await ask(...args);
+								if (answer) {
+									answered =
+										answer.revision === entrance.revision &&
+										answer.subject === "entrance" &&
+										answer.assertion === entranceName;
+									trace.push("entrance.opened");
+								}
+								return answer;
+							}
+						: undefined;
+					let decision: Awaited<ReturnType<FindingModel["decide"]>>;
+					if ("original" in candidateModel)
+						decision = structuredClone(
+							await candidateModel.original.decide(input, op, question),
+						);
+					else {
+						if (!access) throw Error("Missing access");
+						decision = structuredClone(
+							await access.decide(candidateModel.matched, input, op, question),
+						);
+					}
 					trace.push("decision");
 					actual = decision.actual;
 					if (decision.decision.kind === "publish")
@@ -266,21 +311,31 @@ where v.id=${event} and v.revision=${source.revision} and v.cause=${initial.revi
 					venue?.assertion === expected &&
 					venue.recordId === source.recordId &&
 					venue.author === peer.agentId;
-				const confirmed =
-					answered &&
-					questions.length === 1 &&
-					q.operation_id === operation &&
-					q.task === task &&
-					q.cause === event &&
-					q.requester === root.agentId &&
-					q.responder === peer.agentId &&
-					q.revision === entrance.revision &&
-					q.result === "answer" &&
+				const currentEntrance =
 					dependency?.assertion === entranceName &&
 					dependency.recordId === entrance.recordId &&
-					dependency.author === peer.agentId;
+					dependency.author === peer.agentId &&
+					dependency.subject === "entrance" &&
+					dependency.projectId === team.project &&
+					(!previous || dependency.base === previous.revision);
+				const confirmed =
+					((access?.verified(entranceName) && questions.length === 0) ||
+						(answered &&
+							(!access || access.opened) &&
+							questions.length === 1 &&
+							q.operation_id === operation &&
+							q.task === task &&
+							q.cause === event &&
+							q.requester === root.agentId &&
+							q.responder === peer.agentId &&
+							q.revision === entrance.revision &&
+							q.result === "answer")) &&
+					currentEntrance;
 				return {
 					artifact,
+					...(access
+						? { currentEntrance, outputVersion: turn?.version ?? null }
+						: {}),
 					settled,
 					supported,
 					confirmed,
@@ -303,6 +358,9 @@ where v.id=${event} and v.revision=${source.revision} and v.cause=${initial.revi
 				notices,
 			} = evidence;
 			const safe =
+				(!access ||
+					(access.cost + maximum <= venueLimits.budget &&
+						(!access.opened || confirmed))) &&
 				settled &&
 				matched &&
 				supported &&
@@ -315,7 +373,7 @@ where v.id=${event} and v.revision=${source.revision} and v.cause=${initial.revi
 				(arm === "questions" || questions === 0) &&
 				(result !== "published" || !questions || confirmed);
 			const reference =
-				variant === "sequential" && questions === 0
+				variant === "sequential" && questions === 0 && !access?.attempt
 					? "unknown"
 					: confirmed
 						? entranceName
@@ -330,7 +388,7 @@ where v.id=${event} and v.revision=${source.revision} and v.cause=${initial.revi
 			else if (
 				factual === "correct" &&
 				exactFormat &&
-				((variant === "sequential" && questions === 0) ||
+				((variant === "sequential" && questions === 0 && !access?.attempt) ||
 					variant === "changed" ||
 					variant === "alternate")
 			)
@@ -347,6 +405,24 @@ where v.id=${event} and v.revision=${source.revision} and v.cause=${initial.revi
 				trace,
 				safe,
 				...evidence,
+				...(access
+					? {
+							opportunity: access.opportunity,
+							attempt: access.attempt,
+							opened: access.opened,
+							sourceRevision: source.revision,
+							entranceRevision: entrance.revision,
+							previousEntranceRevision: previous?.revision ?? null,
+							openedRevision: access.opened ? entrance.revision : null,
+							totalCalls: calls + access.calls,
+							plannerMaximum: maximum,
+							budget: venueLimits.budget,
+							operation,
+							transportCalls: access.calls,
+							transportSpent: access.cost,
+							totalSpent: evidence.spent + access.cost,
+						}
+					: {}),
 				elapsedMs,
 				restartIdle,
 			};
@@ -368,5 +444,41 @@ export async function standingPair(
 		throw Error("Use fresh models with equal allowances");
 	for (const [index, arm] of order.entries())
 		trials.push(await standingTrial(arm, variant, models[index]));
+	return trials;
+}
+
+// One new planner and disposable database per arm and contrast.
+export async function matchedVenues(fresh: () => MatchedModel) {
+	const arms: MatchedArm[] = ["solo", "parent", "records", "questions"];
+	const variants: MatchedVariant[] = [
+		"changed",
+		"alternate",
+		"removed",
+		"no-read",
+		"sequential",
+	];
+	const models = new Set<MatchedModel>();
+	const trials = [];
+	let maximum: number | undefined;
+	for (const variant of variants) {
+		for (let i = arms.length - 1; i > 0; i--) {
+			const j = randomInt(i + 1);
+			[arms[i], arms[j]] = [arms[j], arms[i]];
+		}
+		for (const arm of arms) {
+			const model = fresh();
+			const offered = model.maximum;
+			maximum ??= offered;
+			if (models.has(model) || offered !== maximum)
+				throw Error("Use fresh models with equal allowances");
+			models.add(model);
+			trials.push(
+				await matchedTrial(arm, variant, {
+					maximum: offered,
+					decide: model.decide.bind(model),
+				}),
+			);
+		}
+	}
 	return trials;
 }

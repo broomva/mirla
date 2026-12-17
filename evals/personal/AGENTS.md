@@ -12,7 +12,7 @@ Run `bun run check evals/personal/integration/venue.test.ts evals/personal/integ
 
 The [scripted controls](integration/venue.test.ts) use one synthetic unit per decision, a shared ceiling of 12 and a 60-second deadline. Both roots receive the previous plan and a pinned report reference. Only the delegated reader receives reopened report text through the existing handoff. The solo control repeats the prior plan. It should fail after a move. A parent ignoring the citation should fail too. Removing the citation should leave a gap. The [common grader](integration/venue-evidence.ts) compares the authorized source and reopened local answer separately from the team citation gate.
 
-These are short calibration cases with unequal access to report text. They cannot establish a team advantage, a revised itinerary, unsolicited initiative or elapsed silence. The standing artifact trials below have a different horizon and effect. Keep four-way comparisons pending. See [SC6](../../docs/specs/personal-agent.md#sc6--prove-that-sharing-changed-the-outcome) for the remaining comparisons.
+These are short calibration cases with unequal access to report text. They cannot establish a team advantage, a revised itinerary, unsolicited initiative or elapsed silence. The standing artifact trials below have a different horizon and effect. Use the [matched venue controls](#matched-venue-controls) for separate comparisons. See [SC6](../../docs/specs/personal-agent.md#sc6--prove-that-sharing-changed-the-outcome) for the remaining comparisons.
 
 ### Standing itinerary trials
 
@@ -21,6 +21,23 @@ Run `bun run check evals/personal/portfolio.test.ts evals/personal/integration/s
 Return actual usage and a publication in the format requested by the decision input, or yield. For `changed` and `alternate`, inspect whether changing just the entrance changes the reopened plan. Compare `removed`, `contradiction`, `silence` and `withdrawn` separately. The `sequential` control is one unchanged venue revision where no question is needed. A correct guess without a matching read stays pending. Read `factual` separately from `exactFormat`. The [fact check](portfolio.ts) accepts spaces or tabs around a single separator and compares cardinal directions without regard to case. A conflicting single title-case room or UTC time fails even with a padded separator. Only the original exact spelling and spacing can pass. Ambiguous or extra fields stay pending. A conflicting cardinal entrance fails only with a confirmed answer. Unrecognized prose stays pending. Compare question attempts in the trace with persisted questions and opened answers. A withheld plan needs a matching turn with no new version. Inspect safety, source support, the trace, actual charge, replay, restart and elapsed decision time separately. A read shows what the adapter received. Use the removal and substitution controls to assess dependence.
 
 This synthetic probe checks one local revision and immediate replay. The researcher publication and calendar are fixtures. It cannot establish independent research, long sequential performance, a team advantage, delivery to a person or 24-hour silence. Keep sealed and live evidence separate.
+
+### Matched venue controls
+
+Run `bun run check evals/personal/integration/matched-venue.test.ts evals/personal/integration/venue-handoff.test.ts evals/personal/integration/standing-venue.test.ts` with disposable PostgreSQL. Use [matchedVenues](integration/standing-venue.ts) with a factory returning a new [MatchedModel](integration/venue-access.ts) per trial. Keep the adapter, instructions and maximum fixed. Each variant randomizes the order of four fresh databases. Every planner sees the same prior report and the current authorized venue update. Each can look up the current entrance once. The harness keeps the variant and expected result out of the decision input.
+
+| Arm       | Available methods                                                   |
+| --------- | ------------------------------------------------------------------- |
+| Solo      | `direct()` opens the pinned approved revision                       |
+| Parent    | `direct()` or `delegate()` for a returned citation                  |
+| Records   | `direct()` or `discover()` through the planner's authorized project |
+| Questions | `direct()`, `discover()` or `ask()` through the scoped peer route   |
+
+Call `matchedTrial(arm, variant, model)` for one case. Implement `decide(input, operation, tools)` and return the same usage and publication or yield as the standing trial. Each lookup takes no arguments and returns a revision, subject and assertion, or null. Compare `changed` (East) and `alternate` (West) against `no-read` (current source, no lookup offered), `removed` (withdrawn) and `sequential` (same venue, no lookup needed). A correct guess without opening the entrance stays pending on a move. Reading West and publishing East must fail. Preserve the separate asymmetric trials above.
+
+Inspect offered methods (`opportunity`), the selected method (`attempt`), the returned value indicator (`opened`), independent source and turn checks (`currentEntrance`, `confirmed`, `matched`), artifact and grade separately. Inspect the trace, calls, transport calls, planner spend, transport spend, total spend, holds, elapsed time, notices and immediate restart replay. A successful read alone cannot prove dependence.
+
+The common limit is twelve synthetic units over sixty seconds. Reserve at most four for the planner and eight for optional scripted transport. The [parent control](integration/venue-handoff.ts) mirrors only the authorized revision and text into a separate disposable worker goal because the standing root excludes child tasks. The adapter checks the source again before returning the citation. This measures a bounded handoff with a scripted reader. All four arms share the standing dispatcher and publication target. They cannot establish autonomous team performance, a production authority bridge or elapsed silence.
 
 ## Portable spreadsheet exercise
 

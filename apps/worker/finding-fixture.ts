@@ -20,6 +20,9 @@ export interface FindingFixture {
 	task: string;
 	version: string;
 	project: string;
+	discover: () => Promise<
+		(FindingRef & { subject: string; assertion: string })[]
+	>;
 	withdraw: (revision: string) => Promise<boolean>;
 	publish: (
 		subject: string,
@@ -132,6 +135,7 @@ export async function withFindings<T>(
 				version,
 				project,
 				publish,
+				discover: () => records.discover(root, project),
 				withdraw: (revision) => records.withdraw(headers, root, revision),
 			});
 		} finally {
