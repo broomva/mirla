@@ -31,30 +31,67 @@ async function edit(download: Buffer) {
 	return bytes;
 }
 
+function candidate(transform = "") {
+	const program = readFileSync(
+		new URL("./meeting-candidate.py", import.meta.url),
+		"utf8",
+	);
+	expect(program).not.toMatch(/^PY$/m);
+	return scripted((ctx) => {
+		if (ctx.evidence.length) return wait;
+		const { sourceVersion, deadline, pins } = ctx.assignment.inputs;
+		if (
+			!/^[12]$/.test(sourceVersion) ||
+			!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(deadline)
+		)
+			throw Error("Invalid synthetic parameters");
+		return call("computer.run", {
+			code: `/usr/bin/python3 -IS - '${sourceVersion}' '${deadline}' <<'PY'
+${program}
+${transform}
+PY`,
+			inputs: JSON.parse(pins),
+		});
+	});
+}
+
+for (const [field, escaped, draft] of [
+	["report", String.raw`rep\u006frt`, "earlier draft"],
+	["workbook", String.raw`work\u0062ook`, "ZHI="],
+] as const) {
+	for (const key of [field, escaped]) {
+		for (const first of [true, false]) {
+			local(
+				`Reject duplicate ${key} (${first ? "leading" : "trailing"}) before publication`,
+				async () => {
+					const extra = `"${key}":"${draft}"`;
+					const model = candidate(`
+path = Path("/stage/0")
+body = path.read_text()[1:-1]
+extra = r'${extra}'
+path.write_text("{" + ${first ? 'extra + "," + body' : 'body + "," + extra'} + "}")`);
+					await expect(
+						runMeeting(first ? "initial" : "changed", computer(), model),
+					).rejects.toThrow("Duplicate meeting output field");
+				},
+				30000,
+			);
+		}
+	}
+}
+
 for (const scenario of ["initial", "changed"] as const) {
 	local(
 		`A2 portable computation, publication and restore (${scenario})`,
 		async () => {
-			const program = readFileSync(
-				new URL("./meeting-candidate.py", import.meta.url),
-				"utf8",
+			const model = candidate(
+				scenario === "changed"
+					? `
+path = Path("/stage/0")
+data = json.loads(path.read_text())
+path.write_text(json.dumps(dict(reversed(list(data.items()))), indent=2))`
+					: "",
 			);
-			expect(program).not.toMatch(/^PY$/m);
-			const model = scripted((ctx) => {
-				if (ctx.evidence.length) return wait;
-				const { sourceVersion, deadline, pins } = ctx.assignment.inputs;
-				if (
-					!/^[12]$/.test(sourceVersion) ||
-					!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(deadline)
-				)
-					throw Error("Invalid synthetic parameters");
-				return call("computer.run", {
-					code: `/usr/bin/python3 -IS - '${sourceVersion}' '${deadline}' <<'PY'
-${program}
-PY`,
-					inputs: JSON.parse(pins),
-				});
-			});
 			const result = await runMeeting(scenario, computer(), model, edit);
 			expect(result.spent).toBe(3);
 			expect(

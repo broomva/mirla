@@ -20,6 +20,14 @@ function decode(text: string) {
 			!bundle.report.includes("\0"),
 	);
 	assert(typeof bundle.workbook === "string" && bundle.workbook.length);
+	// JSON.parse collapses equivalent names. After validating both string fields,
+	// every additional colon outside a JSON string proves an extra member.
+	const structure = text.replace(/"(?:[^"\\]|\\.)*"/g, "");
+	assert.equal(
+		structure.match(/:/g)?.length,
+		2,
+		"Duplicate meeting output field",
+	);
 	const bytes = Buffer.from(bundle.workbook, "base64");
 	assert(bytes.toString("base64") === bundle.workbook);
 	const report = Buffer.from(bundle.report, "utf8");
