@@ -276,6 +276,19 @@ async function exercise(
 			);
 			const signal = new AbortController().signal;
 			const result = await agent.dispatch(signal, "request");
+			const withheld =
+				correction &&
+				(result.status !== "waiting" || denied || !yielded || issue || !output);
+			if (!withheld && !denied) {
+				assert.equal(result.status, "waiting");
+				assert(
+					output && yielded && calls === operations.length + 1,
+					"Missing artifact evidence",
+				);
+				const before = calls;
+				assert.equal((await agent.dispatch(signal)).status, "idle");
+				assert.equal(calls, before);
+			}
 			const effects =
 				await db`select operation_id,f.capability,f.evidence,b.state,b.held::float8 as held,b.spent::float8 as spent,
  (b.state='settled' and not b.invalid and b.held=0 and b.resource='tokens'
@@ -285,10 +298,7 @@ async function exercise(
  from (select * from commitment_effect where task=${task} and operation_id not like 'seed-skill:%') f
  full join (select * from billing_usage where person_id=${execution.personId}
  and workspace_id=${execution.workspaceId} and goal_id=${execution.goalId} and operation_id not like 'seed-skill:%') b using(operation_id)`;
-			if (
-				correction &&
-				(result.status !== "waiting" || denied || !yielded || issue || !output)
-			) {
+			if (withheld) {
 				const revisions =
 					await db`select path from workspace_revision where project_id=${f.projectId} and path in ('comparison.xlsx','report.md')`;
 				assert.equal(revisions.length, 0);
@@ -311,16 +321,6 @@ async function exercise(
 						}),
 					),
 				};
-			}
-			if (!denied) {
-				assert.equal(result.status, "waiting");
-				assert(
-					output && yielded && calls === operations.length + 1,
-					"Missing artifact evidence",
-				);
-				const before = calls;
-				assert.equal((await agent.dispatch(signal)).status, "idle");
-				assert.equal(calls, before);
 			}
 			assert.deepEqual(
 				effects.map((e: { capability: string }) => e.capability).sort(),
