@@ -99,7 +99,7 @@ function buildPlan(options) {
 		)
 			throw Error("Docker settings reached Eve");
 		assertNoPrivateBody([options.prompt, options.tools]);
-		checkInstructions(options.prompt);
+		const privateContext = checkInstructions(options.prompt);
 		checkDescriptions(options.tools ?? []);
 		for (const result of toolResults) checkProjection(result.value);
 		const names = (options.tools ?? []).map((tool) => tool.name).sort();
@@ -129,7 +129,7 @@ function buildPlan(options) {
 				tool.description?.includes("memo-hit"),
 			),
 			compact: prompt.includes("safe-checkpoint"),
-			privateContext: prompt.includes("scoped-recall-confirmed"),
+			privateContext,
 		});
 	}
 

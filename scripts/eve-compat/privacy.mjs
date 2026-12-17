@@ -35,19 +35,29 @@ export function verifiedResponse(response) {
 // Synthetic tool handles are UUIDv4. Message metadata may have its own IDs.
 const handlePattern =
 	/[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}/i;
+const recallMarker = "scoped-recall-confirmed";
 export function checkInstructions(prompt) {
+	let confirmed = false;
 	for (const message of prompt) {
+		const { content, ...metadata } = message;
 		if (
 			message.role === "system" &&
-			handlePattern.test(JSON.stringify(message.content))
+			handlePattern.test(JSON.stringify(content))
 		)
 			throw Error("Handle in temporary instructions");
+		if (JSON.stringify(metadata).includes(recallMarker))
+			throw Error("Recall marker outside system content");
+		if (!JSON.stringify(content)?.includes(recallMarker)) continue;
+		if (message.role !== "system" || typeof content !== "string")
+			throw Error("Recall marker outside system content");
+		confirmed = true;
 	}
+	return confirmed;
 }
 
 export function checkSnapshot(snapshot) {
 	assertNoPrivateBody(snapshot);
-	if (JSON.stringify(snapshot).includes("scoped-recall-confirmed"))
+	if (JSON.stringify(snapshot).includes(recallMarker))
 		throw Error("Recall confirmation persisted");
 }
 

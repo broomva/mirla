@@ -127,6 +127,7 @@ export async function privateComparison(
 		const controller = new AbortController();
 		let sourceDenials = 0;
 		const explicitReads: string[] = [];
+		const recallReceipts = new Set<string>();
 		const deniedHooks = new Set<string>();
 		const catalog = createCatalog(
 			{
@@ -216,6 +217,8 @@ export async function privateComparison(
 					assert.equal(issued.length, 0);
 					assert(sourceDenials > 0);
 					return answer(200);
+				case "/control/v1/recalls":
+					return answer(200, { count: recallReceipts.size });
 				case "/control/v1/reads":
 					return answer(200, explicitReads);
 				case "/control/v1/denials":
@@ -285,6 +288,7 @@ export async function privateComparison(
 				]);
 			if (body.action !== "read" && body.action !== "recall")
 				return answer(400);
+			let recallId: string | undefined;
 			if (body.action === "read" && body.handle === computeHandle) {
 				if (!(await goals.start(execution, lease, operation, "compute", 1)))
 					return answer(409);
@@ -346,6 +350,7 @@ export async function privateComparison(
 									item.revision === f.memoryRevision &&
 									item.original === f.revisionId,
 							);
+							if (body.action === "recall") recallId = receipt.id;
 							break;
 						}
 						case "workspace.read":
@@ -371,6 +376,7 @@ export async function privateComparison(
 				}
 			}
 			await check();
+			if (recallId) recallReceipts.add(recallId);
 			return answer(200, { verified: true });
 		}
 		try {

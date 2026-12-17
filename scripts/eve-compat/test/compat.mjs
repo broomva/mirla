@@ -403,7 +403,17 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 				id: randomUUID(),
 				content: "scoped-recall-confirmed",
 			};
-			checkInstructions([message]);
+			assert.equal(checkInstructions([message]), true);
+			assert.equal(checkInstructions([]), false);
+			for (const invalid of [
+				{ ...message, role: "user" },
+				{ ...message, content: "", metadata: { text: message.content } },
+				{ ...message, content: [{ metadata: message.content }] },
+			])
+				assert.throws(
+					() => checkInstructions([invalid]),
+					/Recall marker outside system content/,
+				);
 			assert.throws(
 				() =>
 					checkInstructions([
@@ -512,11 +522,22 @@ describe("PA-01/02/12/13/16/19 isolated Eve compatibility proof", () => {
 				403,
 			);
 			const inspect = async (target, message) => {
+				const catalog = message === "catalog" || message === "compact catalog";
+				const before = catalog ? await invoke("recalls") : null;
 				const r = await (await target.send(message)).result({
 					signal: AbortSignal.timeout(10000),
 				});
 				assert.equal(r.status, "completed");
-				return JSON.parse(r.reply);
+				const reply = JSON.parse(r.reply);
+				if (catalog) {
+					const after = await invoke("recalls");
+					assert.equal(
+						after.count > before.count,
+						reply.privateContext,
+						"Recall must match a fresh memory search",
+					);
+				}
+				return reply;
 			};
 			const names = [
 				"computer_run",
