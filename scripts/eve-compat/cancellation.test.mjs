@@ -8,6 +8,57 @@ import { listen } from "./serve.mjs";
 describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 	"signed private tool cancellation",
 	() => {
+		test("valid IDs cannot confirm incomplete or contradictory recall and discovery", async () => {
+			await privateComparison(async (route, _fail, f) => {
+				const session = crypto.randomUUID();
+				const scope = { session, principal: "mirla-compat:user:principal-a" };
+				const signal = AbortSignal.timeout(15000);
+				const request = (action, body = {}) =>
+					route(`/control/v1/${action}`, body, signal);
+				expect((await request("admit", { session })).status).toBe(200);
+				const operation = (body) => request("operation", { ...scope, ...body });
+				const list = await (await operation({ action: "list" })).json();
+				const read = (name) =>
+					operation({
+						action: "read",
+						handle: list.find((row) => row.name === name).handle,
+					});
+				const payload = f.memory.payload;
+				for (const assertion of [undefined, "", "Venue Hall C at noon"]) {
+					f.memory.payload = async (...args) => {
+						const result = await payload(...args);
+						return {
+							...result,
+							items: result.items.map((item) => ({ ...item, assertion })),
+						};
+					};
+					expect((await operation({ action: "recall" })).status).toBe(403);
+					expect((await read("memory.search")).status).toBe(403);
+				}
+				f.memory.payload = payload;
+				const discover = f.skills.discover;
+				for (const change of [
+					{ subject: undefined, required: undefined },
+					{ subject: "" },
+					{ subject: "Other skill" },
+					{ required: [] },
+					{ required: ["workspace.read", "notify"] },
+				]) {
+					f.skills.discover = async (...args) =>
+						(await discover(...args)).map((row) => ({ ...row, ...change }));
+					expect((await read("skills.discover")).status).toBe(403);
+				}
+				f.skills.discover = discover;
+				expect(await (await request("recalls")).json()).toEqual({ count: 0 });
+				expect(await (await request("reads")).json()).toEqual([]);
+				expect((await operation({ action: "recall" })).status).toBe(200);
+				expect((await read("skills.discover")).status).toBe(200);
+				expect(await (await request("recalls")).json()).toEqual({ count: 1 });
+				expect(await (await request("reads")).json()).toEqual([
+					"skills.discover",
+				]);
+			});
+		}, 30000);
 		test("transient export denial after publication retains the revision for recovery", async () => {
 			await privateComparison(async (route, _fail, f) => {
 				const session = crypto.randomUUID();
@@ -46,13 +97,36 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 					held: 1,
 					settled: 0,
 				});
+				const history = f.workspace.history;
+				const pending = { executions: 1, held: 1, settled: 0 };
+				for (const change of [
+					{ publishedAt: null },
+					{ revisionId: crypto.randomUUID() },
+					{ provenance: { inputs: [crypto.randomUUID()] } },
+					{ projectId: crypto.randomUUID() },
+					{ path: "different.txt" },
+				]) {
+					f.workspace.history = async (...args) =>
+						(await history(...args)).map((row) => ({ ...row, ...change }));
+					for (let i = 0; i < 2; i++)
+						expect(await (await request("recover")).json()).toEqual(pending);
+				}
+				f.workspace.history = history;
+				const exportRevision = f.workspace.export;
+				f.workspace.export = async (...args) => ({
+					...(await exportRevision(...args)),
+					path: "different.txt",
+				});
+				for (let i = 0; i < 2; i++)
+					expect(await (await request("recover")).json()).toEqual(pending);
+				f.workspace.export = exportRevision;
 				for (let i = 0; i < 2; i++)
 					expect(await (await request("recover")).json()).toEqual({
 						executions: 1,
 						held: 0,
 						settled: 1,
 					});
-				expect(attempts).toEqual([attempts[0], attempts[0], attempts[0]]);
+				expect(attempts).toEqual(Array(5).fill(attempts[0]));
 				const rows =
 					await f.db`select revision_id from workspace_revision join workspace_publication using(revision_id) where project_id=${f.projectId} and path=${ARTIFACT_PATH}`;
 				expect(rows.map((row) => row.revision_id)).toEqual([attempts[0]]);

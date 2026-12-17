@@ -7,6 +7,7 @@ import { type Fixture, withFixture } from "../../apps/agent/fixture";
 import { localComputer } from "../../apps/agent/synthetic";
 import { Goals, UnknownGoalOperation } from "../../packages/commitments/goals";
 import {
+	ARTIFACT_PATH,
 	artifactInput,
 	provision,
 	publishAndVerify,
@@ -300,24 +301,52 @@ export async function privateComparison(
 					const lookup = async (id: string) => {
 						if (id !== operation || !artifact || !(await authorized()))
 							return null;
-						// Reopen with the same file execution that published the artifact.
-						const file = await f.workspace
-							.export(source, artifact.revisionId)
-							.catch((error) => {
-								if (
-									error instanceof Error &&
-									error.message === "Workspace access denied"
-								)
-									return null;
-								throw error;
-							});
-						if (!file || !(await authorized())) return null;
-						assert.equal(file.revisionId, artifact.revisionId);
-						assert.equal(file.digest, baseline.output);
-						assert.equal(
-							createHash("sha256").update(file.content).digest("hex"),
-							baseline.output,
-						);
+						// Match the accepted revision to the intended destination before reading bytes.
+						try {
+							const history = await f.workspace.history(
+								source,
+								f.projectId,
+								ARTIFACT_PATH,
+							);
+							const row = history.find(
+								(entry) => entry.revisionId === artifact.revisionId,
+							);
+							if (
+								!row ||
+								row.projectId !== f.projectId ||
+								row.path !== ARTIFACT_PATH ||
+								!(row.publishedAt instanceof Date) ||
+								!Number.isFinite(row.publishedAt.getTime()) ||
+								row.digest !== baseline.output ||
+								artifact.sha256 !== baseline.output ||
+								row.provenance.inputs.length !== 1 ||
+								row.provenance.inputs[0] !== f.revisionId ||
+								!(await authorized())
+							)
+								return null;
+							const file = await f.workspace.export(
+								source,
+								artifact.revisionId,
+							);
+							if (
+								file.revisionId !== row.revisionId ||
+								file.path !== row.path ||
+								file.size !== row.size ||
+								file.content.byteLength !== row.size ||
+								file.digest !== baseline.output ||
+								createHash("sha256").update(file.content).digest("hex") !==
+									baseline.output ||
+								!(await authorized())
+							)
+								return null;
+						} catch (error) {
+							if (
+								error instanceof Error &&
+								error.message === "Workspace access denied"
+							)
+								return null;
+							throw error;
+						}
 						return { actual: 1, evidence: artifact.sha256 };
 					};
 					const before = await ledger();
@@ -453,6 +482,14 @@ export async function privateComparison(
 							skill.id === f.skillId &&
 							skill.kind === "skill",
 					);
+					if (
+						skill.subject !== f.skillSubject ||
+						!Array.isArray(skill.required) ||
+						skill.required.length !== 2 ||
+						!skill.required.includes("workspace.read") ||
+						!skill.required.includes("memory.search")
+					)
+						return answer(403);
 				} else {
 					assert(value && typeof value === "object" && !Array.isArray(value));
 					switch (expected) {
@@ -470,6 +507,13 @@ export async function privateComparison(
 									item.revision === f.memoryRevision &&
 									item.original === f.revisionId,
 							);
+							if (
+								item.collection !== "project" ||
+								item.subject !== "Itinerary venue" ||
+								item.assertion !==
+									"Saved itinerary lists Venue Hall B at 09:00 UTC."
+							)
+								return answer(403);
 							if (body.action === "recall") recallId = receipt.id;
 							break;
 						}
