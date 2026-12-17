@@ -4,9 +4,10 @@ import { Workbook } from "exceljs";
 import { compute } from "../../../apps/agent/computer";
 import { withFixture } from "../../../apps/agent/fixture";
 import { call, scripted, wait } from "../../../apps/worker/handoff";
+import type { Context } from "../../../packages/runtime";
 import { grade } from "../fixtures/grade";
 import { meeting } from "../fixtures/meeting";
-import { runMeeting } from "./meeting";
+import { runMeeting, runMeetingCorrection } from "./meeting";
 
 const socket = process.env.MIRLA_DOCKER_SOCKET;
 const image = process.env.MIRLA_TEST_IMAGE;
@@ -39,19 +40,23 @@ function candidate(transform = "") {
 	expect(program).not.toMatch(/^PY$/m);
 	return scripted((ctx) => {
 		if (ctx.evidence.length) return wait;
-		const { sourceVersion, deadline, pins } = ctx.assignment.inputs;
-		if (
-			!/^[12]$/.test(sourceVersion) ||
-			!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(deadline)
-		)
-			throw Error("Invalid synthetic parameters");
-		return call("computer.run", {
-			code: `/usr/bin/python3 -IS - '${sourceVersion}' '${deadline}' <<'PY'
+		return computation(ctx, `${program}\n${transform}`);
+	});
+}
+
+function computation(ctx: Context, program: string, swap = false) {
+	if (/^PY$/m.test(program)) throw Error("Invalid synthetic program");
+	const { sourceVersion, deadline, pins } = ctx.assignment.inputs;
+	if (
+		!/^[12]$/.test(sourceVersion) ||
+		!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(deadline)
+	)
+		throw Error("Invalid synthetic parameters");
+	return call("computer.run", {
+		code: `/usr/bin/python3 -IS - '${sourceVersion}' '${deadline}' <<'PY'
 ${program}
-${transform}
 PY`,
-			inputs: JSON.parse(pins),
-		});
+		inputs: swap ? JSON.parse(pins).reverse() : JSON.parse(pins),
 	});
 }
 
@@ -178,6 +183,171 @@ local(
 		await expect(runMeeting("initial", computer(), model)).rejects.toThrow(
 			"Report must round-trip through UTF-8",
 		);
+	},
+	30000,
+);
+
+const diagnostic =
+	"Comparison requires a literal numeric total in column B. Formulas and cached results are unsupported.";
+
+for (const [mode, scenario, count, spend, budget, maximum = 1] of [
+	["valid", "initial", 2, 3],
+	["repair", "initial", 3, 5, 5],
+	["repair", "changed", 3, 5, 5],
+	["yield", "changed", 2, 3],
+	["overflow", "initial", 2, 3],
+	["twice", "initial", 3, 5],
+	["over-cap", "changed", 3, 5],
+	["withdraw", "initial", 2, 3],
+	["budget", "changed", 2, 3, 3],
+	["budget", "initial", 2, 3, 4],
+	["budget", "changed", 2, 3, 4],
+	// The adapter spends one but may reserve two for each decision.
+	["budget", "initial", 2, 3, 6, 2],
+	["repair", "initial", 3, 5, 7, 2],
+	["disconnect", "initial", 2, 2],
+	["swap", "changed", 2, 3],
+] as const) {
+	local(
+		`Same-task format correction: ${mode} (${scenario}, budget ${budget ?? "default"})`,
+		async () => {
+			const program = readFileSync(
+				new URL("./meeting-candidate.py", import.meta.url),
+				"utf8",
+			);
+			const formula = program.replace(
+				"<v>{total}</v>",
+				'<f>SUMIF(C2:C{last-1},"verified",B2:B{last-1})</f><v>{total}</v>',
+			);
+			expect(formula).not.toBe(program);
+			let calls = 0;
+			let original = "";
+			const feedback: string[][] = [];
+			const model = scripted((ctx) => {
+				calls++;
+				const { pins } = ctx.assignment.inputs;
+				if (calls === 1) original = pins;
+				expect(pins).toBe(original);
+				if (calls > 1) {
+					feedback.push(ctx.recent);
+					const invalid =
+						mode !== "valid" && (calls === 2 || mode !== "repair");
+					if (mode === "disconnect") throw Error("Synthetic model disconnect");
+					if (
+						!invalid ||
+						mode === "yield" ||
+						mode === "overflow" ||
+						(calls === 3 && mode !== "over-cap")
+					)
+						return wait;
+				}
+				// Budget cases deliberately request a valid retry even when told to yield.
+				const literal =
+					mode === "valid" ||
+					((mode === "repair" || mode === "budget") && calls === 2);
+				return computation(
+					ctx,
+					mode === "overflow"
+						? program.replace("<v>{total}</v>", "<v>1e309</v>")
+						: literal
+							? program
+							: formula,
+					mode === "swap" && calls === 2,
+				);
+			});
+			model.levels = new Map([["default", maximum]]);
+			const result = await runMeetingCorrection(scenario, computer(), model, {
+				edit,
+				budget,
+				withdrawOnRetry: mode === "withdraw",
+			});
+			expect(calls).toBe(count);
+			const firstIssue = mode === "valid" ? null : diagnostic;
+			const expected = [
+				[
+					JSON.stringify({
+						formatIssue: firstIssue,
+						retryAllowed: !!firstIssue && mode !== "budget",
+					}),
+				],
+			];
+			if (count === 3)
+				expected.push([
+					JSON.stringify({
+						formatIssue: mode === "repair" ? null : diagnostic,
+						retryAllowed: false,
+					}),
+				]);
+			expect(feedback).toEqual(expected);
+			if (mode === "valid" || mode === "repair") {
+				if (result.status !== "published") throw Error(result.reason);
+				expect(result.spent).toBe(spend);
+				expect(new Set(result.operations).size).toBe(count - 1);
+				expect(result.operation).toBe(result.operations[count - 2]);
+				expect(result.restoredId).toBeDefined();
+				expect((await grade(scenario, result.evidence)).errors).toEqual([]);
+			} else {
+				if (result.status === "published")
+					throw Error("Unexpected publication");
+				if (mode === "disconnect") {
+					expect(result.status).toBe("pending");
+					expect(
+						result.usage.filter((r: { held: number }) => r.held === 1),
+					).toHaveLength(1);
+					expect(
+						result.usage.filter((r: { spent: number }) => r.spent === 1),
+					).toHaveLength(spend);
+					return;
+				}
+				expect(result.status).toBe("stopped");
+				expect(result.reason).toBe(
+					mode === "budget"
+						? "budget"
+						: mode === "withdraw"
+							? "interrupted"
+							: mode === "over-cap" || mode === "swap"
+								? "denied"
+								: "yield",
+				);
+				expect(result.issue).toBe(diagnostic);
+				expect(result.usage).toHaveLength(spend);
+				expect(
+					result.usage.filter(
+						(r: { capability: string }) => r.capability === "computer.run",
+					),
+				).toHaveLength(spend - count);
+				for (const row of result.usage)
+					expect(row).toMatchObject({ state: "settled", held: 0, spent: 1 });
+			}
+		},
+		30000,
+	);
+}
+
+local(
+	"Format feedback does not reveal an arithmetic error",
+	async () => {
+		const program = readFileSync(
+			new URL("./meeting-candidate.py", import.meta.url),
+			"utf8",
+		).replace("<v>{total}</v>", "<v>{total+1}</v>");
+		let feedback: string[] = [];
+		const result = await runMeetingCorrection(
+			"initial",
+			computer(),
+			scripted((ctx) => {
+				if (!ctx.evidence.length) return computation(ctx, program);
+				feedback = ctx.recent;
+				return wait;
+			}),
+		);
+		expect(feedback).toEqual([
+			JSON.stringify({ formatIssue: null, retryAllowed: false }),
+		]);
+		if (result.status !== "published") throw Error(result.reason);
+		expect((await grade("initial", result.evidence)).errors).toEqual([
+			"Workbook total does not reproduce",
+		]);
 	},
 	30000,
 );
