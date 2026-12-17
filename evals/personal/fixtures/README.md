@@ -5,6 +5,8 @@ ExcelJS creates and reopens XLSX files in memory. The evaluator needs no service
 
 For the separate [portable spreadsheet exercise](../AGENTS.md#portable-spreadsheet-exercise), use disposable PostgreSQL and a pinned local Docker image.
 
+The [venue correction controls](../AGENTS.md#venue-correction-controls) compare a room and UTC time through the worker. They use a separate source and grader from this spreadsheet exercise.
+
 ## Runner contract
 
 Provide the candidate with the request, clock, deadline, current versions and files from

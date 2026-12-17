@@ -6,6 +6,14 @@ Add a plausible wrong answer and a valid alternative to the [portfolio tests](po
 
 From the [repository root](../../AGENTS.md) run `bun run check evals/personal`.
 
+## Venue correction controls
+
+Run `bun run check evals/personal/integration/venue.test.ts evals/personal/integration/venue-evidence.test.ts` from the root. The [venue runner](integration/venue.ts) requires disposable PostgreSQL. Call `venueBaselines(arm => freshModels(arm))` with a new [journey model](../../apps/worker/journey.ts) per trial. The harness chooses the source variant privately, randomizes arm order within each pair and resets the database. Inspect each report separately, including elapsed time, decisions, branches, spend, holds, notices and idle replay. An arm mismatch leaves the common grade pending.
+
+The [scripted controls](integration/venue.test.ts) use one synthetic unit per decision, a shared ceiling of 12 and a 60-second deadline. Both roots receive the previous plan and a pinned report reference. Only the delegated reader receives reopened report text through the existing handoff. The solo control repeats the prior plan. It should fail after a move. A parent ignoring the citation should fail too. Removing the citation should leave a gap. The [common grader](integration/venue-evidence.ts) compares the authorized source and reopened local answer separately from the team citation gate.
+
+These are short calibration cases with unequal access to report text. They cannot establish a team advantage, a revised itinerary, unsolicited initiative or elapsed silence. Records and peer questions remain pending. See [SC6](../../docs/specs/personal-agent.md#sc6--prove-that-sharing-changed-the-outcome) for the remaining comparisons.
+
 ## Portable spreadsheet exercise
 
 From the root with [local Docker settings](../../packages/sandbox/README.md#local-tests), run `bun run check evals/personal/integration/meeting.test.ts`. The tests require disposable PostgreSQL and a pinned image with Bash and Python 3 at `/usr/bin/python3`. They skip without the service settings. A raw XLSX export must fail UTF-8 validation. A report with a misplaced claim link must fail grading even when every amount matches.
