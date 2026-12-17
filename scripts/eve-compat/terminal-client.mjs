@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 
-import { messages, validSpend } from "./free-input.mjs";
+import { messages, validOperationId, validSpend } from "./free-input.mjs";
 
 const interactive = process.env.MIRLA_INTERACTIVE === "--interactive";
 
@@ -163,7 +163,7 @@ async function replay(
 			assert.equal(r.turnGrade, "passed");
 		}
 		if (itinerary && r.readId !== null) {
-			assert.match(r.readId, /^[0-9a-f-]{36}$/);
+			assert(validOperationId(r.readId), "Invalid read operation ID");
 			assert(!reads.has(r.readId) && !ops.has(r.readId));
 			reads.add(r.readId);
 		} else assert.equal(r.readId, itinerary ? null : undefined);
@@ -189,7 +189,7 @@ async function replay(
 			assert(text === null);
 			assert.equal(r.operation, null);
 		} else {
-			assert.match(r.operation, /\S/);
+			assert(validOperationId(r.operation), "Invalid delivery operation ID");
 			assert(!ops.has(r.operation) && !reads.has(r.operation));
 			ops.add(r.operation);
 			assert(typeof text === "string" && /^[ -~]{1,240}$/.test(text));
