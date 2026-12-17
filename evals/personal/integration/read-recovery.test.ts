@@ -18,6 +18,12 @@ for (const scenario of [
 	"decision",
 	"cost",
 	"checkpoint",
+	"read-pending",
+	"read-invalid",
+	"read-spent",
+	"read-grant",
+	"read-revision",
+	"after-reservation",
 ]) {
 	test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 		`read disconnect: ${scenario}`,
@@ -135,6 +141,27 @@ for (const scenario of [
 						expect(
 							await resume(async (id) => {
 								attempts++;
+								if (scenario === "read-pending")
+									await s.db`update billing_receipts set state='pending',spent=null where operation_id=${read.operation_id}`;
+								if (scenario === "read-invalid")
+									await s.db`update billing_receipts set invalid=true where operation_id=${read.operation_id}`;
+								if (scenario === "read-spent")
+									await s.db`update billing_receipts set spent=1 where operation_id=${read.operation_id}`;
+								if (scenario === "read-grant")
+									await s.db`update billing_receipts set grant_revision='other' where operation_id=${read.operation_id}`;
+								if (scenario === "read-revision")
+									await s.db`update commitment_effect set revision=2 where operation_id=${read.operation_id}`;
+								if (scenario === "after-reservation") {
+									// Change the receipt at reservation, after the final inspection.
+									await s.db`create function invalidate_read() returns trigger language plpgsql as $$
+ begin
+ update billing_receipts set invalid=true where operation_id in
+ (select operation_id from commitment_effect where capability='workspace.read');
+ return new;
+ end $$`;
+									await s.db`create trigger invalidate_read after update of recovering on dialogue
+ for each row when (new.recovering) execute function invalidate_read()`;
+								}
 								if (scenario === "withdraw") await source.withdraw();
 								if (scenario === "correct") await source.correct();
 								if (scenario === "revoke")
@@ -151,6 +178,10 @@ for (const scenario of [
 							}),
 						).toEqual(pending);
 						expect(attempts).toBe(1);
+						if (scenario === "after-reservation")
+							expect(
+								await s.db`select from billing_receipts where operation_id=${read.operation_id} and invalid`,
+							).toHaveLength(1);
 						expect(
 							await resume(async () => {
 								attempts++;
@@ -160,7 +191,9 @@ for (const scenario of [
 						expect(attempts).toBe(1);
 						expect(await ledger()).toEqual({
 							...before,
-							spent: scenario === "cost" ? 0 : 1,
+							spent:
+								scenario === "cost" ? 0 : scenario === "read-spent" ? 2 : 1,
+							...(scenario === "read-pending" ? { held: 2, pending: 2 } : {}),
 						});
 					} else {
 						const results = await Promise.all([resume(lookup), resume(lookup)]);
