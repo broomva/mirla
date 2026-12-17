@@ -98,8 +98,19 @@ function gradeStatement(turn: 1 | 2, text: string): DialogueGrade {
 		)
 			return "failed";
 	}
+	const clock =
+		/^(?:meeting )?room ([a-z]+)(?: at |, | )(\d{1,2})(?::(\d\d))? ([ap]m) UTC\.?$/i.exec(
+			text,
+		);
+	if (clock)
+		return clock[1].toLowerCase() === expected &&
+			Number(clock[2]) === 2 &&
+			clock[3] === "30" &&
+			clock[4].toLowerCase() === "pm"
+			? "pending"
+			: "failed";
 	if (
-		/^(?:meeting )?room [a-z]+(?: at |, | )(?:([0-9]{1,2}|(?:0{1,2}|1[3-9]|[2-9]\d):\d\d) [ap]m UTC|\d\d:\d\d UTC or \d\d:\d\d UTC)\.?$/i.test(
+		/^(?:meeting )?room [a-z]+(?: at |, | )\d\d:\d\d UTC or \d\d:\d\d UTC\.?$/i.test(
 			text,
 		)
 	)

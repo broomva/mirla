@@ -313,7 +313,7 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			]);
 			return { code, display, log };
 		}
-		const ok = await run("brief\ncorrect\nquiet\n");
+		const ok = await run("brief\r\ncorrect\nquiet\r\n");
 		expect(ok.code).toBe(0);
 		expect(ok.display).toBe(
 			"Meeting room Juniper, 14:30 UTC.\nMeeting room Willow, 14:30 UTC.\n",

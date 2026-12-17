@@ -416,10 +416,13 @@ export async function withDialogue(
 export function readCommand(command: string, fd = 0) {
 	const byte = Buffer.alloc(1);
 	let matched = true;
+	let cr = false;
 	let index = 0;
 	while (readSync(fd, byte, 0, 1, null) === 1) {
 		if (byte[0] === 10) return matched && index === command.length;
-		if (byte[0] !== command.charCodeAt(index++)) matched = false;
+		if (cr) matched = false;
+		cr = byte[0] === 13;
+		if (!cr && byte[0] !== command.charCodeAt(index++)) matched = false;
 	}
 	return false;
 }
