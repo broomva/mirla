@@ -26,6 +26,42 @@ export function checkProjection(value) {
 	if (!validProjection(value)) throw Error("Unexpected private tool result");
 }
 
+// This fixture makes one serial tool call per read turn.
+export function checkCurrentResult(prompt, name) {
+	const start = prompt.findLastIndex((message) => message.role === "user");
+	const parts = (message) =>
+		Array.isArray(message.content) ? message.content : [];
+	const turn = prompt.slice(start + 1);
+	const calls = turn.flatMap(parts).filter((part) => part.type === "tool-call");
+	const results = turn
+		.flatMap(parts)
+		.filter((part) => part.type === "tool-result");
+	const [call] = calls;
+	const [result] = results;
+	if (
+		start < 0 ||
+		calls.length !== 1 ||
+		results.length !== 1 ||
+		turn.at(-2)?.role !== "assistant" ||
+		!parts(turn.at(-2)).includes(call) ||
+		turn.at(-1)?.role !== "tool" ||
+		!parts(turn.at(-1)).includes(result) ||
+		typeof call.toolCallId !== "string" ||
+		!call.toolCallId.trim() ||
+		call.toolName !== name ||
+		result.toolName !== name ||
+		result.toolCallId !== call.toolCallId ||
+		prompt
+			.slice(0, start)
+			.flatMap(parts)
+			.some((part) => part.toolCallId === call.toolCallId)
+	)
+		throw Error("Mismatched private tool result");
+	const value = result.output?.value ?? result.output;
+	if (!validProjection(value) || !value.verified)
+		throw Error("Unverified private tool result");
+}
+
 export function verifiedResponse(response) {
 	return (
 		response?.ok === true &&

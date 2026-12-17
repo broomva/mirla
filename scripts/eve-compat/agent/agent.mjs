@@ -3,6 +3,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { defineAgent } from "eve";
 import {
 	assertNoPrivateBody,
+	checkCurrentResult,
 	checkDescriptions,
 	checkInstructions,
 	checkProjection,
@@ -127,12 +128,13 @@ function buildPlan(options) {
 			if (!privateContext) throw Error("Missing scoped recall on read");
 			const toolName = lastUser.slice(5);
 			if (options.prompt.at(-1)?.role === "tool") {
+				checkCurrentResult(options.prompt, toolName);
 				if (
 					toolName === "computer_run" &&
 					process.env.MIRLA_PAUSE_AFTER_RECEIPT === "1"
 				)
 					return { kind: "hold", initialChunk: "receipt-barrier" };
-				return reply({ verified: latestToolResult?.value?.verified === true });
+				return reply({ verified: true });
 			}
 			if (!names.includes(toolName)) return reply({ verified: false });
 			return {

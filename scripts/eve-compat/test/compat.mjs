@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import { Client, ClientError, SessionNotActiveError } from "eve/client";
 import {
 	assertNoPrivateBody,
+	checkCurrentResult,
 	checkDescriptions,
 	checkInstructions,
 	checkProjection,
@@ -400,7 +401,7 @@ describe(suite, () => {
 
 	if (privateMode) {
 		// This fixture submits calls serially. Preserve event order across types.
-		function checkCalls(events, count) {
+		function checkCalls(events, count, previous = []) {
 			const phases = ["call.requested", "call.started", "call.settled"];
 			const calls = events.filter((event) => phases.includes(event.type));
 			assert.equal(calls.length, count * phases.length);
@@ -414,7 +415,42 @@ describe(suite, () => {
 					assert.ok(calls[i + offset].data.callId === id);
 				}
 			}
+			const ids = [...seen];
+			assert.deepEqual(ids.slice(0, previous.length), previous);
+			return ids;
 		}
+
+		test("only the current successful tool result can complete or interrupt a read", () => {
+			const name = "computer_run";
+			const call = { type: "tool-call", toolCallId: "current", toolName: name };
+			const result = {
+				type: "tool-result",
+				toolCallId: "current",
+				toolName: name,
+				output: { type: "json", value: { verified: true } },
+			};
+			const prompt = (...results) => [
+				{ role: "user", content: "read computer_run" },
+				{ role: "assistant", content: [call] },
+				{ role: "tool", content: results },
+			];
+			checkCurrentResult(prompt(result), name);
+			for (const wrong of [
+				[{ ...result, toolCallId: "previous" }],
+				[{ ...result, toolName: "memory_search" }],
+				[{ ...result, output: { type: "json", value: { verified: false } } }],
+				[result, result],
+				[],
+			])
+				assert.throws(
+					() => checkCurrentResult(prompt(...wrong), name),
+					/private tool result/,
+				);
+			assert.throws(
+				() => checkCurrentResult([...prompt(result), ...prompt(result)], name),
+				/private tool result/,
+			);
+		});
 
 		test("saved history rejects known handles and out-of-order settlements", () => {
 			const handle = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
@@ -455,7 +491,17 @@ describe(suite, () => {
 					data: { callId: String(i) },
 				})),
 			).flat();
-			checkCalls(events, 6);
+			const previous = checkCalls(events.slice(0, 15), 5);
+			checkCalls(events, 6, previous);
+			const replaced = events.map((event) =>
+				event.data.callId === "2"
+					? { ...event, data: { callId: "replacement" } }
+					: event,
+			);
+			assert.throws(
+				() => checkCalls(replaced, 6, previous),
+				assert.AssertionError,
+			);
 			[events[1], events[2]] = [events[2], events[1]];
 			assert.throws(() => checkCalls(events, 6), assert.AssertionError);
 		});
@@ -713,6 +759,7 @@ describe(suite, () => {
 				),
 				{ mode: 0o600, flag: "wx" },
 			);
+			const savedCalls = new Map();
 			const expectedSteps = [];
 			const checkSteps = async (...steps) => {
 				expectedSteps.push(...steps);
@@ -764,6 +811,7 @@ describe(suite, () => {
 					verified: true,
 				});
 			}
+			await inspectSaved(session, 4);
 			await checkSteps();
 			const active = await session.send("read computer_run");
 			let barrier = false;
@@ -805,7 +853,10 @@ describe(suite, () => {
 					signal: AbortSignal.timeout(5000),
 				});
 				checkSnapshot(snapshot, handles);
-				checkCalls(snapshot.events, count);
+				savedCalls.set(
+					target.id,
+					checkCalls(snapshot.events, count, savedCalls.get(target.id)),
+				);
 			}
 			await inspectSaved(resumed, 5);
 			// Compact while authorized, then warm a new tool result on the checkpoint.
