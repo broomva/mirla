@@ -955,6 +955,7 @@ describe(suite, () => {
 			await inspectSaved(resumed, 6);
 			await inspectSaved(fresh.session, 0);
 			await checkSteps();
+			assert.equal(fills(), 1);
 			assert.deepEqual(await invoke("state"), after);
 			console.log(
 				"Verified artifact parity and interrupted operation",
