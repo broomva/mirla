@@ -9,6 +9,7 @@ import {
 	checkProjection,
 } from "../privacy.mjs";
 
+const privateComparison = process.env.MIRLA_PRIVATE_COMPARISON === "1";
 const RESPONSE_TIMESTAMP = new Date("2026-12-16T00:00:00.000Z");
 
 function extractText(content) {
@@ -86,11 +87,12 @@ function buildPlan(options) {
 	const latestToolResult = toolResults.at(-1);
 
 	if (
-		lastUser === "no-effect: private setup" ||
-		lastUser === "no-effect: fresh" ||
-		lastUser === "catalog" ||
-		lastUser === "compact catalog" ||
-		lastUser.startsWith("read ")
+		privateComparison &&
+		(lastUser === "no-effect: private setup" ||
+			lastUser === "no-effect: fresh" ||
+			lastUser === "catalog" ||
+			lastUser === "compact catalog" ||
+			lastUser.startsWith("read "))
 	) {
 		const reply = (value) => ({
 			kind: "text",
@@ -390,6 +392,7 @@ export default defineAgent({
 	},
 	experimental: {
 		async compaction({ history }) {
+			if (!privateComparison) return;
 			const latest = history.findLastIndex(
 				(m) => m.role === "user" && m.kind === "user",
 			);

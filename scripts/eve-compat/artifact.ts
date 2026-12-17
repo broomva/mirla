@@ -8,7 +8,7 @@ export interface ComputerResult {
 	sha256: string;
 }
 
-export interface PublishedArtifact {
+export interface ArtifactRef {
 	revisionId: string;
 	sha256: string;
 }
@@ -109,8 +109,8 @@ export async function publishAndVerify(
 	f: Fixture,
 	result: ComputerResult,
 	check?: () => Promise<void>,
-	onPublished?: (artifact: PublishedArtifact) => void,
-): Promise<PublishedArtifact> {
+	onStaged?: (artifact: ArtifactRef) => void,
+): Promise<ArtifactRef> {
 	const verified = assertComputerResult(result);
 	const outputBytes = Buffer.from(verified.text, "utf8");
 	if (digest(outputBytes) !== verified.sha256)
@@ -161,11 +161,11 @@ export async function publishAndVerify(
 		throw Error("Staged artifact mismatch");
 
 	await check?.();
+	// A lost acknowledgment leaves publication uncertain. Recovery checks history and bytes.
+	onStaged?.({ revisionId: staged.revisionId, sha256: expected.sha256 });
 	const status = await f.workspace.publish(f.execution, staged.revisionId);
 	if (status !== "published") throw Error(`Artifact publish failed: ${status}`);
 
-	// Retain the accepted destination even if the first verification read fails.
-	onPublished?.({ revisionId: staged.revisionId, sha256: expected.sha256 });
 	await check?.();
 	const reopened = await f.workspace.export(f.execution, staged.revisionId);
 	if (

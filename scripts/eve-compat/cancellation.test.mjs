@@ -66,6 +66,45 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 				]);
 			});
 		}, 30000);
+		for (const commit of [false, true]) {
+			test(`publish throws with commit=${commit}: settle only on independent proof`, async () => {
+				await privateComparison(async (route, _fail, f) => {
+					const session = crypto.randomUUID();
+					const scope = { session, principal: "mirla-compat:user:principal-a" };
+					const signal = AbortSignal.timeout(15000);
+					const request = (action, body = {}) =>
+						route(`/control/v1/${action}`, body, signal);
+					expect((await request("admit", { session })).status).toBe(200);
+					const list = await (
+						await request("operation", { ...scope, action: "list" })
+					).json();
+					const { handle } = list.find((row) => row.name === "computer.run");
+					const publish = f.workspace.publish;
+					let attempts = 0;
+					f.workspace.publish = async (...args) => {
+						attempts++;
+						if (commit) expect(await publish(...args)).toBe("published");
+						throw Error("Workspace access denied");
+					};
+					expect(
+						(await request("operation", { ...scope, action: "read", handle }))
+							.status,
+					).toBe(403);
+					expect(await (await request("state")).json()).toEqual({
+						executions: 1,
+						held: 1,
+						settled: 0,
+					});
+					for (let i = 0; i < 2; i++)
+						expect(await (await request("recover")).json()).toEqual({
+							executions: 1,
+							held: commit ? 0 : 1,
+							settled: commit ? 1 : 0,
+						});
+					expect(attempts).toBe(1);
+				});
+			}, 30000);
+		}
 		test("transient export denial after publication retains the revision for recovery", async () => {
 			await privateComparison(async (route, _fail, f) => {
 				const session = crypto.randomUUID();

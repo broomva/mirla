@@ -168,7 +168,7 @@ export async function privateComparison(
 		let owner: string | undefined;
 		let admitting = false;
 		let executions = 0;
-		let published: Awaited<ReturnType<typeof publishAndVerify>> | undefined;
+		let candidate: Awaited<ReturnType<typeof publishAndVerify>> | undefined;
 		// Check all token charges for both owners, independent of the operation filter.
 		async function checkBalances(spent: number, reserved: number) {
 			const { rows } = await observer.query(
@@ -276,15 +276,15 @@ export async function privateComparison(
 						hooks: [...deniedHooks].sort(),
 					});
 				case "/control/v1/digests":
-					if (!published || !(await ledger()).settled) return answer(409);
-					assert.equal(published.sha256, baseline.output);
+					if (!candidate || !(await ledger()).settled) return answer(409);
+					assert.equal(candidate.sha256, baseline.output);
 					return answer(200, baseline);
 				case "/control/v1/state":
 					if (!executions) return answer(409);
 					return answer(200, await ledger());
 				case "/control/v1/recover": {
 					if (!executions) return answer(409);
-					const artifact = published;
+					const artifact = candidate;
 					const authorized = async () => {
 						const grants = await Promise.all([
 							f.identity.recheck(source),
@@ -297,7 +297,7 @@ export async function privateComparison(
 					const lookup = async (id: string) => {
 						if (id !== operation || !artifact || !(await authorized()))
 							return null;
-						// Match the accepted revision to the intended destination before reading bytes.
+						// Match the staged revision to the intended destination before reading bytes.
 						try {
 							const history = await f.workspace.history(
 								source,
@@ -437,7 +437,7 @@ export async function privateComparison(
 						result,
 						check,
 						(artifact) => {
-							published = artifact;
+							candidate = artifact;
 						},
 					);
 					assert.equal(verified.sha256, baseline.output);

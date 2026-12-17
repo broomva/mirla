@@ -251,6 +251,7 @@ async function startEveServer({
 				NITRO_PORT: String(port),
 				EVE_TELEMETRY_DISABLED: "1",
 				EVE_SCHEDULES_DISABLED: "1",
+				MIRLA_PRIVATE_COMPARISON: privateMode ? "1" : "0",
 				MIRLA_PAUSE_AFTER_RECEIPT: pause ? "1" : "0",
 				WORKFLOW_LOCAL_DATA_DIR: join(hostRoot, ".eve", ".workflow-data"),
 				WORKFLOW_LOCAL_BASE_URL: baseUrl,
@@ -550,6 +551,7 @@ describe(suite, () => {
 				[{ ...entry, name: "unknown" }],
 				[{ ...entry, extra: true }],
 				[entry, { ...entry, handle: randomUUID() }],
+				Array.from({ length: 5 }, () => ({ ...entry, handle: randomUUID() })),
 				[entry, { ...entry, name: "skills.load" }],
 			]) {
 				assert.equal(validCatalog({ ok: true, data }), false);
@@ -768,10 +770,12 @@ describe(suite, () => {
 			assert.equal((await probe({ session: randomUUID() })).status, 403);
 			const original = await probe();
 			assert.equal(original.status, 200);
+			assert.ok(validCatalog(original));
 			assert.equal(original.data.length, 5);
 			await invoke("refresh");
 			const granted = await probe();
 			assert.equal(granted.status, 200);
+			assert.ok(validCatalog(granted));
 			assert.equal(granted.data.length, 5);
 			for (const { handle } of original.data) {
 				assert.ok(
@@ -1027,7 +1031,16 @@ describe(suite, () => {
 		assert.equal(result.outcome, "handled");
 		assert.equal(result.reply, "no-effect-ack:check itinerary status");
 		assert.ok(session.id.length > 0);
-
+		for (const message of [
+			"catalog",
+			"read memory_search",
+			"compact catalog",
+		]) {
+			const turn = await (await session.send(message)).result({
+				signal: AbortSignal.timeout(10000),
+			});
+			assert.equal(turn.reply, `echo:${message}`);
+		}
 		assert.equal((await control("state")).data.executions, 0);
 	});
 	function control(action, payload = {}) {
