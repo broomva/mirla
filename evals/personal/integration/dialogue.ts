@@ -5,6 +5,10 @@ import { createHash } from "node:crypto";
 import { readSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import type { SQL, TransactionSQL } from "bun";
+import {
+	type Itinerary,
+	withItinerary,
+} from "../../../apps/agent/dialogue-source";
 import { createWorker, type Host } from "../../../apps/worker";
 import { scripted, syntheticTeam, wait } from "../../../apps/worker/handoff";
 import { joined } from "../../../apps/worker/tools";
@@ -12,7 +16,7 @@ import { Goals, type Lease } from "../../../packages/commitments/goals";
 import { pin } from "../../../packages/commitments/goals/authority";
 import { Delivery } from "../../../packages/delivery";
 import type { Execution } from "../../../packages/identity";
-import type { EveModel } from "../../../packages/runtime";
+import type { EveModel, EveTool, Runtime } from "../../../packages/runtime";
 import { gradeDialogue, gradeTurn, prompts } from "./dialogue-grade";
 
 type Message = { role: "user" | "assistant"; text: string };
@@ -22,6 +26,7 @@ type Event =
 	| "history.opened"
 	| "model.started"
 	| "model.finished"
+	| "workspace.read"
 	| "worker.returned"
 	| "ledger.checked"
 	| "delivery.opened"
@@ -30,6 +35,7 @@ type Event =
 	| "request.replayed";
 type Session = {
 	readonly free?: boolean;
+	readonly source?: Itinerary;
 	db: SQL;
 	host: Host;
 	owner: Execution;
@@ -47,6 +53,7 @@ async function authorize(tx: TransactionSQL, s: Session) {
  and g.status='active' and g.revision=1 and g.deadline>clock_timestamp()
  and l.link_id=${s.link} and l.channel='local' and l.revoked_at is null for share`;
 	assert(scope, "Dialogue no longer available");
+	return s.source?.pin(tx);
 }
 
 async function provision({ db, host, root }: Team): Promise<Session> {
@@ -67,7 +74,7 @@ async function provision({ db, host, root }: Team): Promise<Session> {
 	await db`create table dialogue(session uuid, turn int, message text not null, execution uuid not null unique,
  recovering boolean not null default false, previous_fence uuid, proof text,
  check ((recovering and previous_fence is not null and proof is not null)
- or (not recovering and previous_fence is null and proof is null)), status text check(status in ('complete','waiting')), calls jsonb, primary key(session,turn))`;
+ or (not recovering and previous_fence is null and proof is null)), status text check(status in ('complete','waiting')), calls jsonb, read_id text unique, primary key(session,turn))`;
 	return {
 		db,
 		host,
@@ -83,7 +90,7 @@ async function admit(s: Session, turn: number, message: string) {
 		// Lock the session before its turns, in the same order as settlement.
 		const [count] =
 			await tx`select cardinality(executions) as n from conversation where id=${s.session} for update`;
-		await authorize(tx, s);
+		const revisionId = await authorize(tx, s);
 		const [prior] =
 			await tx`select * from dialogue where session=${s.session} and turn=${turn}`;
 		if (prior) {
@@ -127,8 +134,12 @@ async function admit(s: Session, turn: number, message: string) {
 				success: "Respect the latest user request",
 				stop: "One response or yield",
 				audience: "owner",
-				inputs: {},
-				capabilities: ["compute", "notify"],
+				inputs: revisionId ? { itinerary: revisionId } : {},
+				capabilities: [
+					"compute",
+					"notify",
+					...(revisionId ? ["workspace.read"] : []),
+				],
 			},
 			new Date(Date.now() + 240000),
 			"tokens",
@@ -143,6 +154,15 @@ async function admit(s: Session, turn: number, message: string) {
 	});
 }
 
+async function reopenForRead(s: Session, turn: number) {
+	return s.db.begin(async (tx) => {
+		const current = await authorize(tx, s);
+		const [row] =
+			await tx`select g.mandate from dialogue d join identity_execution x on d.execution=x.execution_id join commitment_goal g using(person_id,workspace_id,goal_id) where d.session=${s.session} and d.turn=${turn} and d.status is null`;
+		assert(current && current === row.mandate.inputs.itinerary);
+		return current;
+	});
+}
 async function reopen(s: Session, turn: number) {
 	return s.db.begin((tx) => readHistory(tx, s, turn, "running"));
 }
@@ -153,11 +173,12 @@ async function readHistory(
 	mode: "prior" | "running" | "receipt",
 ) {
 	await tx`select id from conversation where id=${s.session} for share`;
-	await authorize(tx, s);
+	const revisionId = await authorize(tx, s);
 	// Only the final receipt needs later contributions. Pin and verify them
 	// in the same snapshot as their costs, without replaying later messages.
 	const usage = { spent: 0, held: 0, pending: 0 };
-	const rows = await tx`select d.turn,d.message,d.status,d.calls,charges.*,
+	const rows =
+		await tx`select d.turn,d.message,d.status,d.calls,d.read_id,charges.*,
  cardinality(c.executions) as session_turns, c.executions[d.turn] as admitted,
  (select count(*)::int from commitment_effect f join commitment_task t on t.id=f.task
  where t.goal=g.id and f.capability='compute') as computations,
@@ -196,6 +217,7 @@ async function readHistory(
 		mode === "receipt" ? rows[0].session_turns : turn,
 		"Incomplete dialogue evidence",
 	);
+	let readId: string | null = null;
 	const history: Message[] = [];
 	let delivery: string | null = null;
 	const reader = new Delivery(joined(tx));
@@ -214,6 +236,39 @@ async function readHistory(
 				row.message === row.mandate.outcome,
 		);
 		if (row.turn === turn && mode === "running") assert.equal(row.status, null);
+		if (s.source) {
+			const pinned = row.mandate.inputs.itinerary;
+			assert(typeof pinned === "string");
+			if (row.status === null)
+				assert.equal(pinned, revisionId, "Itinerary changed during dispatch");
+			const reads =
+				await tx`select f.operation_id,f.evidence,b.state,b.spent::int as cost,b.goal_id,b.grant_revision,f.revision,
+ b.person_id,b.workspace_id,b.invalid,b.resource,t.parent
+ from commitment_effect f join commitment_task t on t.id=f.task left join billing_receipts b using(operation_id)
+ where t.goal=${row.id} and f.capability='workspace.read'`;
+			assert(reads.length <= 1);
+			const read = reads[0];
+			if (read) {
+				assert(
+					read.state === "settled" &&
+						read.invalid === false &&
+						read.resource === "tokens" &&
+						read.parent === null &&
+						read.person_id === e.personId &&
+						read.workspace_id === e.workspaceId &&
+						read.cost === 0 &&
+						read.goal_id === row.goal_id &&
+						read.grant_revision === row.grant_revision &&
+						read.revision === row.revision,
+				);
+				await s.source.verify(tx, pinned, read.operation_id, read.evidence);
+				if (row.turn === turn) readId = read.operation_id;
+			}
+			if (row.status !== null) {
+				assert.equal(row.read_id, read?.operation_id ?? null);
+				assert.equal(row.computations, read ? 2 : 1);
+			}
+		} else assert(!row.mandate.inputs.itinerary);
 		if (row.status !== null) {
 			assert(
 				row.calls && Object.keys(row.calls).length > 0,
@@ -277,6 +332,8 @@ async function readHistory(
 	return {
 		history,
 		delivery,
+		readId,
+		revisionId,
 		usage,
 		execution: rows[turn - 1]?.execution,
 		operation: (rows[turn - 1]?.operation_id ?? null) as string | null,
@@ -320,6 +377,7 @@ export async function reconcileDialogue(
 ) {
 	assert(Number.isInteger(turn) && turn >= 1 && turn <= (s.free ? 6 : 3));
 	const pending = { status: "pending" } as const;
+	if (s.source) return pending;
 	const inspect = async (tx: TransactionSQL) => {
 		const [session] =
 			await tx`select cardinality(executions) as n from conversation where id=${s.session} for update`;
@@ -506,6 +564,50 @@ export async function bindReply(
 	return bound.length === 1;
 }
 
+// The runtime repeats policy checks at each guard. Only consume the
+// single read after both guards and the second source check have passed.
+function readRuntime(
+	s: Session,
+	turn: number,
+	base: Pick<Runtime, "policy">,
+	models: () => number,
+	record: (id: string) => void,
+): Partial<Pick<Runtime, "policy" | "tools">> {
+	const source = s.source;
+	if (!source) return {};
+	let used = false;
+	const tool: EveTool = {
+		maximum: 1,
+		async run(input, d) {
+			assert(input === "{}" && !used && models() === 1);
+			await d.guard();
+			const before = await reopenForRead(s, turn);
+			const evidence = await source.read(before, d.id);
+			await d.guard();
+			assert.equal(await reopenForRead(s, turn), before);
+			used = true;
+			record(d.id);
+			return { actual: 0, evidence };
+		},
+	};
+	return {
+		tools: new Map([["workspace.read", () => tool]]),
+		async policy(proposal, context, signal) {
+			if (
+				proposal.kind === "call" &&
+				(used ||
+					proposal.name !== "workspace.read" ||
+					proposal.input !== "{}" ||
+					models() !== 1)
+			)
+				return "deny";
+			if (proposal.kind === "model" && models() >= (used ? 2 : 1))
+				return "deny";
+			return base.policy(proposal, context, signal);
+		},
+	};
+}
+
 function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 	return async (
 		turn: number,
@@ -527,6 +629,7 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 		const e = recovery?.e ?? (await admit(s, turn, message));
 		const delivery = new Delivery(s.db);
 		const calls = new Map<string, number>();
+		let readOperation: string | undefined;
 		let settled: string | undefined;
 		if (e) {
 			if (!recovery) events.push("request.accepted");
@@ -537,6 +640,16 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 					const base = s.host.start(t);
 					return {
 						...base,
+						...readRuntime(
+							s,
+							turn,
+							base,
+							() => calls.size,
+							(id) => {
+								readOperation = id;
+								events.push("workspace.read");
+							},
+						),
 						profile: model.profile,
 						async lookup(id) {
 							if (!recovery) return delivery.lookup(id);
@@ -652,12 +765,13 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 			if (e) {
 				await tx`select id from conversation where id=${s.session} for update`;
 				const updated =
-					await tx`update dialogue set status=${settled ?? null},calls=${Object.fromEntries(calls)} where execution=${e.executionId} and status is null returning status`;
+					await tx`update dialogue set status=${settled ?? null},read_id=${readOperation ?? null},calls=${Object.fromEntries(calls)} where execution=${e.executionId} and status is null returning status`;
 				assert(updated.length === 1 && updated[0].status);
 			}
 			const {
 				history,
 				delivery: text,
+				readId,
 				operation,
 				usage,
 			} = await readHistory(tx, s, turn, "receipt");
@@ -667,6 +781,7 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 				assert(usage.held === 0 && usage.pending === 0);
 				assert.deepEqual(history, observed);
 				assert.equal(operation, dispatched ?? null);
+				assert.equal(readId, readOperation ?? null);
 			}
 			events.push(
 				"ledger.checked",
@@ -679,6 +794,7 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 				events,
 				history,
 				text,
+				...(s.source ? { readId } : {}),
 				turnGrade: s.free ? ("pending" as const) : gradeTurn(turn, text),
 				grade: s.free
 					? ("pending" as const)
@@ -693,14 +809,26 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 
 export async function withDialogue(
 	exercise: (session: Session) => Promise<void>,
-	{ free = false } = {},
+	{ free = false, itinerary = false } = {},
 ) {
 	assert(
 		/^\/tmp\/mirla\.[0-9a-f]{32}$/.test(process.env.MIRLA_TEST_SOCKET ?? ""),
 	);
+	assert(
+		typeof free === "boolean" &&
+			typeof itinerary === "boolean" &&
+			(!itinerary || free),
+	);
 	await syntheticTeam(
 		scripted(() => wait),
-		async (team) => exercise({ ...(await provision(team)), free }),
+		async (team) => {
+			const session = { ...(await provision(team)), free };
+			if (itinerary)
+				return withItinerary(session.db, session.owner, (source) =>
+					exercise({ ...session, source }),
+				);
+			return exercise(session);
+		},
 	);
 }
 

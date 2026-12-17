@@ -42,6 +42,8 @@ const terminal = new URL(import.meta.url).searchParams.has("terminal");
 const dogfood =
 	terminal && new URL(import.meta.url).searchParams.has("dogfood");
 const free = dogfood && new URL(import.meta.url).searchParams.has("free");
+const itinerary =
+	free && new URL(import.meta.url).searchParams.has("itinerary");
 const initiative = new URL(import.meta.url).searchParams.has("initiative");
 const privateMode = image !== undefined || socket !== undefined;
 if (terminal && (privateMode || initiative || !process.env.MIRLA_TEST_SOCKET))
@@ -182,7 +184,13 @@ async function startBunWorkerControl({ secret, adminKey }) {
 		[
 			"--no-env-file",
 			WORKER_CONTROL_SCRIPT,
-			...(free ? ["--free"] : dogfood ? ["--dogfood"] : []),
+			...(itinerary
+				? ["--read"]
+				: free
+					? ["--free"]
+					: dogfood
+						? ["--dogfood"]
+						: []),
 		],
 		{
 			cwd: COMPAT_ROOT,
@@ -1056,6 +1064,7 @@ describe(suite, () => {
 						),
 					dogfood,
 					free,
+					itinerary,
 				);
 			},
 		);

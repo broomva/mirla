@@ -154,6 +154,23 @@ function preview(file: ExportedFile, operationId: string) {
 	return { ...result, text: result.text.slice(0, end), truncated: true };
 }
 
+export function workspaceReader(
+	workspace: Pick<ReadServices["workspace"], "export">,
+	execution: Execution,
+): Reader {
+	const bound = structuredClone(execution);
+	return async (input, operationId) => {
+		const parsed = parseObject(operationId, input, ["revisionId"]);
+		const revisionId = requireUuid(
+			parsed.revisionId,
+			"Invalid revisionId",
+		).toLowerCase();
+		const file = await workspace.export(structuredClone(bound), revisionId);
+		verifyRevision(file, revisionId);
+		return preview(file, operationId);
+	};
+}
+
 export function readers(
 	services: ReadServices,
 	execution: Execution,
@@ -210,19 +227,7 @@ export function readers(
 				});
 			},
 		],
-		[
-			"workspace.read",
-			async (input, operationId) => {
-				const parsed = parseObject(operationId, input, ["revisionId"]);
-				const revisionId = requireUuid(
-					parsed.revisionId,
-					"Invalid revisionId",
-				).toLowerCase();
-				const file = await services.workspace.export(scope(), revisionId);
-				verifyRevision(file, revisionId);
-				return preview(file, operationId);
-			},
-		],
+		["workspace.read", workspaceReader(services.workspace, bound)],
 		[
 			"memory.search",
 			async (input, operationId) => {

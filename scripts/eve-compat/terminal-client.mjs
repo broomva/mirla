@@ -34,9 +34,10 @@ export async function run(
 	denyOther,
 	dogfood = false,
 	free = false,
+	itinerary = false,
 ) {
 	try {
-		await replay(client, command, restart, denyOther, dogfood, free);
+		await replay(client, command, restart, denyOther, dogfood, free, itinerary);
 	} finally {
 		if (interactive || free) process.stdin.destroy();
 	}
@@ -49,6 +50,7 @@ async function replay(
 	denyOther,
 	dogfood = false,
 	free = false,
+	itinerary = false,
 ) {
 	const { session, delivery } = await client().sessions.create({
 		message: "no-effect: setup",
@@ -62,6 +64,7 @@ async function replay(
 	const action = dogfood ? "observe" : "release";
 	const bytes = input();
 	const ops = new Set();
+	const reads = new Set();
 	const calls = new Set();
 	const transcript = [];
 	let previousSpend = 0;
@@ -159,11 +162,24 @@ async function replay(
 			assert.equal(r.grade, "passed");
 			assert.equal(r.turnGrade, "passed");
 		}
+		if (itinerary && r.readId !== null) {
+			assert.match(r.readId, /^[0-9a-f-]{36}$/);
+			assert(!reads.has(r.readId) && !ops.has(r.readId));
+			reads.add(r.readId);
+		} else assert.equal(r.readId, itinerary ? null : undefined);
 		assert.deepEqual(r.events, [
 			"request.accepted",
 			"history.opened",
 			"model.started",
 			"model.finished",
+			...(r.readId
+				? [
+						"workspace.read",
+						"history.opened",
+						"model.started",
+						"model.finished",
+					]
+				: []),
 			"worker.returned",
 			"ledger.checked",
 			silent ? "silence.checked" : "delivery.opened",
@@ -174,7 +190,7 @@ async function replay(
 			assert.equal(r.operation, null);
 		} else {
 			assert.match(r.operation, /\S/);
-			assert(!ops.has(r.operation));
+			assert(!ops.has(r.operation) && !reads.has(r.operation));
 			ops.add(r.operation);
 			assert(typeof text === "string" && /^[ -~]{1,240}$/.test(text));
 			writeFileSync(3, `${text}\n`);
@@ -182,7 +198,13 @@ async function replay(
 		process.stderr.write(
 			`${JSON.stringify({
 				...r,
-				mode: free ? "free" : dogfood ? "observation" : "calibration",
+				mode: itinerary
+					? "itinerary"
+					: free
+						? "free"
+						: dogfood
+							? "observation"
+							: "calibration",
 				eveSession: session.id,
 				delivery: result.deliveryId,
 				turnId,
