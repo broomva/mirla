@@ -227,6 +227,12 @@ async function replay(
 		} else assert.equal(r.readId, itinerary ? null : undefined);
 		const recovered = reconnect && r.events.includes("model.reconciled");
 		if (recovered) assert(r.readId);
+		if (reconnect?.interruptFirstRead && r.readId)
+			assert.equal(
+				recovered,
+				reads.size === 1,
+				"Expected first read alone to reconcile",
+			);
 		assert.deepEqual(r.events, [
 			...(recovered
 				? ["workspace.read.verified", "history.opened", "model.reconciled"]

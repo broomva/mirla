@@ -1069,7 +1069,15 @@ describe(suite, () => {
 					dogfood,
 					free,
 					itinerary,
-					reconnect ? { baseUrl, bearer: tokenA } : undefined,
+					reconnect
+						? {
+								baseUrl,
+								bearer: tokenA,
+								interruptFirstRead: new URL(import.meta.url).searchParams.has(
+									"interruptFirstRead",
+								),
+							}
+						: undefined,
 				);
 			},
 		);

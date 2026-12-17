@@ -1,1 +1,1 @@
-import "./compat.mjs?terminal&dogfood&free&itinerary&reconnect";
+import "./compat.mjs?terminal&dogfood&free&itinerary&reconnect&interruptFirstRead";
