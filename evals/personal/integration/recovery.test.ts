@@ -4,6 +4,7 @@ import { Goals } from "../../../packages/commitments/goals";
 import {
 	bindReply,
 	connect,
+	lockRecovery,
 	reconcileDialogue,
 	withDialogue,
 } from "./dialogue";
@@ -178,9 +179,14 @@ where d.session=${s.session} and d.turn=2 and t.parent is null and t.fence is no
 									fence: task.previous_fence,
 								}),
 							).toBe(false);
-							expect(await bindReply(tx, execution, lease)).toBe(true);
-							await tx`update delivery_policy set reply_execution=null,reply_fence=null where goal=${task.goal}`;
 						});
+						// Keep recovery inspection open while the current owner binds.
+						await db.begin(async (tx) => {
+							const locks = await lockRecovery(tx, s, 2);
+							expect(await probe()).toBe(true);
+							expect(locks).toHaveLength(0);
+						});
+						await db`update delivery_policy set reply_execution=null,reply_fence=null where goal=${task.goal}`;
 					}
 					let reads = 0;
 					expect(
@@ -242,14 +248,24 @@ where d.session=${s.session} and d.turn=2 and t.parent is null and t.fence is no
 							writer.release();
 						}
 						await expectBlocked();
-						const [saved] =
-							await db`insert into delivery_result(goal,goal_revision,fence,grant_revision,policy,evidence,artifact,judgment)
+						const saved = await db.begin(async (tx) => {
+							const pending =
+								await tx`insert into delivery_result(goal,goal_revision,fence,grant_revision,policy,evidence,artifact,judgment)
  select goal,1,${task.fence},${task.grant_revision},revision,evidence,'Uncertain output','{}'::jsonb from delivery_policy where goal=${task.goal} returning id`;
+							expect(pending).toHaveLength(1);
+							await noLookup();
+							return pending[0];
+						});
 						await noLookup();
 						await db`delete from delivery_result where id=${saved.id}`;
-						const [receipt] =
-							await db`insert into delivery_receipt(operation_id,goal,outcome)
+						const receipt = await db.begin(async (tx) => {
+							const pending =
+								await tx`insert into delivery_receipt(operation_id,goal,outcome)
  select operation_id,${task.goal},'abandoned' from commitment_effect where task=${task.id} returning operation_id`;
+							expect(pending).toHaveLength(1);
+							await noLookup();
+							return pending[0];
+						});
 						expect(
 							await reconcileDialogue(s, 2, async () => {
 								reads++;

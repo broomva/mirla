@@ -294,6 +294,24 @@ export type ModelReceipt = {
 		| { kind: "yield"; question: string };
 };
 type Recovery = { e: Execution; receipt: ModelReceipt };
+export async function lockRecovery(
+	tx: TransactionSQL,
+	s: Session,
+	turn: number,
+) {
+	// The goal lock conflicts with the foreign-key checks on new delivery
+	// rows. Skip a busy writer, then inspect evidence in a fresh snapshot.
+	return tx`select g.id from dialogue d
+ join identity_execution x on x.execution_id=d.execution
+ join commitment_goal g using(person_id,workspace_id,goal_id)
+ join delivery_policy p on p.goal=g.id
+ join commitment_task t on t.goal=g.id and t.parent is null
+ where d.session=${s.session} and d.turn=${turn} and d.status is null
+ and t.lease_end<=clock_timestamp() and t.fence is not null
+ and (not d.recovering or d.previous_fence<>t.fence)
+ and p.reply_execution is null and p.reply_fence is null
+ for update of g,t,p skip locked`;
+}
 export async function reconcileDialogue(
 	s: Session,
 	turn: number,
@@ -306,15 +324,7 @@ export async function reconcileDialogue(
 			await tx`select cardinality(executions) as n from conversation where id=${s.session} for update`;
 		await authorize(tx, s);
 		if (session?.n !== turn) return null;
-		// The goal lock conflicts with the foreign-key checks on new delivery
-		// rows. Skip a busy writer, then inspect evidence in a fresh snapshot.
-		const locked = await tx`select g.id from dialogue d
- join identity_execution x on x.execution_id=d.execution
- join commitment_goal g using(person_id,workspace_id,goal_id)
- join delivery_policy p on p.goal=g.id
- join commitment_task t on t.goal=g.id and t.parent is null
- where d.session=${s.session} and d.turn=${turn} and d.status is null
- for update of g,t,p skip locked`;
+		const locked = await lockRecovery(tx, s, turn);
 		if (locked.length !== 1) return null;
 		const rows =
 			await tx`select t.checkpoint::text as checkpoint,t.fence,d.proof,d.message,d.execution,x.goal_id,x.grant_revision,t.id,t.checkpoint->>'progress' as progress,
