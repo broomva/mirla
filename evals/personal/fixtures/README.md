@@ -3,6 +3,8 @@
 Run `bun test evals/personal/fixtures` from the repository root. All data is synthetic.
 ExcelJS creates and reopens XLSX files in memory. The evaluator needs no service or model.
 
+For the separate [portable spreadsheet exercise](../AGENTS.md#portable-spreadsheet-exercise), use disposable PostgreSQL and a pinned local Docker image.
+
 ## Runner contract
 
 Provide the candidate with the request, clock, deadline, current versions and files from
