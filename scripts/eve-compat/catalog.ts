@@ -200,22 +200,22 @@ export function createCatalog(
 		"skills.load": JSON.stringify({ subject: f.skillSubject }),
 	};
 
-	const allReaders = readers(
-		{
-			workspace: f.workspace,
-			memory: f.memory,
-			skills: f.skills,
-		},
-		direct,
-	);
+	// Storage enforces the files grant. Private memory and skills belong to the direct execution.
+	const services = {
+		workspace: f.workspace,
+		memory: f.memory,
+		skills: f.skills,
+	};
+	const fileReaders = readers(services, boundSource);
+	const privateReaders = readers(services, direct);
 	const boundReaders: Record<
 		CatalogName,
 		(input: string, operationId: string) => Promise<unknown>
 	> = {
-		"workspace.read": requireReader(allReaders, "workspace.read"),
-		"memory.search": requireReader(allReaders, "memory.search"),
-		"skills.discover": requireReader(allReaders, "skills.discover"),
-		"skills.load": requireReader(allReaders, "skills.load"),
+		"workspace.read": requireReader(fileReaders, "workspace.read"),
+		"memory.search": requireReader(privateReaders, "memory.search"),
+		"skills.discover": requireReader(privateReaders, "skills.discover"),
+		"skills.load": requireReader(privateReaders, "skills.load"),
 	};
 
 	const identity = f.identity;

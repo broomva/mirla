@@ -237,7 +237,7 @@ function handleFor(
 
 describe("eve-compat dynamic catalog", () => {
 	test("lists fixed read-only capabilities, executes bound reads and records sanitized receipts", async () => {
-		const { catalog, state, fixture, direct } = makeHarness();
+		const { catalog, state, fixture, direct, source } = makeHarness();
 		const entries = await catalog.list();
 		expect(entries.map((entry) => entry.name)).toEqual([...CATALOG_NAMES]);
 		expect(new Set(entries.map((entry) => entry.handle)).size).toBe(4);
@@ -318,9 +318,9 @@ describe("eve-compat dynamic catalog", () => {
 		expect((state.adapterCalls[0].args[0] as Execution).personId).toBe(
 			"person-synthetic",
 		);
-		expect((state.adapterCalls[0].args[0] as Execution).executionId).toBe(
-			direct.executionId,
-		);
+		expect(state.adapterCalls[0].args[0]).toEqual(source);
+		for (const call of state.adapterCalls.slice(1))
+			expect((call.args[0] as Execution).executionId).toBe(direct.executionId);
 
 		const receipts = catalog.receipts();
 		expect(receipts).toHaveLength(4);
@@ -846,6 +846,35 @@ describe("eve-compat dynamic catalog", () => {
 	});
 });
 
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"withdrawal at export stops workspace bytes at storage while direct access stays live",
+	async () => {
+		await withFixture(async (f) => {
+			const source = await provision(f);
+			const stop = new AbortController();
+			const reopen = f.workspace.export;
+			let attempts = 0;
+			let returned = false;
+			f.workspace.export = async (e, id) => {
+				attempts++;
+				await withdrawFiles(f);
+				const file = await reopen(e, id);
+				returned = true;
+				return file;
+			};
+			try {
+				const catalog = createCatalog(f, source, stop.signal);
+				const handle = handleFor(await catalog.list(), "workspace.read");
+				await expect(catalog.read(handle)).rejects.toThrow(CatalogAccessDenied);
+				expect(attempts).toBe(1);
+				expect(returned).toBe(false);
+				expect((await reopen(f.execution, f.revisionId)).digest).toBe(f.sha256);
+			} finally {
+				stop.abort();
+			}
+		});
+	},
+);
 test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	"a live broker handle detects storage withdrawal without discovery or prior invalidation",
 	async () => {

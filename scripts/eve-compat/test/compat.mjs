@@ -727,11 +727,19 @@ describe(suite, () => {
 				assert.deepEqual(await invoke("reads"), expectedReads);
 				const reply = JSON.parse(r.reply);
 				const after = await invoke("recalls");
-				assert.equal(
-					after.count > before.count,
-					catalog ? reply.privateContext : true,
-					"Recall must match a fresh memory search",
-				);
+				const fresh = after.count - before.count;
+				if (catalog)
+					assert.equal(
+						fresh > 0,
+						reply.privateContext,
+						"Catalog recall must match a fresh memory search",
+					);
+				else
+					assert.equal(
+						fresh,
+						2,
+						"Read request and result each need a fresh memory search",
+					);
 				return reply;
 			};
 			const names = [
@@ -765,7 +773,11 @@ describe(suite, () => {
 				}
 			}
 			assert.ok(barrier);
-			assert.ok((await invoke("recalls")).count > recalls.count);
+			assert.equal(
+				(await invoke("recalls")).count - recalls.count,
+				2,
+				"Compute request and result each need a fresh memory search",
+			);
 			const before = await invoke("state");
 			assert.deepEqual(before, { executions: 1, settled: 0, held: 1 });
 			await restart();
