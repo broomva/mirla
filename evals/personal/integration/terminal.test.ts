@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 
 const directory = import.meta.dir;
@@ -54,30 +54,49 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	60000,
 );
 
-test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
-	"a duplicate command cannot start a terminal journey",
-	async () => {
-		const line = `{"session":"${crypto.randomUUID()}","turn":1,"command":"quiet","command":"brief"}\n`;
-		const child = Bun.spawn(
-			[process.execPath, "--no-env-file", join(directory, "worker.ts")],
-			{
-				env: {
-					PATH: process.env.PATH,
-					MIRLA_TEST_SOCKET: process.env.MIRLA_TEST_SOCKET,
-				},
-				stdin: new Blob([line]),
-				stdout: "pipe",
-				stderr: "pipe",
+async function rejectedFrames(line: string) {
+	const child = Bun.spawn(
+		[process.execPath, "--no-env-file", join(directory, "worker.ts")],
+		{
+			env: {
+				PATH: process.env.PATH,
+				MIRLA_TEST_SOCKET: process.env.MIRLA_TEST_SOCKET,
 			},
-		);
-		const [code, output, error] = await Promise.all([
-			child.exited,
-			new Response(child.stdout).text(),
-			new Response(child.stderr).text(),
-		]);
-		expect(code).toBe(1);
-		expect(output).toBe("");
-		expect(error.trim()).toBe("Synthetic worker replay failed");
+			stdin: new Blob([line]),
+			stdout: "pipe",
+			stderr: "pipe",
+		},
+	);
+	const [code, output, error] = await Promise.all([
+		child.exited,
+		new Response(child.stdout).text(),
+		new Response(child.stderr).text(),
+	]);
+	expect(code).toBe(1);
+	expect(error.trim()).toBe("Synthetic worker replay failed");
+	return output;
+}
+
+describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"terminal request framing",
+	() => {
+		test("a duplicate command cannot start a terminal journey", async () => {
+			const line = `{"session":"${crypto.randomUUID()}","turn":1,"command":"quiet","command":"brief"}\n`;
+			expect(await rejectedFrames(line)).toBe("");
+		}, 30000);
+
+		test("a blank frame stops the session before correction", async () => {
+			const session = crypto.randomUUID();
+			const lines = ["brief", "correct", "quiet"].map((command, i) =>
+				JSON.stringify({ session, turn: i + 1, command }),
+			);
+			lines.splice(1, 0, "");
+			const output = await rejectedFrames(`${lines.join("\n")}\n`);
+			expect(JSON.parse(output)).toMatchObject({
+				session,
+				turn: 1,
+				history: ["brief"],
+			});
+		}, 30000);
 	},
-	30000,
 );

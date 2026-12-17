@@ -161,9 +161,18 @@ if (import.meta.main) {
 		assert(
 			/^\/tmp\/mirla\.[0-9a-f]{32}$/.test(process.env.MIRLA_TEST_SOCKET ?? ""),
 		);
-		for await (const line of console)
-			if (line.length) console.log(JSON.stringify(await exchange(line)));
-		assert.equal(history.length, 3);
+		// Bun can yield one final empty record after the last newline.
+		let ended = false;
+		for await (const line of console) {
+			assert(!ended);
+			if (line === "") {
+				assert.equal(history.length, commands.length);
+				ended = true;
+				continue;
+			}
+			console.log(JSON.stringify(await exchange(line)));
+		}
+		assert.equal(history.length, commands.length);
 	} catch {
 		console.error("Synthetic worker replay failed");
 		process.exitCode = 1;
