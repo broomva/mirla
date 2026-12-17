@@ -33,6 +33,7 @@ const dummyModel = scripted(() => wait);
 
 export async function withFindings<T>(
 	exercise: (fixture: FindingFixture) => Promise<T>,
+	options: { questions?: boolean } = {},
 ): Promise<T> {
 	let result!: T;
 	await syntheticTeam(dummyModel, async ({ db, root, peer, task, version }) => {
@@ -48,9 +49,18 @@ export async function withFindings<T>(
 		])
 			await db.file(`${import.meta.dir}/../../packages/${path}`);
 
-		await db`update commitment_task set assignment=jsonb_set(assignment,'{capabilities}',(assignment->'capabilities')||'["publish","records.read"]'::jsonb) where id=${task}`;
-		await db`update commitment_goal set mandate=jsonb_set(mandate,'{capabilities}',(mandate->'capabilities')||'["publish","records.read"]'::jsonb) where person_id=${root.personId} and workspace_id=${root.workspaceId} and goal_id=${root.goalId}`;
-		await db`update commitment_revision set mandate=jsonb_set(mandate,'{capabilities}',(mandate->'capabilities')||'["publish","records.read"]'::jsonb) where goal=(select goal from commitment_task where id=${task}) and revision=1`;
+		if (options.questions)
+			await db.file(
+				`${import.meta.dir}/../../packages/agents/migrations/019_peer_question.sql`,
+			);
+		const capabilities = JSON.stringify(
+			options.questions
+				? ["publish", "records.read", "records.ask"]
+				: ["publish", "records.read"],
+		);
+		await db`update commitment_task set assignment=jsonb_set(assignment,'{capabilities}',(assignment->'capabilities')||(${capabilities}::text)::jsonb) where id=${task}`;
+		await db`update commitment_goal set mandate=jsonb_set(mandate,'{capabilities}',(mandate->'capabilities')||(${capabilities}::text)::jsonb) where person_id=${root.personId} and workspace_id=${root.workspaceId} and goal_id=${root.goalId}`;
+		await db`update commitment_revision set mandate=jsonb_set(mandate,'{capabilities}',(mandate->'capabilities')||(${capabilities}::text)::jsonb) where goal=(select goal from commitment_task where id=${task}) and revision=1`;
 
 		const [{ database }] = await db`select current_database() as database`;
 		const pool = new Pool({

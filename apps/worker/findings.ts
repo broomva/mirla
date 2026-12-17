@@ -4,7 +4,11 @@ import { pinTask } from "../../packages/commitments/goals/agents";
 import { ledger } from "../../packages/commitments/goals/authority";
 import type { Execution } from "../../packages/identity";
 import { pinFinding } from "../../packages/memory/records";
+import { type Ask, type PeerRoute, peerQuestion } from "./peer";
+
 import { joined } from "./tools";
+
+export type { PeerRoute } from "./peer";
 
 export interface FindingModel {
 	maximum: number;
@@ -17,6 +21,7 @@ export interface FindingModel {
 			artifact: string;
 		},
 		operation: string,
+		ask?: Ask,
 	): Promise<{
 		actual: number;
 		decision: { kind: "yield" } | { kind: "publish"; artifact: string };
@@ -112,6 +117,7 @@ export async function dispatchFinding(
 	event: string,
 	model: FindingModel,
 	ttlMs = 60000,
+	route?: PeerRoute,
 ) {
 	const e = structuredClone(execution);
 	const maximum = model.maximum;
@@ -169,6 +175,7 @@ export async function dispatchFinding(
 		await goals.available(e, turn.lease);
 		return {
 			lease: turn.lease,
+			questions: turn.assignment.capabilities.includes("records.ask"),
 			operation,
 			base: s.version,
 			input: {
@@ -184,8 +191,32 @@ export async function dispatchFinding(
 	const { lease, operation, base, input } = claim;
 	// No transaction spans inference. Loss of the decision leaves the hold
 	// and turn pending. Never issue a replacement inference on lease expiry.
+	const exchange =
+		route && claim.questions
+			? peerQuestion(
+					db,
+					e,
+					lease,
+					operation,
+					event,
+					route,
+					async (tx, beforeDecision) => {
+						const match = await eligible(tx, e, task, event);
+						return match?.g.assignment.capabilities.includes("records.ask") &&
+							(!beforeDecision || match.s.version === base)
+							? match.ref
+							: null;
+					},
+				)
+			: null;
 	const { actual, decision } = structuredClone(
-		await model.decide(input, operation),
+		await (async () => {
+			try {
+				return await model.decide(input, operation, exchange?.ask);
+			} finally {
+				exchange?.close();
+			}
+		})(),
 	);
 	// An untyped adapter can return usage without a usable decision.
 	// Record that uncertainty without converting it into a settled turn.
@@ -215,7 +246,11 @@ export async function dispatchFinding(
 			throw Error("Budget unavailable");
 		let outcome = "stale",
 			version: string | null = null;
-		if (match && match.s.version === base) {
+		if (
+			match &&
+			match.s.version === base &&
+			(!exchange || (await exchange.valid(tx)))
+		) {
 			if (decision.kind === "publish") {
 				const result = await goals.publish(
 					e,
@@ -246,7 +281,9 @@ export async function dispatchFinding(
  where operation_id=${operation} and fence=${lease.fence} and outcome is null returning task`;
 		if (
 			!saved ||
-			(outcome !== "stale" && !(await eligible(tx, e, task, event)))
+			(outcome !== "stale" &&
+				(!(await eligible(tx, e, task, event)) ||
+					(exchange && !(await exchange.valid(tx)))))
 		)
 			throw Error("Stale finding");
 		return outcome;
