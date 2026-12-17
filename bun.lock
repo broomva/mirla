@@ -61,6 +61,7 @@
     "evals/personal": {
       "name": "@mirla/personal",
       "devDependencies": {
+        "@mirla/worker": "workspace:*",
         "exceljs": "4.4.0",
       },
     },

@@ -8,13 +8,22 @@ fail() {
 }
 trap 'fail "See the error above and rerun the same command."' ERR
 mode=${1:-}
+terminal=false
+diagnostics=1
+if [[ $mode == terminal ]]; then
+  [[ $# == 1 || ( $# == 2 && $2 == --interactive ) ]] || fail "Use terminal with optional --interactive."
+  # Reserve standard output for verified client replies, including during cleanup.
+  diagnostics=2
+  terminal=true
+  mode=full
+fi
 private=false
 if [[ $mode == eve-private ]]; then
   private=true
   mode=eve
   [[ -S ${MIRLA_DOCKER_SOCKET:-} && ${MIRLA_TEST_IMAGE:-} =~ ^sha256:[0-9a-f]{64}$ ]] || fail "Set the local Docker socket and pinned test image."
 fi
-[[ $mode == fast || $mode == full || $mode == eve ]] || fail "Expected fast, full, eve or eve-private. Run bun run check or bun run check:fast."
+[[ $mode == fast || $mode == full || $mode == eve ]] || fail "Expected fast, full, terminal, eve or eve-private. Run bun run check or bun run check:fast."
 shift
 for tool in biome tsc turbo; do
   [[ -x node_modules/.bin/$tool ]] || fail "Missing $tool. Run bun install --frozen-lockfile."
@@ -28,9 +37,13 @@ if [[ $mode == eve ]]; then
 fi
 
 phase="static checks"
-node_modules/.bin/turbo run lint typecheck --cache=local:rw
+node_modules/.bin/turbo run lint typecheck --cache=local:rw >&"$diagnostics"
 
 run_tests() {
+  if $terminal; then
+    env -i PATH="$PATH" MIRLA_TEST_SOCKET="$MIRLA_TEST_SOCKET" python3 -I -B evals/personal/integration/terminal.py "$@"
+    return
+  fi
   if [[ $mode == eve ]]; then
     if $private; then
       local -a isolated=(env -i PATH="$PATH" MIRLA_TEST_SOCKET="$MIRLA_TEST_SOCKET" MIRLA_DOCKER_SOCKET="$MIRLA_DOCKER_SOCKET" MIRLA_TEST_IMAGE="$MIRLA_TEST_IMAGE")
@@ -77,7 +90,7 @@ cleanup() {
   trap - ERR EXIT
   trap '' INT TERM HUP
   if [[ -f $data/postmaster.pid ]]; then
-    pg_ctl -D "$data" -m fast -w stop || fail "Could not stop disposable PostgreSQL. Data retained."
+    pg_ctl -D "$data" -m fast -w stop >&"$diagnostics" || fail "Could not stop disposable PostgreSQL. Data retained."
   fi
   rm -rf -- "${socket:?}" || fail "Could not remove disposable PostgreSQL data."
   exit "$status"
@@ -93,10 +106,10 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-echo "Starting disposable PostgreSQL"
+echo "Starting disposable PostgreSQL" >&"$diagnostics"
 initdb -D "$data" -U synthetic --auth-local=trust --auth-host=reject --encoding=UTF8 --locale=C >/dev/null
 export MIRLA_TEST_SOCKET="$socket" PGPORT=5432
-pg_ctl -D "$data" -l "$socket/server.log" -o "-k $socket -c listen_addresses='' -p $PGPORT" -w start || {
+pg_ctl -D "$data" -l "$socket/server.log" -o "-k $socket -c listen_addresses='' -p $PGPORT" -w start >&"$diagnostics" || {
   if [[ -r $socket/server.log ]]; then
     tail -n 12 "$socket/server.log" | sed "s|$socket|<temporary directory>|g" >&2
   fi
@@ -104,5 +117,5 @@ pg_ctl -D "$data" -l "$socket/server.log" -o "-k $socket -c listen_addresses='' 
 }
 
 phase="tests with PostgreSQL"
-echo "Running tests with disposable PostgreSQL"
+echo "Running tests with disposable PostgreSQL" >&"$diagnostics"
 run_tests "$@"
