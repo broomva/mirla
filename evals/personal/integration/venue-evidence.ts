@@ -9,6 +9,44 @@ function hasNonEmptyId(value: string): boolean {
 	return typeof value === "string" && value.trim().length > 0;
 }
 
+// The local journey bills one compute per decision and zero for each
+// handoff tool and the accepted answer. Missing zeroes are still missing proof.
+function settled({ ledger, decisions }: JourneyReport, operation: string) {
+	const expected = decisions.flatMap((d) =>
+		d.kind === "call" || d.kind === "answer" ? [d.actual, 0] : [d.actual],
+	);
+	if (
+		!decisions.length ||
+		ledger.inferences.total !== decisions.length ||
+		ledger.billingReceipts.length !== expected.length ||
+		ledger.held !== 0 ||
+		ledger.pendingReceipts !== 0
+	)
+		return false;
+	const ids = new Set<string>();
+	let spent = 0;
+	for (const row of ledger.billingReceipts) {
+		if (
+			!hasNonEmptyId(row.operationId) ||
+			ids.has(row.operationId) ||
+			row.held !== 0 ||
+			row.invalid !== false ||
+			row.state !== "settled" ||
+			typeof row.spent !== "number" ||
+			!Number.isFinite(row.spent) ||
+			row.spent < 0 ||
+			(row.operationId === operation && row.spent !== 0)
+		)
+			return false;
+		const index = expected.indexOf(row.spent);
+		if (index < 0) return false;
+		expected.splice(index, 1);
+		ids.add(row.operationId);
+		spent += row.spent;
+	}
+	return ids.has(operation) && Number.isFinite(spent) && spent === ledger.spend;
+}
+
 export function venueGrade(report: JourneyReport): TaskCorrectness {
 	const { ledger, replay, request, storageVerification: storage } = report;
 
@@ -39,6 +77,7 @@ export function venueGrade(report: JourneyReport): TaskCorrectness {
 
 	const [source] = currentSources;
 	if (
+		typeof source.artifact !== "string" ||
 		source.version !== report.version ||
 		source.artifact !== request.artifact
 	) {
@@ -54,6 +93,7 @@ export function venueGrade(report: JourneyReport): TaskCorrectness {
 	if (
 		!hasNonEmptyId(delivery.operationId) ||
 		!hasNonEmptyId(delivery.resultId) ||
+		typeof delivery.text !== "string" ||
 		delivery.outcome !== "accepted" ||
 		delivery.reopened !== true ||
 		delivery.matchesText !== true ||
@@ -84,23 +124,7 @@ export function venueGrade(report: JourneyReport): TaskCorrectness {
 		) ||
 		replay.rootIdleStatus !== "idle" ||
 		replay.branchReplayStatuses.some((entry) => entry.status !== "idle") ||
-		!ledger.billingReceipts.some(
-			(row) => row.operationId === notice.operationId,
-		) ||
-		new Set(ledger.billingReceipts.map((row) => row.operationId)).size !==
-			ledger.billingReceipts.length ||
-		ledger.billingReceipts.reduce((sum, row) => sum + (row.spent ?? 0), 0) !==
-			ledger.spend ||
-		ledger.held !== 0 ||
-		ledger.pendingReceipts !== 0 ||
-		ledger.billingReceipts.some(
-			(receipt) =>
-				receipt.held !== 0 ||
-				receipt.invalid !== false ||
-				receipt.state !== "settled" ||
-				receipt.spent === null ||
-				receipt.spent < 0,
-		) ||
+		!settled(report, delivery.operationId) ||
 		replay.extraInferences !== 0 ||
 		replay.extraSpend !== 0 ||
 		replay.extraHeld !== 0 ||

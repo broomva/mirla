@@ -22,6 +22,23 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 		expect(venueGrade(incomplete)).toBe("pending");
 		const [notice] = ledger.notices;
 		const [delivery] = storage.reopenedDeliveries;
+		const missingCharge = structuredClone(report);
+		const zero = missingCharge.ledger.billingReceipts.find(
+			(r) => r.operationId === notice.operationId,
+		);
+		if (!zero) throw Error("Missing local receipt");
+		Reflect.deleteProperty(zero, "spent");
+		expect(venueGrade(missingCharge)).toBe("pending");
+		const extra = { ...zero, operationId: crypto.randomUUID() };
+		expect(
+			venueGrade({
+				...report,
+				ledger: {
+					...ledger,
+					billingReceipts: [...ledger.billingReceipts, extra],
+				},
+			}),
+		).toBe("pending");
 		for (const patch of [
 			{ goalAccessible: false },
 			{ peerBlockedFromGoal: false },
@@ -76,6 +93,9 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				{ invalid: true },
 				{ state: "started" },
 				{ spent: null },
+				{ spent: Number.NaN },
+				{ spent: Infinity },
+				{ operationId: "" },
 			].map((change) => ({
 				billingReceipts: ledger.billingReceipts.map((row) => ({
 					...row,
