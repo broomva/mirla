@@ -20,7 +20,6 @@ type Event =
 async function exchange(line: string) {
 	const request = JSON.parse(line);
 	const turn = history.length + 1;
-	assert.deepEqual(Object.keys(request).sort(), ["command", "session", "turn"]);
 	assert(
 		typeof request.session === "string" &&
 			/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
@@ -28,13 +27,11 @@ async function exchange(line: string) {
 			),
 	);
 	session ??= request.session;
-	assert(
-		request.session === session &&
-			turn <= 3 &&
-			request.turn === turn &&
-			request.command === commands[turn - 1],
-	);
-	history.push(request.command);
+	// Compare the complete frame before dispatch. Parsing alone discards duplicate keys.
+	assert(turn <= commands.length);
+	const command = commands[turn - 1];
+	assert.equal(line, JSON.stringify({ session, turn, command }));
+	history.push(command);
 	const events: Event[] = ["request.accepted"];
 	const artifact =
 		turn === 1

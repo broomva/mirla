@@ -53,7 +53,7 @@ def run(interactive):
         def exchange(request):
             if seen and request["session"] != seen[0][0]["session"]:
                 raise ValueError("Session changed")
-            worker.stdin.write(json.dumps(request).encode() + b"\n")
+            worker.stdin.write(json.dumps(request, separators=(",", ":")).encode() + b"\n")
             worker.stdin.flush()
             response = read_response(worker.stdout)
             check_turn(request, response, len(seen)+1)

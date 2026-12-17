@@ -53,3 +53,31 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	},
 	60000,
 );
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"a duplicate command cannot start a terminal journey",
+	async () => {
+		const line = `{"session":"${crypto.randomUUID()}","turn":1,"command":"quiet","command":"brief"}\n`;
+		const child = Bun.spawn(
+			[process.execPath, "--no-env-file", join(directory, "worker.ts")],
+			{
+				env: {
+					PATH: process.env.PATH,
+					MIRLA_TEST_SOCKET: process.env.MIRLA_TEST_SOCKET,
+				},
+				stdin: new Blob([line]),
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		const [code, output, error] = await Promise.all([
+			child.exited,
+			new Response(child.stdout).text(),
+			new Response(child.stderr).text(),
+		]);
+		expect(code).toBe(1);
+		expect(output).toBe("");
+		expect(error.trim()).toBe("Synthetic worker replay failed");
+	},
+	30000,
+);
