@@ -56,7 +56,7 @@ await syntheticTeam(model, async ({ host, root, peer, db, task }) => {
 		const [row] =
 			await db`select coalesce(sum(spent),0)::int as spent,coalesce(sum(held),0)::int as held,
  (select count(*)::int from agent_event where cause is null) as requests,
- (select count(*)::int from agent_event where kind='work.completed' and finalized) as replies,
+ (select count(*)::int from agent_event where cause is not null) as replies,
  (select count(*)::int from commitment_event where event_id like 'child/%') as wakes,
  (select count(*)::int from delivery_receipt) as notices from billing_usage`;
 		assert.equal(
@@ -154,14 +154,43 @@ await syntheticTeam(model, async ({ host, root, peer, db, task }) => {
 		);
 		assert.equal(controller.signal.aborted, true);
 		const before = calls;
-		assert.equal(
-			(await db`select from agent_event where cause=${id} and not finalized`)
-				.length,
-			1,
-		);
+		// Verify both child charges before granting a replacement lease.
+		// The outbox row alone cannot establish settlement of the tool.
+		async function childReceipts(finalized) {
+			const rows =
+				await db`select f.operation_id,f.capability,u.spent::int as spent,f.evidence,w.evidence as receipt
+ from commitment_effect f join billing_usage u using(operation_id)
+ left join worker_receipt w using(operation_id)
+ where f.task=${branch} and f.revision=1 and u.state='settled' and not u.invalid
+ and u.held=0 and u.person_id=${peer.personId} and u.workspace_id=${peer.workspaceId}
+ and u.goal_id=${peer.goalId} and u.grant_revision=${peer.grantRevision} and u.resource='tokens'
+ order by f.capability`;
+			assert.deepEqual(
+				rows.map((r) => [r.capability, r.spent]),
+				[
+					["agents.message", 0],
+					["compute", 1],
+				],
+			);
+			const [tool] = rows;
+			assert.equal(JSON.parse(tool.evidence).evidence, tool.receipt);
+			const replies =
+				await db`select id from agent_event where branch=${branch} and cause=${id}
+ and sender=${peer.agentId} and recipient=${root.agentId} and revision=1
+ and kind='work.completed' and finalized=${finalized}`;
+			assert.equal(replies.length, 1);
+			assert.deepEqual(JSON.parse(tool.receipt), {
+				event: replies[0].id,
+				branch,
+				kind: "work.completed",
+			});
+			return rows;
+		}
+		const settled = await childReceipts(false);
 		await goals.wake(peer, branch, 1, "resume");
 		assert.equal(await runBranch(host, peer, branch, 1, signal), "complete");
 		assert.equal(calls, before);
+		assert.deepEqual(await childReceipts(true), settled);
 		// Do not forward a completion hook. A new worker reopens the durable inbox.
 		assert.equal(
 			(await createWorker(host, root).dispatch(signal)).status,
