@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { createAgent } from "../../apps/agent";
 import { type Fixture, withFixture } from "../../apps/agent/fixture";
 import { localComputer } from "../../apps/agent/synthetic";
-import { Goals } from "../../packages/commitments/goals";
+import { Goals, UnknownGoalOperation } from "../../packages/commitments/goals";
 import {
 	artifactInput,
 	provision,
@@ -281,19 +281,26 @@ export async function privateComparison(
 						return { actual: 1, evidence: artifact.sha256 };
 					};
 					const before = await ledger();
+					const lookups: string[] = [];
+					const observeLookup = async (id: string) => {
+						lookups.push(id);
+						return lookup(id);
+					};
 					if (!before.settled) {
-						assert.equal(await lookup(crypto.randomUUID()), null);
+						const foreign = crypto.randomUUID();
+						assert.equal(await lookup(foreign), null);
+						await assert.rejects(
+							goals.recover(foreign, observeLookup, task),
+							UnknownGoalOperation,
+						);
+						await assert.rejects(
+							goals.recover(operation, observeLookup, crypto.randomUUID()),
+							/Goal access denied/,
+						);
+						assert.deepEqual(lookups, []);
 						assert.deepEqual(await ledger(), before);
 					}
-					const lookups: string[] = [];
-					const proof = await goals.recover(
-						operation,
-						async (id) => {
-							lookups.push(id);
-							return lookup(id);
-						},
-						task,
-					);
+					const proof = await goals.recover(operation, observeLookup, task);
 					assert.deepEqual(lookups, before.settled ? [] : [operation]);
 					assert.equal(proof, baseline.output);
 					return answer(200, await ledger());

@@ -415,6 +415,7 @@ describe("eve-compat dynamic catalog", () => {
 			);
 		}
 		expect(state.adapterCalls).toHaveLength(0);
+		expect(catalog.receipts()).toHaveLength(first.length);
 		expect(catalog.receipts().every((r) => r.outcome === "denied")).toBe(true);
 		expect(catalog.receipts().every((r) => r.name === null)).toBe(true);
 
