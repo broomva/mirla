@@ -30,6 +30,8 @@ bun run check
 
 Run the commands with Bash and Python 3.10 or newer on macOS or Linux. The fast check runs Biome, TypeScript and service-free tests. PostgreSQL and Docker suites skip.
 
+Try the [local dialogue](evals/personal/AGENTS.md#reconnecting-dialogue) with `bash scripts/check.sh dialogue --interactive`. Enter `brief`, `correct` and `quiet` to exercise a correction across worker reconnects using synthetic data and a scripted model.
+
 CI runs the frozen install and `bun run check`. This runs both static checks and the test graph with a fresh local PostgreSQL cluster. Docker tests skip unless you supply a [local socket and approved image](packages/sandbox/README.md#local-tests). Install PostgreSQL server tools (`initdb`, `postgres`, `pg_ctl`) on PATH or expose their directory through `pg_config --bindir`. Run as a non-root user. No running service, provider account or credentials are needed.
 
 Each run creates a private Unix socket and disables TCP connections. The runner stops PostgreSQL and removes its temporary directory on exit. If a phase fails or you interrupt it, fix the reported problem and rerun the command.
