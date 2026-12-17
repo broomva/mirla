@@ -46,6 +46,8 @@ const itinerary =
 	free && new URL(import.meta.url).searchParams.has("itinerary");
 const reconnect =
 	itinerary && new URL(import.meta.url).searchParams.has("reconnect");
+const portable =
+	reconnect && new URL(import.meta.url).searchParams.has("portable");
 const initiative = new URL(import.meta.url).searchParams.has("initiative");
 const privateMode = image !== undefined || socket !== undefined;
 if (terminal && (privateMode || initiative || !process.env.MIRLA_TEST_SOCKET))
@@ -187,7 +189,7 @@ async function startBunWorkerControl({ secret, adminKey }) {
 			"--no-env-file",
 			WORKER_CONTROL_SCRIPT,
 			...(reconnect
-				? ["--reconnect"]
+				? [portable ? "--portable" : "--reconnect"]
 				: itinerary
 					? ["--read"]
 					: free
@@ -1075,6 +1077,7 @@ describe(suite, () => {
 						? {
 								baseUrl,
 								bearer: tokenA,
+								portable,
 								interruptFirstRead: new URL(import.meta.url).searchParams.has(
 									"interruptFirstRead",
 								),

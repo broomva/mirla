@@ -243,6 +243,8 @@ async function replay(
 			if (!free) assert.equal(r.spent, turn);
 			else {
 				assert(validSpend(previousSpend, r.spent));
+				if (reconnect?.portable && reconnect.interruptFirstRead)
+					assert.equal(r.spent, previousSpend + (r.readId ? 3 : 1));
 				previousSpend = r.spent;
 			}
 			assert.equal(r.held, 0);
@@ -313,7 +315,9 @@ async function replay(
 					...r,
 					...(reconnect ? { output } : {}),
 					mode: reconnect
-						? "reconnect"
+						? reconnect.portable
+							? "portable-reconnect"
+							: "reconnect"
 						: itinerary
 							? "itinerary"
 							: free

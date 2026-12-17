@@ -50,7 +50,7 @@ Run `bun run check evals/personal/integration/portable.test.ts evals/personal/in
 
 For a successful read, inspect the private feedback in `ctx.recent.at(-2)` and the ordered dialogue in `ctx.recent.at(-1)` at the second inference. Parse both as JSON. The tool receipt in `ctx.evidence` contains a private marker. The harness checks the feedback digest against published bytes independently on release and replay. The assistant's delivered answer can quote the synthetic file. A quiet turn adds only a user message. Expect two read answers separated by a yield to cost 3, 1 and 3 synthetic units, with one unit for each read. Free-form grades remain pending.
 
-Withdrawal during refresh must stop the next inference and delivery. Losing the feedback digest must block replay. The earlier Eve terminal and recovery controls still use the worker with a zero-cost fixture reader, empty input and journaled synthetic evidence. They do not exercise this portable path.
+Withdrawal during refresh must stop the next inference and delivery. Losing the feedback digest must block replay. The earlier Eve terminal and recovery controls still use the worker with a zero-cost fixture reader, empty input and journaled synthetic evidence. Run [the terminal exercise](../../scripts/eve-compat/README.md#reconnect-after-an-interrupted-model-response) with `bash scripts/check.sh eve-reconnect --portable` and the three documented input lines to exercise this portable path. A changed receipt digest must withhold output until the original proof is available.
 
 ### Recover an interrupted portable read response
 

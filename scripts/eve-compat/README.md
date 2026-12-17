@@ -103,10 +103,18 @@ The first post-read model decision goes into a local adapter receipt and the ada
 
 Expect Hall B at 09:00 UTC and Hall D at 11:30 UTC, then silence. The first stderr receipt must include `workspace.read.verified` and `model.reconciled`. Verify a single dialogue, history lengths 1/3/5, cumulative spend 2/4/5 and zero holds. Free-form grades remain pending. Inputs without an itinerary read exercise client replacement alone.
 
-The default exercise checks that only the first read reconciles. To inject a trusted synthetic adapter with different timing, make these changes in an isolated local copy of this directory.
+To use the portable agent with the same inputs, run the following command. Append `--interactive` after `--portable` for terminal input in place of the pipe.
 
-1. In [test/reconnect.mjs](test/reconnect.mjs), remove `&interruptFirstRead` from the import. This relaxes only the client timing assertion.
-2. Create `custom-terminal.mjs` alongside [terminal-server.mjs](terminal-server.mjs). Import `runTerminal` from `./terminal-server.mjs`, define your model factory and lookup, then call `await runTerminal(makeModel, { dogfood: true, free: true, itinerary: true, lookup })`. Supply an independent async lookup by original model operation ID, returning the [exact adapter receipt](../../evals/personal/AGENTS.md#reconcile-an-interrupted-itinerary-response) or null. Never send receipt contents through Eve.
+```sh
+printf '%s\n' 'Read the itinerary' 'Check the itinerary again' 'Stay quiet' | bash scripts/check.sh eve-reconnect --portable
+```
+
+Expect the same two lines and silence. Capture stdout separately and compare the exact lines `Venue Hall B, 09:00 UTC.` and `Venue Hall D, 11:30 UTC.` including each final LF. In `portable-reconnect` receipts expect cumulative spend 3/6/7. Each successful portable read costs one synthetic unit. The default worker reader costs zero. The bridge publishes the correction before turn two. Eve carries opaque calls while `createAgent` runs in the local worker process.
+
+Both built-in exercises check that only the first read reconciles. To inject a trusted synthetic adapter with different timing, make these changes in an isolated local copy of this directory.
+
+1. In [test/reconnect.mjs](test/reconnect.mjs) or [test/portable-reconnect.mjs](test/portable-reconnect.mjs) for the portable exercise, remove `&interruptFirstRead` from the import. This disables the built-in timing expectation and portable scripted cost assertion. Ledger verification still applies.
+2. Create `custom-terminal.mjs` alongside [terminal-server.mjs](terminal-server.mjs). Import `runTerminal` from `./terminal-server.mjs`, define your model factory and lookup, then call `await runTerminal(makeModel, { dogfood: true, free: true, itinerary: true, lookup })`. Supply an independent async lookup by original model operation ID, returning the [exact adapter receipt](../../evals/personal/AGENTS.md#reconcile-an-interrupted-itinerary-response) or null. For `--portable`, also set `portable: true` in the options. Request `workspace.read` with input `JSON.stringify({ revisionId: ctx.assignment.inputs.itinerary })`. Follow the [portable receipt contract](../../evals/personal/AGENTS.md#recover-an-interrupted-portable-read-response) for the private marker and digest of the exact transient feedback. Never send receipt contents through Eve.
 3. In [test/compat.mjs](test/compat.mjs), change the terminal branch of `WORKER_CONTROL_SCRIPT` from `"terminal-server.mjs"` to `"custom-terminal.mjs"`. The harness starts this Bun process with the local bridge settings. Run the same command above in that checkout. For an adapter that interrupts only the second read, verify the lookup matches the second post-read operation and only turn two reports `model.reconciled`.
 
 Run `bun run check scripts/eve-compat/reconnect.test.mjs` for the signed controls. Missing proof or a changed or withdrawn source must leave the interrupted operation pending without delivery. A pending resume returns HTTP 422 with `recovery_pending`. The operator can retry while the bridge survives. The command exits on pending and discards the fixture.
