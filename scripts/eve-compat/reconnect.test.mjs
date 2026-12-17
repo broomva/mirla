@@ -4,6 +4,7 @@ import { call, scripted, wait } from "../../apps/worker/handoff";
 import { withDialogue } from "../../evals/personal/integration/dialogue";
 import { callControlEndpoint } from "./protocol.mjs";
 import { listen } from "./serve.mjs";
+import { confirmOutput } from "./terminal-client.mjs";
 import { terminalRoute } from "./terminal-server.mjs";
 
 const principal = "mirla-compat:user:principal-a";
@@ -197,9 +198,22 @@ async function exercise(scenario, s) {
 				check(await send("output", key), 403);
 				expect(writes).toHaveLength(0);
 			} else {
-				// Drop the acknowledgement. Only an independent status read can resolve it.
-				await send("display", payload);
-				const confirmed = scenario === "recovered";
+				const actions = [];
+				const admin = async (action, body) => {
+					actions.push(action);
+					const response = await send(action, body);
+					if (action === "display" || scenario === "lost-status")
+						throw Error("Synthetic transport failure");
+					return response;
+				};
+				const confirmed =
+					scenario === "recovered" || scenario === "lost-status";
+				const result = confirmOutput(admin, key, s.session, operation, text);
+				if (scenario === "recovered") expect(await result).toBe("confirmed");
+				else await expect(result).rejects.toThrow("Terminal output unknown");
+				expect(actions).toEqual(["display", "output"]);
+				expect(writes).toEqual([Buffer.from(`${text}\n`)]);
+				// The bridge can still have a full count when the client lost both replies.
 				for (let i = 0; i < 2; i++)
 					check(
 						await send("output", key),
@@ -207,7 +221,8 @@ async function exercise(scenario, s) {
 						evidence(confirmed ? "confirmed" : "unknown"),
 					);
 				check(await send("display", payload), 403);
-				check(await send("input", next), confirmed ? 200 : 403);
+				if (scenario !== "lost-status")
+					check(await send("input", next), confirmed ? 200 : 403);
 				expect(writes).toEqual([Buffer.from(`${text}\n`)]);
 			}
 			expect(state.lookups).toBe(3);
@@ -231,6 +246,7 @@ async function exercise(scenario, s) {
 }
 for (const scenario of [
 	"recovered",
+	"lost-status",
 	"silent",
 	"short",
 	"lost-count",

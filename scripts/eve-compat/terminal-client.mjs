@@ -79,7 +79,15 @@ async function sendAndStop(connection, session, message) {
 
 // A lost write acknowledgement can only be reconciled by reading the
 // surviving bridge. Never retry the write or print a fallback locally.
-async function outputStatus(admin, key, dialogue, operation) {
+export async function confirmOutput(admin, key, dialogue, operation, text) {
+	if (text !== null) {
+		const digest = createHash("sha256").update(`${text}\n`).digest("hex");
+		try {
+			await admin("display", { ...key, operation, digest });
+		} catch {
+			// The bridge may have written before the transport failed.
+		}
+	}
 	try {
 		const { status, data } = await admin("output", key);
 		if (
@@ -94,7 +102,7 @@ async function outputStatus(admin, key, dialogue, operation) {
 	} catch {
 		// A missing witness leaves the delivery unknown.
 	}
-	return "unknown";
+	throw Error("Terminal output unknown");
 }
 
 async function replay(
@@ -290,24 +298,14 @@ async function replay(
 				assert(typeof text === "string" && /^[ -~]{1,240}$/.test(text));
 				if (!reconnect) writeFileSync(3, `${text}\n`);
 			}
-			const operation = r.operation;
-			if (reconnect) {
-				if (!silent) {
-					const digest = createHash("sha256").update(`${text}\n`).digest("hex");
-					try {
-						await admin("display", { ...key, operation, digest });
-					} catch {
-						// The bridge may have written before the transport failed.
-					}
-				}
-				output = await outputStatus(
+			if (reconnect)
+				output = await confirmOutput(
 					admin,
 					key,
 					binding.data.dialogue,
-					operation,
+					r.operation,
+					text,
 				);
-				if (output === "unknown") throw Error("Terminal output unknown");
-			}
 			process.stderr.write(
 				`${JSON.stringify({
 					...r,
