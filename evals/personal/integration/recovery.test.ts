@@ -124,11 +124,14 @@ for (const mode of [
 				if (twice) {
 					await interrupt("replacement", 87);
 					const [row] =
-						await db`select recovering,status from dialogue where turn=2`;
+						await db`select recovering,status from dialogue where session=${s.session} and turn=2`;
 					expect(row).toEqual({ recovering: true, status: null });
-					const [task] =
+					const tasks =
 						await db`select t.id,t.lease_end::text as expiry,t.fence,t.goal,t.execution,t.revision,x.goal_id,x.grant_revision,d.previous_fence
-from commitment_task t join identity_execution x on x.execution_id=t.execution join dialogue d on d.execution=t.execution where t.fence is not null`;
+from commitment_task t join identity_execution x on x.execution_id=t.execution join dialogue d on d.execution=t.execution
+where d.session=${s.session} and d.turn=2 and t.parent is null and t.fence is not null`;
+					expect(tasks).toHaveLength(1);
+					const [task] = tasks;
 					expect(task.fence).not.toBe(task.previous_fence);
 					checkExpired = async () => {
 						const execution = {
@@ -169,9 +172,9 @@ from commitment_task t join identity_execution x on x.execution_id=t.execution j
 						await expectBlocked();
 					};
 					// Reservation alone is insufficient. A replacement must have claimed the task.
-					await db`update dialogue set previous_fence=${task.fence} where turn=2`;
+					await db`update dialogue set previous_fence=${task.fence} where session=${s.session} and turn=2`;
 					await noLookup();
-					await db`update dialogue set previous_fence=${task.previous_fence} where turn=2`;
+					await db`update dialogue set previous_fence=${task.previous_fence} where session=${s.session} and turn=2`;
 					// A bound reply may already be in flight. Never resume it here.
 					await db`update delivery_policy set reply_execution=${task.execution},reply_fence=${task.fence} where goal=${task.goal}`;
 					await noLookup();
