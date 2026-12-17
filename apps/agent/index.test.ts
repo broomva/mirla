@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { Billing } from "../../packages/billing";
-import type { Context, Decision } from "../../packages/runtime";
+import type { Context, Decision, Runtime } from "../../packages/runtime";
 import { digest } from "../../packages/sandbox";
 import { withFixture } from "./fixture";
-import { createAgent } from "./index";
+import { type AgentHost, createAgent } from "./index";
 import { localComputer, synthetic } from "./synthetic";
 
 test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
@@ -280,5 +280,85 @@ for (const reason of ["policy withdrawal", "deadline", "post-guard expiry"]) {
 			});
 		},
 		30000,
+	);
+}
+
+for (const optIn of [false, true]) {
+	test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+		`Portable file host requires explicit reply opt-in (${optIn})`,
+		async () => {
+			await withFixture(
+				async (f) => {
+					let accepted = 0;
+					let policies = 0;
+					const contexts: Context[] = [];
+					const delivery: Runtime["delivery"] = {
+						maximum: 1,
+						async run(_input, d) {
+							await d.guard();
+							accepted++;
+							return { actual: 0, evidence: "accepted" };
+						},
+					};
+					const host: AgentHost = {
+						db: f.db,
+						clock: () => new Date(),
+						key: () => new Uint8Array(32),
+						leaseMs: 60000,
+						start: () => ({
+							identity: f.identity,
+							profile: "synthetic",
+							policy: async (proposal) => {
+								if (proposal.kind === "answer") policies++;
+								return "allow";
+							},
+							lookup: async () => null,
+							delivery,
+							...(optIn ? { reply: delivery } : {}),
+							model: {
+								profile: "synthetic",
+								levels: new Map([["default", 1]]),
+								async *stream(ctx, d) {
+									await d.guard();
+									contexts.push(ctx);
+									yield "";
+									const decision: Decision =
+										contexts.length === 1
+											? { kind: "answer", text: "Local reply" }
+											: { kind: "yield", question: "Await evidence" };
+									return { actual: 1, decision };
+								},
+							},
+						}),
+					};
+					const file = { export: f.workspace.export };
+					for (const bad of [
+						{ ...f, file },
+						{ file, computer: {} },
+						{ file: undefined },
+					])
+						expect(() =>
+							createAgent(
+								host,
+								f.execution,
+								bad as unknown as { file: typeof file },
+							),
+						).toThrow("Expected an isolated file reader");
+					const agent = createAgent(host, f.execution, { file });
+					const result = await agent.dispatch(
+						new AbortController().signal,
+						"request",
+					);
+					expect(result.status).toBe(optIn ? "complete" : "waiting");
+					expect(contexts[0].capabilities).toContain("workspace.read");
+					expect(contexts[0].capabilities).not.toContain("memory.search");
+					expect(accepted).toBe(optIn ? 1 : 0);
+					expect(policies > 0).toBe(optIn);
+					if (!optIn) expect(contexts[1].recent).toContain("Denied: notify");
+				},
+				{ notify: true },
+			);
+		},
+		20000,
 	);
 }

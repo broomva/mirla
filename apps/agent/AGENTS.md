@@ -1,6 +1,8 @@
 # Portable personal tools
 
-From the [application index](../AGENTS.md), follow [createAgent](index.ts) through the [worker](../worker/AGENTS.md) and [shared runtime](../../packages/runtime/README.md). Supply trusted services for one admitted execution, a compatible model profile, current identity checks, policy and operation lookup. The host controls the optional file execution and [local computer](../../packages/sandbox/README.md#local-tests). This entry point has no outbound delivery route.
+From the [application index](../AGENTS.md), follow [createAgent](index.ts) through the [worker](../worker/AGENTS.md) and [shared runtime](../../packages/runtime/README.md). Supply trusted services for one admitted execution, a compatible model profile, current identity checks, policy and operation lookup. The host controls the optional file execution and [local computer](../../packages/sandbox/README.md#local-tests). Answers are denied by default. A trusted host may explicitly supply a per-turn `reply` adapter from `start`. The shared worker checks the notify grant, policy, lease and budget. The adapter must guard acceptance and verify its destination. Passing ordinary worker services alone does not enable replies.
+
+For a single read capability supply `{ file: { export } }` instead of the full service set. Mixing the file reader with full services or a computer fails at construction. The host must bind the exact execution and authorized revision. The agent uses the same workspace reader and refreshes the result before the next inference. See the [portable dialogue controls](../../evals/personal/AGENTS.md#portable-agent-dialogue).
 
 The model can call only tools in its assignment. Pass JSON objects as input.
 

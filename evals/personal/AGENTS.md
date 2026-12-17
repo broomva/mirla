@@ -44,6 +44,14 @@ This fixture covers a single default-level model operation with a surviving data
 
 Run `bun run check evals/personal/integration/itinerary.test.ts` for the [optional itinerary reader](../../scripts/eve-compat/README.md#read-a-synthetic-itinerary). Verify published bytes separately from delivery. Withdrawal must block replay. Keep free-form correctness pending.
 
+### Portable agent dialogue
+
+Run `bun run check evals/personal/integration/portable.test.ts evals/personal/integration/portable-authority.test.ts` with disposable PostgreSQL. Use `withDialogue(exercise, { free: true, itinerary: true, portable: true })` and `await connect(session, model)(turn, message)` on the server with a fresh model per turn. Submit only the new message and ordinal. The [portable agent](../../apps/agent/AGENTS.md) dispatches the worker with a single file service and the local reply adapter. It can answer, yield or request one `workspace.read` with `input: JSON.stringify({ revisionId: ctx.assignment.inputs.itinerary })`. The file belongs to the original mandate. Each request has a separate execution. The host checks both scopes and the current pin around export.
+
+For a successful read, inspect the private feedback in `ctx.recent.at(-2)` and the ordered dialogue in `ctx.recent.at(-1)` at the second inference. Parse both as JSON. The tool receipt in `ctx.evidence` contains a private marker. The harness checks the feedback digest against published bytes independently on release and replay. The assistant's delivered answer can quote the synthetic file. A quiet turn adds only a user message. Expect two read answers separated by a yield to cost 3, 1 and 3 synthetic units, with one unit for each read. Free-form grades remain pending.
+
+Withdrawal during refresh must stop the next inference and delivery. Losing the feedback digest must block replay. Portable interruptions stay pending. The earlier Eve terminal and recovery controls still use the worker with a zero-cost fixture reader, empty input and journaled synthetic evidence. They do not exercise this portable path.
+
 ### Reconcile an interrupted itinerary response
 
 Run `bun run check evals/personal/integration/read-recovery.test.ts`. If the adapter disconnects during the second inference, preserve the exact `ctx.evidence[0]` string in the independent model receipt as `readEvidence`. Use the original operation ID, profile, ordered dialogue history, actual usage and terminal answer or yield. Only the trusted adapter can supply the receipt to `reconcileDialogue(session, turn, lookup)`. Never reconstruct it from the pending request.
