@@ -167,8 +167,8 @@ async function readHistory(
  and t.goal=g.id and f.revision=g.revision and f.capability='notify') as settled from dialogue d join conversation c on c.id=d.session join identity_execution x on d.execution=x.execution_id
  join commitment_goal g using(person_id,workspace_id,goal_id)
  cross join lateral (select count(*)=count(distinct operation_id) as unique_usage,
- coalesce(bool_and(not b.invalid and b.resource='tokens' and b.grant_revision=x.grant_revision
- and b.held=case when b.state in ('reserved','started','pending') then b.maximum else 0 end),true) as scoped,
+ coalesce(bool_and((not b.invalid and b.resource='tokens' and b.grant_revision=x.grant_revision
+ and b.held=case when b.state in ('reserved','started','pending') then b.maximum else 0 end) is true),true) as scoped,
  jsonb_agg(to_jsonb(b) - 'held' - 'allocated' - 'released' order by operation_id) is not distinct from
  (select jsonb_agg(to_jsonb(raw) order by operation_id) from billing_receipts raw
  where raw.person_id=x.person_id and raw.workspace_id=x.workspace_id and raw.goal_id=x.goal_id) as consistent,
