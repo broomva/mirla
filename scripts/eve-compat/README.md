@@ -91,7 +91,7 @@ On 16 December 2026 at 21:30 UTC the registry timestamps and integrity values of
 
 Changing the root Biome config, TypeScript config, package manifest, Bun lock or runtime source individually changed both Turbo lint and typecheck hashes in a disposable checkout. Service tests remain uncached.
 
-## Reconnect after an interrupted read
+## Reconnect after an interrupted model response
 
 Use the same frozen installs and synthetic inputs. Run the following from the repository root, or use `bash scripts/check.sh eve-reconnect --interactive` for up to six lines.
 

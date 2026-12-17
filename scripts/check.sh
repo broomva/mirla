@@ -84,6 +84,9 @@ run_tests() {
     env -i PATH="$PATH" MIRLA_TEST_SOCKET="$MIRLA_TEST_SOCKET" node --test --test-timeout=30000 scripts/eve-compat/test/compat.mjs
   elif (( $# )); then
     bun --no-env-file test "$@"
+  elif [[ $mode == full ]]; then
+    # The workspace pools share one disposable PostgreSQL connection limit.
+    node_modules/.bin/turbo run test --cache=local:rw --concurrency=2
   else
     node_modules/.bin/turbo run test --cache=local:rw
   fi
