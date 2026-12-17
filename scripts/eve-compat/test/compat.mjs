@@ -1134,6 +1134,16 @@ describe(suite, () => {
 							e.data.deliveryId === stale.deliveryId,
 					);
 					assert.ok(start >= 0);
+					const opened = events
+						.slice(0, start)
+						.filter(
+							(e) =>
+								e.type === "interaction.opened" &&
+								e.data.interactionId === next.interactionId,
+						);
+					assert.equal(opened.length, 1);
+					const pendingCall = opened[0].data.subject.callId;
+					assert.match(pendingCall, /\S/);
 					const facts = events.slice(start);
 					assert.equal(
 						facts.some((e) => e.type === "response.submitted"),
@@ -1152,8 +1162,8 @@ describe(suite, () => {
 					assert.deepEqual(
 						facts
 							.filter((e) => e.type === "call.settled")
-							.map((e) => e.data.outcome),
-						["rejected"],
+							.map((e) => [e.data.callId, e.data.outcome]),
+						[[pendingCall, "rejected"]],
 					);
 					assert.deepEqual(await adminCall("attempts"), { attempts: 1 });
 					assert.deepEqual(await adminCall("state"), after);

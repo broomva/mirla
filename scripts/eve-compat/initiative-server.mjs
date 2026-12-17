@@ -120,7 +120,7 @@ await syntheticTeam(model, async ({ host, root, peer, db, task }) => {
 		const [{ id, branch }] = requests;
 		if (retire) {
 			const before = calls;
-			await db`update agent_identity set state='retired' where person_id='owner' and agent_id=${peer.agentId}`;
+			await db`update agent_identity set state='retired' where person_id=${peer.personId} and agent_id=${peer.agentId}`;
 			await assert.rejects(
 				runBranch(host, peer, branch, 1, signal),
 				ExecutionDenied,
