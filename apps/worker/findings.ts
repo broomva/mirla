@@ -117,11 +117,31 @@ export async function dispatchFinding(
 		const match = await eligible(tx, e, task, event);
 		if (!match) return null;
 		const { g, s, ref } = match;
+		// A failed publication transaction leaves no artifact or terminal turn.
+		// Only a newer, currently authorized event may retire the expired lease,
+		// and only with the original compute receipt. Never retry its decision.
 		if (
+			g.fence &&
+			g.reason === "finding pending" &&
+			g.state === "waiting" &&
+			!g.wake_at
+		) {
+			const [retired] = await tx`update agent_finding_turn t set outcome='stale'
+ from commitment_task c, commitment_effect f, billing_usage u, agent_finding_event v
+ where t.task=${task} and t.mandate=${g.revision} and t.outcome is null
+ and c.id=t.task and c.fence=t.fence and c.lease_end<=clock_timestamp()
+ and v.id=t.event and v.id<>${event} and v.correlation=${ref.recordId}
+ and f.task=t.task and f.operation_id=t.operation_id and f.revision=t.mandate
+ and f.capability='compute' and f.evidence=t.operation_id
+ and u.operation_id=f.operation_id and u.state='settled' and not u.invalid and u.held=0
+ returning t.task`;
+			if (!retired) return null;
+			await tx`update commitment_task set fence=null,lease_end=null,execution=null,reason='await finding' where id=${task}`;
+		} else if (
 			g.fence ||
 			g.wake_at ||
-			(g.state === "waiting" && g.reason !== "await finding") ||
-			(g.checkpoint && g.reason !== "await finding")
+			g.state !== "waiting" ||
+			g.reason !== "await finding"
 		)
 			return null;
 		const [blocked] =

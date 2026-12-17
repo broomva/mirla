@@ -224,6 +224,78 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				expect(await team.db`select from delivery_receipt`).toHaveLength(0);
 			});
 		});
+		test("a correction received during inference runs once after the stale checkpoint", async () => {
+			await withFindings(async (team) => {
+				const { run, id, change, ledger, seen } = await setup(team);
+				let next = "";
+				expect(
+					await run(undefined, {
+						maximum: 1,
+						async decide() {
+							next = await id(
+								(await team.publish("venue", "Maple", change)).revision,
+							);
+							expect(await run(next)).toBe("idle");
+							return {
+								actual: 1,
+								decision: { kind: "publish", artifact: "obsolete" },
+							};
+						},
+					}),
+				).toBe("stale");
+				expect(await run(next)).toBe("published");
+				expect(await run(next)).toBe("idle");
+				expect(seen).toEqual(["Maple"]);
+				expect(await ledger()).toEqual({ calls: 2, held: 0, spent: 2 });
+				expect(
+					await team.db`select from commitment_artifact where artifact='obsolete'`,
+				).toHaveLength(0);
+			});
+		});
+		for (const known of [true, false]) {
+			test(`a later correction requires settlement of an expired turn (known=${known})`, async () => {
+				await withFindings(async (team) => {
+					const { db, task } = team;
+					const { run, id, event, change, ledger, seen } = await setup(team);
+					await db
+						.unsafe(`create function fail_turn() returns trigger language plpgsql as $$
+begin raise exception 'rollback publication'; end $$;
+create trigger abort_turn before update on agent_finding_turn for each row execute function fail_turn();`)
+						.simple();
+					await expect(
+						run(event, {
+							maximum: 1,
+							async decide() {
+								if (!known) throw Error("disconnect");
+								return {
+									actual: 1,
+									decision: { kind: "publish", artifact: "obsolete" },
+								};
+							},
+						}),
+					).rejects.toThrow(known ? "rollback publication" : "disconnect");
+					await db`drop trigger abort_turn on agent_finding_turn`;
+					expect(await db`select from commitment_artifact`).toHaveLength(1);
+					const next = await id(
+						(await team.publish("venue", "Maple", change)).revision,
+					);
+					expect(await run(next)).toBe("idle");
+					await db`update commitment_task set lease_end=clock_timestamp() where id=${task}`;
+					expect(await run(event)).toBe("idle");
+					expect(await run(next)).toBe(known ? "published" : "idle");
+					expect(await run(next)).toBe("idle");
+					expect(seen).toEqual(known ? ["Maple"] : []);
+					expect(await ledger()).toEqual(
+						known
+							? { calls: 2, held: 0, spent: 2 }
+							: { calls: 1, held: 1, spent: 0 },
+					);
+					const [prior] =
+						await db`select outcome from agent_finding_turn where event=${event}`;
+					expect(prior.outcome).toBe(known ? "stale" : null);
+				});
+			});
+		}
 		for (const fault of [
 			"withdraw",
 			"pause",

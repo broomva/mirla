@@ -66,3 +66,5 @@ For SC3 and SC4 use [the local dispatcher](findings.ts) on a dedicated root with
 Inject a bounded `FindingModel`. Its decision receives the outcome, current artifact and approved finding, plus a stable operation ID for accounting. Return actual usage and either a local publication or a silent yield. The dispatcher never sends a notice. Replayed events do no work. Inspect the original turn and artifact for publication evidence. A missing decision stays pending with its hold and requires separate reconciliation.
 
 Run `bun run check apps/worker/findings.test.ts packages/memory`. Compare the new report with the approved correction. Withdraw the grant or edit the target during inference and verify no stale report appears. The synthetic fixture tests local behavior only.
+
+If local publication rolls back after compute settlement, a newer eligible correction can retire the old turn once its lease expires. The dispatcher checks the original operation, settled charge and fence under the goal lock. It never repeats the old decision. Withhold the receipt in the rollback test and verify that even a later correction cannot start.
