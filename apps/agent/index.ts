@@ -14,17 +14,23 @@ import {
 	readers,
 	serializeFeedback,
 	verifyRevision,
+	workspaceReader,
 } from "./reads";
 
 type Adapters = Pick<
 	Runtime,
 	"identity" | "profile" | "model" | "policy" | "lookup"
->;
+> & {
+	// Only a trusted host can opt into a reply adapter for this turn.
+	reply?: Runtime["delivery"];
+};
 export interface AgentHost
 	extends Pick<Host, "db" | "key" | "leaseMs" | "clock"> {
 	start(turn: Parameters<Host["start"]>[0]): Adapters;
 }
-type Services = ReadServices & { computer?: Computer };
+type Services =
+	| (ReadServices & { computer?: Computer })
+	| { file: Pick<ReadServices["workspace"], "export">; computer?: never };
 
 function bounded(name: string, id: string, value: unknown) {
 	const json = serializeFeedback(name, id, value);
@@ -45,8 +51,11 @@ function local(
 	services: Services,
 	execution: Execution,
 ): ReturnType<Host["start"]> {
-	const { model, profile, identity } = adapters;
-	const reads = readers(services, execution);
+	const { model, profile, identity, reply } = adapters;
+	const reads =
+		"file" in services
+			? new Map([["workspace.read", workspaceReader(services.file, execution)]])
+			: readers(services, execution);
 	const tools = new Map<string, () => EveTool>();
 	// This closure belongs to one lease. Durable observations carry no private payload.
 	let pending: ((context: Context, d: Dispatch) => Promise<string>) | undefined;
@@ -141,11 +150,11 @@ function local(
 		identity,
 		tools,
 		policy: (proposal, context, signal) =>
-			proposal.kind === "answer"
+			proposal.kind === "answer" && !reply
 				? Promise.resolve("deny")
 				: adapters.policy(proposal, context, signal),
 		lookup: (id, signal) => adapters.lookup(id, signal),
-		delivery: {
+		delivery: reply ?? {
 			maximum: 1,
 			async run() {
 				throw Error("No delivery route");

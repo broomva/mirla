@@ -48,7 +48,7 @@ For [free-form synthetic messages](scripts/eve-compat/README.md#free-form-synthe
 
 For the optional [Eve comparison](scripts/eve-compat/README.md), use Node 26 and npm 11.19 alongside Bun. Run `(cd scripts/eve-compat && npm ci --ignore-scripts --no-audit --no-fund)` and then `bash scripts/check.sh eve`. Use `bash scripts/check.sh eve-initiative` for [approval restart and delegation](scripts/eve-compat/README.md#approval-and-delegation). With the [local Docker prerequisites](packages/sandbox/README.md#local-tests), run [the private tools comparison](scripts/eve-compat/README.md#private-tools) using `bash scripts/check.sh eve-private`.
 
-Run `bun run check apps/agent` for the [portable tool exercise](apps/agent/AGENTS.md#synthetic-replay) with a scripted model, private workspace, memory, skills and a recoverable follow-up. Isolated compute requires the optional local Docker settings.
+Run `bun run check apps/agent` for the [portable tool exercise](apps/agent/AGENTS.md#synthetic-replay) with a scripted model, private workspace, memory, skills and a recoverable follow-up. Isolated compute requires the optional local Docker settings. The [portable agent dialogue](evals/personal/AGENTS.md#portable-agent-dialogue) exercises two file revisions, a quiet turn and local replies through `createAgent` with disposable PostgreSQL. The Eve terminal controls use a separate worker fixture.
 
 ```sh
 bun test tests/architecture.test.ts

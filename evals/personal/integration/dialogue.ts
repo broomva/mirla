@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { readSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import type { SQL, TransactionSQL } from "bun";
+import { createAgent } from "../../../apps/agent";
 import {
 	type Itinerary,
 	withItinerary,
@@ -36,6 +37,7 @@ type Event =
 	| "request.replayed";
 type Session = {
 	readonly free?: boolean;
+	readonly portable?: boolean;
 	readonly source?: Itinerary;
 	db: SQL;
 	host: Host;
@@ -75,7 +77,7 @@ async function provision({ db, host, root }: Team): Promise<Session> {
 	await db`create table dialogue(session uuid, turn int, message text not null, execution uuid not null unique,
  recovering boolean not null default false, previous_fence uuid, proof text, read_binding text,
  check ((recovering and (previous_fence is not null or read_binding is not null) and proof is not null)
- or (not recovering and previous_fence is null and proof is null)), status text check(status in ('complete','waiting')), calls jsonb, read_id text unique, primary key(session,turn))`;
+ or (not recovering and previous_fence is null and proof is null)), status text check(status in ('complete','waiting')), calls jsonb, read_id text unique, feedback_digest text, primary key(session,turn))`;
 	return {
 		db,
 		host,
@@ -179,7 +181,7 @@ async function readHistory(
 	// in the same snapshot as their costs, without replaying later messages.
 	const usage = { spent: 0, held: 0, pending: 0 };
 	const rows =
-		await tx`select d.turn,d.message,d.status,d.calls,d.read_id,charges.*,
+		await tx`select d.turn,d.message,d.status,d.calls,d.read_id,d.feedback_digest,charges.*,
  cardinality(c.executions) as session_turns, c.executions[d.turn] as admitted,
  (select count(*)::int from commitment_effect f join commitment_task t on t.id=f.task
  where t.goal=g.id and f.capability='compute') as computations,
@@ -219,6 +221,7 @@ async function readHistory(
 		"Incomplete dialogue evidence",
 	);
 	let readId: string | null = null;
+	let readDigest: string | undefined;
 	const history: Message[] = [];
 	let delivery: string | null = null;
 	const reader = new Delivery(joined(tx));
@@ -237,13 +240,14 @@ async function readHistory(
 				row.message === row.mandate.outcome,
 		);
 		if (row.turn === turn && mode === "running") assert.equal(row.status, null);
+		let readCost = 0;
 		if (s.source) {
 			const pinned = row.mandate.inputs.itinerary;
 			assert(typeof pinned === "string");
 			if (row.status === null)
 				assert.equal(pinned, revisionId, "Itinerary changed during dispatch");
 			const reads =
-				await tx`select f.operation_id,f.evidence,b.state,b.spent::int as cost,b.goal_id,b.grant_revision,f.revision,
+				await tx`select f.operation_id,f.evidence,b.state,b.spent::float8 as cost,b.goal_id,b.grant_revision,f.revision,
  b.person_id,b.workspace_id,b.invalid,b.resource,t.parent
  from commitment_effect f join commitment_task t on t.id=f.task left join billing_receipts b using(operation_id)
  where t.goal=${row.id} and f.capability='workspace.read'`;
@@ -257,12 +261,31 @@ async function readHistory(
 						read.parent === null &&
 						read.person_id === e.personId &&
 						read.workspace_id === e.workspaceId &&
-						read.cost === 0 &&
+						read.cost === (s.portable ? 1 : 0) &&
 						read.goal_id === row.goal_id &&
 						read.grant_revision === row.grant_revision &&
 						read.revision === row.revision,
 				);
-				await s.source.verify(tx, pinned, read.operation_id, read.evidence);
+				readCost = read.cost;
+				const expected = await s.source.expected(tx, pinned, read.operation_id);
+				const marker = JSON.stringify({
+					name: "workspace.read",
+					id: read.operation_id,
+					status: "private",
+				});
+				assert.deepEqual(JSON.parse(read.evidence), {
+					evidence: s.portable ? marker : expected,
+				});
+				if (s.portable) {
+					const digest = createHash("sha256").update(expected).digest("hex");
+					if (row.status !== null)
+						assert.equal(
+							row.feedback_digest,
+							digest,
+							"Private feedback changed",
+						);
+					if (row.turn === turn) readDigest = digest;
+				}
 				if (row.turn === turn) readId = read.operation_id;
 			}
 			if (row.status !== null) {
@@ -297,7 +320,7 @@ async function readHistory(
 			assert(
 				row.held === 0 &&
 					row.pending === 0 &&
-					row.spent === costs.reduce((a, b) => a + b, 0),
+					row.spent === costs.reduce((a, b) => a + b, readCost),
 				"Unexpected settled usage",
 			);
 		}
@@ -334,6 +357,7 @@ async function readHistory(
 		history,
 		delivery,
 		readId,
+		readDigest,
 		revisionId,
 		usage,
 		execution: rows[turn - 1]?.execution,
@@ -456,6 +480,8 @@ export async function reconcileDialogue(
 ) {
 	assert(Number.isInteger(turn) && turn >= 1 && turn <= (s.free ? 6 : 3));
 	const pending = { status: "pending" } as const;
+	// Portable reads deliberately journal no replayable private payload.
+	if (s.portable) return pending;
 	const effects = s.source ? 3 : 1;
 	const inspect = async (tx: TransactionSQL) => {
 		const [session] =
@@ -694,6 +720,25 @@ function readRuntime(
 ): Partial<Pick<Runtime, "policy" | "tools">> {
 	const source = s.source;
 	if (!source) return {};
+	if (s.portable)
+		return {
+			async policy(proposal, context, signal) {
+				const revisionId = await reopenForRead(s, turn);
+				if (
+					proposal.kind === "call" &&
+					(models() !== 1 ||
+						proposal.name !== "workspace.read" ||
+						proposal.input !== JSON.stringify({ revisionId }))
+				)
+					return "deny";
+				if (
+					proposal.kind === "model" &&
+					(models() >= 2 || (models() === 1 && !context.evidence.length))
+				)
+					return "deny";
+				return base.policy(proposal, context, signal);
+			},
+		};
 	let used = false;
 	const tool: EveTool = {
 		maximum: 1,
@@ -749,6 +794,7 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 		const delivery = new Delivery(s.db);
 		const calls = new Map<string, number>();
 		let readOperation: string | undefined;
+		let feedbackDigest: string | undefined;
 		let settled: string | undefined;
 		if (e) {
 			if (!recovery) events.push("request.accepted");
@@ -823,11 +869,24 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 							levels: model.levels,
 							async *stream(ctx, d) {
 								await d.guard();
-								const { history } = await reopen(s, turn);
+								const { history, readId, readDigest } = await reopen(s, turn);
 								observed = history;
-								events.push("history.opened");
 								d.signal.throwIfAborted();
-								if (readOperation) {
+								if (s.portable && readId) {
+									assert(calls.size === 1 && !readOperation && readDigest);
+									const feedback = ctx.recent.at(-1);
+									assert(
+										feedback &&
+											createHash("sha256").update(feedback).digest("hex") ===
+												readDigest,
+										"Missing or changed private feedback",
+									);
+									feedbackDigest = readDigest;
+									readOperation = readId;
+									events.push("workspace.read");
+								}
+								events.push("history.opened");
+								if (!s.portable && readOperation) {
 									const [[first, cost]] = calls;
 									assert.equal(ctx.evidence.length, 1);
 									const chain = {
@@ -910,6 +969,10 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 											await d.guard();
 											const current = await readHistory(tx, s, turn, "running");
 											assert.equal(current.execution, e.executionId);
+											if (s.portable) {
+												assert.equal(current.readId, readOperation ?? null);
+												assert.equal(current.readDigest, feedbackDigest);
+											}
 											assert.deepEqual(current.history, observed);
 										},
 									});
@@ -919,25 +982,45 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 					};
 				},
 			};
-			const { status } = await createWorker(host, e).dispatch(
-				signal,
-				"request",
-			);
+			const worker = (h: Host) => {
+				if (!s.portable) return createWorker(h, e);
+				const source = s.source;
+				assert(source);
+				return createAgent(
+					{
+						...h,
+						start(t) {
+							const adapters = h.start(t);
+							return { ...adapters, reply: adapters.delivery };
+						},
+					},
+					e,
+					{
+						file: {
+							async export(scope, id) {
+								assert.deepEqual(scope, e);
+								assert.equal(await reopenForRead(s, turn), id);
+								const file = await source.export(id);
+								assert.equal(await reopenForRead(s, turn), id);
+								return file;
+							},
+						},
+					},
+				);
+			};
+			const { status } = await worker(host).dispatch(signal, "request");
 			events.push("worker.returned");
 			assert(
 				status === "complete" || status === "waiting",
 				"Unsettled dialogue turn",
 			);
 			settled = status;
-			const idle = await createWorker(
-				{
-					...host,
-					start() {
-						throw Error("Idle worker attempted dispatch");
-					},
+			const idle = await worker({
+				...host,
+				start() {
+					throw Error("Idle worker attempted dispatch");
 				},
-				e,
-			).dispatch(signal);
+			}).dispatch(signal);
 			assert.equal(idle.status, "idle");
 		} else events.push("request.replayed");
 		// No replay or successor may observe a settled key until the idle
@@ -946,7 +1029,7 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 			if (e) {
 				await tx`select id from conversation where id=${s.session} for update`;
 				const updated =
-					await tx`update dialogue set status=${settled ?? null},read_id=${readOperation ?? null},calls=${Object.fromEntries(calls)} where execution=${e.executionId} and status is null returning status`;
+					await tx`update dialogue set status=${settled ?? null},read_id=${readOperation ?? null},feedback_digest=${feedbackDigest ?? null},calls=${Object.fromEntries(calls)} where execution=${e.executionId} and status is null returning status`;
 				assert(updated.length === 1 && updated[0].status);
 			}
 			const {
@@ -990,7 +1073,7 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 
 export async function withDialogue(
 	exercise: (session: Session) => Promise<void>,
-	{ free = false, itinerary = false } = {},
+	{ free = false, itinerary = false, portable = false } = {},
 ) {
 	assert(
 		/^\/tmp\/mirla\.[0-9a-f]{32}$/.test(process.env.MIRLA_TEST_SOCKET ?? ""),
@@ -998,12 +1081,14 @@ export async function withDialogue(
 	assert(
 		typeof free === "boolean" &&
 			typeof itinerary === "boolean" &&
+			typeof portable === "boolean" &&
+			(!portable || itinerary) &&
 			(!itinerary || free),
 	);
 	await syntheticTeam(
 		scripted(() => wait),
 		async (team) => {
-			const session = { ...(await provision(team)), free };
+			const session = { ...(await provision(team)), free, portable };
 			if (itinerary)
 				return withItinerary(session.db, session.owner, (source) =>
 					exercise({ ...session, source }),

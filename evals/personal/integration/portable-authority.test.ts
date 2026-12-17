@@ -1,0 +1,178 @@
+import { expect, test } from "bun:test";
+import { call, scripted, wait } from "../../../apps/worker/handoff";
+import { connect, reconcileDialogue, withDialogue } from "./dialogue";
+
+const local = test.skipIf(!process.env.MIRLA_TEST_SOCKET);
+const options = { free: true, itinerary: true, portable: true };
+for (const change of ["withdraw", "correct", "revoke"] as const) {
+	local(
+		`Portable dialogue stops after ${change} during read refresh`,
+		async () => {
+			await withDialogue(async (s) => {
+				const source = s.source;
+				if (!source) throw Error("Missing source");
+				const open = source.export;
+				let exports = 0,
+					calls = 0;
+				source.export = async (id) => {
+					const file = await open(id);
+					if (++exports === 2) {
+						if (change === "revoke")
+							await s.db`update identity_link set revoked_at=clock_timestamp() where link_id=${s.link}`;
+						else await source[change]();
+					}
+					return file;
+				};
+				const send = connect(
+					s,
+					scripted((ctx) => {
+						calls++;
+						return ctx.evidence.length
+							? { kind: "answer", text: "Unexpected" }
+							: call("workspace.read", {
+									revisionId: ctx.assignment.inputs.itinerary,
+								});
+					}),
+				);
+				for (let i = 0; i < 2; i++)
+					await expect(send(1, "Check the itinerary")).rejects.toThrow();
+				expect(exports).toBe(2);
+				expect(calls).toBe(1);
+				expect(await s.db`select from delivery_receipt`).toHaveLength(0);
+				expect(
+					await s.db`select from commitment_effect where capability='workspace.read'`,
+				).toHaveLength(1);
+			}, options);
+		},
+		20000,
+	);
+}
+local(
+	"Portable replay verifies a silent read independently of the model and delivery",
+	async () => {
+		await withDialogue(async (s) => {
+			let calls = 0;
+			const send = connect(
+				s,
+				scripted((ctx) => {
+					calls++;
+					return ctx.evidence.length
+						? wait
+						: call("workspace.read", {
+								revisionId: ctx.assignment.inputs.itinerary,
+							});
+				}),
+			);
+			const receipt = await send(1, "Check quietly");
+			expect(receipt.text).toBeNull();
+			expect(receipt.spent).toBe(3);
+			expect(receipt.held).toBe(0);
+			expect(receipt.readId).toBeTruthy();
+			await s.db`update dialogue set feedback_digest=null where session=${s.session}`;
+			await expect(send(1, "Check quietly")).rejects.toThrow(
+				"Private feedback changed",
+			);
+			await expect(send(2, "Continue")).rejects.toThrow();
+			expect(calls).toBe(2);
+			expect(await s.db`select from delivery_receipt`).toHaveLength(0);
+		}, options);
+	},
+	20000,
+);
+local(
+	"An interrupted portable inference cannot use the legacy read proof",
+	async () => {
+		await withDialogue(async (s) => {
+			let calls = 0,
+				lookups = 0;
+			const send = connect(
+				s,
+				scripted((ctx) => {
+					calls++;
+					if (ctx.evidence.length) throw Error("Synthetic disconnect");
+					return call("workspace.read", {
+						revisionId: ctx.assignment.inputs.itinerary,
+					});
+				}),
+			);
+			await expect(send(1, "Check")).rejects.toThrow();
+			expect(
+				await reconcileDialogue(s, 1, async () => {
+					lookups++;
+					return null;
+				}),
+			).toEqual({ status: "pending" });
+			await expect(send(1, "Check")).rejects.toThrow();
+			expect(lookups).toBe(0);
+			expect(calls).toBe(2);
+			expect(await s.db`select from delivery_receipt`).toHaveLength(0);
+			expect(await s.db`select from billing_usage where held>0`).toHaveLength(
+				1,
+			);
+		}, options);
+	},
+	20000,
+);
+
+local(
+	"Direct replies need policy approval even with a trusted local adapter",
+	async () => {
+		await withDialogue(async (s) => {
+			let calls = 0;
+			const model = scripted(() => {
+				calls++;
+				return { kind: "answer", text: "Local confirmation." };
+			});
+			const first = await connect(s, model)(1, "Please confirm");
+			expect(first.text).toBe("Local confirmation.");
+			expect(first.readId).toBeNull();
+			expect(first.spent).toBe(1);
+			const start = s.host.start;
+			s.host.start = (turn) => ({
+				...start(turn),
+				policy: async (proposal) =>
+					proposal.kind === "answer" ? "deny" : "allow",
+			});
+			await expect(
+				connect(s, model)(2, "Please confirm again"),
+			).rejects.toThrow();
+			expect(calls).toBe(2);
+			expect(await s.db`select from delivery_receipt`).toHaveLength(1);
+			expect(
+				await s.db`select from commitment_effect where capability='workspace.read'`,
+			).toHaveLength(0);
+		}, options);
+	},
+	20000,
+);
+
+local(
+	"Losing the read marker after inference prevents local acceptance",
+	async () => {
+		await withDialogue(async (s) => {
+			let calls = 0;
+			const model = scripted((ctx) => {
+				calls++;
+				if (!ctx.evidence.length)
+					return call("workspace.read", {
+						revisionId: ctx.assignment.inputs.itinerary,
+					});
+				return { kind: "answer", text: "Local reply" };
+			});
+			const decide = model.stream;
+			model.stream = async function* (ctx, d) {
+				const result = yield* decide(ctx, d);
+				if (ctx.evidence.length) {
+					await s.db`update commitment_effect set evidence='{}' where capability='workspace.read'`;
+				}
+				return result;
+			};
+			const send = connect(s, model);
+			await expect(send(1, "Read")).rejects.toThrow();
+			await expect(send(1, "Read")).rejects.toThrow();
+			expect(calls).toBe(2);
+			expect(await s.db`select from delivery_receipt`).toHaveLength(0);
+		}, options);
+	},
+	20000,
+);

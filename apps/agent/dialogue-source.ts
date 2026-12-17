@@ -8,7 +8,7 @@ import {
 	type Execution,
 } from "../../packages/identity";
 import { createWorkspace } from "../../packages/workspace";
-import { serializeFeedback, workspaceReader } from "./reads";
+import { type ReadServices, serializeFeedback, workspaceReader } from "./reads";
 
 export async function withItinerary(
 	db: SQL,
@@ -71,20 +71,19 @@ export async function withItinerary(
 					await reader(JSON.stringify({ revisionId }), id),
 				);
 			},
-			async verify(tx, revisionId, id, evidence) {
+			export: (revisionId) => workspace.export(owner, revisionId),
+			async expected(tx, revisionId, id) {
 				const [file] =
 					await tx`select r.digest,convert_from(r.content,'UTF8') as text,octet_length(r.content) as size from workspace_revision r join workspace_publication using(revision_id)
  where r.revision_id=${revisionId} and r.project_id=${project} and r.path=${path} and encode(sha256(r.content),'hex')=r.digest`;
 				assert(file);
-				assert.deepEqual(JSON.parse(evidence), {
-					evidence: serializeFeedback("workspace.read", id, {
-						revisionId,
-						path,
-						digest: file.digest,
-						size: file.size,
-						text: file.text,
-						truncated: false,
-					}),
+				return serializeFeedback("workspace.read", id, {
+					revisionId,
+					path,
+					digest: file.digest,
+					size: file.size,
+					text: file.text,
+					truncated: false,
 				});
 			},
 			async correct() {
@@ -118,12 +117,8 @@ export async function withItinerary(
 export interface Itinerary {
 	pin(tx: TransactionSQL): Promise<string>;
 	read(revisionId: string, id: string): Promise<string>;
-	verify(
-		tx: TransactionSQL,
-		revisionId: string,
-		id: string,
-		evidence: string,
-	): Promise<void>;
+	export(revisionId: string): ReturnType<ReadServices["workspace"]["export"]>;
+	expected(tx: TransactionSQL, revisionId: string, id: string): Promise<string>;
 	correct(): Promise<void>;
 	withdraw(): Promise<void>;
 }
