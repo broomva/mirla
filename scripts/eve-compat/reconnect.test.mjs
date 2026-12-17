@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { call, scripted, wait } from "../../apps/worker/handoff";
 import { withDialogue } from "../../evals/personal/integration/dialogue";
 import { callControlEndpoint } from "./protocol.mjs";
 import { listen } from "./serve.mjs";
+import { confirmOutput } from "./terminal-client.mjs";
 import { terminalRoute } from "./terminal-server.mjs";
 
 const principal = "mirla-compat:user:principal-a";
@@ -59,7 +61,13 @@ async function exercise(scenario, s) {
 		return state.available ? (receipts.get(id) ?? null) : null;
 	};
 	const makeModel = disconnectingModel(receipts, state);
-	const { route, close } = terminalRoute(s, makeModel, true, lookup);
+	const writes = [];
+	const write = (bytes) => {
+		writes.push(Buffer.from(bytes));
+		if (scenario === "lost-count") throw Error("Unknown after write");
+		return scenario === "short" ? 2 : bytes.length;
+	};
+	const { route, close } = terminalRoute(s, makeModel, true, lookup, write);
 	const [tool, admin, session] = [1, 2, 3].map(() => crypto.randomUUID());
 	const server = listen(route, close, false, tool, admin);
 	const key = { session, turn: 1, callId: "first" };
@@ -89,10 +97,10 @@ async function exercise(scenario, s) {
 			await send("resume", { ...key, session: "other" }),
 		])
 			check(res, 403);
-		for (const action of ["resume", "observe"])
+		for (const action of ["resume", "observe", "output", "display"])
 			check(await send(action, key, false), 401);
 		expect(state.lookups).toBe(0);
-		if (scenario === "recovered" || scenario === "late-revoke") {
+		if (!["withdraw", "correct", "revoke"].includes(scenario)) {
 			check(await send("resume", key), 422, withheld);
 			expect(state.lookups).toBe(1);
 			check(await send("observe", key), 403);
@@ -104,6 +112,7 @@ async function exercise(scenario, s) {
 			check(await send("resume", key), 422, withheld);
 			expect(await ledger(s.db)).toEqual(before);
 			receipt.readEvidence = original;
+			if (scenario === "silent") receipt.decision = wait;
 			for (let i = 0; i < 2; i++)
 				check(await send("resume", key), 200, { callId: key.callId });
 			expect(state.lookups).toBe(3);
@@ -121,6 +130,22 @@ async function exercise(scenario, s) {
 				check(await send("observe", { ...key, ...bad }), 403);
 			const obs = await send("observe", key);
 			expect(obs.status).toBe(200);
+			if (scenario === "silent") {
+				expect(obs.data.text).toBeNull();
+				expect(obs.data.operation).toBeNull();
+				check(await send("output", key), 200, {
+					...key,
+					session: s.session,
+					operation: null,
+					output: "silent",
+				});
+				check(await send("display", { ...key, operation: null }), 403);
+				expect(writes).toHaveLength(0);
+				expect(await ledger(s.db)).toEqual(counts(3, 0, 2, 0, 0));
+				expect(state.calls).toBe(2);
+				check(await send("input", { ...input, turn: 2 }), 200);
+				return;
+			}
 			expect(obs.data).toMatchObject({
 				session: s.session,
 				callId: key.callId,
@@ -139,6 +164,85 @@ async function exercise(scenario, s) {
 			check(await send("observe", key), 403);
 			check(await submit(), 403);
 			check(await send("resume", key), 403);
+			const operation = obs.data.operation;
+			const payload = {
+				...key,
+				operation,
+				digest: createHash("sha256").update(`${text}\n`).digest("hex"),
+			};
+			const evidence = (output) => ({
+				...key,
+				session: s.session,
+				operation,
+				output,
+			});
+			const next = { ...input, turn: 2 };
+			check(await send("output", key), 200, evidence("unknown"));
+			check(await send("input", next), 403);
+			for (const bad of [
+				{ session: "other" },
+				{ turn: 2 },
+				{ callId: "wrong" },
+			]) {
+				check(await send("output", { ...key, ...bad }), 403);
+				check(await send("display", { ...payload, ...bad }), 403);
+			}
+			for (const bad of [{ digest: "wrong" }, { operation: "wrong" }])
+				check(await send("display", { ...payload, ...bad }), 403);
+			expect(writes).toHaveLength(0);
+			if (scenario === "pre-write-withdraw") {
+				await s.source.withdraw();
+				check(await send("display", payload), 422, {
+					withheld: "verification_failed",
+				});
+				check(await send("output", key), 403);
+				expect(writes).toHaveLength(0);
+			} else {
+				const controller = new AbortController();
+				const checking = route("/control/v1/output", key, controller.signal);
+				controller.abort();
+				expect((await checking).status).toBe(403);
+				check(await send("output", key), 200, evidence("unknown"));
+				const actions = [];
+				let statuses;
+				const admin = async (action, body) => {
+					actions.push(action);
+					if (scenario === "concurrent" && action === "display") {
+						const responses = await Promise.all([
+							route("/control/v1/display", body),
+							route("/control/v1/display", body),
+						]);
+						statuses = responses.map((r) => r.status);
+						return { status: 200 };
+					}
+					const response = await send(action, body);
+					if (action === "display" || scenario === "lost-status")
+						throw Error("Synthetic transport failure");
+					return response;
+				};
+				const confirmed = ["recovered", "concurrent", "lost-status"].includes(
+					scenario,
+				);
+				const result = confirmOutput(admin, key, s.session, operation, text);
+				if (scenario === "recovered" || scenario === "concurrent")
+					expect(await result).toBe("confirmed");
+				else await expect(result).rejects.toThrow("Terminal output unknown");
+				expect(actions).toEqual(["display", "output"]);
+				if (scenario === "concurrent") expect(statuses).toEqual([200, 403]);
+				expect(writes).toEqual([Buffer.from(`${text}\n`)]);
+				// The bridge can still have a full count when the client lost both replies.
+				for (let i = 0; i < 2; i++)
+					check(
+						await send("output", key),
+						200,
+						evidence(confirmed ? "confirmed" : "unknown"),
+					);
+				check(await send("display", payload), 403);
+				if (scenario !== "lost-status")
+					check(await send("input", next), confirmed ? 200 : 403);
+				expect(writes).toEqual([Buffer.from(`${text}\n`)]);
+			}
+			expect(state.lookups).toBe(3);
 			expect(await ledger(s.db)).toEqual(counts(4, 0, 2, 0, 1));
 		} else {
 			if (scenario === "withdraw") await s.source.withdraw();
@@ -159,6 +263,12 @@ async function exercise(scenario, s) {
 }
 for (const scenario of [
 	"recovered",
+	"lost-status",
+	"concurrent",
+	"silent",
+	"short",
+	"lost-count",
+	"pre-write-withdraw",
 	"late-revoke",
 	"withdraw",
 	"correct",

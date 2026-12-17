@@ -111,4 +111,12 @@ The default exercise checks that only the first read reconciles. To inject a tru
 
 Run `bun run check scripts/eve-compat/reconnect.test.mjs` for the signed controls. Missing proof or a changed or withdrawn source must leave the interrupted operation pending without delivery. A pending resume returns HTTP 422 with `recovery_pending`. The operator can retry while the bridge survives. The command exits on pending and discards the fixture.
 
+### Check terminal output separately
+
+In reconnect mode, expect `output` values `confirmed`, `confirmed`, then `silent` on stderr. A worker delivery receipt or successful observation alone leaves a nonempty reply `unknown`. After validating the observation, the operator sends the delivery operation and SHA-256 of the exact line including LF to `/control/v1/display`. The surviving Bun bridge reopens the authorized result and attempts one synchronous write to descriptor 3. Only a full byte count confirms local output. This cannot prove anyone saw the line.
+
+If the acknowledgement disappears, query `/control/v1/output` with the same signed operator credentials, Eve session, turn and call ID while the bridge is running. Match the dialogue and operation in the response. This check reopens the latest result without printing, reading the tool again or invoking the model. A lost observation, short write, exception or unavailable witness leaves the client uncertain. Stop on `unknown` and never resend. A verified yield is `silent` and needs no write. The command exits on uncertainty and discards the fixture.
+
+Run `bun --no-env-file test scripts/eve-compat/terminal-sink.test.mjs` for writer controls and the signed check above for lost acknowledgements, mismatched operations, short writes and withdrawal before display.
+
 The supervisor, bridge, database and in-memory receipt survive client replacement within one run. This exercise does not restore a terminated supervisor, repair an interrupted read, or retry an observation lost after release. No provider or external delivery is configured.
