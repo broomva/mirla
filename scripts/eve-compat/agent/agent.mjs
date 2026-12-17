@@ -230,6 +230,16 @@ function buildPlan(options) {
 		};
 	}
 
+	if (process.env.MIRLA_TERMINAL === "1") {
+		const turn = ["brief", "correct", "quiet"].indexOf(lastUser) + 1;
+		if (!turn) throw Error("Unknown synthetic command");
+		return {
+			kind: "tool-call",
+			toolName: "mirla_worker_control",
+			toolCallId: `terminal-${turn}`,
+			input: { turn },
+		};
+	}
 	if (lastUser === "Check the citation") {
 		const input = {};
 		return {

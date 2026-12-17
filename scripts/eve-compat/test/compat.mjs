@@ -38,8 +38,11 @@ import {
 } from "../protocol.mjs";
 
 const { MIRLA_DOCKER_SOCKET: socket, MIRLA_TEST_IMAGE: image } = process.env;
+const terminal = new URL(import.meta.url).searchParams.has("terminal");
 const initiative = new URL(import.meta.url).searchParams.has("initiative");
 const privateMode = image !== undefined || socket !== undefined;
+if (terminal && (privateMode || initiative || !process.env.MIRLA_TEST_SOCKET))
+	throw Error("Use bash scripts/check.sh eve-terminal");
 if (initiative && !process.env.MIRLA_TEST_SOCKET)
 	throw Error(
 		"Use bash scripts/check.sh eve-initiative with disposable PostgreSQL.",
@@ -66,11 +69,13 @@ const admin = randomBytes(32).toString("hex");
 const EVE_BIN = join(COMPAT_ROOT, "node_modules", ".bin", "eve");
 const WORKER_CONTROL_SCRIPT = join(
 	COMPAT_ROOT,
-	initiative
-		? "initiative-server.mjs"
-		: privateMode
-			? "private-server.mjs"
-			: "worker-control-server.mjs",
+	terminal
+		? "terminal-server.mjs"
+		: initiative
+			? "initiative-server.mjs"
+			: privateMode
+				? "private-server.mjs"
+				: "worker-control-server.mjs",
 );
 
 const BUILTIN_TOOL_NAMES = [
@@ -264,6 +269,7 @@ async function startEveServer({
 				NITRO_PORT: String(port),
 				EVE_TELEMETRY_DISABLED: "1",
 				EVE_SCHEDULES_DISABLED: "1",
+				MIRLA_TERMINAL: terminal ? "1" : "0",
 				MIRLA_PRIVATE_COMPARISON: privateMode ? "1" : "0",
 				MIRLA_PAUSE_AFTER_RECEIPT: pause ? "1" : "0",
 				WORKFLOW_LOCAL_DATA_DIR: join(hostRoot, ".eve", ".workflow-data"),
@@ -313,11 +319,13 @@ function makeClient(baseUrl, token, extra = {}) {
 	});
 }
 
-const suite = initiative
-	? "PA-10/11/17/23–28 local approval and delegated work"
-	: privateMode
-		? "PA-03–07/14/15/19–22 private Eve tools and recovery"
-		: "PA-01/02/12/13/16/19 isolated Eve compatibility proof";
+const suite = terminal
+	? "Local Eve worker terminal"
+	: initiative
+		? "PA-10/11/17/23–28 local approval and delegated work"
+		: privateMode
+			? "PA-03–07/14/15/19–22 private Eve tools and recovery"
+			: "PA-01/02/12/13/16/19 isolated Eve compatibility proof";
 
 describe(suite, () => {
 	const authSecret = randomBytes(32).toString("hex");
@@ -352,9 +360,9 @@ describe(suite, () => {
 			cpSync(join(COMPAT_ROOT, file), join(tempRoot, file), {
 				recursive: true,
 			});
-		if (initiative)
+		if (terminal || initiative)
 			cpSync(
-				join(COMPAT_ROOT, "approval.mjs"),
+				join(COMPAT_ROOT, terminal ? "terminal-tool.mjs" : "approval.mjs"),
 				join(tempRoot, "agent/tools/mirla_worker_control.mjs"),
 			);
 		if (privateMode) {
@@ -393,7 +401,7 @@ describe(suite, () => {
 			`eve build failed:\n${build.stdout}\n${build.stderr}`,
 		);
 
-		if (privateMode || initiative) return;
+		if (privateMode || initiative || terminal) return;
 		bunControl = await startBunWorkerControl({
 			adminKey: admin,
 			secret: controlSecret,
@@ -1015,6 +1023,20 @@ describe(suite, () => {
 			console.log(
 				"Verified artifact parity and interrupted operation",
 				JSON.stringify({ before, after, digests: await invoke("digests") }),
+			);
+		});
+		return;
+	}
+	if (terminal) {
+		test("correlated local worker turns", async (t) => {
+			const { run } = await import("../terminal-client.mjs");
+			const { baseUrl, command, restart } = await isolatedHost(t);
+			await run(
+				() => makeClient(baseUrl, tokenA),
+				command,
+				restart,
+				(id) =>
+					expectMissingSession(makeClient(baseUrl, tokenB).sessions.attach(id)),
 			);
 		});
 		return;
