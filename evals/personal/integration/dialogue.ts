@@ -2,6 +2,7 @@
 // own worker goal. Never recover a previous revision's runtime checkpoint.
 import assert from "node:assert/strict";
 import { readSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import type { SQL, TransactionSQL } from "bun";
 import { createWorker, type Host } from "../../../apps/worker";
 import { scripted, syntheticTeam, wait } from "../../../apps/worker/handoff";
@@ -24,6 +25,7 @@ type Event =
 	| "ledger.checked"
 	| "delivery.opened"
 	| "silence.checked"
+	| "model.reconciled"
 	| "request.replayed";
 type Session = {
 	db: SQL;
@@ -61,7 +63,7 @@ async function provision({ db, host, root }: Team): Promise<Session> {
 	// Retain the key when session revocation deletes its execution. A foreign
 	// key here would block revocation or erase evidence of an unfinished turn.
 	await db`create table dialogue(session uuid, turn int, message text not null, execution uuid not null unique,
- status text check(status in ('complete','waiting')), calls jsonb, primary key(session,turn))`;
+ recovering boolean not null default false, status text check(status in ('complete','waiting')), calls jsonb, primary key(session,turn))`;
 	return {
 		db,
 		host,
@@ -277,7 +279,163 @@ async function readHistory(
 	};
 }
 
+// A trusted adapter can reopen a terminal model receipt by operation ID.
+// A client retry, a lease timeout or a missing receipt is never a decision.
+export type ModelReceipt = {
+	operation: string;
+	history: Message[];
+	profile: string;
+	actual: number;
+	decision:
+		| { kind: "answer"; text: string }
+		| { kind: "yield"; question: string };
+};
+type Recovery = { e: Execution; receipt: ModelReceipt };
+export async function reconcileDialogue(
+	s: Session,
+	turn: number,
+	lookup: (operation: string) => Promise<ModelReceipt | null>,
+) {
+	assert(Number.isInteger(turn) && turn >= 1 && turn <= 3);
+	const pending = { status: "pending" } as const;
+	const inspect = async (tx: TransactionSQL) => {
+		const [session] =
+			await tx`select cardinality(executions) as n from conversation where id=${s.session} for update`;
+		await authorize(tx, s);
+		if (session?.n !== turn) return null;
+		const rows =
+			await tx`select d.message,d.execution,x.goal_id,x.grant_revision,t.id,t.checkpoint->>'progress' as progress,
+ f.operation_id,b.maximum::int as maximum
+ from dialogue d join identity_execution x on x.execution_id=d.execution
+ join commitment_goal g using(person_id,workspace_id,goal_id)
+ join commitment_task t on t.goal=g.id and t.parent is null
+ join commitment_effect f on f.task=t.id join billing_usage b using(operation_id)
+ where d.session=${s.session} and d.turn=${turn} and d.status is null and not d.recovering
+ and g.status='active' and g.revision=1 and g.deadline>clock_timestamp()
+ and jsonb_typeof(t.checkpoint->'progress')='string'
+ and t.execution=d.execution and t.revision=g.revision and t.lease_end<=clock_timestamp() and t.fence is not null
+ and f.capability='compute' and f.revision=g.revision and f.evidence is null
+ and b.person_id=x.person_id and b.workspace_id=x.workspace_id and b.goal_id=x.goal_id
+ and b.grant_revision=x.grant_revision and not b.invalid and b.resource='tokens'
+ and b.state='started' and b.held=b.maximum
+ and (select count(*) from commitment_effect where task=t.id)=1
+ and (select count(*) from billing_receipts where person_id=x.person_id and workspace_id=x.workspace_id and goal_id=x.goal_id)=1
+ for update of t`;
+		if (rows.length !== 1) return null;
+		const [r] = rows;
+		const state = (() => {
+			try {
+				return JSON.parse(r.progress);
+			} catch {
+				return null;
+			}
+		})();
+		const e = {
+			...s.owner,
+			executionId: r.execution,
+			goalId: r.goal_id,
+			grantRevision: r.grant_revision,
+		};
+		if (
+			typeof state?.profile !== "string" ||
+			!state.profile.trim() ||
+			state.reason !== "dispatch" ||
+			state.grant !== e.grantRevision ||
+			state.agentId !== e.agentId ||
+			state.agentRevision !== e.agentRevision ||
+			state.task !== r.id ||
+			state.revision !== 1 ||
+			state.pending?.revision !== 1 ||
+			state.pending.id !== r.operation_id ||
+			state.pending.proposal?.kind !== "model" ||
+			state.pending.proposal.level !== "default"
+		)
+			return null;
+		const { history } = await readHistory(tx, s, turn, "running");
+		return {
+			e,
+			history,
+			operation: r.operation_id as string,
+			maximum: r.maximum as number,
+			profile: state.profile as string,
+			message: r.message as string,
+		};
+	};
+	const status = () => {
+		return s.db.begin(async (tx) => {
+			await tx`select id from conversation where id=${s.session} for share`;
+			await authorize(tx, s);
+			const [row] =
+				await tx`select status from dialogue where session=${s.session} and turn=${turn}`;
+			if (!row?.status) return pending;
+			await readHistory(tx, s, turn, "receipt");
+			return { status: "settled" } as const;
+		});
+	};
+	const candidate = await s.db.begin(inspect);
+	if (!candidate) return status();
+	// Do not hold database locks over the independent receipt lookup.
+	let receipt: ModelReceipt | null;
+	try {
+		receipt = structuredClone(await lookup(candidate.operation));
+	} catch {
+		return status();
+	}
+	if (
+		!receipt ||
+		Object.getPrototypeOf(receipt) !== Object.prototype ||
+		receipt.operation !== candidate.operation ||
+		receipt.profile !== candidate.profile ||
+		!isDeepStrictEqual(receipt.history, candidate.history) ||
+		!Number.isSafeInteger(receipt.actual) ||
+		receipt.actual < 0 ||
+		receipt.actual > candidate.maximum
+	)
+		return status();
+	const decision = receipt.decision;
+	if (!decision || Object.getPrototypeOf(decision) !== Object.prototype)
+		return status();
+	const value =
+		decision?.kind === "answer"
+			? decision.text
+			: decision?.kind === "yield"
+				? decision.question
+				: null;
+	if (
+		typeof value !== "string" ||
+		!value.trim() ||
+		value.includes("\0") ||
+		/[\uD800-\uDFFF]/u.test(value) ||
+		Object.keys(decision).length !== 2
+	)
+		return status();
+	const reserved = await s.db.begin(async (tx) => {
+		const current = await inspect(tx);
+		if (!current || !isDeepStrictEqual(current, candidate)) return false;
+
+		const rows =
+			await tx`update dialogue set recovering=true where execution=${current.e.executionId} and not recovering and status is null returning execution`;
+		return rows.length === 1;
+	});
+	if (!reserved) return status();
+	const model = {
+		profile: receipt.profile,
+		levels: new Map([["default", candidate.maximum]]),
+		stream(): never {
+			throw Error("Reconciliation cannot start inference");
+		},
+	};
+	const result = await runDialogue(s, model, { e: candidate.e, receipt })(
+		turn,
+		candidate.message,
+	);
+	return { status: "reconciled", result } as const;
+}
+
 export function connect(s: Session, model: EveModel) {
+	return runDialogue(s, model);
+}
+function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 	return async (
 		turn: number,
 		message: string,
@@ -295,12 +453,12 @@ export function connect(s: Session, model: EveModel) {
 		const events: Event[] = [];
 		let observed: Message[] | undefined;
 		let dispatched: string | undefined;
-		const e = await admit(s, turn, message);
+		const e = recovery?.e ?? (await admit(s, turn, message));
 		const delivery = new Delivery(s.db);
 		const calls = new Map<string, number>();
 		let settled: string | undefined;
 		if (e) {
-			events.push("request.accepted");
+			if (!recovery) events.push("request.accepted");
 			const host: Host = {
 				...s.host,
 				targets: undefined,
@@ -309,7 +467,19 @@ export function connect(s: Session, model: EveModel) {
 					return {
 						...base,
 						profile: model.profile,
-						lookup: (id) => delivery.lookup(id),
+						async lookup(id) {
+							if (!recovery) return delivery.lookup(id);
+							const { receipt } = recovery;
+							assert.equal(id, receipt.operation);
+							observed = (await reopen(s, turn)).history;
+							assert.deepEqual(observed, receipt.history);
+							calls.set(id, receipt.actual);
+							events.push("history.opened", "model.reconciled");
+							return {
+								actual: receipt.actual,
+								result: { decision: receipt.decision },
+							};
+						},
 						model: {
 							profile: model.profile,
 							levels: model.levels,
