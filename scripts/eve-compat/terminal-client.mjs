@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { writeSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 
 async function* input() {
 	for await (const chunk of process.stdin) yield* chunk;
@@ -104,7 +104,7 @@ async function replay(client, command, restart, denyOther) {
 			assert(!ops.has(r.operation));
 			ops.add(r.operation);
 			assert(typeof text === "string" && /^[ -~]{1,240}$/.test(text));
-			writeSync(3, `${text}\n`);
+			writeFileSync(3, `${text}\n`);
 		}
 		process.stderr.write(
 			`${JSON.stringify({
