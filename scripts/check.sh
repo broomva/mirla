@@ -20,7 +20,8 @@ if [[ $mode == terminal || $mode == dialogue ]]; then
 fi
 eve_terminal=false
 terminal_suite=terminal
-if [[ $mode == eve-terminal || $mode == eve-read || $mode == eve-free || $mode == eve-dogfood ]]; then
+if [[ $mode == eve-reconnect || $mode == eve-terminal || $mode == eve-read || $mode == eve-free || $mode == eve-dogfood ]]; then
+  if [[ $mode == eve-reconnect ]]; then terminal_suite=reconnect; fi
   if [[ $mode == eve-read ]]; then terminal_suite=read; fi
   if [[ $mode == eve-free ]]; then terminal_suite=free; fi
   if [[ $mode == eve-dogfood ]]; then terminal_suite=dogfood; fi
@@ -37,7 +38,7 @@ if [[ $mode == eve-private ]]; then
   mode=eve
   [[ -S ${MIRLA_DOCKER_SOCKET:-} && ${MIRLA_TEST_IMAGE:-} =~ ^sha256:[0-9a-f]{64}$ ]] || fail "Set the local Docker socket and pinned test image."
 fi
-[[ $mode == fast || $mode == full || $mode == eve ]] || fail "Expected fast, full, dialogue, terminal, eve, eve-terminal, eve-free, eve-read, eve-dogfood, eve-initiative or eve-private. Run bun run check or bun run check:fast."
+[[ $mode == fast || $mode == full || $mode == eve ]] || fail "Expected fast, full, dialogue, terminal, eve, eve-terminal, eve-reconnect, eve-free, eve-read, eve-dogfood, eve-initiative or eve-private. Run bun run check or bun run check:fast."
 shift
 for tool in biome tsc turbo; do
   [[ -x node_modules/.bin/$tool ]] || fail "Missing $tool. Run bun install --frozen-lockfile."
@@ -83,6 +84,9 @@ run_tests() {
     env -i PATH="$PATH" MIRLA_TEST_SOCKET="$MIRLA_TEST_SOCKET" node --test --test-timeout=30000 scripts/eve-compat/test/compat.mjs
   elif (( $# )); then
     bun --no-env-file test "$@"
+  elif [[ $mode == full ]]; then
+    # The workspace pools share one disposable PostgreSQL connection limit.
+    node_modules/.bin/turbo run test --cache=local:rw --concurrency=2
   else
     node_modules/.bin/turbo run test --cache=local:rw
   fi

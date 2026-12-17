@@ -32,7 +32,7 @@ Run the commands with Bash and Python 3.10 or newer on macOS or Linux. The fast 
 
 Try the [local dialogue](evals/personal/AGENTS.md#reconnecting-dialogue) with `bash scripts/check.sh dialogue --interactive`. Enter `brief`, `correct` and `quiet` to exercise a correction across worker reconnects using synthetic data and a scripted model.
 
-CI runs the frozen install and `bun run check`. This runs both static checks and the test graph with a fresh local PostgreSQL cluster. Docker tests skip unless you supply a [local socket and approved image](packages/sandbox/README.md#local-tests). Install PostgreSQL server tools (`initdb`, `postgres`, `pg_ctl`) on PATH or expose their directory through `pg_config --bindir`. Run as a non-root user. No running service, provider account or credentials are needed.
+CI runs the frozen install and `bun run check`. This runs both static checks and the test graph with a fresh local PostgreSQL cluster. The full test graph runs at most two workspace tasks at once to limit concurrent database connections. Docker tests skip unless you supply a [local socket and approved image](packages/sandbox/README.md#local-tests). Install PostgreSQL server tools (`initdb`, `postgres`, `pg_ctl`) on PATH or expose their directory through `pg_config --bindir`. Run as a non-root user. No running service, provider account or credentials are needed.
 
 Each run creates a private Unix socket and disables TCP connections. The runner stops PostgreSQL and removes its temporary directory on exit. If a phase fails or you interrupt it, fix the reported problem and rerun the command.
 
@@ -44,7 +44,7 @@ To repeat the dialogue across local Eve listener restarts, follow the [worker te
 
 For [private synthetic observation](scripts/eve-compat/README.md#private-synthetic-observation), use `bash scripts/check.sh eve-dogfood --interactive`. This can display wrong or ungraded replies. Check the grades on stderr.
 
-For [free-form synthetic messages](scripts/eve-compat/README.md#free-form-synthetic-dialogue), run `bash scripts/check.sh eve-free --interactive`. The local model is scripted and grades remain pending. Run `bash scripts/check.sh eve-read --interactive` for [one optional read of a synthetic itinerary](scripts/eve-compat/README.md#read-a-synthetic-itinerary) per turn.
+For [free-form synthetic messages](scripts/eve-compat/README.md#free-form-synthetic-dialogue), run `bash scripts/check.sh eve-free --interactive`. The local model is scripted and grades remain pending. Run `bash scripts/check.sh eve-read --interactive` for [one optional read of a synthetic itinerary](scripts/eve-compat/README.md#read-a-synthetic-itinerary) per turn. Use [the reconnect exercise](scripts/eve-compat/README.md#reconnect-after-an-interrupted-model-response) to stop the sending client and reconcile the first interrupted read response.
 
 For the optional [Eve comparison](scripts/eve-compat/README.md), use Node 26 and npm 11.19 alongside Bun. Run `(cd scripts/eve-compat && npm ci --ignore-scripts --no-audit --no-fund)` and then `bash scripts/check.sh eve`. Use `bash scripts/check.sh eve-initiative` for [approval restart and delegation](scripts/eve-compat/README.md#approval-and-delegation). With the [local Docker prerequisites](packages/sandbox/README.md#local-tests), run [the private tools comparison](scripts/eve-compat/README.md#private-tools) using `bash scripts/check.sh eve-private`.
 
