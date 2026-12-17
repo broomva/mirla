@@ -100,15 +100,13 @@ await syntheticTeam(model, async ({ host, root, peer, db, task }) => {
 		// This single-use fixture has exactly one action at revision one. The
 		// signed control serializes steering with dispatch. Never hold a lease
 		// while the Eve interaction waits for an answer.
-		if (consumed) return answer(409);
+		if (consumed) return answer(409, { result: "consumed" });
 		consumed = true;
 		const current = await goals.inspect(root);
-		if (
-			current.revision !== 1 ||
-			current.needsReassessment ||
-			current.status !== "active"
-		)
-			return answer(409);
+		if (current.revision !== 1)
+			return answer(409, { result: "superseded", revision: current.revision });
+		if (current.needsReassessment || current.status !== "active")
+			return answer(409, { result: "inactive" });
 		assert.equal(
 			(await createWorker(host, root).dispatch(signal, "request")).status,
 			"waiting",

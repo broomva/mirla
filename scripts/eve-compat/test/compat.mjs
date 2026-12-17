@@ -1103,7 +1103,10 @@ describe(suite, () => {
 					});
 				} else {
 					if (mode === "supersede")
-						assert.match(result.reply, /worker-result:.*"status":409/);
+						assert.equal(
+							result.reply,
+							'worker-result:{"status":409,"result":"superseded","revision":2}',
+						);
 					assert.deepEqual(after, initial);
 				}
 				// A new approved call on the same session must never reopen a consumed grant.
@@ -1119,7 +1122,10 @@ describe(suite, () => {
 							{ interactionId: next.interactionId, optionId: "approve" },
 						])
 					).result();
-					assert.match(replay.reply, /worker-result:.*"status":409/);
+					assert.equal(
+						replay.reply,
+						'worker-result:{"status":409,"result":"consumed"}',
+					);
 					assert.deepEqual(await adminCall("state"), after);
 				}
 			});
