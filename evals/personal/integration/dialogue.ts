@@ -312,6 +312,7 @@ export async function reconcileDialogue(
  join commitment_effect f on f.task=t.id join billing_usage b using(operation_id)
  where d.session=${s.session} and d.turn=${turn} and d.status is null and not d.recovering
  and g.status='active' and g.revision=1 and g.deadline>clock_timestamp()
+ and jsonb_typeof(t.checkpoint->'progress')='string'
  and t.execution=d.execution and t.revision=g.revision and t.lease_end<=clock_timestamp() and t.fence is not null
  and f.capability='compute' and f.revision=g.revision and f.evidence is null
  and b.person_id=x.person_id and b.workspace_id=x.workspace_id and b.goal_id=x.goal_id

@@ -141,6 +141,26 @@ for (const mode of ["resume", "zero", "yield", "revoke", "unknown"])
 					const [task] =
 						await db`select id,checkpoint from commitment_task where fence is not null`;
 					const original = task.checkpoint;
+					// PostgreSQL ->> would stringify a nested object just like the valid text.
+					const nested = {
+						...original,
+						progress: JSON.parse(original.progress),
+					};
+					await db`update commitment_task set checkpoint=${nested} where id=${task.id}`;
+					let reads = 0;
+					expect(
+						await reconcileDialogue(s, 2, async (id) => {
+							reads++;
+							return read(id);
+						}),
+					).toEqual({ status: "pending" });
+					expect(reads).toBe(0);
+					expect(
+						(
+							await db`select recovering from dialogue where session=${s.session} and turn=2`
+						)[0].recovering,
+					).toBe(false);
+					expect(await state()).toEqual(before);
 					for (const profile of [undefined, null, " ", "", 42]) {
 						const progress = JSON.stringify({
 							...JSON.parse(original.progress),
