@@ -108,3 +108,55 @@ for (const [mode, text, grade] of [
 		15000,
 	);
 }
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"observation retains cumulative uncertainty and withholds a quiet-turn reply",
+	async () => {
+		await withDialogue(async (s) => {
+			const answers = [
+				"Room Juniper, 14:30 UTC. No update to calendar entries.",
+				"Room Willow, 14:30 UTC.",
+				"An unwanted answer.",
+			];
+			const { route } = terminalRoute(
+				s,
+				() => scripted(() => ({ kind: "answer", text: answers.shift() })),
+				true,
+			);
+			const session = crypto.randomUUID();
+			const request = (action, turn) =>
+				route(
+					`/control/v1/${action}`,
+					{
+						session,
+						turn,
+						principal: "mirla-compat:user:principal-a",
+						callId: `local-${turn}`,
+					},
+					AbortSignal.timeout(5000),
+				);
+			expect((await request("bind", 0)).status).toBe(200);
+			for (const turn of [1, 2, 3]) {
+				expect((await request("operation", turn)).status).toBe(200);
+				const response = await request("observe", turn);
+				if (turn === 3) {
+					expect(response.status).toBe(422);
+					expect(await response.json()).toEqual({
+						withheld: "unexpected_delivery",
+						grade: "failed",
+						turnGrade: "failed",
+					});
+				} else {
+					expect(response.status).toBe(200);
+					expect(await response.json()).toMatchObject({
+						turn,
+						turnGrade: turn === 1 ? "pending" : "passed",
+						grade: "pending",
+					});
+				}
+			}
+			expect(answers).toHaveLength(0);
+		});
+	},
+	15000,
+);

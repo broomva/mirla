@@ -63,6 +63,7 @@ export function terminalRoute(s, makeModel, dogfood = false) {
 			)
 				return deny();
 			const result = await connect(s, makeModel())(turn, prompt, signal);
+			if (closed) return deny();
 			receipts.push({ callId, result });
 			return Response.json({ callId });
 		}
@@ -83,6 +84,7 @@ export function terminalRoute(s, makeModel, dogfood = false) {
 					throw Error("Unexpected inference");
 				}),
 			)(turn, prompt, signal);
+			if (closed) return deny();
 			assert.deepEqual(checked, original);
 			assert.deepEqual(replay, [
 				"request.replayed",
