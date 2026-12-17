@@ -102,7 +102,7 @@ async function formatIssue(text: string) {
 			sheet.getCell(`A${sheet.rowCount}`).value !== "Verified cents"
 		)
 			return "End Comparison with a Verified cents row.";
-		if (typeof sheet.getCell(`B${sheet.rowCount}`).value !== "number")
+		if (!Number.isFinite(sheet.getCell(`B${sheet.rowCount}`).value))
 			return "Comparison requires a literal numeric total in column B. Formulas and cached results are unsupported.";
 		return null;
 	} catch {

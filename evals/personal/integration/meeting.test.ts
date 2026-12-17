@@ -195,6 +195,7 @@ for (const [mode, scenario, count, spend, budget, maximum = 1] of [
 	["repair", "initial", 3, 5, 5],
 	["repair", "changed", 3, 5, 5],
 	["yield", "changed", 2, 3],
+	["overflow", "initial", 2, 3],
 	["twice", "initial", 3, 5],
 	["over-cap", "changed", 3, 5],
 	["withdraw", "initial", 2, 3],
@@ -235,6 +236,7 @@ for (const [mode, scenario, count, spend, budget, maximum = 1] of [
 					if (
 						!invalid ||
 						mode === "yield" ||
+						mode === "overflow" ||
 						(calls === 3 && mode !== "over-cap")
 					)
 						return wait;
@@ -245,7 +247,11 @@ for (const [mode, scenario, count, spend, budget, maximum = 1] of [
 					((mode === "repair" || mode === "budget") && calls === 2);
 				return computation(
 					ctx,
-					literal ? program : formula,
+					mode === "overflow"
+						? program.replace("<v>{total}</v>", "<v>1e309</v>")
+						: literal
+							? program
+							: formula,
 					mode === "swap" && calls === 2,
 				);
 			});
