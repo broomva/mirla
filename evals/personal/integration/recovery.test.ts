@@ -122,6 +122,22 @@ for (const mode of ["resume", "zero", "yield", "revoke", "unknown"])
 					return;
 				}
 				if (mode === "resume") {
+					// The adapter returns the original receipt, but stored history changes during lookup.
+					const [prior] =
+						await db`select id,artifact from delivery_result where id=(select result from delivery_receipt where operation_id=${first.operation})`;
+					const changed = await reconcileDialogue(s, 2, async (id) => {
+						const proof = await read(id);
+						await db`update delivery_result set artifact='Changed while reading' where id=${prior.id}`;
+						return proof;
+					});
+					expect(changed).toEqual({ status: "pending" });
+					expect(
+						(
+							await db`select recovering from dialogue where session=${s.session} and turn=2`
+						)[0].recovering,
+					).toBe(false);
+					expect(await state()).toEqual(before);
+					await db`update delivery_result set artifact=${prior.artifact} where id=${prior.id}`;
 					const [task] =
 						await db`select id,checkpoint from commitment_task where fence is not null`;
 					const original = task.checkpoint;
@@ -150,9 +166,17 @@ for (const mode of ["resume", "zero", "yield", "revoke", "unknown"])
 					async () => {
 						throw Error("Lookup unavailable");
 					},
+					...[" ", "a\0b", "\ud800"].map((text) => async (id: string) => ({
+						...(await read(id)),
+						decision: { kind: "answer", text },
+					})),
 					async (id: string) => ({
 						...(await read(id)),
-						decision: { kind: "answer", text: " " },
+						decision: {
+							kind: "answer",
+							text: "Room Willow, 14:30 UTC.",
+							extra: true,
+						},
 					}),
 					async (id: string) => ({ ...(await read(id)), profile: "different" }),
 					async (id: string) => {

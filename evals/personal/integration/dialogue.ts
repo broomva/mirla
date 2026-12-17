@@ -407,8 +407,7 @@ export async function reconcileDialogue(
 		return status();
 	const reserved = await s.db.begin(async (tx) => {
 		const current = await inspect(tx);
-		if (!current) return false;
-		assert.deepEqual(current, candidate);
+		if (!current || !isDeepStrictEqual(current, candidate)) return false;
 
 		const rows =
 			await tx`update dialogue set recovering=true where execution=${current.e.executionId} and not recovering and status is null returning execution`;
