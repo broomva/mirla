@@ -166,6 +166,17 @@ for (const mode of ["resume", "zero", "yield", "revoke", "unknown"])
 					async () => {
 						throw Error("Lookup unavailable");
 					},
+					async (id: string) => ({
+						...(await read(id)),
+						decision: { kind: "yield", question: " " },
+					}),
+					async (id: string) => ({
+						...(await read(id)),
+						decision: Object.assign([], {
+							kind: "yield",
+							question: "Await evidence",
+						}),
+					}),
 					...[" ", "a\0b", "\ud800"].map((text) => async (id: string) => ({
 						...(await read(id)),
 						decision: { kind: "answer", text },
@@ -212,6 +223,7 @@ for (const mode of ["resume", "zero", "yield", "revoke", "unknown"])
 				};
 				// A third lookup starts first but returns only after the winner settles.
 				let results: Awaited<ReturnType<typeof reconcileDialogue>>[] = [];
+				let lateProof: unknown;
 				const late = await reconcileDialogue(s, 2, async (id) => {
 					results = await Promise.all([
 						reconcileDialogue(s, 2, concurrentRead),
@@ -220,7 +232,9 @@ for (const mode of ["resume", "zero", "yield", "revoke", "unknown"])
 					if (mode === "zero") return null;
 					if (mode === "yield")
 						throw Error("Adapter unavailable after settlement");
-					return read(id);
+					const proof = await read(id);
+					lateProof = proof;
+					return proof;
 				});
 				expect(late).toEqual({ status: "settled" });
 				expect(results.filter((r) => r.status === "reconciled")).toHaveLength(
@@ -242,6 +256,18 @@ for (const mode of ["resume", "zero", "yield", "revoke", "unknown"])
 				const charges =
 					await db`select b.operation_id,b.spent::int as spent,b.held::int as held,b.state from billing_usage b join synthetic_model m on b.operation_id=m.id`;
 				expect(charges).toHaveLength(1);
+				if (mode === "resume")
+					expect(lateProof).toEqual({
+						operation: charges[0].operation_id,
+						profile: "synthetic",
+						actual: 1,
+						history: [
+							{ role: "user", text: prompts[0] },
+							{ role: "assistant", text: first.text },
+							{ role: "user", text: prompts[1] },
+						],
+						decision: { kind: "answer", text: "Room Willow, 14:30 UTC." },
+					});
 				const actual = mode === "zero" ? 0 : 1;
 				expect(charges[0]).toMatchObject({
 					spent: actual,

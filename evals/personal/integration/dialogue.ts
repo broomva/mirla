@@ -382,6 +382,7 @@ export async function reconcileDialogue(
 	}
 	if (
 		!receipt ||
+		Object.getPrototypeOf(receipt) !== Object.prototype ||
 		receipt.operation !== candidate.operation ||
 		receipt.profile !== candidate.profile ||
 		!isDeepStrictEqual(receipt.history, candidate.history) ||
@@ -391,6 +392,8 @@ export async function reconcileDialogue(
 	)
 		return status();
 	const decision = receipt.decision;
+	if (!decision || Object.getPrototypeOf(decision) !== Object.prototype)
+		return status();
 	const value =
 		decision?.kind === "answer"
 			? decision.text
