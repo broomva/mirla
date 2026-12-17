@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { Workbook } from "exceljs";
 import { createAgent } from "../../../apps/agent";
 import type { Computer } from "../../../apps/agent/computer";
 import { type Fixture, withFixture } from "../../../apps/agent/fixture";
+import { Billing } from "../../../packages/billing";
 import type { EveModel } from "../../../packages/runtime";
 import { meeting } from "../fixtures/meeting";
 
@@ -80,13 +82,62 @@ async function publish(
 	return file;
 }
 
-// The host witnesses transient feedback before forwarding it to the model.
-// Only the two pinned input files are made available to the sandbox.
+// Only inspect the interchange format. No source answers or grading oracle.
+async function formatIssue(text: string) {
+	try {
+		const files = decode(text);
+		const book = new Workbook();
+		await book.xlsx.load(Uint8Array.from(files.workbook).buffer);
+		const sheet = book.getWorksheet("Comparison");
+		if (
+			!sheet?.rowCount ||
+			sheet.getCell(`A${sheet.rowCount}`).value !== "Verified cents"
+		)
+			return "End Comparison with a Verified cents row.";
+		if (typeof sheet.getCell(`B${sheet.rowCount}`).value !== "number")
+			return "Comparison requires a literal numeric total in column B. Formulas and cached results are unsupported.";
+		return null;
+	} catch {
+		return "Provide one readable Base64 XLSX workbook and one UTF-8 report in the required JSON format.";
+	}
+}
+
+type Usage = {
+	capability: string;
+	operation_id: string;
+	state: string;
+	held: number;
+	spent: number | null;
+};
+type Editor = (download: Buffer) => Promise<Buffer>;
+type Controls = { edit?: Editor; budget?: number; withdrawOnRetry?: boolean };
+
 export async function runMeeting(
 	scenario: "initial" | "changed",
 	computer: Computer,
 	model: EveModel,
-	edit?: (download: Buffer) => Promise<Buffer>,
+	edit?: Editor,
+) {
+	const result = await exercise(scenario, computer, model, edit);
+	assert(result.status === "published");
+	return result;
+}
+
+export function runMeetingCorrection(
+	scenario: "initial" | "changed",
+	computer: Computer,
+	model: EveModel,
+	controls: Controls = {},
+) {
+	return exercise(scenario, computer, model, controls.edit, controls);
+}
+
+async function exercise(
+	scenario: "initial" | "changed",
+	computer: Computer,
+	model: EveModel,
+	edit?: Editor,
+	correction?: Controls,
 ) {
 	const job = await meeting(scenario);
 	const pins: Pin[] = [];
@@ -94,6 +145,15 @@ export async function runMeeting(
 		async (f) => {
 			const { execution, db, task, workspace } = f;
 			let output: { id: string; text: string } | undefined;
+			if (correction?.budget !== undefined)
+				await new Billing(db).setLimit(
+					"workspace",
+					execution.workspaceId,
+					"tokens",
+					correction.budget,
+				);
+			const operations: string[] = [];
+			let issue: string | null = null;
 			let calls = 0;
 			let yielded = false;
 			let denied = false;
@@ -109,15 +169,19 @@ export async function runMeeting(
 						lookup: async () => null,
 						async policy(p) {
 							if (p.kind === "model") return denied ? "deny" : "allow";
-							if (p.kind === "call" && p.name === "computer.run" && !output) {
+							if (
+								p.kind === "call" &&
+								p.name === "computer.run" &&
+								(!output || (issue && operations.length === 1))
+							) {
 								try {
 									if (isDeepStrictEqual(JSON.parse(p.input).inputs, pins))
 										return "allow";
 								} catch {
 									/* Invalid JSON cannot select inputs. */
 								}
-								denied = true;
 							}
+							denied = true;
 							return "deny";
 						},
 						model: {
@@ -125,8 +189,8 @@ export async function runMeeting(
 							levels: model.levels,
 							async *stream(ctx, d) {
 								calls++;
-								assert(calls <= 2);
-								if (calls === 2) {
+								assert(calls <= (correction ? 3 : 2));
+								if (calls > 1) {
 									const { id, name, untrusted } = JSON.parse(
 										ctx.recent.at(-1) ?? "{}",
 									);
@@ -143,13 +207,40 @@ export async function runMeeting(
 										status: "private",
 									});
 									assert.equal(sha(untrusted.text), untrusted.sha256);
+									assert(!operations.includes(id));
+									operations.push(id);
 									output = { id, text: untrusted.text };
+									if (correction) {
+										issue = await formatIssue(output.text);
+										ctx = {
+											...ctx,
+											recent: [
+												JSON.stringify({
+													formatIssue: issue,
+													retryAllowed: !!issue && operations.length === 1,
+												}),
+											],
+										};
+									}
 								}
 								const result = yield* model.stream(ctx, d);
-								assert.equal(
-									result.decision.kind,
-									calls === 1 ? "call" : "yield",
-								);
+								if (
+									correction?.withdrawOnRetry &&
+									issue &&
+									result.decision.kind === "call"
+								)
+									await db`update identity_goal set work=false where goal_id=${execution.goalId}`;
+								if (
+									correction &&
+									result.decision.kind !== "call" &&
+									result.decision.kind !== "yield"
+								)
+									denied = true;
+								if (!correction)
+									assert.equal(
+										result.decision.kind,
+										calls === 1 ? "call" : "yield",
+									);
 								yielded = result.decision.kind === "yield";
 								return result;
 							},
@@ -161,14 +252,8 @@ export async function runMeeting(
 			);
 			const signal = new AbortController().signal;
 			const result = await agent.dispatch(signal, "request");
-			if (!denied) {
-				assert.equal(result.status, "waiting");
-				assert(output && yielded && calls === 2, "Missing artifact evidence");
-				assert.equal((await agent.dispatch(signal)).status, "idle");
-				assert.equal(calls, 2);
-			}
 			const effects =
-				await db`select f.operation_id,f.capability,f.evidence,b.spent::float8 as spent,
+				await db`select operation_id,f.capability,f.evidence,b.state,b.held::float8 as held,b.spent::float8 as spent,
  (b.state='settled' and not b.invalid and b.held=0 and b.resource='tokens'
  and b.person_id=${execution.personId} and b.workspace_id=${execution.workspaceId}
  and b.goal_id=${execution.goalId} and b.grant_revision=${execution.grantRevision}
@@ -176,23 +261,68 @@ export async function runMeeting(
  from (select * from commitment_effect where task=${task} and operation_id not like 'seed-skill:%') f
  full join (select * from billing_usage where person_id=${execution.personId}
  and workspace_id=${execution.workspaceId} and goal_id=${execution.goalId} and operation_id not like 'seed-skill:%') b using(operation_id)`;
+			if (
+				correction &&
+				(result.status !== "waiting" || denied || !yielded || issue || !output)
+			) {
+				const revisions =
+					await db`select path from workspace_revision where project_id=${f.projectId} and path in ('comparison.xlsx','report.md')`;
+				assert.equal(revisions.length, 0);
+				const pending =
+					result.status === "uncertain" ||
+					effects.some((row: { ok: boolean }) => !row.ok);
+				return {
+					status: pending ? ("pending" as const) : ("stopped" as const),
+					reason: denied
+						? "denied"
+						: result.status === "waiting"
+							? "yield"
+							: result.status,
+					issue: issue as string | null,
+					calls,
+					usage: effects.map(
+						({ capability, operation_id, state, held, spent }: Usage) => ({
+							capability,
+							operation_id,
+							state,
+							held,
+							spent,
+						}),
+					),
+				};
+			}
+			if (!denied) {
+				assert.equal(result.status, "waiting");
+				assert(
+					output && yielded && calls === operations.length + 1,
+					"Missing artifact evidence",
+				);
+				const before = calls;
+				assert.equal((await agent.dispatch(signal)).status, "idle");
+				assert.equal(calls, before);
+			}
 			assert.deepEqual(
 				effects.map((e: { capability: string }) => e.capability).sort(),
-				denied ? ["compute"] : ["compute", "compute", "computer.run"],
+				[
+					...Array(calls).fill("compute"),
+					...operations.map(() => "computer.run"),
+				].sort(),
 			);
 			assert(effects.every((e: { ok: boolean }) => e.ok));
 			if (denied) throw Error("Computer input pins denied");
 			assert(output);
-			const tool = effects.find(
-				(e: { capability: string }) => e.capability === "computer.run",
-			);
-			assert.equal(tool.operation_id, output.id);
-			assert.equal(tool.spent, 1);
-			assert.deepEqual(JSON.parse(JSON.parse(tool.evidence).evidence), {
-				name: "computer.run",
-				id: output.id,
-				status: "private",
-			});
+			for (const operation of operations) {
+				const tool = effects.find(
+					(e: { operation_id: string }) => e.operation_id === operation,
+				);
+				assert.equal(tool.capability, "computer.run");
+				assert.equal(tool.spent, 1);
+				assert.deepEqual(JSON.parse(JSON.parse(tool.evidence).evidence), {
+					name: "computer.run",
+					id: operation,
+					status: "private",
+				});
+			}
 			for (const [i, pin] of pins.entries()) {
 				const source = await workspace.export(execution, pin.revisionId);
 				assert.equal(source.revisionId, pin.revisionId);
@@ -265,6 +395,9 @@ export async function runMeeting(
 				);
 			}
 			return {
+				status: "published" as const,
+				operations,
+				calls,
 				restoredId,
 				evidence: {
 					sourceVersion: job.sourceVersion,
@@ -305,7 +438,9 @@ export async function runMeeting(
 				return {
 					outcome: job.request,
 					success: "Editable comparison and source-linked report",
-					stop: "Run one computation, then yield",
+					stop: correction
+						? "Compute once. On format failure, choose one retry with the same inputs or yield. Otherwise yield."
+						: "Run one computation, then yield",
 					audience: "owner",
 					capabilities: ["compute", "computer.run"],
 					inputs: {
