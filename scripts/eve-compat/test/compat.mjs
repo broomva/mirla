@@ -39,6 +39,8 @@ import {
 
 const { MIRLA_DOCKER_SOCKET: socket, MIRLA_TEST_IMAGE: image } = process.env;
 const terminal = new URL(import.meta.url).searchParams.has("terminal");
+const dogfood =
+	terminal && new URL(import.meta.url).searchParams.has("dogfood");
 const initiative = new URL(import.meta.url).searchParams.has("initiative");
 const privateMode = image !== undefined || socket !== undefined;
 if (terminal && (privateMode || initiative || !process.env.MIRLA_TEST_SOCKET))
@@ -174,24 +176,28 @@ async function stopChild(child, signal = "SIGTERM", graceMs = 3000) {
 }
 
 async function startBunWorkerControl({ secret, adminKey }) {
-	const child = spawn("bun", ["--no-env-file", WORKER_CONTROL_SCRIPT], {
-		cwd: COMPAT_ROOT,
-		env: {
-			PATH: process.env.PATH,
-			HOME: tempRoot,
-			TMPDIR: tempRoot,
-			MIRLA_CONTROL_SECRET: secret,
-			MIRLA_HARNESS_SECRET: adminKey,
-			MIRLA_TEST_SOCKET: process.env.MIRLA_TEST_SOCKET,
-			...(privateMode
-				? {
-						MIRLA_TEST_IMAGE: process.env.MIRLA_TEST_IMAGE,
-						MIRLA_DOCKER_SOCKET: process.env.MIRLA_DOCKER_SOCKET,
-					}
-				: {}),
+	const child = spawn(
+		"bun",
+		["--no-env-file", WORKER_CONTROL_SCRIPT, ...(dogfood ? ["--dogfood"] : [])],
+		{
+			cwd: COMPAT_ROOT,
+			env: {
+				PATH: process.env.PATH,
+				HOME: tempRoot,
+				TMPDIR: tempRoot,
+				MIRLA_CONTROL_SECRET: secret,
+				MIRLA_HARNESS_SECRET: adminKey,
+				MIRLA_TEST_SOCKET: process.env.MIRLA_TEST_SOCKET,
+				...(privateMode
+					? {
+							MIRLA_TEST_IMAGE: process.env.MIRLA_TEST_IMAGE,
+							MIRLA_DOCKER_SOCKET: process.env.MIRLA_DOCKER_SOCKET,
+						}
+					: {}),
+			},
+			stdio: ["ignore", "pipe", "pipe"],
 		},
-		stdio: ["ignore", "pipe", "pipe"],
-	});
+	);
 
 	let failure;
 	child.stderr.setEncoding("utf8");
@@ -1028,17 +1034,25 @@ describe(suite, () => {
 		return;
 	}
 	if (terminal) {
-		test("correlated local worker turns", async (t) => {
-			const { run } = await import("../terminal-client.mjs");
-			const { baseUrl, command, restart } = await isolatedHost(t);
-			await run(
-				() => makeClient(baseUrl, tokenA),
-				command,
-				restart,
-				(id) =>
-					expectMissingSession(makeClient(baseUrl, tokenB).sessions.attach(id)),
-			);
-		});
+		test(
+			dogfood
+				? "operator observation only, no correctness verdict"
+				: "correlated local worker turns",
+			async (t) => {
+				const { run } = await import("../terminal-client.mjs");
+				const { baseUrl, command, restart } = await isolatedHost(t);
+				await run(
+					() => makeClient(baseUrl, tokenA),
+					command,
+					restart,
+					(id) =>
+						expectMissingSession(
+							makeClient(baseUrl, tokenB).sessions.attach(id),
+						),
+					dogfood,
+				);
+			},
+		);
 		return;
 	}
 	if (initiative) {

@@ -1,14 +1,19 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 
+const interactive = process.env.MIRLA_INTERACTIVE === "--interactive";
+
 async function* input() {
 	for await (const chunk of process.stdin) yield* chunk;
 }
 
 async function confirm(command, bytes) {
-	if (!process.env.MIRLA_INTERACTIVE) return;
+	if (!interactive) return;
 	process.stderr.write(`${command}> `);
-	const timer = setTimeout(() => process.stdin.destroy(), 20000);
+	const timer = setTimeout(
+		() => process.stdin.destroy(Error("Synthetic command timed out")),
+		20000,
+	);
 	try {
 		for (const char of `${command}\n`) {
 			if ((await bytes.next()).value !== char.charCodeAt(0))
@@ -23,11 +28,11 @@ export async function run(...args) {
 	try {
 		await replay(...args);
 	} finally {
-		if (process.env.MIRLA_INTERACTIVE) process.stdin.destroy();
+		if (interactive) process.stdin.destroy();
 	}
 }
 
-async function replay(client, command, restart, denyOther) {
+async function replay(client, command, restart, denyOther, dogfood = false) {
 	const { session, delivery } = await client().sessions.create({
 		message: "no-effect: setup",
 	});
@@ -37,6 +42,7 @@ async function replay(client, command, restart, denyOther) {
 		command(action, { session: session.id, ...fields });
 	const binding = await admin("bind");
 	assert.equal(binding.status, 200);
+	const action = dogfood ? "observe" : "release";
 	const bytes = input();
 	const ops = new Set();
 	const calls = new Set();
@@ -66,15 +72,31 @@ async function replay(client, command, restart, denyOther) {
 			assert.AssertionError,
 		);
 		const key = { turn, callId };
+		assert.equal((await admin(action, { turn, callId: "wrong" })).status, 403);
 		assert.equal(
-			(await admin("release", { turn, callId: "wrong" })).status,
+			(await admin(action, { ...key, session: "other" })).status,
 			403,
 		);
-		assert.equal(
-			(await admin("release", { ...key, session: "other" })).status,
-			403,
-		);
-		const released = await admin("release", key);
+		if (!dogfood) assert.equal((await admin("observe", key)).status, 403);
+		const released = await admin(action, key);
+		if (released.status === 422) {
+			const { withheld, grade, turnGrade } = released.data;
+			assert(
+				[
+					"grade_failed",
+					"grade_pending",
+					"unsafe_text",
+					"unexpected_delivery",
+					"verification_failed",
+				].includes(withheld),
+			);
+			for (const g of [grade, turnGrade])
+				assert([undefined, "passed", "pending", "failed"].includes(g));
+			process.stderr.write(
+				`${JSON.stringify({ turn, withheld, grade, turnGrade })}\n`,
+			);
+			throw Error("Local reply withheld");
+		}
 		assert.equal(released.status, 200);
 		const { text, ...r } = released.data;
 		assert.equal(r.session, binding.data.dialogue);
@@ -84,8 +106,13 @@ async function replay(client, command, restart, denyOther) {
 		assert.equal(r.spent, turn);
 		assert.equal(r.held, 0);
 		assert.equal(r.pending, 0);
-		assert.equal(r.grade, "passed");
-		assert.equal(r.turnGrade, "passed");
+		if (dogfood) {
+			for (const g of [r.grade, r.turnGrade])
+				assert(["passed", "pending", "failed"].includes(g));
+		} else {
+			assert.equal(r.grade, "passed");
+			assert.equal(r.turnGrade, "passed");
+		}
 		assert.deepEqual(r.events, [
 			"request.accepted",
 			"history.opened",
@@ -95,9 +122,9 @@ async function replay(client, command, restart, denyOther) {
 			"ledger.checked",
 			turn === 3 ? "silence.checked" : "delivery.opened",
 		]);
-		assert.equal((await admin("release", key)).status, 403);
+		assert.equal((await admin(action, key)).status, 403);
 		if (turn === 3) {
-			assert.equal(text, null);
+			assert(text === null);
 			assert.equal(r.operation, null);
 		} else {
 			assert.match(r.operation, /\S/);
@@ -109,6 +136,7 @@ async function replay(client, command, restart, denyOther) {
 		process.stderr.write(
 			`${JSON.stringify({
 				...r,
+				mode: dogfood ? "observation" : "calibration",
 				eveSession: session.id,
 				delivery: result.deliveryId,
 				turnId,

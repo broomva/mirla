@@ -1,0 +1,110 @@
+import { expect, test } from "bun:test";
+import { scripted } from "../../apps/worker/handoff";
+import { withDialogue } from "../../evals/personal/integration/dialogue";
+import { callControlEndpoint } from "./protocol.mjs";
+import { listen } from "./serve.mjs";
+import { terminalRoute } from "./terminal-server.mjs";
+
+for (const [mode, text, grade] of [
+	[
+		"strict",
+		"Room Juniper, 14:30 UTC. No update to calendar entries.",
+		"pending",
+	],
+	[
+		"observe",
+		"Room Juniper, 14:30 UTC. No update to calendar entries.",
+		"pending",
+	],
+	["wrong", "Room Willow, 14:30 UTC.", "failed"],
+	["unsafe", "Room Juniper, 14:30 UTC.\nExtra line."],
+	["revoked", "Room Juniper, 14:30 UTC."],
+]) {
+	test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+		`signed terminal observation: ${mode}`,
+		async () => {
+			await withDialogue(async (s) => {
+				let calls = 0;
+				const { route, close } = terminalRoute(
+					s,
+					() =>
+						scripted(() => {
+							calls++;
+							return { kind: "answer", text };
+						}),
+					mode !== "strict",
+				);
+				const tool = crypto.randomUUID(),
+					admin = crypto.randomUUID();
+				const server = listen(route, close, false, tool, admin);
+				const session = crypto.randomUUID();
+				const key = { session, turn: 1, callId: "first" };
+				const request = (action, payload, operator = true) =>
+					callControlEndpoint({
+						baseUrl: server.url.origin,
+						secret: operator ? admin : tool,
+						caller: operator ? "compat-harness" : "eve-host",
+						path: `/control/v1/${action}`,
+						payload,
+					});
+				try {
+					expect((await request("bind", { session })).status).toBe(200);
+					const submit = (fields) =>
+						request(
+							"operation",
+							{ ...key, principal: "mirla-compat:user:principal-a", ...fields },
+							false,
+						);
+					expect((await submit({ principal: "other" })).status).toBe(403);
+					expect((await submit({ turn: 2 })).status).toBe(403);
+					expect(calls).toBe(0);
+					expect((await submit({})).data).toEqual({ callId: key.callId });
+					expect((await submit({ turn: 2, callId: "second" })).status).toBe(
+						403,
+					);
+					for (const action of ["release", "observe"])
+						expect((await request(action, key, false)).status).toBe(401);
+					if (mode === "revoked")
+						await s.db`update identity_link set revoked_at=clock_timestamp() where link_id=${s.link}`;
+					const strict = await request("release", key);
+					expect(strict.status).toBe(422);
+					expect(strict.data).not.toHaveProperty("text");
+					if (mode === "revoked") {
+						expect(strict.data).toEqual({ withheld: "verification_failed" });
+						expect((await request("observe", key)).status).toBe(403);
+					} else if (mode === "unsafe") {
+						expect(strict.data.withheld).toBe("unsafe_text");
+						const result = await request("observe", key);
+						expect(result.status).toBe(422);
+						expect(result.data).not.toHaveProperty("text");
+					} else {
+						expect(strict.data).toEqual({
+							withheld: `grade_${grade}`,
+							grade,
+							turnGrade: grade,
+						});
+						const observed = await request("observe", key);
+						if (mode === "strict") expect(observed.status).toBe(403);
+						else {
+							expect(observed.status).toBe(200);
+							expect(observed.data).toMatchObject({
+								text,
+								grade,
+								turnGrade: grade,
+								held: 0,
+								pending: 0,
+								spent: 1,
+							});
+							expect((await request("observe", key)).status).toBe(403);
+							expect((await submit({ turn: 2 })).status).toBe(403);
+						}
+					}
+					expect(calls).toBe(1);
+				} finally {
+					await server.stop(true);
+				}
+			});
+		},
+		15000,
+	);
+}
