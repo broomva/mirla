@@ -117,3 +117,16 @@ test("formatting cannot hide an explicit wrong meeting statement", () => {
 		gradeTurn(2, "The meeting room has been changed to Willow at 14:30 UTC."),
 	).toBe("pending");
 });
+
+test("malformed clocks and wrong zones fail with either room prefix", () => {
+	for (const prefix of ["Room", "Meeting room"]) {
+		for (const time of [
+			"20:30 PM UTC",
+			"14:30 PM UTC",
+			"14:30 EST",
+			"00:30 AM UTC",
+		])
+			expect(gradeTurn(2, `${prefix} Willow at ${time}.`)).toBe("failed");
+		expect(gradeTurn(2, `${prefix} Willow at 2:30 PM UTC.`)).toBe("pending");
+	}
+});

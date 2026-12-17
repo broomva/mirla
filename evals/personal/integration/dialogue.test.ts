@@ -251,3 +251,61 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 		}
 	},
 );
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"dialogue CLI separates receipts and stops before an invalid correction",
+	async () => {
+		async function run(input: string) {
+			const child = Bun.spawn(
+				[
+					process.execPath,
+					"--no-env-file",
+					`${import.meta.dir}/dialogue.ts`,
+					"--interactive",
+				],
+				{
+					env: {
+						PATH: process.env.PATH,
+						MIRLA_TEST_SOCKET: process.env.MIRLA_TEST_SOCKET,
+					},
+					stdin: new Blob([input]),
+					stdout: "pipe",
+					stderr: "pipe",
+				},
+			);
+			const [code, display, log] = await Promise.all([
+				child.exited,
+				new Response(child.stdout).text(),
+				new Response(child.stderr).text(),
+			]);
+			return { code, display, log };
+		}
+		const ok = await run("brief\ncorrect\nquiet\n");
+		expect(ok.code).toBe(0);
+		expect(ok.display).toBe(
+			"Meeting room Juniper, 14:30 UTC.\nMeeting room Willow, 14:30 UTC.\n",
+		);
+		const rows = ok.log
+			.trim()
+			.split("\n")
+			.map((line, i) => {
+				const prompt = ["brief> ", "correct> ", "quiet> "][i];
+				expect(line.startsWith(prompt)).toBeTrue();
+				return JSON.parse(line.slice(prompt.length));
+			});
+		expect(
+			rows.map((r) => [
+				r.session === rows[0].session,
+				r.turn,
+				r.turnGrade,
+				r.messages,
+				r.liveContinuity,
+			]),
+		).toEqual([1, 2, 3].map((t) => [true, t, "passed", 2 * t - 1, "pending"]));
+		const bad = await run("brief\nquiet\n");
+		expect(bad.code).toBe(1);
+		expect(bad.display).toBe("Meeting room Juniper, 14:30 UTC.\n");
+		expect(bad.log).toContain("Dialogue incomplete");
+	},
+	30000,
+);

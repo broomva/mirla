@@ -68,7 +68,7 @@ function gradeReply(turn: 1 | 2, answer: string): DialogueGrade {
 	if (move && (move[1].toLowerCase() !== expected || move[2] !== "14:30"))
 		return "failed";
 	if (
-		/^room [a-z]+(?: at |, | )(?:\d{1,2}(?::\d\d)? (?:EST|EDT|PST|PDT|GMT)|(?:\d{1,2}|1[3-9]:\d\d) [ap]m UTC|\d\d:\d\d UTC or \d\d:\d\d UTC)\.?$/i.test(
+		/^(?:meeting )?room [a-z]+(?: at |, | )(?:\d{1,2}(?::\d\d)? (?:EST|EDT|PST|PDT|GMT)|(?:\d{1,2}|(?:0{1,2}|1[3-9]|[2-9]\d):\d\d) [ap]m UTC|\d\d:\d\d UTC or \d\d:\d\d UTC)\.?$/i.test(
 			text,
 		)
 	)
