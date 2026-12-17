@@ -217,6 +217,39 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				expect(replayed).toBe(false);
 			});
 		});
+		test("equal-cost operations remain distinct but duplicate usage blocks replay", async () => {
+			await withDialogue(async (s) => {
+				let calls = 0;
+				const send = connect(
+					s,
+					scripted(() =>
+						++calls === 1
+							? { kind: "effort", level: "default" }
+							: { kind: "answer", text: first },
+					),
+				);
+				expect((await send(1, prompts[0])).spent).toBe(2);
+				expect((await send(1, prompts[0])).spent).toBe(2);
+				await s.db
+					.unsafe(`alter view billing_usage rename to complete_usage;
+ create view billing_usage as select * from complete_usage union all
+ (select u.* from complete_usage u join commitment_effect f using(operation_id)
+ where u.state='settled' and f.capability='compute' limit 1);`)
+					.simple();
+				await expect(send(1, prompts[0])).rejects.toThrow("Duplicate usage");
+				expect(calls).toBe(2);
+			});
+		});
+		test("both replay keys reject a later completion relabeled as waiting", async () => {
+			await withDialogue(async (s) => {
+				await connect(s, answer(first))(1, prompts[0]);
+				const send = connect(s, answer(second));
+				await send(2, prompts[1]);
+				await s.db`update dialogue set status='waiting' where turn=2`;
+				await expect(send(2, prompts[1])).rejects.toThrow();
+				await expect(send(1, prompts[0])).rejects.toThrow();
+			});
+		});
 		test("replay returns its original delivery during another billed turn", async () => {
 			await withDialogue(async (s) => {
 				const initial = await connect(s, answer(first))(1, prompts[0]);

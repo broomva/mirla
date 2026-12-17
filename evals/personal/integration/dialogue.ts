@@ -166,10 +166,16 @@ async function readHistory(
  where b.operation_id=r.operation_id and b.state='settled' and b.goal_id=g.goal_id and b.grant_revision=x.grant_revision
  and t.goal=g.id and f.revision=g.revision and f.capability='notify') as settled from dialogue d join conversation c on c.id=d.session join identity_execution x on d.execution=x.execution_id
  join commitment_goal g using(person_id,workspace_id,goal_id)
- cross join lateral (select coalesce(sum(spent),0)::int as spent,coalesce(sum(held),0)::int as held,
+ cross join lateral (select count(*)=count(distinct operation_id) as unique_usage,
+ coalesce(bool_and(not b.invalid and b.resource='tokens' and b.grant_revision=x.grant_revision
+ and b.held=case when b.state in ('reserved','started','pending') then b.maximum else 0 end),true) as scoped,
+ jsonb_agg(to_jsonb(b) - 'held' - 'allocated' - 'released' order by operation_id) is not distinct from
+ (select jsonb_agg(to_jsonb(raw) order by operation_id) from billing_receipts raw
+ where raw.person_id=x.person_id and raw.workspace_id=x.workspace_id and raw.goal_id=x.goal_id) as consistent,
+ coalesce(sum(spent),0)::int as spent,coalesce(sum(held),0)::int as held,
  count(*) filter(where state in ('reserved','started','pending'))::int as pending from billing_usage b
  where b.person_id=x.person_id and b.workspace_id=x.workspace_id and b.goal_id=x.goal_id) charges
- left join delivery_receipt r on r.goal=g.id and d.turn<=${turn}
+ left join delivery_receipt r on r.goal=g.id
  where d.session=${s.session} and (d.turn<=${turn} or ${mode === "receipt"}) order by d.turn for share of d,x,g,c`;
 	assert(rows.length >= turn);
 	// A missing execution or goal can drop a trailing key without leaving an ordinal gap.
@@ -215,11 +221,21 @@ async function readHistory(
 				"Unverified later turn",
 			);
 		}
+		assert(row.unique_usage, "Duplicate usage");
+		assert(row.scoped && row.consistent, "Usage differs from receipts");
+		if (row.status !== null) {
+			const costs = Object.values(row.calls) as number[];
+			assert(
+				row.held === 0 &&
+					row.pending === 0 &&
+					row.spent === costs.reduce((a, b) => a + b, 0),
+				"Unexpected settled usage",
+			);
+		}
 		usage.spent += row.spent;
 		usage.held += row.held;
 		usage.pending += row.pending;
-		if (row.turn > turn) continue;
-		history.push({ role: "user", text: row.message });
+		if (row.turn <= turn) history.push({ role: "user", text: row.message });
 		if (row.status === "complete") {
 			assert(
 				row.state === "complete" &&
@@ -229,6 +245,7 @@ async function readHistory(
 					row.result &&
 					row.operation_id,
 			);
+			if (row.turn > turn) continue;
 			const saved = await reader.retrieve(e, row.result);
 			assert(saved?.artifact);
 			if (row.turn === turn) delivery = saved.artifact;
@@ -239,7 +256,8 @@ async function readHistory(
 					!row.outcome &&
 					(row.turn === turn && mode === "running"
 						? row.status === null
-						: row.status === "waiting"),
+						: row.status === "waiting" ||
+							(row.turn > turn && row.status === null)),
 			);
 		}
 	}
