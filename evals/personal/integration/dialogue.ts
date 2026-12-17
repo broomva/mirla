@@ -141,6 +141,11 @@ async function readHistory(
 	const usage = { spent: 0, held: 0, pending: 0 };
 	const rows = await tx`select d.turn,d.message,d.status,d.calls,charges.*,
  (select count(*)::int from dialogue where session=${s.session}) as session_turns,
+ exists(select from billing_usage u join commitment_effect f using(operation_id) join commitment_task t on t.id=f.task
+ where u.person_id=x.person_id and u.workspace_id=x.workspace_id and u.goal_id=x.goal_id
+ and u.grant_revision=x.grant_revision and u.state='started' and not u.invalid and u.resource='tokens'
+ and t.goal=g.id and f.revision=g.revision and f.capability='compute'
+ and t.execution=d.execution and t.fence is not null and t.lease_end>clock_timestamp() and g.deadline>clock_timestamp()) as running,
  (select jsonb_object_agg(u.operation_id,u.spent) from billing_usage u
  join commitment_effect f using(operation_id) join commitment_task t on t.id=f.task
  where u.person_id=x.person_id and u.workspace_id=x.workspace_id and u.goal_id=x.goal_id
@@ -186,6 +191,18 @@ async function readHistory(
 				"Missing model observation",
 			);
 			assert.deepEqual(row.billed, row.calls, "Missing model settlement");
+		} else if (row.turn > turn) {
+			// An unfinished key alone cannot distinguish a live inference
+			// from a completed operation whose final verification rolled back.
+			assert(
+				row.turn === rows.length &&
+					row.state === "active" &&
+					row.running &&
+					row.pending === 1 &&
+					row.held > 0 &&
+					row.spent === 0,
+				"Unverified later turn",
+			);
 		}
 		usage.spent += row.spent;
 		usage.held += row.held;

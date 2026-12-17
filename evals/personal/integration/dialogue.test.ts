@@ -264,6 +264,41 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				).toHaveLength(1);
 			});
 		});
+		test("earlier replay refuses a later charge lost after failed verification", async () => {
+			await withDialogue(async (s) => {
+				await connect(s, answer(first))(1, prompts[0]);
+				await s.db
+					.unsafe(`create function spoil() returns trigger language plpgsql as $$
+ begin new.message='unexpected'; return new; end $$;
+ create trigger spoil before update of status on dialogue for each row execute function spoil();`)
+					.simple();
+				await expect(
+					connect(s, answer(second))(2, prompts[1]),
+				).rejects.toThrow();
+				await s.db`drop trigger spoil on dialogue`;
+				expect(
+					await s.db`select * from delivery_receipt where outcome='accepted'`,
+				).toHaveLength(2);
+				await s.db
+					.unsafe(`alter view billing_usage rename to complete_usage;
+ create view billing_usage as select b.* from complete_usage b where not exists
+ (select from dialogue d join identity_execution x on d.execution=x.execution_id
+ where d.turn=2 and x.goal_id=b.goal_id);`)
+					.simple();
+				let calls = 0;
+				const replay = connect(
+					s,
+					scripted(() => {
+						calls++;
+						return wait;
+					}),
+				);
+				await expect(replay(1, prompts[0])).rejects.toThrow(
+					"Unverified later turn",
+				);
+				expect(calls).toBe(0);
+			});
+		});
 		test("an accepted stale answer fails the correction grade", async () => {
 			await withDialogue(async (s) => {
 				await connect(s, answer(first))(1, prompts[0]);
