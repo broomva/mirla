@@ -494,7 +494,22 @@ describe(suite, () => {
 					data: { callId: String(i) },
 				})),
 			).flat();
-			const previous = checkCalls(events.slice(0, 15), 5);
+			const atBarrier = events.slice(0, 15);
+			const previous = checkCalls(atBarrier, 5);
+			assert.throws(
+				() =>
+					checkSnapshot({ events: atBarrier, metadata: { handle } }, [handle]),
+				/Handle captured/,
+			);
+			const changedCompute = atBarrier.map((event) =>
+				event.data.callId === "4"
+					? { ...event, data: { callId: "changed" } }
+					: event,
+			);
+			assert.throws(
+				() => checkCalls(changedCompute, 5, previous),
+				assert.AssertionError,
+			);
 			checkCalls(events, 6, previous);
 			const replaced = events.map((event) =>
 				event.data.callId === "2"
@@ -835,6 +850,7 @@ describe(suite, () => {
 				}
 			}
 			assert.ok(barrier);
+			await inspectSaved(session, 5);
 			await checkSteps("recall", "computer.run", "recall");
 			const fills = () => statSync(join(hostRoot, "catalog-fills")).size;
 			assert.equal(fills(), 1);
@@ -854,6 +870,7 @@ describe(suite, () => {
 			});
 			await checkSteps("recall");
 			const resumed = client.sessions.attach(session.id);
+			await inspectSaved(resumed, 5);
 			assert.deepEqual(await invoke("state"), before);
 			const after = await invoke("recover");
 			assert.deepEqual(after, { executions: 1, settled: 1, held: 0 });

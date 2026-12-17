@@ -313,6 +313,8 @@ export async function privateComparison(
 								row.path !== ARTIFACT_PATH ||
 								!(row.publishedAt instanceof Date) ||
 								!Number.isFinite(row.publishedAt.getTime()) ||
+								!Number.isSafeInteger(row.size) ||
+								row.size < 0 ||
 								row.digest !== baseline.output ||
 								artifact.sha256 !== baseline.output ||
 								!Array.isArray(row.provenance?.inputs) ||
@@ -331,6 +333,7 @@ export async function privateComparison(
 								("projectId" in file && file.projectId !== row.projectId) ||
 								file.revisionId !== row.revisionId ||
 								file.path !== row.path ||
+								!(file.content instanceof Uint8Array) ||
 								file.size !== row.size ||
 								file.content.byteLength !== row.size ||
 								file.digest !== baseline.output ||

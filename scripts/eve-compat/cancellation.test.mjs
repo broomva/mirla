@@ -115,6 +115,27 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 				}
 				f.workspace.history = history;
 				const exportRevision = f.workspace.export;
+				// A matching text digest cannot replace byte and size evidence.
+				f.workspace.history = async (...args) =>
+					(await history(...args)).map(({ size, ...row }) => row);
+				f.workspace.export = async (...args) => {
+					const { size, content, ...file } = await exportRevision(...args);
+					return { ...file, content: new TextDecoder().decode(content) };
+				};
+				for (let i = 0; i < 2; i++)
+					expect(await (await request("recover")).json()).toEqual(pending);
+				f.workspace.history = history;
+				expect(attempts).toHaveLength(2);
+				f.workspace.export = async (...args) => {
+					const file = await exportRevision(...args);
+					const { buffer, byteOffset, byteLength } = file.content;
+					return {
+						...file,
+						content: new DataView(buffer, byteOffset, byteLength),
+					};
+				};
+				for (let i = 0; i < 2; i++)
+					expect(await (await request("recover")).json()).toEqual(pending);
 				const contradictions = [
 					{ path: "different.txt" },
 					{ projectId: crypto.randomUUID() },
@@ -135,7 +156,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET || !localComputer())(
 						settled: 1,
 					});
 				expect(attempts).toEqual(
-					Array(3 + 2 * contradictions.length).fill(attempts[0]),
+					Array(5 + 2 * contradictions.length).fill(attempts[0]),
 				);
 				const rows =
 					await f.db`select revision_id from workspace_revision join workspace_publication using(revision_id) where project_id=${f.projectId} and path=${ARTIFACT_PATH}`;
