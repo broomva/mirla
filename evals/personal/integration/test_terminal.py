@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+import tempfile
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
@@ -43,6 +44,52 @@ class TerminalTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Duplicate worker field"):
                 terminal.run(False)
         self.assertEqual(output.getvalue(), verify.ANSWERS[0] + "\n")
+
+    def test_invalid_frames(self):
+        for frame in (b"", b"{}", b"{}\n{}\n", b"bad\n", b"\xff\n", b" " * 8192 + b"{}\n"):
+            with self.subTest(size=len(frame)), tempfile.TemporaryFile() as stream:
+                stream.write(frame)
+                stream.seek(0)
+                with self.assertRaises(ValueError):
+                    terminal.read_response(stream)
+
+    def test_invalid_request_and_receipt_shapes(self):
+        request = dict(session=str(verify.uuid4()), turn=1, command="brief")
+        row = dict(session=request["session"], turn=1, history=["brief"], mode="scripted",
+                   events=verify.lifecycle(False), outcome="completed", grade="passed", spent=5,
+                   held=0, pending=0, delivery=verify.ANSWERS[0], text=verify.ANSWERS[0])
+        verify.check_turn(request, row, 1)
+        for bad in (None, dict(request, extra=True), dict(request, session="invalid")):
+            with self.assertRaisesRegex(ValueError, "canonical terminal session"):
+                verify.check_turn(bad, row, 1)
+        with self.assertRaisesRegex(ValueError, "synthetic receipt fields"):
+            verify.check_turn(request, list(row), 1)
+        with self.assertRaisesRegex(ValueError, "Match released bytes"):
+            verify.check_release([(request, row)] * 3, [{}, {}, {}])
+
+    def test_runner_rejects_bad_input_before_dispatch(self):
+        with patch.object(subprocess, "Popen") as spawn:
+            with patch.dict(os.environ, MIRLA_TEST_SOCKET="/tmp/other"), self.assertRaises(ValueError):
+                terminal.run(False)
+            spawn.assert_not_called()
+            with (patch.dict(os.environ, MIRLA_TEST_SOCKET="/tmp/mirla." + "0"*32),
+                  patch("sys.stdin", io.StringIO("quiet\n")), contextlib.redirect_stderr(io.StringIO()),
+                  self.assertRaisesRegex(ValueError, "interactive command")):
+                terminal.run(True)
+            spawn.return_value.__enter__.return_value.stdin.write.assert_not_called()
+
+    def test_bad_worker_exit_cannot_emit_success_receipts(self):
+        for status, trailing in ((1, b""), (0, b"x")):
+            errors = io.StringIO()
+            with (patch.dict(os.environ, MIRLA_TEST_SOCKET="/tmp/mirla." + "0"*32),
+                  patch.object(subprocess, "Popen") as spawn, patch("client.run", return_value=[]),
+                  contextlib.redirect_stderr(errors)):
+                worker = spawn.return_value.__enter__.return_value
+                worker.wait.return_value = status
+                worker.stdout.read.return_value = trailing
+                with self.assertRaisesRegex(ValueError, "Unexpected worker exit"):
+                    terminal.run(False)
+            self.assertEqual(errors.getvalue(), "")
 
     def test_single_control_only(self):
         for args, status in [([], 0), (["valid"], 0), (["valid", "failed"], 2), (["unknown"], 2)]:

@@ -1,7 +1,9 @@
 """Independent controls for one public synthetic fixture, never live evidence."""
+import re
 import sys
 from uuid import uuid4
 
+SESSION = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 COMMANDS = ("brief", "correct", "quiet")
 ANSWERS = ("Meeting room Juniper, 14:30 UTC.", "Meeting room Willow, 14:30 UTC.", "")
 ROOT = "root.decided"
@@ -19,12 +21,15 @@ def lifecycle(quiet):
 
 
 def check_turn(request, row, turn):
-    require(set(row) == {"session", "turn", "history", "events", "mode", "outcome", "grade",
+    require(type(request) is dict and set(request) == {"session", "turn", "command"}
+            and type(request["session"]) is str and SESSION.fullmatch(request["session"]),
+            "Require a canonical terminal session and exact request fields")
+    require(type(row) is dict and set(row) == {"session", "turn", "history", "events", "mode", "outcome", "grade",
                          "spent", "held", "pending", "delivery", "text"}, "Use only synthetic receipt fields")
     quiet = turn == 3
     require(type(turn) is int and 1 <= turn <= 3 and type(request["turn"]) is int
             and type(row["turn"]) is int and request["turn"] == row["turn"] == turn
-            and request["command"] == COMMANDS[turn-1] and request["session"]
+            and request["command"] == COMMANDS[turn-1]
             and row["session"] == request["session"], "Match the client session and turn")
     require(row["mode"] == "scripted", "Keep live continuity pending on scripted evidence")
     require(row["history"] == list(COMMANDS[:turn]), "Require the exact ordered command prefix")
@@ -43,11 +48,12 @@ def check_turn(request, row, turn):
 
 
 def check_release(seen, receipts):
-    require(len(seen) == len(receipts) == 3 and len({req["session"] for req, _ in seen}) == 1,
+    require(len(seen) == len(receipts) == 3,
             "Require three correlated turns on one terminal session")
     for turn, ((request, row), receipt) in enumerate(zip(seen, receipts), 1):
         check_turn(request, row, turn)
-        require(type(receipt["turn"]) is int and receipt == {**request, "released": row["text"]},
+        require(request["session"] == seen[0][0]["session"] and type(receipt) is dict
+                and type(receipt.get("turn")) is int and receipt == {**request, "released": row["text"]},
                 "Match released bytes to the current client turn and delivery")
 
 
