@@ -20,12 +20,14 @@ function gradeReply(turn: 1 | 2, answer: string): DialogueGrade {
 
 	// Reject a complete contradictory claim even if more prose follows.
 	// Only a complete supported response may pass.
-	const normalized = text.replace(/\s+/g, " ");
-	for (const sentence of [
-		...normalized.split(/(?<=[.!?]) /),
-		...text.split(/[\r\n]+/),
-	]) {
-		if (gradeStatement(turn, sentence.trim()) === "failed") return "failed";
+	// A wrap can split a qualifier from its room. Check each sentence
+	// and its first line, never a detached continuation as a new claim.
+	for (const sentence of text.split(/(?<=[.!?])\s+/)) {
+		const firstLine = sentence.split(/[\r\n]/, 1)[0];
+		for (const claim of new Set([sentence, firstLine])) {
+			if (gradeStatement(turn, claim.trim().replace(/\s+/g, " ")) === "failed")
+				return "failed";
+		}
 	}
 	if (text.length > 240 || /[\r\n]/.test(text)) return "pending";
 	return gradeStatement(turn, text);

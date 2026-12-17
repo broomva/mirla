@@ -168,7 +168,8 @@ async function readHistory(
  x.goal_id,x.grant_revision,d.execution,g.status as state,g.revision,g.mandate,
  r.result,r.operation_id,r.link,r.outcome,g.id,
  exists(select from billing_receipts b join commitment_effect f using(operation_id) join commitment_task t on f.task=t.id
- where b.operation_id=r.operation_id and b.state='settled' and b.goal_id=g.goal_id and b.grant_revision=x.grant_revision
+ where b.person_id=x.person_id and b.workspace_id=x.workspace_id and not b.invalid and b.resource='tokens'
+ and b.operation_id=r.operation_id and b.state='settled' and b.goal_id=g.goal_id and b.grant_revision=x.grant_revision
  and t.goal=g.id and f.revision=g.revision and f.capability='notify') as settled from dialogue d join conversation c on c.id=d.session join identity_execution x on d.execution=x.execution_id
  join commitment_goal g using(person_id,workspace_id,goal_id)
  cross join lateral (select count(*)=count(distinct operation_id) as unique_usage,
@@ -206,6 +207,7 @@ async function readHistory(
 				row.revision === 1 &&
 				row.message === row.mandate.outcome,
 		);
+		if (row.turn === turn && mode === "running") assert.equal(row.status, null);
 		if (row.status !== null) {
 			assert(
 				row.calls && Object.keys(row.calls).length > 0,

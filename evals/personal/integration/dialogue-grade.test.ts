@@ -111,6 +111,15 @@ test("cancelling the previous room leaves confirmation pending", () => {
 	expect(g(3, [u(0), a(r1), u(1), a(cancelled), u(2)], null)).toBe("pending");
 });
 
+test("wrapping a denial preserves the room it qualifies", () => {
+	for (const space of [" ", "\n", "\r\n"]) {
+		const denial = `Not${space}room Juniper, 14:30 UTC.`;
+		expect(gradeTurn(2, denial)).toBe("pending");
+		expect(g(3, [u(0), a(r1), u(1), a(denial), u(2)], null)).toBe("pending");
+		expect(gradeTurn(2, `Not${space}room Willow, 14:30 UTC.`)).toBe("failed");
+	}
+});
+
 test("room prefixes and line boundaries preserve explicit contradictions", () => {
 	for (const text of [
 		"Not meeting room Willow at 14:30 UTC.",
