@@ -343,35 +343,53 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	30000,
 );
 
-test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
-	"a quiet turn needs its own settled model receipt",
-	async () => {
-		await withDialogue(async (s) => {
-			await connect(s, answer(first))(1, prompts[0]);
-			await connect(s, answer(second))(2, prompts[1]);
-			// Hide only the final turn, and only once its status is staged for verification.
-			await s.db
-				.unsafe(`alter view billing_usage rename to complete_usage;
+for (const replay of [false, true]) {
+	test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+		replay
+			? "earlier replay checks later quiet settlement"
+			: "a quiet turn needs its own settled model receipt",
+		async () => {
+			await withDialogue(async (s) => {
+				await connect(s, answer(first))(1, prompts[0]);
+				await connect(s, answer(second))(2, prompts[1]);
+				let calls = 0;
+				const send = connect(
+					s,
+					scripted(() => {
+						calls++;
+						return wait;
+					}),
+				);
+				if (replay) {
+					expect((await send(3, prompts[2])).spent).toBe(3);
+					expect((await send(1, prompts[0])).spent).toBe(3);
+				}
+				// Hide the quiet charge during verification or after settlement.
+				await s.db
+					.unsafe(`alter view billing_usage rename to complete_usage;
  create view billing_usage as select b.* from complete_usage b where not exists
  (select from dialogue d join identity_execution x on d.execution=x.execution_id
  where d.turn=3 and d.status='waiting' and x.goal_id=b.goal_id);`)
-				.simple();
-			const send = connect(
-				s,
-				scripted(() => wait),
-			);
-			await expect(send(3, prompts[2])).rejects.toThrow(
-				"Missing model settlement",
-			);
-			await expect(send(3, prompts[2])).rejects.toThrow("unfinished");
-			expect(
-				await s.db`select * from dialogue where status is not null`,
-			).toHaveLength(2);
-		});
-	},
-	30000,
-);
-
+					.simple();
+				if (replay) {
+					await expect(send(1, prompts[0])).rejects.toThrow(
+						"Missing model settlement",
+					);
+					expect(calls).toBe(1);
+					return;
+				}
+				await expect(send(3, prompts[2])).rejects.toThrow(
+					"Missing model settlement",
+				);
+				await expect(send(3, prompts[2])).rejects.toThrow("unfinished");
+				expect(
+					await s.db`select * from dialogue where status is not null`,
+				).toHaveLength(2);
+			});
+		},
+		30000,
+	);
+}
 test("a command mismatch consumes exactly the submitted line", async () => {
 	const child = Bun.spawn(
 		[

@@ -84,7 +84,7 @@ async function admit(s: Session, turn: number, message: string) {
 		const [count] =
 			await tx`select count(*)::int as n from dialogue where session=${s.session} and status is not null`;
 		assert.equal(count.n, turn - 1);
-		await readHistory(tx, s, turn - 1, true);
+		await readHistory(tx, s, turn - 1, "prior");
 		const goalId = crypto.randomUUID();
 		await tx`insert into identity_goal(person_id,workspace_id,goal_id,work,notify,expires_at)
  values(${s.owner.personId},${s.owner.workspaceId},${goalId},true,true,now()+interval '5 minutes')`;
@@ -124,17 +124,20 @@ async function admit(s: Session, turn: number, message: string) {
 	});
 }
 
-async function reopen(s: Session, turn: number, finished: boolean) {
-	return s.db.begin((tx) => readHistory(tx, s, turn, finished));
+async function reopen(s: Session, turn: number) {
+	return s.db.begin((tx) => readHistory(tx, s, turn, "running"));
 }
 async function readHistory(
 	tx: TransactionSQL,
 	s: Session,
 	turn: number,
-	finished: boolean,
+	mode: "prior" | "running" | "receipt",
 ) {
 	await authorize(tx, s);
-	const rows = await tx`select d.turn,d.message,d.status,d.calls,
+	// Only the final receipt needs later contributions. Pin and verify them
+	// in the same snapshot as their costs, without replaying later messages.
+	const usage = { spent: 0, held: 0, pending: 0 };
+	const rows = await tx`select d.turn,d.message,d.status,d.calls,charges.*,
  (select jsonb_object_agg(u.operation_id,u.spent) from billing_usage u
  join commitment_effect f using(operation_id) join commitment_task t on t.id=f.task
  where u.person_id=x.person_id and u.workspace_id=x.workspace_id and u.goal_id=x.goal_id
@@ -146,9 +149,12 @@ async function readHistory(
  where b.operation_id=r.operation_id and b.state='settled' and b.goal_id=g.goal_id and b.grant_revision=x.grant_revision
  and t.goal=g.id and f.revision=g.revision and f.capability='notify') as settled from dialogue d join identity_execution x on d.execution=x.execution_id
  join commitment_goal g using(person_id,workspace_id,goal_id)
- left join delivery_receipt r on r.goal=g.id
- where d.session=${s.session} and d.turn<=${turn} order by d.turn for share of d,x,g`;
-	assert.equal(rows.length, turn);
+ cross join lateral (select coalesce(sum(spent),0)::int as spent,coalesce(sum(held),0)::int as held,
+ count(*) filter(where state in ('reserved','started','pending'))::int as pending from billing_usage b
+ where b.person_id=x.person_id and b.workspace_id=x.workspace_id and b.goal_id=x.goal_id) charges
+ left join delivery_receipt r on r.goal=g.id and d.turn<=${turn}
+ where d.session=${s.session} and (d.turn<=${turn} or ${mode === "receipt"}) order by d.turn for share of d,x,g`;
+	assert(rows.length >= turn);
 	const history: Message[] = [];
 	let delivery: string | null = null;
 	const reader = new Delivery(joined(tx));
@@ -172,6 +178,10 @@ async function readHistory(
 			);
 			assert.deepEqual(row.billed, row.calls, "Missing model settlement");
 		}
+		usage.spent += row.spent;
+		usage.held += row.held;
+		usage.pending += row.pending;
+		if (row.turn > turn) continue;
 		history.push({ role: "user", text: row.message });
 		if (row.status === "complete") {
 			assert(
@@ -190,7 +200,7 @@ async function readHistory(
 			assert(
 				row.state === "active" &&
 					!row.outcome &&
-					(row.turn === turn && !finished
+					(row.turn === turn && mode === "running"
 						? row.status === null
 						: row.status === "waiting"),
 			);
@@ -199,44 +209,9 @@ async function readHistory(
 	return {
 		history,
 		delivery,
-		operation: (rows.at(-1)?.operation_id ?? null) as string | null,
+		usage,
+		operation: (rows[turn - 1]?.operation_id ?? null) as string | null,
 	};
-}
-
-async function readUsage(tx: TransactionSQL, s: Session, turn: number) {
-	// Read each contribution with its execution in one snapshot. A replay
-	// opens only the requested history but reports the whole session ledger.
-	const usage = { spent: 0, held: 0, pending: 0 };
-
-	const ledger =
-		await tx`select d.turn,d.execution,x.goal_id,x.grant_revision,g.revision,u.*
- from dialogue d join identity_execution x on d.execution=x.execution_id
- join commitment_goal g using(person_id,workspace_id,goal_id)
- cross join lateral (select coalesce(sum(spent),0)::int as spent,coalesce(sum(held),0)::int as held,
- count(*) filter(where state in ('reserved','started','pending'))::int as pending from billing_usage b
- where b.person_id=x.person_id and b.workspace_id=x.workspace_id and b.goal_id=x.goal_id) u
- where d.session=${s.session} order by d.turn for share of d,x,g`;
-	assert(ledger.length >= turn);
-	for (const [i, entry] of ledger.entries()) {
-		assert(entry.turn === i + 1 && entry.revision === 1);
-		if (entry.turn > turn) {
-			const authority = await pin(
-				tx,
-				{
-					...s.owner,
-					executionId: entry.execution,
-					goalId: entry.goal_id,
-					grantRevision: entry.grant_revision,
-				},
-				true,
-			);
-			assert(authority.notify);
-		}
-		usage.spent += entry.spent;
-		usage.held += entry.held;
-		usage.pending += entry.pending;
-	}
-	return usage;
 }
 
 export function connect(s: Session, model: EveModel) {
@@ -277,7 +252,7 @@ export function connect(s: Session, model: EveModel) {
 							levels: model.levels,
 							async *stream(ctx, d) {
 								await d.guard();
-								const { history } = await reopen(s, turn, false);
+								const { history } = await reopen(s, turn);
 								observed = history;
 								events.push("history.opened");
 								d.signal.throwIfAborted();
@@ -301,10 +276,7 @@ export function connect(s: Session, model: EveModel) {
 						delivery: {
 							maximum: 1,
 							async run(text, d) {
-								assert.deepEqual(
-									(await reopen(s, turn, false)).history,
-									observed,
-								);
+								assert.deepEqual((await reopen(s, turn)).history, observed);
 								dispatched = d.id;
 								await d.guard();
 								await s.db`update delivery_policy set reply_execution=${e.executionId},reply_fence=${t.claim.lease.fence}
@@ -326,7 +298,7 @@ export function connect(s: Session, model: EveModel) {
 								);
 								// Pin the conversation and prior grants through local acceptance.
 								return s.db.begin(async (tx) => {
-									await readHistory(tx, s, turn - 1, true);
+									await readHistory(tx, s, turn - 1, "prior");
 									return new Delivery(joined(tx))
 										.tool(e, t.claim.lease, saved)
 										.run(text, d);
@@ -369,8 +341,8 @@ export function connect(s: Session, model: EveModel) {
 				history,
 				delivery: text,
 				operation,
-			} = await readHistory(tx, s, turn, true);
-			const usage = await readUsage(tx, s, turn);
+				usage,
+			} = await readHistory(tx, s, turn, "receipt");
 			signal.throwIfAborted();
 			// A replay reports the current ledger, including holds from later turns.
 			if (e) {
