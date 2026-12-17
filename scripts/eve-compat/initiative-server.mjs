@@ -52,6 +52,7 @@ await syntheticTeam(model, async ({ host, root, peer, db, task }) => {
 	let session;
 	let consumed = false;
 	let retire = false;
+	let attempts = 0;
 	async function ledger() {
 		const [row] =
 			await db`select coalesce(sum(spent),0)::int as spent,coalesce(sum(held),0)::int as held,
@@ -79,7 +80,9 @@ await syntheticTeam(model, async ({ host, root, peer, db, task }) => {
 			session = body.session;
 			return answer(200, await ledger());
 		}
+		if (path === "/control/v1/operation") attempts++;
 		if (!session || body.session !== session) return answer(403);
+		if (path === "/control/v1/attempts") return answer(200, { attempts });
 		if (path === "/control/v1/state") return answer(200, await ledger());
 		if (path === "/control/v1/retire") {
 			retire = true;

@@ -40,6 +40,10 @@ import {
 const { MIRLA_DOCKER_SOCKET: socket, MIRLA_TEST_IMAGE: image } = process.env;
 const initiative = new URL(import.meta.url).searchParams.has("initiative");
 const privateMode = image !== undefined || socket !== undefined;
+if (initiative && privateMode)
+	throw Error(
+		"Use bash scripts/check.sh eve-initiative without Docker settings in the Node process.",
+	);
 if (
 	privateMode &&
 	(!process.env.MIRLA_TEST_SOCKET ||
@@ -1074,6 +1078,9 @@ describe(suite, () => {
 				assert.equal(submitted.length, 1);
 				assert.equal(submitted[0].data.value.optionId, answer.optionId);
 				assert.equal(submitted[0].data.deliveryId, result.deliveryId);
+				assert.deepEqual(await adminCall("attempts"), {
+					attempts: mode === "deny" ? 0 : 1,
+				});
 				const after = await adminCall("state");
 				if (mode === "approve") {
 					assert.equal(
@@ -1117,15 +1124,59 @@ describe(suite, () => {
 					assert.equal(retry.status, "awaiting-input");
 					const [next] = retry.interactions;
 					assert.notEqual(next.interactionId, interactionId);
+					const stale = await (await resumed.respond([answer])).result();
+					const events = (await resumed.snapshot()).events;
+					// Eve 1.10 treats this stale answer as new input and withdraws
+					// the open interaction. A completed delivery is not an approval.
+					const start = events.findIndex(
+						(e) =>
+							e.type === "delivery.admitted" &&
+							e.data.deliveryId === stale.deliveryId,
+					);
+					assert.ok(start >= 0);
+					const facts = events.slice(start);
+					assert.equal(
+						facts.some((e) => e.type === "response.submitted"),
+						false,
+					);
+					assert.deepEqual(
+						facts
+							.filter(
+								(e) =>
+									e.type === "interaction.settled" &&
+									e.data.interactionId === next.interactionId,
+							)
+							.map((e) => [e.data.outcome, e.data.reason]),
+						[["withdrawn", "superseded-by-message"]],
+					);
+					assert.deepEqual(
+						facts
+							.filter((e) => e.type === "call.settled")
+							.map((e) => e.data.outcome),
+						["rejected"],
+					);
+					assert.deepEqual(await adminCall("attempts"), { attempts: 1 });
+					assert.deepEqual(await adminCall("state"), after);
+					const fresh = await (
+						await resumed.send("Check the citation")
+					).result();
+					assert.equal(fresh.status, "awaiting-input");
+					const [again] = fresh.interactions;
+					assert.equal(
+						new Set([interactionId, next.interactionId, again.interactionId])
+							.size,
+						3,
+					);
 					const replay = await (
 						await resumed.respond([
-							{ interactionId: next.interactionId, optionId: "approve" },
+							{ interactionId: again.interactionId, optionId: "approve" },
 						])
 					).result();
 					assert.equal(
 						replay.reply,
 						'worker-result:{"status":409,"result":"consumed"}',
 					);
+					assert.deepEqual(await adminCall("attempts"), { attempts: 2 });
 					assert.deepEqual(await adminCall("state"), after);
 				}
 			});
