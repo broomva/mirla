@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
 import { scripted, wait } from "../../../apps/worker/handoff";
 import { Goals } from "../../../packages/commitments/goals";
-import { connect, reconcileDialogue, withDialogue } from "./dialogue";
+import {
+	bindReply,
+	connect,
+	reconcileDialogue,
+	withDialogue,
+} from "./dialogue";
 import { prompts } from "./dialogue-grade";
 
 for (const mode of [
@@ -133,22 +138,50 @@ where d.session=${s.session} and d.turn=2 and t.parent is null and t.fence is no
 					expect(tasks).toHaveLength(1);
 					const [task] = tasks;
 					expect(task.fence).not.toBe(task.previous_fence);
+					const execution = {
+						...s.owner,
+						executionId: task.execution,
+						goalId: task.goal_id,
+						grantRevision: task.grant_revision,
+					};
+					const lease = {
+						task: task.id,
+						revision: task.revision,
+						fence: task.fence,
+					};
 					checkExpired = async () => {
-						const execution = {
-							...s.owner,
-							executionId: task.execution,
-							goalId: task.goal_id,
-							grantRevision: task.grant_revision,
-						};
 						await expect(
-							new Goals(db).available(execution, {
-								task: task.id,
-								revision: task.revision,
-								fence: task.fence,
-							}),
+							new Goals(db).available(execution, lease),
 						).rejects.toThrow("Stale lease");
 					};
 					await db`update commitment_task set lease_end=clock_timestamp()+interval '1 minute' where id=${task.id}`;
+					if (mode === "twice") {
+						const probe = () =>
+							db.begin(async (tx) => {
+								await tx`set local lock_timeout='1s'`;
+								return bindReply(tx, execution, lease);
+							});
+						for (const target of ["task", "policy"]) {
+							await db.begin(async (tx) => {
+								const rows =
+									target === "task"
+										? await tx`select id from commitment_task where id=${task.id} for update`
+										: await tx`select goal from delivery_policy where goal=${task.goal} for update`;
+								expect(rows).toHaveLength(1);
+								expect(await probe()).toBe(false);
+							});
+						}
+						await db.begin(async (tx) => {
+							expect(
+								await bindReply(tx, execution, {
+									...lease,
+									fence: task.previous_fence,
+								}),
+							).toBe(false);
+							expect(await bindReply(tx, execution, lease)).toBe(true);
+							await tx`update delivery_policy set reply_execution=null,reply_fence=null where goal=${task.goal}`;
+						});
+					}
 					let reads = 0;
 					expect(
 						await reconcileDialogue(s, 2, async (id) => {
@@ -161,6 +194,9 @@ where d.session=${s.session} and d.turn=2 and t.parent is null and t.fence is no
 					await db`select pg_sleep(greatest(0,extract(epoch from lease_end-clock_timestamp()))+0.01) from commitment_task where id=${task.id}`;
 					await expectBlocked();
 					await checkExpired();
+					expect(await db.begin((tx) => bindReply(tx, execution, lease))).toBe(
+						false,
+					);
 					const noLookup = async () => {
 						expect(
 							await reconcileDialogue(s, 2, async (id) => {

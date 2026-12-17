@@ -8,7 +8,7 @@ import type { SQL, TransactionSQL } from "bun";
 import { createWorker, type Host } from "../../../apps/worker";
 import { scripted, syntheticTeam, wait } from "../../../apps/worker/handoff";
 import { joined } from "../../../apps/worker/tools";
-import { Goals } from "../../../packages/commitments/goals";
+import { Goals, type Lease } from "../../../packages/commitments/goals";
 import { pin } from "../../../packages/commitments/goals/authority";
 import { Delivery } from "../../../packages/delivery";
 import type { Execution } from "../../../packages/identity";
@@ -474,6 +474,27 @@ export async function reconcileDialogue(
 export function connect(s: Session, model: EveModel) {
 	return runDialogue(s, model);
 }
+// Do not wait behind recovery with a lease checked before the wait.
+// Take both locks first, then check the database clock at the write.
+export async function bindReply(
+	tx: TransactionSQL,
+	e: Execution,
+	lease: Lease,
+) {
+	const locked = await tx`select t.goal from commitment_task t
+ join commitment_goal g on g.id=t.goal join delivery_policy p on p.goal=t.goal
+ where t.id=${lease.task} and t.execution=${e.executionId} and t.fence=${lease.fence}
+ and t.revision=${lease.revision} and g.revision=t.revision and g.status='active'
+ and g.person_id=${e.personId} and g.workspace_id=${e.workspaceId} and g.goal_id=${e.goalId}
+ for update of t,p skip locked`;
+	if (locked.length !== 1) return false;
+	const bound =
+		await tx`update delivery_policy p set reply_execution=${e.executionId},reply_fence=${lease.fence}
+ from commitment_task t where t.id=${lease.task} and t.goal=p.goal and p.goal=${locked[0].goal}
+ and t.lease_end>clock_timestamp() and p.reply_execution is null and p.reply_fence is null returning p.goal`;
+	return bound.length === 1;
+}
+
 function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 	return async (
 		turn: number,
@@ -551,15 +572,10 @@ function runDialogue(s: Session, model: EveModel, recovery?: Recovery) {
 								assert.deepEqual((await reopen(s, turn)).history, observed);
 								dispatched = d.id;
 								await d.guard();
-								const bound = await s.db`with owner as (
- select goal from commitment_task where id=${t.claim.lease.task}
- and execution=${e.executionId} and fence=${t.claim.lease.fence}
- and lease_end>clock_timestamp() for update)
- update delivery_policy set reply_execution=${e.executionId},reply_fence=${t.claim.lease.fence}
- where goal=(select goal from owner) and goal=(select id from commitment_goal where person_id=${e.personId}
- and workspace_id=${e.workspaceId} and goal_id=${e.goalId})
- and reply_execution is null and reply_fence is null returning goal`;
-								assert.equal(bound.length, 1, "Reply policy unavailable");
+								const bound = await s.db.begin((tx) =>
+									bindReply(tx, e, t.claim.lease),
+								);
+								assert(bound, "Reply policy unavailable");
 								const review = await delivery.review(e);
 								const saved = await delivery.save(
 									e,
