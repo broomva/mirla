@@ -13,3 +13,5 @@ Keep the exact share IDs for the final expiry check after assignment locks. Run 
 For search, check deadlines across all matched subjects before pagination. An expired contradiction must invalidate the answer even if it scored zero. An unrelated expiry must leave private matches available.
 
 For SC1 and SC2 follow [approved project findings](README.md#approved-project-findings) and [017](migrations/017_records.sql). Run `bun run check packages/memory packages/workspace`. Verify that a named reader sees the approved assertion without file access. Withdraw the first grant in a dependency chain during a blocked read, reopen on a fresh connection and check that unrelated findings survive. Keep discovery, exact reads and publication retries on the same dependency checks.
+
+For [standing findings](../../apps/worker/AGENTS.md#standing-findings), call `pinFinding` only inside an authenticated direct task transaction. Recheck the full dependency chain before committing the local result. Run `bun run check packages/memory apps/worker/findings.test.ts` and withdraw a grant during inference to verify withholding.

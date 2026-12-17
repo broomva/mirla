@@ -34,3 +34,5 @@ A finalized decline preserves earlier messages for the same request, including p
 Verify sender credential ownership when reading the inbox. Rebind a synthetic sender to a different person’s session or link and confirm its messages disappear.
 
 For A45 run `bun run check packages/agents apps/worker/handoff.test.ts`. Read a finalized reply with separate caller and sender sessions. Advance only the host clock to a shortened goal deadline or caller session expiry. Expect one message just before the limit and none at equality. Inbox reads check the lease, goal, mandate and caller credentials after acquiring locks.
+
+Apply [018](migrations/018_findings.sql) after 014 and [017](../memory/migrations/017_records.sql) for the optional [standing finding worker](../../apps/worker/AGENTS.md#standing-findings). The disclosure transaction emits one addressed reference per published revision. Keep it separate from delegated branch replies. Run `bun run check apps/worker/findings.test.ts` and race two consumers. Verify one charge, one current artifact and no contact.
