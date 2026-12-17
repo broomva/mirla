@@ -5,6 +5,7 @@ import type { Authority, Execution } from "../../packages/identity";
 import { digest } from "../../packages/sandbox";
 import { provision, withdrawFiles } from "./artifact";
 import {
+	authorizedExpiry,
 	CATALOG_NAMES,
 	type Catalog,
 	CatalogAccessDenied,
@@ -556,6 +557,34 @@ describe("eve-compat dynamic catalog", () => {
 		const result = await catalog.read(handleFor(second, "workspace.read"));
 		expect(result).toMatchObject({ revisionId: REVISION_ID });
 		expect(state.adapterCalls).toHaveLength(1);
+	});
+
+	test("invalid clocks cannot issue, retain or use handles", async () => {
+		for (const invalid of [
+			Number.NaN,
+			-Infinity,
+			Infinity,
+			0.5,
+			Number.MIN_SAFE_INTEGER - 1,
+		]) {
+			const { catalog, state, advance, now } = makeHarness();
+			const entries = await catalog.list();
+			expect(entries).toHaveLength(4);
+			advance(invalid - now());
+			if (!state.sourceAuthority) throw Error("Missing source grant");
+			expect(
+				authorizedExpiry(
+					{ ...state.sourceAuthority, expiresAt: new Date(0) },
+					now,
+				),
+			).toBeNull();
+			expect(await catalog.current()).toEqual([]);
+			await expect(
+				catalog.read(handleFor(entries, "memory.search")),
+			).rejects.toThrow(CatalogAccessDenied);
+			expect(await catalog.list()).toEqual([]);
+			expect(state.adapterCalls).toHaveLength(0);
+		}
 	});
 
 	test("expiry rejects before adapter and clears list", async () => {

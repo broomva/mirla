@@ -422,6 +422,10 @@ describe(suite, () => {
 				() => checkSnapshot({ history: [{ metadata: { handle } }] }, [handle]),
 				/Handle captured/,
 			);
+			assert.throws(
+				() => checkSnapshot({ checkpoint: { metadata: { handle } } }, [handle]),
+				/Handle captured/,
+			);
 			const events = Array.from({ length: 6 }, (_, i) =>
 				["call.requested", "call.started", "call.settled"].map((type) => ({
 					type,
@@ -739,9 +743,11 @@ describe(suite, () => {
 				privateContext: true,
 				memoHit: true,
 			});
+			await inspectSaved(resumed, 5);
 			assert.deepEqual(await inspect(resumed, "read memory_search"), {
 				verified: true,
 			});
+			await inspectSaved(resumed, 6);
 			assert.deepEqual(await inspect(resumed, "catalog"), {
 				names,
 				warm: true,
@@ -753,6 +759,7 @@ describe(suite, () => {
 				...expectedReads,
 				"memory.search",
 			]);
+			await inspectSaved(resumed, 6);
 			await invoke("withdraw");
 
 			const denied = {

@@ -318,10 +318,17 @@ export async function privateComparison(
 				published = await publishAndVerify(scoped, result);
 				assert.equal(published.sha256, baseline.output);
 				// The destination accepted the artifact. No settlement until independent lookup.
-				assert.equal(
-					await goals.recover(operation, async () => null, task),
-					null,
+				const lookups: string[] = [];
+				const unknown = await goals.recover(
+					operation,
+					async (id) => {
+						lookups.push(id);
+						return null;
+					},
+					task,
 				);
+				assert.deepEqual(lookups, [operation]);
+				assert.equal(unknown, null);
 			} else {
 				const entry = entries.find((e) =>
 					body.action === "recall"

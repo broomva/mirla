@@ -139,6 +139,12 @@ function boundResult(
 	return safe;
 }
 
+// An invalid clock must put every finite grant past its deadline.
+function checkedTime(now: () => number) {
+	const value = now();
+	return Number.isSafeInteger(value) ? value : Infinity;
+}
+
 export function authorizedExpiry(
 	authority: Authority | null | undefined,
 	now: () => number,
@@ -153,7 +159,7 @@ export function authorizedExpiry(
 		return null;
 	}
 	const expiry = Date.prototype.getTime.call(authority.expiresAt);
-	if (!Number.isSafeInteger(expiry) || expiry <= now()) return null;
+	if (!Number.isSafeInteger(expiry) || expiry <= checkedTime(now)) return null;
 	return expiry;
 }
 
@@ -260,7 +266,7 @@ export function createCatalog(
 			// Only publish once the caller can attach the handle binding.
 			pending.set(receipt.id, receipt);
 		},
-		now,
+		() => checkedTime(now),
 	);
 
 	let listGeneration = 0;
@@ -395,7 +401,11 @@ export function createCatalog(
 			// An empty catalog still checks live authority, but only list() can issue.
 			if (!active.size || previous !== epoch || previous.signal.aborted)
 				return [];
-			if (expiry === null || expiry < deadline || now() >= deadline) {
+			if (
+				expiry === null ||
+				expiry < deadline ||
+				checkedTime(now) >= deadline
+			) {
 				clear();
 				return [];
 			}
