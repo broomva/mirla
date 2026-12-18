@@ -183,11 +183,13 @@ export function reviewRotation(records: readonly RotationTrial[]) {
 					outcome: row.outcome,
 					costMicros: row.costMicros,
 				}))
-				.sort(
-					(a, b) =>
-						a.trial - b.trial ||
-						JSON.stringify(a).localeCompare(JSON.stringify(b)),
-				),
+				.sort((a, b) => {
+					if (a.trial !== b.trial) return a.trial - b.trial;
+					// Compare exact spellings even when locale collation considers them equal.
+					const left = JSON.stringify(a),
+						right = JSON.stringify(b);
+					return left < right ? -1 : left > right ? 1 : 0;
+				}),
 		};
 	});
 	const joint = jointCoverage(

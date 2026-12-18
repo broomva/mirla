@@ -206,3 +206,15 @@ test("unmatched safety and outcome failures are independent of input order", () 
 	expect(report).toEqual(reviewRotation([...rows].reverse()));
 	expect(report.verdict).toBe("rollback");
 });
+
+test("duplicate receipts keep distinct Unicode provenance in stable order", () => {
+	const rows = rotationTrials();
+	const first = { ...rows[0], provenance: "\u00e9" };
+	const second = { ...rows[0], provenance: "e\u0301" };
+	const report = reviewRotation([...rows, first, second]);
+	expect(report.verdict).toBe("rollback");
+	expect(report.groups[0].receipts.map((r) => r.provenance)).toEqual(
+		expect.arrayContaining([first.provenance, second.provenance]),
+	);
+	expect(report).toEqual(reviewRotation([second, first, ...rows]));
+});
