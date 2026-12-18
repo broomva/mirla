@@ -35,13 +35,13 @@ function evidence(
 	token: string,
 ) {
 	exact(page, "items next version workspace");
+	if (page.workspace !== workspace) throw new AccessDenied();
 	requireValid(
 		page.version === 1 &&
 			page.next === null &&
 			Array.isArray(page.items) &&
 			page.items.length === 1,
 	);
-	if (page.workspace !== workspace) throw new AccessDenied();
 	const item: Record<string, unknown> = page.items[0];
 	exact(item, "createdAt id level reference revision state");
 	const { id, level, state, reference, revision, createdAt } = item;

@@ -210,6 +210,7 @@ for (const mode of ["http", "tool", "resource"] as const) {
 		expect(await read(caller)).toEqual({ status: "failed" });
 		for (const bad of [
 			{ ...page, workspace: crypto.randomUUID() },
+			{ ...page, workspace: crypto.randomUUID(), items: [] },
 			{ ...page, items: [{ ...item, id: crypto.randomUUID() }] },
 			{ ...page, items: [{ ...item, reference: "other" }] },
 		]) {
