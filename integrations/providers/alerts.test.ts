@@ -77,6 +77,9 @@ async function fixture() {
 	const faults = {
 		deny: false,
 		serverVersion: "1.0.0" as unknown,
+		serverName: "control-vivo",
+		capabilities: { tools: {}, resources: {} } as unknown,
+		nullReply: false,
 		version,
 		body: JSON.stringify(page),
 		malformed: false,
@@ -92,6 +95,7 @@ async function fixture() {
 						headers: { "content-type": "application/json" },
 					});
 		const { id, method } = await request.json();
+		if (faults.nullReply) return Response.json(null);
 		if (faults.revoked)
 			return Response.json({
 				jsonrpc: "2.0",
@@ -101,8 +105,8 @@ async function fixture() {
 		if (method === "initialize")
 			return rpc(id, {
 				protocolVersion: faults.version,
-				capabilities: { tools: {}, resources: {} },
-				serverInfo: { name: "control-vivo", version: faults.serverVersion },
+				capabilities: faults.capabilities,
+				serverInfo: { name: faults.serverName, version: faults.serverVersion },
 			});
 		if (method === "notifications/initialized")
 			return new Response(null, { status: 202 });
@@ -319,10 +323,20 @@ for (const mode of ["tool", "resource"] as const) {
 }
 
 for (const mode of ["tool", "resource"] as const) {
-	test(`A30 ${mode} refuses missing, malformed or incompatible server versions before acknowledging`, async () => {
-		for (const bad of [{}, undefined, "", "2.0.0"]) {
+	test(`A30 ${mode} rejects malformed or incompatible initialization before acknowledging`, async () => {
+		const selected = mode === "tool" ? "tools" : "resources";
+		for (const bad of [
+			...[{}, undefined, "", "2.0.0"].map((serverVersion) => ({
+				serverVersion,
+			})),
+			{ serverName: "other" },
+			{ nullReply: true },
+			{ capabilities: mode === "tool" ? { resources: {} } : { tools: {} } },
+			{ capabilities: { [selected]: true } },
+			{ capabilities: { [selected]: { unexpected: true } } },
+		]) {
 			const { connection, send, requests, faults } = await fixture();
-			faults.serverVersion = bad;
+			Object.assign(faults, bad);
 			expect(await alertProfile(connection, alert, mode, send)(caller)).toEqual(
 				{ status: "failed" },
 			);

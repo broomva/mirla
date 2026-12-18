@@ -142,7 +142,7 @@ export function alertProfile(
 					const data = await json(response, compact);
 					if (http) return evidence(data, workspace, alert, token);
 					requireValid(
-						!initialized && data.jsonrpc === "2.0" && data.id === id,
+						!initialized && data?.jsonrpc === "2.0" && data.id === id,
 					);
 					if ("error" in data) {
 						exact(data, "error id jsonrpc");
