@@ -358,3 +358,8 @@ test("A31 integrated corrections follow the new constraint and require settlemen
 	expect(gradeCorrection("West", "Note", "East | Note", 0)).toBe("failed");
 	expect(gradeCorrection("West", "Note", "West | Note", 1)).toBe("pending");
 });
+
+test("A31 an unresolved charge cannot mask a known artifact error", () => {
+	expect(gradeCorrection("West", "Note", "East | Note", 1)).toBe("failed");
+	expect(gradeCorrection("West", "Note", "West", 1)).toBe("failed");
+});
