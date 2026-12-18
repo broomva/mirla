@@ -125,26 +125,39 @@ export async function coldTurn(
 		},
 	);
 	try {
-		let buffer = "",
-			planned = false;
+		let buffer = "";
+		let request: Input | undefined;
 		for await (const part of child.stdout.pipeThrough(
 			new TextDecoderStream(),
 		)) {
 			buffer += part;
 			const end = buffer.indexOf("\n");
-			if (!planned && end >= 0) {
-				const proposal = await plan(JSON.parse(buffer.slice(0, end)));
+			if (!request && end >= 0) {
+				const input: Input = JSON.parse(buffer.slice(0, end));
+				assert(input.reset === true && input.capacity === 2048);
+				assert(Number.isFinite(Date.parse(input.deadline)));
+				assert(
+					typeof input.version === "string" &&
+						input.approval === `share/2/${input.version}`,
+				);
+				for (const field of [input.outcome, input.failure, input.original])
+					assert(typeof field === "string" && field.length > 0);
+				request = input;
+				const proposal = await plan(structuredClone(input));
 				buffer = buffer.slice(end + 1);
-				planned = true;
 				child.stdin.write(JSON.stringify(proposal));
 				child.stdin.end();
 			}
 		}
 		assert.equal(await child.exited, 0);
-		assert(planned);
+		assert(request);
 		const result: Awaited<ReturnType<typeof correctedWorker>> =
 			JSON.parse(buffer);
-		assert.equal(result.continuity.pid, child.pid);
+		assert.deepEqual(result.continuity, {
+			...request,
+			calls: 2,
+			pid: child.pid,
+		});
 		assert.notEqual(child.pid, process.pid);
 		return result;
 	} finally {

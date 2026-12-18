@@ -278,8 +278,8 @@ its `version`, the revised ISO `deadline` and a pending share request in
 `approval`. Return the venue, a spaced pipe and the unchanged report.
 The share handle is an unanswered question. The worker has no delivery route.
 
-The [context exercise](integration/constraint-context.ts) compacts before and
-after steering. PostgreSQL rejects a third write that would lose the share
+The [first compaction](integration/constraint-recovery.ts) records the failed read.
+The [second compaction](integration/constraint-context.ts) records the correction after steering. PostgreSQL rejects a third write that would lose the share
 request. A [fresh worker process](integration/constraint-worker.ts) claims a
 new lease, uses [recoverContext](../../packages/context/recover.ts) with
 empty recent history, verifies the report and failed method through Goals,

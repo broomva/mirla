@@ -115,8 +115,12 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				expect(input.approval).toBe(`share/2/${input.version}`);
 				expect(input.version).toMatch(/^[a-f0-9-]{36}$/);
 				expect(input.outcome).toBe("Move to West");
-				return adaptive(input);
+				const draft = adaptive(input);
+				// The injected planner cannot rewrite the recorded request.
+				input.outcome = "Changed inside planner";
+				return draft;
 			});
+			expect(report.continuity.outcome).toBe("Move to West");
 			expect(report).toMatchObject(
 				reportOf("passed", "West | Synthetic citation"),
 			);
