@@ -12,6 +12,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 		for (const mode of [
 			"direct",
 			"linked",
+			"linked gap",
 			"peer",
 			"yield",
 			"competing",
@@ -34,14 +35,17 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 							until,
 							{
 								revisions: [dependency.revision],
-								confirm: mode === "linked" || mode === "peer",
+								confirm:
+									mode === "linked" || mode === "linked gap" || mode === "peer",
 							},
 						);
 						const updated = await publish(
 							"item",
 							"Final",
 							initial,
-							mode === "linked" ? dependency : undefined,
+							mode === "linked" || mode === "linked gap"
+								? dependency
+								: undefined,
 						);
 						const [{ id }] =
 							await db`select id from agent_finding_event where revision=${updated.revision}`;
@@ -60,6 +64,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 											? dependency
 											: (await read())[0];
 								if (!source) throw Error("Missing evidence");
+								if (mode === "linked gap") expect(await ask?.()).toBeNull();
 								if (mode === "competing") await publish("finish", "Gloss");
 								if (mode === "same value successor")
 									await publish("finish", "Matte", dependency);
@@ -87,18 +92,22 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 							id,
 							model,
 							30000,
-							mode === "peer"
+							mode === "peer" || mode === "linked gap"
 								? {
 										peer,
 										revision: dependency.revision,
 										deadline: until,
 										async respond() {
-											return "answer";
+											return mode === "linked gap" ? null : "answer";
 										},
 									}
 								: undefined,
 						);
 						expect(await retained?.()).toEqual([]);
+						if (mode === "linked gap")
+							expect(
+								await db`select from agent_peer_question where result='gap'`,
+							).toHaveLength(1);
 						const ok = ["direct", "linked", "peer"].includes(mode);
 						expect(outcome).toBe(
 							ok ? "published" : mode === "yield" ? "yielded" : "stale",
@@ -124,9 +133,91 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 							"idle",
 						);
 					},
-					{ questions: mode === "peer" },
+					{ questions: mode === "peer" || mode === "linked gap" },
 				);
 			}, 15000);
 		}
+	},
+);
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"only SQL null selects free-text publication",
+	async () => {
+		await withFindings(async ({ db, root, task, publish, version }) => {
+			const initial = await publish("item", "Draft");
+			const proof = await publish("finish", "Matte");
+			await subscribeFinding(
+				db,
+				root,
+				task,
+				initial.revision,
+				"report",
+				new Date(Date.now() + 60000),
+				{ revisions: [proof.revision], confirm: true },
+			);
+			const move = await publish("item", "Final", initial);
+			const [{ id }] =
+				await db`select id from agent_finding_event where revision=${move.revision}`;
+			let calls = 0;
+			const model: FindingModel = {
+				maximum: 1,
+				async decide() {
+					calls++;
+					return {
+						actual: 1,
+						decision: { kind: "publish", artifact: "Unsupported" },
+					};
+				},
+			};
+			for (const bad of [
+				"false",
+				"null",
+				"0",
+				'""',
+				"{}",
+				'{"confirm":false,"sources":[]}',
+			]) {
+				await db`update agent_finding_subscription set requirement=${bad}::text::jsonb where task=${task}`;
+				expect(await dispatchFinding(db, root, task, id, model)).toBe("idle");
+			}
+			expect(calls).toBe(0);
+			expect(await db`select from billing_usage`).toHaveLength(0);
+			expect([...(await db`select version from commitment_artifact`)]).toEqual([
+				{ version },
+			]);
+		});
+	},
+);
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"unknown free-text decisions leave usage unverified",
+	async () => {
+		await withFindings(async ({ db, root, task, publish }) => {
+			const initial = await publish("item", "Draft");
+			await subscribeFinding(
+				db,
+				root,
+				task,
+				initial.revision,
+				"report",
+				new Date(Date.now() + 60000),
+			);
+			const move = await publish("item", "Final", initial);
+			const [{ id }] =
+				await db`select id from agent_finding_event where revision=${move.revision}`;
+			await expect(
+				dispatchFinding(db, root, task, id, {
+					maximum: 1,
+					async decide() {
+						return JSON.parse(
+							'{"actual":1,"decision":{"kind":"publsh","artifact":"Unsupported"}}',
+						);
+					},
+				}),
+			).rejects.toThrow("Unverified usage");
+			expect(
+				await db`select from agent_finding_turn where outcome is null and version is null`,
+			).toHaveLength(1);
+		});
 	},
 );

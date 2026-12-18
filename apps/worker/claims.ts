@@ -21,6 +21,31 @@ export type Policy = {
 	sources: { author: string; project: string; record: string }[];
 };
 
+// SQL NULL is the legacy mode. A malformed JSON value cannot opt out.
+export function validPolicy(value: unknown): value is Policy {
+	const p = value as Partial<Policy> | null;
+	const id = (v: unknown) =>
+		typeof v === "string" &&
+		/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(v);
+	return (
+		!!p &&
+		typeof p.triggerSubject === "string" &&
+		!!p.triggerSubject &&
+		typeof p.subject === "string" &&
+		!!p.subject &&
+		p.subject !== p.triggerSubject &&
+		typeof p.confirm === "boolean" &&
+		Array.isArray(p.sources) &&
+		p.sources.length >= 1 &&
+		p.sources.length <= 8 &&
+		p.sources.every(
+			(source) =>
+				source && id(source.author) && id(source.project) && id(source.record),
+		) &&
+		new Set(p.sources.map((source) => source.record)).size === p.sources.length
+	);
+}
+
 // Trusted subscription setup fixes the lineages. A model cannot narrow the
 // set by omitting a citation, or add authority by repeating a revision.
 export async function bindRequirement(

@@ -12,6 +12,7 @@ import {
 	type Policy,
 	type Requirement,
 	supportFor,
+	validPolicy,
 } from "./claims";
 import { type Ask, type PeerRoute, peerQuestion } from "./peer";
 import { joined } from "./tools";
@@ -106,14 +107,14 @@ async function eligible(
 ) {
 	const g = await root(tx, e, task);
 	const [s] =
-		await tx`select s.requirement,s.target,s.expires_at,v.revision,v.sender,v.correlation,v.project,v.cause,h.version,h.artifact
+		await tx`select s.requirement,s.requirement is null as unrestricted,s.target,s.expires_at,v.revision,v.sender,v.correlation,v.project,v.cause,h.version,h.artifact
  from agent_finding_subscription s join agent_finding_event v on v.correlation=s.record_id and v.project=s.project and v.recipient=s.recipient
  join memory_disclosure d on d.grant_id=v.revision and d.grant_id<>s.initial_revision and d.base=v.cause
  join commitment_artifact h on h.goal=${g.id} and h.resource=s.target and h.current
  where s.task=${task} and s.mandate=${g.revision} and s.recipient=${e.agentId} and s.agent_revision=${e.agentRevision}
  and s.authority=${e.grantRevision} and v.id=${event} and v.owner_id=${e.personId} and s.expires_at>clock_timestamp()
  and v.expires_at>clock_timestamp() and d.current for share of s,v,d,h`;
-	if (!s) return null;
+	if (!s || (!s.unrestricted && !validPolicy(s.requirement))) return null;
 	const ref = await pinFinding(tx, e, s.revision);
 	if (
 		!ref ||
@@ -332,7 +333,7 @@ export async function dispatchFinding(
 					observed,
 					answer,
 				);
-			if (decision.kind === "publish" && (!claim.policy || support)) {
+			if (decision.kind === "publish" && (claim.policy === null || support)) {
 				const result = await goals.publish(
 					e,
 					lease,
