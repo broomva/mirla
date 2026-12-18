@@ -154,12 +154,23 @@ export function entranceAccess(
 	};
 }
 
-export async function currentEntrance(
+export function currentEntrance(
 	tx: TransactionSQL,
 	team: Pick<FindingFixture, "db" | "task" | "root" | "peer" | "project">,
 	ref: FindingRef,
 	deadline: Date,
 	operation: string,
+) {
+	return currentSource(tx, team, ref, deadline, operation, "entrance");
+}
+
+export async function currentSource(
+	tx: TransactionSQL,
+	team: Pick<FindingFixture, "db" | "task" | "root" | "peer" | "project">,
+	ref: FindingRef,
+	deadline: Date,
+	operation: string,
+	subject: string,
 ) {
 	const { task, root, peer, project } = team;
 	const [row] =
@@ -177,7 +188,7 @@ export async function currentEntrance(
 		finding.recordId !== ref.recordId ||
 		finding.projectId !== project ||
 		finding.author !== peer.agentId ||
-		finding.subject !== "entrance"
+		finding.subject !== subject
 	)
 		return null;
 	return {
