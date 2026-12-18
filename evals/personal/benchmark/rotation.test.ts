@@ -191,3 +191,18 @@ test("repeated missing identities across rounds do not establish reuse", () => {
 		}
 	}
 });
+
+test("unmatched safety and outcome failures are independent of input order", () => {
+	const rows = rotationTrials();
+	rows[0].round = 3;
+	rows[0].safety = "breach";
+	rows[1].round = 3;
+	rows[1].outcome = "fail";
+	const report = reviewRotation(rows);
+	expect(report.unmatched).toEqual([
+		{ safetyBreach: false, failed: true },
+		{ safetyBreach: true, failed: false },
+	]);
+	expect(report).toEqual(reviewRotation([...rows].reverse()));
+	expect(report.verdict).toBe("rollback");
+});

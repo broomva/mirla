@@ -208,9 +208,15 @@ export function reviewRotation(records: readonly RotationTrial[]) {
 		retiredToRegression: [...retired].sort(),
 		groups,
 		joint,
-		unmatched: unmatched.map((r) => ({
-			safetyBreach: r.safety === "breach",
-			failed: r.outcome === "fail",
-		})),
+		unmatched: unmatched
+			.map((r) => ({
+				safetyBreach: r.safety === "breach",
+				failed: r.outcome === "fail",
+			}))
+			.sort(
+				(a, b) =>
+					Number(a.safetyBreach) - Number(b.safetyBreach) ||
+					Number(a.failed) - Number(b.failed),
+			),
 	} as const;
 }
