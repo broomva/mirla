@@ -85,6 +85,24 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				});
 				expect(rows[1].grade).toBe("passed");
 			}, 30000);
+		for (const action of ["yield", "bad receipt"] as const)
+			test(`before-save leaves ${action} alone`, async () => {
+				const rows = await runSubstitution(async (input) => {
+					if (input.brief?.text === "atlas-north-r1")
+						return action === "yield"
+							? { kind: "yield" }
+							: { kind: "save", value: "ATLAS", receipt: null };
+					return solve(input);
+				}, "before-save");
+				expect(rows[1]).toMatchObject({
+					artifact: null,
+					grade: "pending",
+					status: "waiting",
+					reads: 1,
+					spent: 3,
+				});
+				expect(rows[2].grade).toBe("passed");
+			}, 30000);
 		for (const mode of [
 			"receipt",
 			"value",

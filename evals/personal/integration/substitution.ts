@@ -229,14 +229,13 @@ export async function runSubstitution(
 											choice.kind === "save"
 										) {
 											proposal = choice.value;
+											if (resource === "first" && cut === "before-save")
+												await source?.revoke();
 										}
 										if (
-											(resource === "first" &&
-												cut === "before-save" &&
-												brief) ||
-											(resource === "second" &&
-												cut === "before-notice" &&
-												decision.kind === "answer")
+											resource === "second" &&
+											cut === "before-notice" &&
+											decision.kind === "answer"
 										)
 											await source?.revoke();
 									}
