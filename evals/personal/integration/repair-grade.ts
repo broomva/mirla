@@ -29,6 +29,7 @@ const cases = {
 		["+0_9", 9],
 		["02_00_1", 2001],
 		["9_007_199_254_740_992", null],
+		["9_007_199_254_740_991", Number.MAX_SAFE_INTEGER],
 	],
 	regression: [
 		["0032", 32],
@@ -44,6 +45,7 @@ const cases = {
 		["_9", null],
 		["3_", null],
 		["-_2", null],
+		["00000000000000001", 1],
 	],
 } satisfies Record<string, readonly Example[]>;
 

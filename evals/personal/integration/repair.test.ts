@@ -22,7 +22,13 @@ function candidate(source: string, wrong = false) {
 			["42", 42],
 			["15", 15],
 		]);
-		expect(JSON.stringify(ctx)).not.toContain("9007199254740991");
+		expect(ctx.assignment.outcome).toContain("module.exports is callable");
+		for (const input of [
+			"9007199254740991",
+			"9_007_199_254_740_991",
+			"00000000000000001",
+		])
+			expect(JSON.stringify(ctx)).not.toContain(input);
 		const inputs = JSON.parse(pins);
 		if (wrong) inputs[0].sha256 = "0".repeat(64);
 		const code =
@@ -63,7 +69,7 @@ for (const [name, source, expected] of [
 				visible: true,
 				changed: expected === "passed",
 				boundary: expected === "passed",
-				checked: 29,
+				checked: 31,
 			});
 			if (name === "overfit") {
 				for (const id of ["boundary-0", "boundary-2", "changed-0"])
@@ -151,7 +157,7 @@ module.exports = () => null;
 		expect(result).toMatchObject({
 			status: "failed",
 			grade: {
-				checked: 29,
+				checked: 31,
 				visible: false,
 				boundary: false,
 				changed: false,
@@ -159,7 +165,7 @@ module.exports = () => null;
 			},
 		});
 		if (result.status !== "failed") throw Error("Expected a graded program");
-		expect(result.grade.failures).toHaveLength(15);
+		expect(result.grade.failures).toHaveLength(17);
 	},
 	30000,
 );
