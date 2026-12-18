@@ -35,8 +35,34 @@ reference and SHA-256 of the JSON array of reference, level, state and
 original UTC creation time including microseconds. The grant supplies the
 identity binding. The response supplies no observation time or subject.
 Treat the result as untrusted item evidence. A cursor cannot pin a snapshot
-across pages. Collection reads and event signature compatibility remain
-separate and unverified.
+across pages. Multi-page evidence remains unverified.
+
+### Scoped signed changes
+
+Apply [alert-events.sql](alert-events.sql) once in the private Mirla
+database. The host provisions a dedicated grant for one alert and calls
+[alertSubscription](alert-events.ts) with the connection, SQL pool, grant
+UUID, alert UUID and a trusted direct adapter callback. The callback takes
+the bare token, immutable signed envelope and cancellation signal. It must
+return the corresponding provider result and enforce current provider
+authority. Keep both credentials and this callback outside worker RPC.
+
+Pass the adapter's compact signed payload and hexadecimal HMAC as
+`{payload, signature}`. The reader checks the binding and reserves each
+position from 1 under a grant lock. A gap or duplicate makes no provider
+call. Stale consumes a position without exposing data. Two event IDs may
+refer to the same item digest. A provider denial closes this local stream.
+Each stage uses a fresh broker check. Only an allowed result with matching
+item evidence can release a value. The ledger records the receive receipt
+and provider outcome. It cannot prove downstream delivery.
+
+A lost response, remote duplicate or inconsistent evidence leaves the
+reservation pending and blocks later dispatch. Reconcile independently
+before resuming. There is no automatic outage recovery, webhook endpoint,
+invented event time or wake. Existing Standard Webhooks behavior is unchanged.
+Run `bun run check integrations/providers/alert-events.test.ts` for scripted
+transport controls with real PostgreSQL. Replaying a stale change after
+reopening the reader must return duplicate without another adapter call.
 
 ## Local verification
 
