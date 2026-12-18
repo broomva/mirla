@@ -63,6 +63,11 @@ async function exercise(f: Fixture, model: Learner, p: Proof) {
 					assert(calls.length === 0 || (calls.length === 1 && searching));
 					calls.push(d.id);
 					clean(ctx, p.forbidden);
+					// The correction carries one lineage link in fresh feedback only.
+					if (!p.seed) {
+						const links = JSON.stringify(ctx).split(p.original).length - 1;
+						assert.equal(links, searching && p.current ? 1 : 0);
+					}
 					let memory: string | undefined | null;
 					if (searching) {
 						const { id, name, untrusted } = JSON.parse(
@@ -78,6 +83,8 @@ async function exercise(f: Fixture, model: Learner, p: Proof) {
 						assert.equal(untrusted.items.length, p.current ? 1 : 0);
 						if (p.current)
 							assert.equal(untrusted.items[0].revision, p.corrected);
+						if (p.current && !p.seed)
+							assert.equal(untrusted.items[0].supersedes, p.original);
 						memory = untrusted.items[0]?.assertion ?? null;
 						assert.equal(memory, p.current);
 						readId = id;

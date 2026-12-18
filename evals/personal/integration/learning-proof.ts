@@ -49,6 +49,16 @@ export async function inspectMemory({ memory, db }: Services, p: Proof) {
 			assert.equal((await memory.payload(e, { text: id })).status, "missing");
 		}
 	}
+	if (p.derived) {
+		for (const text of ["Display hint", "Derived zone"]) {
+			const lookup = await memory.payload(e, { text });
+			assert(lookup.status === (p.current ? "found" : "missing"));
+			assert.deepEqual(
+				lookup.items.map((item) => item.revision),
+				p.current ? [p.derived] : [],
+			);
+		}
+	}
 	const unrelated = await memory.open(e, p.unrelated);
 	assert(
 		unrelated.status === "found" &&
@@ -62,7 +72,13 @@ export async function inspectMemory({ memory, db }: Services, p: Proof) {
 	assert(row.state === "waiting" && row.fence === null);
 	clean(
 		[row.checkpoint, await db`select evidence from commitment_effect`],
-		[...p.forbidden, ...(p.current ? [p.current] : [])],
+		[
+			...p.forbidden,
+			p.original,
+			p.corrected,
+			...(p.derived ? [p.derived] : []),
+			...(p.current ? [p.current] : []),
+		],
 	);
 }
 
