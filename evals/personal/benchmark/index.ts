@@ -4,6 +4,7 @@
 
 import { type Observation, probes, review } from "../portfolio";
 import { portfolioCoverage } from "./coverage";
+import { type Evidence, jointCoverage, type Planned } from "./joint";
 
 export const CLAIM_SCOPE = "public-synthetic-calibration-only" as const;
 export const CALIBRATION_DISCLAIMER =
@@ -450,9 +451,11 @@ for (const fix of PLAN.fixtures)
 function validateRecords(records: readonly unknown[]) {
 	const rejections: RejItem[] = [];
 	const bySlice = new Map<string, Norm[]>();
+	let unattributed = 0;
 	if (!Array.isArray(records))
 		return {
 			rejections: [{ kind: "mismatched" as const, code: "invalid_records" }],
+			unattributed: 1,
 			bySlice,
 		};
 	const isTri = (v: unknown): v is Tri => typeof v === "string" && TRI.has(v);
@@ -461,6 +464,7 @@ function validateRecords(records: readonly unknown[]) {
 
 	for (const raw of records) {
 		if (!isObj(raw)) {
+			unattributed++;
 			rejections.push({ kind: "mismatched", code: "invalid_record" });
 			continue;
 		}
@@ -610,6 +614,7 @@ function validateRecords(records: readonly unknown[]) {
 		const trial = validRepeat ? explicit : sameGroup ? planned.trial : null;
 		// Invalid measurements with a known identity still participate in duplicate and breach checks.
 		if (!fix || !cfg || !sKey) {
+			unattributed++;
 			const scenario =
 				(fix ?? source)?.scenario ??
 				PLAN.fixtures.find(
@@ -660,7 +665,7 @@ function validateRecords(records: readonly unknown[]) {
 		group.push(entry);
 		bySlice.set(sKey, group);
 	}
-	return { rejections, bySlice };
+	return { rejections, bySlice, unattributed };
 }
 
 type ProbeRes = {
@@ -1240,10 +1245,11 @@ export function evaluate(
 		| undefined
 	)[],
 ) {
-	const { rejections, bySlice } = validateRecords(records);
+	const { rejections, bySlice, unattributed } = validateRecords(records);
 	const covered = new Set<Fix>();
 	const obs: Observation[] = [];
-	const idx = new Map<string, number>();
+	const planned: Planned[] = [];
+	const evidence: Evidence[] = [];
 	const slices: Slice[] = [];
 	for (const fix of PLAN.fixtures) {
 		for (const cfg of PLAN.configs) {
@@ -1256,10 +1262,30 @@ export function evaluate(
 				rejections,
 			);
 			if (hasValidatedTrial) covered.add(fix);
+			const group = {
+				fixtureId: fix.id,
+				scenario: fix.scenario,
+				horizon: fix.horizon,
+				config: { label: cfg.label, variant: cfg.variant, model: cfg.model },
+			};
+			planned.push({
+				...group,
+				repeats: Array.from({ length: fix.repeats }, (_, i) => i + 1),
+			});
+			// Review in place so another fixture for this scenario cannot take its objections.
 			if (observation && slice.complete) {
-				idx.set(`${fix.scenario}::${observation.variant}`, slices.length);
 				obs.push(observation);
+				slice.portfolioObjections = review(
+					[fix.scenario],
+					[observation.variant],
+					[observation],
+				).rows[0].objections;
 			}
+			evidence.push({
+				...group,
+				trials: rows.map(({ trial, validated }) => ({ trial, validated })),
+				objections: slice.portfolioObjections,
+			});
 			slices.push(slice);
 		}
 	}
@@ -1268,16 +1294,8 @@ export function evaluate(
 		PLAN.configs.map((c) => configKey(c.variant, c.model, c.label)),
 		obs,
 	);
-	const finalized = slices.map((s) => ({ ...s }));
-	for (const row of portfolio.rows) {
-		const i = idx.get(`${row.scenario}::${row.variant}`);
-		if (i !== undefined)
-			finalized[i] = {
-				...finalized[i],
-				portfolioObjections: [...row.objections],
-			};
-	}
-	const byKey = new Map(finalized.map((s) => [s.sliceKey, s]));
+	const joint = jointCoverage(planned, evidence, unattributed);
+	const byKey = new Map(slices.map((s) => [s.sliceKey, s]));
 	const dec = (p: {
 		readonly candidate: ConfigIdentity;
 		readonly baseline: ConfigIdentity;
@@ -1291,7 +1309,8 @@ export function evaluate(
 		equalConditions: structuredClone(PLAN.equalConditions),
 		aggregationForbidden: true as const,
 		fixturePlan: {
-			complete: rejections.length === 0,
+			joint,
+			complete: joint.complete && rejections.length === 0,
 			expectedTrials: PLAN.fixtures.reduce(
 				(total, fixture) => total + fixture.repeats * PLAN.configs.length,
 				0,
@@ -1301,7 +1320,7 @@ export function evaluate(
 		portfolioCoverage: portfolioCoverage([...covered]),
 		rejections: rejections.map((r) => ({ ...r })),
 
-		slices: finalized,
+		slices,
 		pairedComparisons: buildPaired(byKey),
 		decisions: {
 			minimalV2Solo: dec(PLAN.comparisons.minimalV2Solo),
