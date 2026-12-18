@@ -241,7 +241,7 @@ The [fixture](integration/discovery-fixture.ts) uses source identity, subscripti
 Run `bun run check evals/personal/integration/constraint-recovery.test.ts evals/personal/portfolio.test.ts`.
 Call [runConstraintRecovery](integration/constraint-recovery.ts) with
 `"East"` or `"West"` and an async planner. It receives the revised outcome,
-the failed JSON read and the original report. Return the venue name, a
+the failed JSON read and the original report. Return the venue name,
 a pipe with a space on each side and the unchanged report. The exercise scripts
 the method, publication and yield. Only the correction text is injected.
 
@@ -250,9 +250,10 @@ compaction. A simulated disconnect after publication and forced lease
 expiry exercise a fresh worker against the same disposable database.
 The third argument defaults to `"match"`. With `"missing"` or
 `"wrong-version"`, even correct text leaves one unit held and the
-grade pending. A stale answer fails after storage. Check the six
-operation IDs (four model decisions and two tools), single publication,
-fenced writer and idle replay in the [receipt checks](integration/constraint-proof.ts).
+grade pending. A stale answer fails after storage. The [receipt checks](integration/constraint-proof.ts) verify six operations
+(four model decisions and two tools) and one publication. The
+[worker exercise](integration/constraint-recovery.ts) checks stale writer
+rejection and idle replay.
 This public synthetic exercise leaves process death, real provider
 recovery, sealed transfer and live use unverified. The portfolio probe
 and benchmark keep their own accounting and coverage.

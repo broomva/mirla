@@ -65,7 +65,11 @@ export async function inspectCorrection(
 		);
 		spent += row.spent ?? 0;
 		held += row.held;
-		if (open) assert.equal(row.evidence, null);
+		if (open) {
+			assert.equal(row.evidence, null);
+			return null;
+		}
+		assert.equal(typeof row.evidence, "string");
 		return JSON.parse(row.evidence);
 	});
 	const versions =
