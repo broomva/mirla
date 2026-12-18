@@ -53,14 +53,14 @@ export async function inspectTravel(db: SQL, root: Execution, peer: Execution) {
 		await db`select artifact,current,conflict from commitment_artifact where goal=${goal} and version=${report} and resource='report'`;
 	assert(!source.conflict);
 	const observations =
-		await db`select b.id,c.event_id from personal_commitment s join personal_batch b on b.subscription=s.id
+		await db`select b.id,s.id as subscription,c.event_id from personal_commitment s join personal_batch b on b.subscription=s.id
  join personal_evidence e on e.batch=b.id and e.subscription=s.id
  join personal_change c on c.version=e.version and c.resource=s.resource and c.source=s.source
  and c.person_id=s.person_id and c.workspace_id=s.workspace_id and c.goal_id=s.goal_id and c.grant_revision=s.grant_revision
  join commitment_event w on w.event_id=b.id::text and w.task=s.task and w.revision=s.revision and w.processed
  where s.task=${planner.id} and s.kind='watch' and s.resource='venue' and s.source='calendar' and c.version=1`;
 	assert.equal(observations.length, 1);
-	const [{ id: batch, event_id: event }] = observations;
+	const [{ id: batch, subscription, event_id: event }] = observations;
 	assert.equal(
 		event,
 		createHash("sha256")
@@ -98,6 +98,40 @@ export async function inspectTravel(db: SQL, root: Execution, peer: Execution) {
 		if (row.task === child.id) peerSpent += row.spent;
 	}
 	assert(spent <= ceiling && peerSpent <= child.share);
+	// Totals alone cannot show that each actor actually paid for its own turn.
+	for (const [task, capability, receipt] of [
+		[planner.id, "watch_resource", { id: subscription }],
+		[
+			planner.id,
+			"agents.delegate",
+			{ branch: child.id, event: request.id, kind: request.kind },
+		],
+		[
+			child.id,
+			"agents.message",
+			{ branch: child.id, event: completion.id, kind: completion.kind },
+		],
+	] as const) {
+		const effects = ledger.filter(
+			(row: { task: string; capability: string }) =>
+				row.task === task && row.capability === capability,
+		);
+		assert.equal(effects.length, 1);
+		const [effect] = effects;
+		const [worker] =
+			await db`select evidence from worker_receipt where operation_id=${effect.operation_id}`;
+		assert(worker, "Missing worker receipt");
+		assert.equal(worker.evidence, JSON.parse(effect.evidence).evidence);
+		assert.deepEqual(JSON.parse(worker.evidence), receipt);
+		assert(
+			ledger.some(
+				(row: { task: string; capability: string; evidence: string }) =>
+					row.task === task &&
+					row.capability === "compute" &&
+					JSON.parse(row.evidence).decision?.name === capability,
+			),
+		);
+	}
 	const [counts] =
 		await db`select (select count(*) from delivery_receipt)::int as notices,(select count(*) from delivery_result)::int as results,
  (select count(*) from personal_commitment)::int as watches,(select count(*) from personal_change)::int as changes,
