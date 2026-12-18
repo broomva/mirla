@@ -128,6 +128,18 @@ export async function openAlertWatch(
  and source='alerts' and grant_revision=${source.grantRevision}`;
 		return !!row;
 	}
+	// A provider duplicate proves nothing about the separate intake commit.
+	async function missingIntake() {
+		const [gap] =
+			await db`select from provider_alert_event p where p.origin=${origin}
+ and p.grant_id=${grant} and p.scope=${scope} and p.outcome='allowed'
+ and not exists(select from personal_change c where c.resource=${resource}
+ and c.person_id=${source.personId} and c.workspace_id=${source.workspaceId}
+ and c.goal_id=${source.goalId} and c.source='alerts' and c.grant_revision=${source.grantRevision}
+ and c.event_id::jsonb->>0=p.event_id::text and c.event_id::jsonb->>1=p.position::text)
+ limit 1`;
+		return !!gap;
+	}
 	const intake = alertSubscription(connection, db, grant, alert, receive);
 	const recover = lookup && alertRecovery(connection, db, grant, alert, lookup);
 	const current = alertProfile(connection, alert, "http", send);
@@ -234,6 +246,8 @@ export async function openAlertWatch(
 			const read = mode === "receive" ? intake : recover;
 			if (!read || !(await watching())) return "pending";
 			const result = await read(signed);
+			if (result.status === "duplicate" && (await missingIntake()))
+				return "pending";
 			if (result.status !== "allowed") return result.status;
 			const { eventId, cursor, receipt, value } = result;
 			// Local receipt order excludes stale positions. No provider event time exists.
@@ -259,7 +273,8 @@ export async function openAlertWatch(
 			const { status } = await worker(() => {
 				saved = true;
 			}).dispatch(connection.signal);
-			if (status === "idle") return status;
+			if (status === "idle")
+				return (await missingIntake()) ? "pending" : status;
 			return status === "waiting" && saved ? status : "pending";
 		},
 	};

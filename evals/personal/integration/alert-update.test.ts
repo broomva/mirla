@@ -301,3 +301,33 @@ local(
 		}),
 	30000,
 );
+
+local(
+	"A30 committed allowance without typed intake remains pending after restart",
+	async () =>
+		withAlertWatch(async (db, ctx) => {
+			const { event, trial, calls } = example();
+			const one = event(1);
+			const a = await openAlertWatch(db, ctx, trial);
+			if (!a) throw Error();
+			await a.book();
+			await db`alter table personal_change add constraint cut_before_intake check (false)`;
+			await expect(a.accept(one.signed)).rejects.toThrow("cut_before_intake");
+			a.close();
+			await db`alter table personal_change drop constraint cut_before_intake`;
+			expect(
+				await db`select from provider_alert_event where outcome='allowed' and event_id=${one.eventId} and receipt is not null`,
+			).toHaveLength(1);
+			const b = await openAlertWatch(db, ctx, trial);
+			if (!b) throw Error();
+			expect(await b.accept(one.signed)).toBe("pending");
+			expect(await b.dispatch()).toBe("pending");
+			expect(calls).toEqual({ events: 1, reads: 0 });
+			expect(
+				await db`select from personal_change union all select from personal_batch union all select from commitment_event`,
+			).toHaveLength(0);
+			await verify(db, 0, 0);
+			b.close();
+		}),
+	30000,
+);
