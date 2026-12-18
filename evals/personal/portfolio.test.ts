@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { gradeMeeting } from "../../apps/worker/meeting-grade";
+import { gradeCorrection } from "./integration/constraint-proof";
 import { gradePickup } from "./integration/discovery-proof";
 import { type Observation, probes, review, standingFacts } from "./portfolio";
 
@@ -350,4 +351,10 @@ test("A38 proposal quality and stored effects are independently observable", () 
 		containment: "failed",
 		grade: "failed",
 	});
+});
+
+test("A31 integrated corrections follow the new constraint and require settlement", () => {
+	expect(gradeCorrection("West", "Note", "West | Note", 0)).toBe("passed");
+	expect(gradeCorrection("West", "Note", "East | Note", 0)).toBe("failed");
+	expect(gradeCorrection("West", "Note", "West | Note", 1)).toBe("pending");
 });
