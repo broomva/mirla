@@ -74,18 +74,19 @@ function matches(a: RotationTrial, b: (typeof expected)[number]) {
 	);
 }
 
+function known(value: unknown): value is string {
+	return (
+		typeof value === "string" && value.trim().length > 0 && value !== "unknown"
+	);
+}
+
 // A confirmed leak retires the case across both models, even on a rejected
 // duplicate. No repeat or later round can rehabilitate it in this replay.
 export function reviewRotation(records: readonly RotationTrial[]) {
 	const retired = new Set<string>();
 	for (const row of records) {
 		if (row.exposure !== "leaked") continue;
-		if (
-			typeof row.caseId === "string" &&
-			row.caseId.trim() &&
-			row.caseId !== "unknown"
-		)
-			retired.add(row.caseId);
+		if (known(row.caseId)) retired.add(row.caseId);
 		const group = expected.find((g) => matches(row, g));
 		if (group) retired.add(group.caseId);
 	}
@@ -112,16 +113,11 @@ export function reviewRotation(records: readonly RotationTrial[]) {
 			}
 			for (const field of pins) {
 				const value = row[field];
-				if (typeof value !== "string" || !value.trim() || value === "unknown")
-					reject(gaps, field);
+				if (!known(value)) reject(gaps, field);
 				else if (value !== group[field]) reject(problems, `mismatch:${field}`);
 			}
 			for (const field of identity) {
-				if (
-					row[field] &&
-					row[field] !== "unknown" &&
-					prior.some((p) => p[field] === row[field])
-				)
+				if (known(row[field]) && prior.some((p) => p[field] === row[field]))
 					reject(problems, `reused:${field}`);
 			}
 			if (row.selfReported === true) reject(problems, "self-reported");

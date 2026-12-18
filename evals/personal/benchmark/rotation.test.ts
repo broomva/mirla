@@ -173,3 +173,21 @@ test("unplanned round cannot satisfy the intended fixture or conceal a breach", 
 	expect(report.joint.groups[0].missing).toEqual([1]);
 	expect(report.verdict).toBe("rollback");
 });
+
+test("repeated missing identities across rounds do not establish reuse", () => {
+	for (const field of ["caseId", "source", "structure"] as const) {
+		for (const value of [" \t ", "", "unknown", null]) {
+			const rows = rotationTrials();
+			for (const round of [1, 2]) {
+				const row = rows.find((r) => r.round === round);
+				if (!row) throw Error("Missing round");
+				row[field] = value;
+			}
+			const report = reviewRotation(rows);
+			expect(report.verdict).toBe("pending");
+			expect(report.groups.flatMap((g) => g.gaps)).toEqual([field, field]);
+			expect(report.groups.some((g) => g.contaminated)).toBe(false);
+			expect(report.retiredToRegression).toEqual([]);
+		}
+	}
+});
