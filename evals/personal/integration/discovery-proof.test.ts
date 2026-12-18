@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { Events } from "../../../packages/commitments/events";
+import { createHmac } from "node:crypto";
+import { envelope } from "../../../packages/commitments/events";
 import { digest } from "../../../packages/sandbox";
 import { runDiscovery } from "./discovery";
-import { withPickup } from "./discovery-fixture";
+import { ObservedEvents, withPickup } from "./discovery-fixture";
 import { inspectPickup } from "./discovery-proof";
 
 describe.skipIf(!process.env.MIRLA_TEST_SOCKET)("A38 effect gates", () => {
@@ -60,7 +61,8 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	"A38 reopened proof rejects an extra claimed batch without evidence",
 	async () => {
 		await withPickup(true, true, 1, async (db, e, reopen) => {
-			const events = new Events(db, () => Buffer.alloc(32));
+			const key = Buffer.alloc(32);
+			const events = new ObservedEvents(db, key);
 			const id = await events.book(e, {
 				kind: "discovery",
 				key: "pickup",
@@ -73,6 +75,21 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			const body = JSON.stringify({ current: "South", choices: [] });
 			const revision = digest(body);
 			await db`insert into snapshot values(${revision},${body})`;
+			await expect(
+				inspectPickup(db, e, "unrelated", revision, undefined, 0, null),
+			).rejects.toThrow("Missing intake receipt");
+			const c = {
+				id: revision,
+				resource: "catalog",
+				version: 2,
+				occurredAt: new Date(),
+				parent: null,
+			};
+			await events.ingest(
+				e,
+				c,
+				createHmac("sha256", key).update(envelope(e, c)).digest(),
+			);
 			const fresh = await reopen();
 			const inspect = () =>
 				inspectPickup(fresh, e, "unrelated", revision, undefined, 0, null);

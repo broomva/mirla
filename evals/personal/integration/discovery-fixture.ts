@@ -1,5 +1,6 @@
 import { SQL } from "bun";
 import { Billing } from "../../../packages/billing";
+import { type Change, Events } from "../../../packages/commitments/events";
 import type { Execution } from "../../../packages/identity";
 
 // Use the source-scoped identity and event schemas without assigning work.
@@ -70,8 +71,26 @@ async function setup(db: SQL, enabled: boolean, notify: boolean) {
  from identity_authority a join identity_source s using(person_id,workspace_id,goal_id)
  returning execution_id as "executionId",person_id as "personId",workspace_id as "workspaceId",goal_id as "goalId",grant_revision as "grantRevision",source_id as "sourceId"`;
 	await db`create table snapshot(revision text primary key, body text not null)`;
+	await db`create table intake(revision text primary key references snapshot, execution uuid, resource text, version int, batch uuid, gaps int)`;
 	await db`create table pickup(owner_id text primary key,location text not null)`;
 	await db`insert into pickup values ('owner','North'),('other','Private')`;
 	await db`create table local_effect(batch uuid primary key references personal_batch, revision text references snapshot, recipient text not null,kind text not null,body text not null)`;
 	return actor;
+}
+
+// Observe the original intake response, including ignored events for which
+// the service deliberately stores no change. Replays use plain Events.
+export class ObservedEvents extends Events {
+	constructor(
+		private readonly audit: SQL,
+		key: Uint8Array,
+	) {
+		super(audit, () => key);
+	}
+	override async ingest(e: Execution, c: Change, signature: Uint8Array) {
+		const result = await super.ingest(e, c, signature);
+		await this
+			.audit`insert into intake values(${c.id},${e.executionId},${c.resource},${c.version},${result.wakes[0] ?? null},${result.gaps.length})`;
+		return result;
+	}
 }

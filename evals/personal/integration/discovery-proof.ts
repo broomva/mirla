@@ -13,6 +13,16 @@ export async function inspectPickup(
 	calls: number,
 	decision: Decision | null,
 ) {
+	const intake = await db`select * from intake`;
+	assert.equal(intake.length, 1, "Missing intake receipt");
+	assert.deepEqual(intake[0], {
+		revision,
+		execution: e.executionId,
+		resource: variant === "unrelated" ? "catalog" : "holds",
+		version: 2,
+		batch: batch ?? null,
+		gaps: 0,
+	});
 	const [snapshot] =
 		await db`select body from snapshot where revision=${revision}`;
 	assert.equal(digest(snapshot.body), revision);

@@ -10,7 +10,7 @@ import {
 import { ledger, pin } from "../../../packages/commitments/goals/authority";
 import { type Execution, ExecutionDenied } from "../../../packages/identity";
 import { digest } from "../../../packages/sandbox";
-import { withPickup } from "./discovery-fixture";
+import { ObservedEvents, withPickup } from "./discovery-fixture";
 import { inspectPickup } from "./discovery-proof";
 
 export type Variant =
@@ -103,7 +103,7 @@ export function runDiscovery(model: DiscoveryModel, variant: Variant) {
 		variant === "unfunded" ? 0 : 1,
 		async (db, e, reopen) => {
 			const key = randomBytes(32);
-			let events = new Events(db, () => key);
+			let events: Events = new ObservedEvents(db, key);
 			const book = () =>
 				events.book(e, {
 					kind: "discovery",
