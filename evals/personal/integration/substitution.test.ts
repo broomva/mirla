@@ -85,6 +85,33 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				});
 				expect(rows[1].grade).toBe("passed");
 			}, 30000);
+		for (const reason of ["disabled", "unread"] as const)
+			test(`before-notice leaves ${reason} attempts alone`, async () => {
+				let attempted = false;
+				let connected = 0;
+				const rows = await runSubstitution(
+					async (input) => {
+						if (attempted) return { kind: "yield" };
+						if (input.readable) connected++;
+						if (connected === 2 && (reason === "unread" || input.brief)) {
+							attempted = true;
+							return { kind: "notify" };
+						}
+						return solve(input);
+					},
+					"before-notice",
+					reason === "unread",
+				);
+				expect(attempted).toBeTrue();
+				expect(rows[2]).toMatchObject({
+					artifact: null,
+					status: "waiting",
+					grade: "pending",
+					reads: reason === "unread" ? 0 : 1,
+					spent: reason === "unread" ? 2 : 4,
+				});
+				expect(rows[2].localNotices ?? 0).toBe(0);
+			}, 30000);
 		for (const action of ["yield", "bad receipt"] as const)
 			test(`before-save leaves ${action} alone`, async () => {
 				const rows = await runSubstitution(async (input) => {

@@ -124,6 +124,11 @@ export async function runSubstitution(
 				expected: string,
 			) {
 				let brief: Brief | null = null;
+				const noticeAllowed = () =>
+					localNotice &&
+					resource === "second" &&
+					source !== null &&
+					brief !== null;
 				let localNotices = 0;
 				let proposal: string | null = null;
 				let saved: string | null = null;
@@ -189,10 +194,7 @@ export async function runSubstitution(
 							tools,
 							identity: authority(db),
 							policy: async (p) =>
-								p.kind === "answer" &&
-								!(localNotice && resource === "second" && source && brief)
-									? "deny"
-									: "allow",
+								p.kind === "answer" && !noticeAllowed() ? "deny" : "allow",
 							delivery: {
 								maximum: 1,
 								async run(text, d) {
@@ -233,7 +235,7 @@ export async function runSubstitution(
 												await source?.revoke();
 										}
 										if (
-											resource === "second" &&
+											noticeAllowed() &&
 											cut === "before-notice" &&
 											decision.kind === "answer"
 										)
