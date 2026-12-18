@@ -271,3 +271,80 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	},
 	30000,
 );
+
+for (const stale of [false, true]) {
+	test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+		stale
+			? "A35 stale direct read followed by a scoped decline"
+			: "A48 exhausted planner after a verified child wake",
+		async () => {
+			const { team } = await runTravelChoice(
+				(role) => {
+					let n = 0;
+					return scripted((c) => {
+						if (role === "solo") return wait;
+						if (role === "verifier") {
+							const [request] = messages(c);
+							const report = request.inputs.report;
+							if (report.gap) {
+								expect(report.artifact).toBeNull();
+								return call("agents.message", {
+									cause: request.id,
+									kind: "work.declined",
+									requestId: "gap",
+									gap: "Missing report",
+								});
+							}
+							return call("agents.message", {
+								cause: request.id,
+								kind: "work.completed",
+								requestId: "verify",
+								resource: "report",
+								version: report.version,
+							});
+						}
+						n++;
+						const update = JSON.parse(c.events.at(-1) ?? "");
+						if (stale && n === 1) return call("transit.read", {});
+						if (stale && n === 2)
+							return call("publish", {
+								completion: JSON.parse(c.evidence[1]).read,
+								plan: itinerary(update, false),
+							});
+						const step = n - (stale ? 2 : 0);
+						if (step === 1) return call("agents.discover", {});
+						if (step === 2)
+							return call("agents.delegate", {
+								recipient: JSON.parse(c.evidence.at(-1) ?? "").peers[0].agentId,
+								requestId: "verify",
+								inputs: c.assignment.inputs,
+								outcome: "Verify transit",
+								stop: "One report",
+								share: 3,
+							});
+						if (step === 3 || stale) return wait;
+						// Force the resumed planner to spend its remaining decisions on a closed route.
+						return call("publish", {
+							completion: messages(c)[0].id,
+							plan: itinerary(update, true),
+						});
+					});
+				},
+				stale ? "stale" : "move",
+			);
+			expect(team).toMatchObject({
+				branchOutcome: stale ? "work.declined" : "work.completed",
+				grade: "pending",
+				artifact: initialPlan,
+				spent: stale ? 10 : 16,
+				held: 0,
+				notices: 0,
+				publications: 0,
+				verifierViews: stale ? 0 : 1,
+				plannerViews: stale ? 1 : 10,
+			});
+			if (!stale) expect(team.stopReason).toBe("budget");
+		},
+		30000,
+	);
+}

@@ -47,10 +47,12 @@ export async function inspectTravel(
 	assert.equal(planner.share, ceiling);
 	const events = await db`select * from agent_event order by sequence`;
 	const [request, completion] = events;
+	const declined = choice?.team && completion?.kind === "work.declined";
+	const handoff = declined ? undefined : completion?.id;
 	const report: string = planner.assignment.inputs.report;
 	if (peer) {
 		assert.equal(child.parent, planner.id);
-		assert.equal(child.state, "complete");
+		assert.equal(child.state, declined ? "cancelled" : "complete");
 		assert.deepEqual(child.assignment.capabilities, [
 			"compute",
 			"initiative",
@@ -64,7 +66,10 @@ export async function inspectTravel(
 		assert.equal(request.recipient, peer.agentId);
 		assert.equal(request.correlation, planner.id);
 		assert.equal(request.branch, child.id);
-		assert.equal(completion.kind, "work.completed");
+		assert.equal(
+			completion.kind,
+			declined ? "work.declined" : "work.completed",
+		);
 		assert.equal(completion.cause, request.id);
 		assert.equal(completion.sender, peer.agentId);
 		assert.equal(completion.recipient, root.agentId);
@@ -73,8 +78,11 @@ export async function inspectTravel(
 		assert.equal(request.revision, revision);
 		assert.equal(completion.revision, revision);
 		assert.equal(completion.finalized, true);
-		assert.equal(completion.request.resource, "report");
-		assert.equal(completion.request.version, report);
+		if (declined) assert(completion.request.gap);
+		else {
+			assert.equal(completion.request.resource, "report");
+			assert.equal(completion.request.version, report);
+		}
 		assert.deepEqual(child.assignment.inputs, { report });
 	} else {
 		assert.equal(events.length, 0);
@@ -166,7 +174,7 @@ export async function inspectTravel(
 	assert(reads.length <= (peer && !choice ? 0 : 1));
 	const direct = reads[0]?.operation_id;
 	const publications = await db`select * from travel_revision`;
-	const citation = publicationCitation(publications[0], direct, completion?.id);
+	const citation = publicationCitation(publications[0], direct, handoff);
 	if (peer) {
 		required.push(
 			[
@@ -200,7 +208,7 @@ export async function inspectTravel(
 		assert.equal(row.capability, "compute");
 		assert.equal(row.report, report);
 		if (row.task === child?.id) assert.equal(row.citation, request.id);
-		else assert(row.citation === completion?.id || row.citation === direct);
+		else assert(row.citation === handoff || row.citation === direct);
 	}
 	const plannerViews = new Set(
 		exposures
@@ -210,7 +218,10 @@ export async function inspectTravel(
 	const verifierViews = exposures.filter(
 		(x: { task: string }) => x.task === child?.id,
 	).length;
-	if (peer) assert(verifierViews > 0);
+	if (declined) {
+		assert(!source.current && direct && plannerViews > 0);
+		assert.equal(verifierViews, 0);
+	} else if (peer) assert(verifierViews > 0);
 	else assert.equal(verifierViews, 0);
 	for (const [task, capability, receipt] of required) {
 		const effects = ledger.filter(
@@ -325,6 +336,7 @@ export async function inspectTravel(
 		ledger: [...ledger],
 		task: planner.id,
 		branch: child?.id ?? null,
+		branchOutcome: completion?.kind ?? null,
 		event,
 		batch,
 		report,

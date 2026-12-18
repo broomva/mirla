@@ -323,7 +323,10 @@ The planner sees the signed noon appointment in the last entry of
 projects one approved field into the report before the change arrives.
 Both planners can call `transit.read` with `{}` and cite the returned
 `read` ID. The team planner can also discover a peer and delegate the
-report reference. The peer returns a typed completion as above. Either
+report reference. The peer returns a typed completion as above. If a direct
+read goes stale before delegation, return `work.declined`
+with a gap when the request has no current artifact. A resumed planner
+that spends its remaining units stops with reason `budget`. Either
 planner may wait without a read. A missing branch then leaves the peer idle.
 
 Inspect each arm's ordered `turns` for offered tools and decisions. Join

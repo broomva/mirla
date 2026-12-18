@@ -158,7 +158,7 @@ export function teamModel(
 		async *stream(c, d) {
 			const [message] = messages(c) ?? [];
 			const input = peer ? message?.inputs?.report : message;
-			if (peer) assert(input?.artifact);
+			if (peer) assert(input?.artifact || (s.transit && input?.gap));
 			if (input?.artifact) {
 				assert.equal(input.version, s.report);
 				const transit = s.transit;

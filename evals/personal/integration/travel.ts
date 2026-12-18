@@ -345,10 +345,14 @@ async function exerciseTravel(
 					return { ...runtime, model, identity: authority(db), tools };
 				},
 			};
-			const dispatch = () => createWorker(host, root, source).dispatch(signal);
-			const initial = await dispatch();
-			if ((!solo && !trial) || initial.status !== "budget")
-				assert.equal(initial.status, "waiting");
+			const dispatch = async () => {
+				const { status } = await createWorker(host, root, source).dispatch(
+					signal,
+				);
+				if (status === "budget" && (solo || trial)) return;
+				assert.equal(status, "waiting");
+			};
+			await dispatch();
 			let replayBranch: (() => Promise<unknown>) | undefined;
 			const requests =
 				await db`select branch from agent_event where cause is null`;
@@ -368,12 +372,14 @@ async function exerciseTravel(
 					[peer],
 				);
 				replayBranch = () => runBranch(child, peer, branch, 1, signal);
-				assert.equal(await replayBranch(), "complete");
-				if (variant === "stale")
+				const outcome = await replayBranch();
+				if (trial && outcome === "declined") assert.equal(trial, "stale");
+				else assert.equal(outcome, "complete");
+				if (variant === "stale" && outcome === "complete")
 					await new Goals(db).edit(root, "report", report, "Superseded");
 				if (variant === "withdrawn")
 					await db`update agent_identity set state='retired' where agent_id=${peer.agentId ?? null}`;
-				assert.equal((await dispatch()).status, "waiting");
+				await dispatch();
 			}
 			const before = await inspectTravel(
 				db,
