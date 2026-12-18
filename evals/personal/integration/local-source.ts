@@ -38,10 +38,10 @@ export function authority(db: SQL): Runtime["identity"] {
 	};
 }
 
-export async function localSource(
+export async function admitLocalSource(
 	db: SQL,
 	root: Execution,
-	profile: "atlas" | "beacon",
+	profile: string,
 ) {
 	const [s] =
 		await db`insert into identity_source(person_id,workspace_id,goal_id,source_id)
@@ -58,6 +58,15 @@ select ${x.execution_id},person_id,agent_id,agent_revision from agent_assignment
 		grantRevision,
 		sourceId: profile,
 	};
+	return { scope, revision: s.revision };
+}
+
+export async function localSource(
+	db: SQL,
+	root: Execution,
+	profile: "atlas" | "beacon",
+) {
+	const { scope, revision } = await admitLocalSource(db, root, profile);
 	const receipts: Receipt[] = [];
 	const broker = createBroker(authority(db), (r) => void receipts.push(r));
 	const child = await spawnProvider(profile);
@@ -115,7 +124,7 @@ select ${x.execution_id},person_id,agent_id,agent_revision from agent_assignment
 		assert.equal(discovery, 1);
 		async function revoke() {
 			await db`update identity_source set active=false where person_id=${scope.personId} and workspace_id=${scope.workspaceId}
-and goal_id=${scope.goalId} and source_id=${profile} and revision=${s.revision} and active`;
+and goal_id=${scope.goalId} and source_id=${profile} and revision=${revision} and active`;
 			const count = child.dispatches;
 			assert.equal(await authority(db).recheck(scope), null);
 			assert.equal((await client.read(scope, handle)).status, "denied");

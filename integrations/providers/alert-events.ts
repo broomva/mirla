@@ -140,6 +140,23 @@ function proof(raw: unknown, connection: Connection, signed: Signed) {
 	return result;
 }
 
+export function alertScope(connection: Connection, alert: string) {
+	const { binding, execution: e } = connection;
+	return createHash("sha256")
+		.update(
+			JSON.stringify([
+				binding,
+				alert,
+				e.workspaceId,
+				e.goalId,
+				e.agentId,
+				e.agentRevision,
+				e.grantRevision,
+			]),
+		)
+		.digest("hex");
+}
+
 function reader(
 	connection: Connection,
 	db: SQL,
@@ -161,19 +178,7 @@ function reader(
 			!/[\0\uD800-\uDFFF]/u.test(audience) &&
 			Array.from(audience).length <= 128,
 	);
-	const scope = createHash("sha256")
-		.update(
-			JSON.stringify([
-				binding,
-				alert,
-				e.workspaceId,
-				e.goalId,
-				e.agentId,
-				e.agentRevision,
-				e.grantRevision,
-			]),
-		)
-		.digest("hex");
+	const scope = alertScope(connection, alert);
 	function authenticate(
 		signed: Signed,
 		webhookKey: Uint8Array,

@@ -107,3 +107,5 @@ For the independent offline control, configure the [local Docker socket and prel
 To check startup in a disposable copy of the root workspace layout, add a synthetic control workspace with start and dev scripts that print their package name, PID and parent PID. Run `bun --filter '@mirla/*' start` and `bun --filter '@mirla/*' dev` with the adapter directory absent, then with these sources present and a sentinel start file. Only the control should report a child process. Never give an optional adapter an automatic workspace startup script.
 
 For A29 through the worker, run `bun run check evals/personal/integration/substitution.test.ts`. The [substitution exercise](../../evals/personal/AGENTS.md#a29-local-provider-substitution) reuses the [IPC fixture](process-fixture.ts) with two different approved tool routes. An old handle must issue zero requests after withdrawal and when presented to the replacement.
+
+The [single alert journal exercise](../../evals/personal/AGENTS.md#a30-single-alert-journal) uses `alertScope` to bind one local watch to the signed reader's scope and grant. Only the synthetic host forwards an allowed receipt into the typed worker path.
