@@ -35,9 +35,22 @@ async function dispatch(db: SQL, root: Execution, phase: Phase) {
 			);
 			const version = checkpoint?.artifacts.at(-1);
 			assert(version && version !== assignment.inputs.report);
+			// Record entry before guards or deduplication, including an
+			// erroneous delivery call on a lookup-only replacement.
+			const record = (
+				operation: string,
+			) => db`insert into reply_attempt(operation,execution,fence,phase)
+ values(${operation},${root.executionId},${lease.fence},${phase})`;
 			if (!sender)
 				return {
 					...base,
+					delivery: {
+						maximum: 1,
+						async run(_text, d) {
+							await record(d.id);
+							throw Error("Replacement attempted another delivery");
+						},
+					},
 					async lookup(id) {
 						lookups.push(id);
 						// An unavailable proof source cannot establish either outcome.
@@ -86,6 +99,7 @@ async function dispatch(db: SQL, root: Execution, phase: Phase) {
 				delivery: {
 					maximum: 1,
 					async run(text, d) {
+						await record(d.id);
 						await d.guard();
 						await db.begin(async (tx) => {
 							assert(await bindReply(tx, root, lease));
@@ -110,10 +124,10 @@ async function dispatch(db: SQL, root: Execution, phase: Phase) {
 							},
 						);
 						const attempt =
-							await db`insert into reply_attempt(operation,result,execution,fence,link)
- select ${d.id},${result},reply_execution,reply_fence,link from delivery_policy
- where reply_execution=${root.executionId} and reply_fence=${lease.fence} and evidence=${version}
- and revision=${review.revision} and allowed and channel='local' returning operation`;
+							await db`update reply_attempt q set result=${result},link=p.link from delivery_policy p
+ where q.operation=${d.id} and q.execution=p.reply_execution and q.fence=p.reply_fence
+ and q.phase=${phase} and q.result is null and p.evidence=${version}
+ and p.revision=${review.revision} and p.allowed and p.channel='local' returning q.operation`;
 						assert.equal(attempt.length, 1);
 						if (phase === "withdraw-before") await withdraw(db);
 						// The adapter throws only after its own transaction commits. Exit

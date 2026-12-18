@@ -30,8 +30,8 @@ export async function exerciseReply(
 	await db`insert into delivery_policy(goal,evidence,preferences,interruption_cost,link,channel,opens_at,closes_at,fresh_until,zone)
  values(${file.goal},${version},'Requested local reply only','Direct request',${link},'local',now(),now()+interval '2 minutes',now()+interval '2 minutes','UTC')`;
 	// Count adapter invocations independently of the sink's deduplication key.
-	await db`create table reply_attempt(operation text not null,result uuid not null,
- execution uuid not null,fence uuid not null,link uuid not null)`;
+	await db`create table reply_attempt(operation text not null,phase text not null,result uuid,
+ execution uuid not null,fence uuid not null,link uuid)`;
 	const ledger =
 		async () => db`select operation_id,task,revision,capability,evidence,state,spent::int,held::int,invalid,maximum::int,
  person_id,workspace_id,goal_id,grant_revision from commitment_effect full join billing_usage using(operation_id) order by operation_id`;
@@ -54,6 +54,7 @@ export async function exerciseReply(
 		const attempts = await db`select * from reply_attempt`;
 		assert.equal(attempts.length, 1);
 		assert.deepEqual(attempts[0], {
+			phase: denied ? "withdraw-before" : "send",
 			operation: r.operation_id,
 			result: d.id,
 			execution: root.executionId,
