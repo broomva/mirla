@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, randomInt } from "node:crypto";
 import { createWorker, type Host, runBranch } from "../../../apps/worker";
 import { syntheticHost, syntheticTeam } from "../../../apps/worker/handoff";
 import type { JourneyActor } from "../../../apps/worker/journey";
@@ -14,6 +14,12 @@ import { admitLocalSource, authority } from "./local-source";
 import { brief, initialPlan } from "./replan-grade";
 import { inspectTravel } from "./travel-evidence";
 import { travelFeedback } from "./travel-guard";
+import {
+	directCitation,
+	directModel,
+	readCalendar,
+	teamModel,
+} from "./travel-verification";
 import { travelProcess } from "./travel-watch";
 
 type Models = Readonly<Record<JourneyActor, EveModel>>;
@@ -54,12 +60,48 @@ export function runGuardedTravel(
 	return exerciseTravel(true, models, variant, time);
 }
 
-async function exerciseTravel(
-	guarded: boolean,
-	models: Models,
-	variant: Variant = "move",
+type MatchedRole = "solo" | "planner" | "verifier";
+export async function runMatchedTravel(
+	fresh: (role: MatchedRole) => EveModel,
+	variant: "move" | "stale" = "move",
 	time: "11:45" | "12:00" = "11:45",
 ) {
+	assert(variant === "move" || variant === "stale");
+	const order = randomInt(2)
+		? (["solo", "team"] as const)
+		: (["team", "solo"] as const);
+	const used = new Set<EveModel>();
+	const take = (role: MatchedRole) => {
+		const model = fresh(role);
+		assert(model && !used.has(model), "Supply a fresh travel model per role");
+		used.add(model);
+		return model;
+	};
+	const results: Partial<
+		Record<"solo" | "team", Awaited<ReturnType<typeof exerciseTravel>>>
+	> = {};
+	for (const arm of order) {
+		const models =
+			arm === "solo"
+				? { root: take("solo") }
+				: { root: take("planner"), peer: take("verifier") };
+		results[arm] = await exerciseTravel(true, models, variant, time, true);
+	}
+	const { solo, team } = results;
+	assert(solo && team && solo.goal !== team.goal);
+	assert.deepEqual(solo.conditions, team.conditions);
+	return { order, solo, team };
+}
+
+async function exerciseTravel(
+	guarded: boolean,
+	models: { root: EveModel; peer?: EveModel },
+	variant: Variant = "move",
+	time: "11:45" | "12:00" = "11:45",
+	matched = false,
+) {
+	const solo = !models.peer;
+	assert(!solo || matched);
 	assert(["move", "stale", "withdrawn"].includes(variant));
 	assert(["11:45", "12:00"].includes(time));
 	let result: Awaited<ReturnType<typeof inspectTravel>> | undefined;
@@ -71,8 +113,11 @@ async function exerciseTravel(
 			await db`update commitment_artifact set resource='itinerary',artifact=${initialPlan} where version=${version}`;
 			const [prior] =
 				await db`select artifact from commitment_artifact where version=${version} and resource='itinerary' and current and not conflict`;
+			const instruction = matched
+				? "Verify the assigned report. Use calendar.read with {} when available and cite its read ID. Otherwise delegate only the report and cite the reopened completion ID. Call publish with the ID as completion"
+				: "Delegate venue verification with only the report. Reopen the completion before calling publish with its id as completion";
 			const assignment = {
-				outcome: `Delegate venue verification with only the report. Reopen the completion before calling publish with its id as completion and the itinerary object as plan. Stay quiet. ${guarded ? "If a proposal is rejected, use the feedback to revise it within budget or yield. " : ""}${brief} Previous itinerary: ${prior.artifact}`,
+				outcome: `${instruction} and the itinerary object as plan. Stay quiet. ${guarded ? "If a proposal is rejected, use the feedback to revise it within budget or yield. " : ""}${brief} Previous itinerary: ${prior.artifact}`,
 				inputs: { report },
 				stop: "Wait after one revision or a gap",
 				success: "A feasible saved itinerary",
@@ -81,9 +126,9 @@ async function exerciseTravel(
 					"compute",
 					"initiative",
 					"watch_resource",
-					"agents.discover",
-					"agents.delegate",
-					"agents.message",
+					...(solo
+						? ["calendar.read"]
+						: ["agents.discover", "agents.delegate", "agents.message"]),
 					"publish",
 				],
 			};
@@ -93,8 +138,9 @@ async function exerciseTravel(
 			await db`update commitment_revision set mandate=${assignment} where goal=${goal}`;
 
 			await db`create table travel_revision(operation text primary key, batch uuid, completion uuid, plan uuid)`;
+			await db`create table travel_observation(operation text primary key,task uuid,report uuid,citation text)`;
 			await travelProcess(db, root, source, true);
-			const base = syntheticHost(db, models.root, [peer]);
+			const base = syntheticHost(db, models.root, solo ? undefined : [peer]);
 			const watches = await new Events(db, base.key).list(source);
 			assert.equal(watches.length, 1);
 			assert.equal(watches[0].state, "active");
@@ -128,6 +174,7 @@ async function exerciseTravel(
 				assert.deepEqual([...evidence.changes], [change]);
 				await tx`insert into commitment_artifact(version,goal,resource,artifact,current,conflict) values(${report},${goal},'report',${text},true,false)`;
 			});
+			const scope = { db, root, source, key: base.key, change, batch, report };
 			const host: Host = {
 				...base,
 				start(turn) {
@@ -146,14 +193,27 @@ async function exerciseTravel(
 							const { completion, plan } = parsed;
 							return db.begin(async (tx) => {
 								const client = joined(tx);
-								const [reply] = await inbox(client, root, lease);
+								let verified: {
+									id: string;
+									version: string;
+									artifact: string;
+								} | null = null;
+								if (solo) {
+									verified = await directCitation(tx, scope, lease, completion);
+								} else {
+									const [reply] = await inbox(client, root, lease);
+									if (
+										reply?.kind === "work.completed" &&
+										!reply.gap &&
+										reply.sender === peer.agentId
+									)
+										verified = reply;
+								}
 								if (
-									reply?.kind !== "work.completed" ||
-									reply.gap ||
-									reply.id !== completion ||
-									reply.sender !== peer.agentId ||
-									reply.version !== report ||
-									reply.artifact !== text
+									!verified ||
+									verified.id !== completion ||
+									verified.version !== report ||
+									verified.artifact !== text
 								)
 									return {
 										actual: 0,
@@ -170,11 +230,11 @@ async function exerciseTravel(
 									return { actual: 0, evidence: "Itinerary changed" };
 								if (guarded) {
 									// Keep the verifier's grant pinned through the itinerary commit.
-									await pin(tx, peer, true);
+									if (!solo) await pin(tx, peer, true);
 									const feedback = travelFeedback(
 										input,
 										plan,
-										JSON.parse(reply.artifact),
+										JSON.parse(verified.artifact),
 										JSON.parse(previous[0].artifact),
 									);
 									if (feedback) return { actual: 0, evidence: feedback };
@@ -188,7 +248,7 @@ async function exerciseTravel(
 									artifact,
 								);
 								assert(!saved.conflict);
-								await tx`insert into travel_revision values(${d.id},${batch},${reply.id},${saved.version})`;
+								await tx`insert into travel_revision values(${d.id},${batch},${verified.id},${saved.version})`;
 								return {
 									actual: 1,
 									artifact: saved.version,
@@ -197,36 +257,54 @@ async function exerciseTravel(
 							});
 						},
 					};
+					const tools = new Map<string, () => EveTool>([
+						["publish", () => publish],
+					]);
+					if (solo)
+						tools.set("calendar.read", () => readCalendar(scope, lease));
 					return {
 						...runtime,
+						model: solo
+							? directModel(scope, lease, runtime.model, variant === "stale")
+							: teamModel(scope, task, runtime.model, false),
 						identity: authority(db),
-						tools: new Map([["publish", () => publish]]),
+						tools,
 					};
 				},
 			};
 			const dispatch = () => createWorker(host, root, source).dispatch(signal);
 			assert.equal((await dispatch()).status, "waiting");
-			const [{ branch }] =
-				await db`select branch from agent_event where cause is null`;
-			const child = syntheticHost(db, models.peer, [peer]);
-			assert.equal(await runBranch(child, peer, branch, 1, signal), "complete");
-			if (variant === "stale")
-				await new Goals(db).edit(root, "report", report, "Superseded");
-			if (variant === "withdrawn")
-				await db`update agent_identity set state='retired' where agent_id=${peer.agentId ?? null}`;
-			assert.equal((await dispatch()).status, "waiting");
-			const before = await inspectTravel(db, root, peer);
+			let replayBranch: (() => Promise<unknown>) | undefined;
+			if (models.peer) {
+				const [{ branch }] =
+					await db`select branch from agent_event where cause is null`;
+				const child = syntheticHost(
+					db,
+					teamModel(scope, branch, models.peer, true),
+					[peer],
+				);
+				replayBranch = () => runBranch(child, peer, branch, 1, signal);
+				assert.equal(await replayBranch(), "complete");
+				if (variant === "stale")
+					await new Goals(db).edit(root, "report", report, "Superseded");
+				if (variant === "withdrawn")
+					await db`update agent_identity set state='retired' where agent_id=${peer.agentId ?? null}`;
+				assert.equal((await dispatch()).status, "waiting");
+			}
+			const before = await inspectTravel(db, root, solo ? null : peer);
 			assert.equal(before.current, variant !== "stale");
-			assert.equal(before.peerActive, variant !== "withdrawn");
+			if (!solo) assert.equal(before.peerActive, variant !== "withdrawn");
 			if (variant !== "move") assert.equal(before.publications, 0);
 			await receive();
 			assert.equal(await new Goals(db).wake(root, task, 1, batch), false);
-			const replay = runBranch(child, peer, branch, 1, signal);
-			if (variant === "withdrawn")
-				await assert.rejects(replay, ExecutionDenied);
-			else assert.equal(await replay, "idle");
+			if (replayBranch) {
+				const replay = replayBranch();
+				if (variant === "withdrawn")
+					await assert.rejects(replay, ExecutionDenied);
+				else assert.equal(await replay, "idle");
+			}
 			await travelProcess(db, root, source, false);
-			result = await inspectTravel(db, root, peer);
+			result = await inspectTravel(db, root, solo ? null : peer);
 			assert.deepEqual(result, before);
 		},
 	);
