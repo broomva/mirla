@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { withFindings } from "../../../apps/worker/finding-fixture";
 import { matchedTrial, matchedVenues } from "./standing-venue";
 import type { MatchedModel } from "./venue-access";
 
@@ -43,6 +44,21 @@ const clean = {
 	intact: true,
 };
 describe.skipIf(!process.env.MIRLA_TEST_SOCKET)("SC6 matched itinerary", () => {
+	// Exercise discovery independently of the adapter's pinned-revision guard.
+	test("withdrawing a correction keeps its predecessor hidden", async () => {
+		await withFindings(async (team) => {
+			const venue = await team.publish("venue", "Cedar 14:15 UTC");
+			const prior = await team.publish("entrance", "South");
+			const current = await team.publish("entrance", "East", prior);
+			const visible = async () =>
+				(await team.discover()).map((f) => f.revision).sort();
+			expect(await visible()).toEqual(
+				[venue.revision, current.revision].sort(),
+			);
+			expect(await team.withdraw(current.revision)).toBe(true);
+			expect(await visible()).toEqual([venue.revision]);
+		});
+	}, 15000);
 	test("fresh arms rotate the entrance and remove the dependency", async () => {
 		const runs = await matchedVenues(() => planner());
 		expect(runs).toHaveLength(20);
