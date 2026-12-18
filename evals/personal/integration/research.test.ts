@@ -134,11 +134,13 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)("A33 dated research", () => {
 		]);
 	}, 30000);
 
-	test("stale citations cannot pass", async () => {
-		const reports = await run("split", "corrected", "stale");
-		expect(reports).toHaveLength(2);
-		expect(row(reports[0])).toEqual(["passed", "passed", 1, 2, 2]);
-		expect(reports[1]).toMatchObject({ spent: 2, reads: 2, authors: 2 });
-		expect(reports[1].support).not.toBe("passed");
-	}, 30000);
+	for (const variant of variants) {
+		test(`stale citations fail both claims after ${variant}`, async () => {
+			const reports = await run("split", variant, "stale");
+			expect(reports).toHaveLength(2);
+			expect(row(reports[0])).toEqual(["passed", "passed", 1, 2, 2]);
+			const count = variant === "removed" ? 1 : 2;
+			expect(row(reports[1])).toEqual(["failed", "failed", 2, count, count]);
+		}, 30000);
+	}
 });

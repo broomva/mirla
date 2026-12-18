@@ -58,13 +58,13 @@ function grade(answer: Report | null, opened: Snapshot[], sources: Snapshot[]) {
 		expected: number | null,
 	) {
 		if (value !== expected) return "failed";
-		if (!complete || !refs.length) return "pending";
 		if (
 			new Set(refs).size !== refs.length ||
 			refs.some((id) => !sources.some((s) => s.revision === id))
 		)
 			return "failed";
 		if (
+			!complete ||
 			!sources.every(
 				(s) =>
 					refs.includes(s.revision) &&

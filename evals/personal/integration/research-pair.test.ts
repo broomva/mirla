@@ -76,3 +76,33 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 		}
 	},
 );
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"A33 invalid references still fail with incomplete evidence",
+	async () => {
+		const pair = await researchPair("removed", () => ({
+			maximum: 1,
+			async decide({ read }) {
+				const [first] = await read();
+				return {
+					actual: 1,
+					decision: {
+						kind: "publish",
+						capacity: null,
+						price: null,
+						capacitySources: [first.revision, first.revision],
+						priceSources: [crypto.randomUUID()],
+					},
+				};
+			},
+		}));
+		for (const { turns } of pair) {
+			expect(turns[1]).toMatchObject({
+				reads: 1,
+				support: "failed",
+				uncertainty: "failed",
+			});
+		}
+	},
+	30000,
+);
