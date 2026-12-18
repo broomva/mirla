@@ -314,3 +314,9 @@ These public controls use injected decisions and fresh workers in one
 process. Live model effort selection, actual provider cost, process death,
 sealed transfer and consented use remain pending. The static portfolio
 and benchmark retain separate evidence.
+
+## A29 local provider substitution
+
+Run `bun run check evals/personal/integration/substitution.test.ts integrations/providers packages/capabilities/broker` with disposable PostgreSQL. Call [runSubstitution](integration/substitution.ts) with a synthetic planner and optional `after-read` or `before-save` withdrawal on the first connected request. Return `read`, `save` with a value and receipt, `yield` or `notify` as the decision kind. The [controls](integration/substitution.test.ts) exercise the unchanged worker on one goal with three revisions. The first request saves a small independent calculation before either process starts. The next two use distinct [local MCP processes](../../integrations/providers/README.md#local-verification). Each new request steers the goal, fencing the prior lease.
+
+Only a field from the current brief with its receipt can be saved. An old receipt must leave no new note. A current but incorrect field should fail after storage. The adapter yields after a save. Count that scripted decision, each planner decision, read and save as one unit against 13. Each connection has one separate unbilled catalog request. Notifications are disabled. Reopen the notes and check effect receipts, balances and duplicate wakes. A denied turn can leave its lease until steering. This short public control covers the worker and broker. The offline workbook, live adapter parity, integrated service and sealed transfer require independent evidence.
