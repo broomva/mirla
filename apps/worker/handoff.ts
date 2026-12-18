@@ -99,47 +99,56 @@ export async function syntheticTeam(
 			50,
 		);
 		await db`insert into commitment_artifact(version,goal,resource,artifact,current,conflict) select ${version},goal,'report','Synthetic citation',true,false from commitment_task where id=${task}`;
-		const host: Host = {
-			db,
-			clock: () => new Date(),
-			key: () => new Uint8Array(32),
-			targets: [peer],
-			leaseMs: 60000,
-			start() {
-				return {
-					model,
-					profile: model.profile,
-					tools: new Map(),
-					policy: async () => "allow",
-					lookup: async () => null,
-					identity: {
-						async recheck(scope) {
-							const a = await db.begin((tx) => pin(tx, scope, true));
-							return {
-								...a,
-								work: true,
-								paused: false,
-								state: "active",
-								role: "owner",
-								expiresAt: a.mandateExpiresAt,
-							};
-						},
-					},
-					delivery: {
-						maximum: 1,
-						async run() {
-							throw Error("No outbound route");
-						},
-					},
-				};
-			},
-		};
+		const host = syntheticHost(db, model, [peer]);
 		return await exercise({ db, root, peer, host, task, version });
 	} finally {
 		await db.close();
 		await admin`drop database ${admin(database)}`.simple();
 		await admin.close();
 	}
+}
+
+// Reattach a fresh process to an existing disposable team without reseeding.
+export function syntheticHost(
+	db: SQL,
+	model: EveModel,
+	targets?: readonly Execution[],
+): Host {
+	return {
+		db,
+		clock: () => new Date(),
+		key: () => new Uint8Array(32),
+		targets,
+		leaseMs: 60000,
+		start() {
+			return {
+				model,
+				profile: model.profile,
+				tools: new Map(),
+				policy: async () => "allow",
+				lookup: async () => null,
+				identity: {
+					async recheck(scope) {
+						const a = await db.begin((tx) => pin(tx, scope, true));
+						return {
+							...a,
+							work: true,
+							paused: false,
+							state: "active",
+							role: "owner",
+							expiresAt: a.mandateExpiresAt,
+						};
+					},
+				},
+				delivery: {
+					maximum: 1,
+					async run() {
+						throw Error("No outbound route");
+					},
+				},
+			};
+		},
+	};
 }
 
 export function scripted(decide: (c: Context) => Decision): EveModel {

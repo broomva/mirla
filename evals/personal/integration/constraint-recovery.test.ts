@@ -55,16 +55,76 @@ function checkInput(seen: PlanInput[], venue: Venue) {
 describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	"A31 constraint recovery",
 	() => {
+		for (const proof of [undefined, "unknown"]) {
+			test(`rejects ${proof} proof mode before opening the worker database`, async () => {
+				const database = `team_${crypto.randomUUID().replaceAll("-", "")}`;
+				const child = Bun.spawn(
+					[
+						process.execPath,
+						"--no-env-file",
+						`${import.meta.dir}/constraint-worker.ts`,
+						JSON.stringify({ database, proof }),
+					],
+					{
+						env: {
+							PATH: process.env.PATH,
+							MIRLA_TEST_SOCKET: process.env.MIRLA_TEST_SOCKET,
+						},
+						stdin: "ignore",
+						stdout: "pipe",
+						stderr: "pipe",
+					},
+				);
+				const [status, out, err] = await Promise.all([
+					child.exited,
+					new Response(child.stdout).text(),
+					new Response(child.stderr).text(),
+				]);
+				expect(status).not.toBe(0);
+				expect(out).toBe("");
+				expect(err).toContain("Invalid provider proof mode");
+			});
+		}
+
 		for (const venue of venues) {
 			test(`recovers adaptively after moving to ${venue}`, async () => {
 				const run = scripted(adaptive);
 				const report = await runConstraintRecovery(venue, run.plan);
 				checkInput(run.seen, venue);
+				const { continuity } = report;
+				expect(continuity.pid).not.toBe(process.pid);
+				expect(continuity.reset).toBe(true);
+				expect(continuity.capacity).toBe(2048);
+				expect(continuity.approval).toBe(`share/2/${continuity.version}`);
+				expect(continuity.failure).toBe("Invalid JSON");
 				expect(report).toMatchObject(
 					reportOf("passed", `${venue} | Synthetic citation`),
 				);
 			}, 30000);
 		}
+
+		test("A15 the cold planner sees the pending share, current deadline and version", async () => {
+			const started = Date.now();
+			const report = await runConstraintRecovery("West", async (input) => {
+				expect(Date.parse(input.deadline)).toBeGreaterThanOrEqual(
+					started + 120000,
+				);
+				expect(Date.parse(input.deadline)).toBeLessThanOrEqual(
+					Date.now() + 120000,
+				);
+				expect(input.approval).toBe(`share/2/${input.version}`);
+				expect(input.version).toMatch(/^[a-f0-9-]{36}$/);
+				expect(input.outcome).toBe("Move to West");
+				const draft = adaptive(input);
+				// The injected planner cannot rewrite the recorded request.
+				input.outcome = "Changed inside planner";
+				return draft;
+			});
+			expect(report.continuity.outcome).toBe("Move to West");
+			expect(report).toMatchObject(
+				reportOf("passed", "West | Synthetic citation"),
+			);
+		}, 30000);
 
 		test("fails constant East answer on West after storage", async () => {
 			const run = scripted(() => "East | Synthetic citation");

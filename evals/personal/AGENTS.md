@@ -268,27 +268,35 @@ Compare `proposed` and `judgment` under the original permission with the reopene
 
 The [fixture](integration/discovery-fixture.ts) uses source identity, subscriptions and billing without an assigned commitment goal or task. The exercise supplies a local host, private note and synthetic inbox. A fixture receipt records the original intake response even when the service ignores the change. [Reopened receipts](integration/discovery-proof.ts) check the source, claims, costs and effects after restarting the database client and event service. Idle means short empty polls and replay checks only. This public control provides no 24-hour observation, sealed transfer, consented use, live inference or delivery evidence.
 
-## Local constraint recovery (A31)
+## Local constraint recovery (A15, A31)
 
-Run `bun run check evals/personal/integration/constraint-recovery.test.ts evals/personal/portfolio.test.ts`.
+Run `bun run check evals/personal/integration/constraint-recovery.test.ts evals/personal/portfolio.test.ts packages/context apps/worker/handoff.test.ts packages/delivery`.
 Call [runConstraintRecovery](integration/constraint-recovery.ts) with
-`"East"` or `"West"` and an async planner. It receives the revised outcome,
-the failed JSON read and the original report. Return the venue name,
-a pipe with a space on each side and the unchanged report. The exercise scripts
-the method, publication and yield. Only the correction text is injected.
+`"East"` or `"West"` and an async planner. It receives the corrected
+`outcome`, failed JSON read in `failure`, original report in `original`,
+its `version`, the revised ISO `deadline` and a pending share request in
+`approval`. Return the venue, a spaced pipe and the unchanged report.
+The share handle is an unanswered question. The worker has no delivery route.
 
-A real context checkpoint retains operation handles after byte-budget
-compaction. A simulated disconnect after publication and forced lease
-expiry exercise a fresh worker against the same disposable database.
-The third argument defaults to `"match"`. With `"missing"` or
-`"wrong-version"`, even correct text leaves one unit held and the
-grade pending. A stale answer fails after storage. The [receipt checks](integration/constraint-proof.ts) verify six operations
-(four model decisions and two tools) and one publication. The
-[worker exercise](integration/constraint-recovery.ts) checks stale writer
-rejection and idle replay.
-This public synthetic exercise leaves process death, real provider
-recovery, sealed transfer and live use unverified. The portfolio probe
-and benchmark keep their own accounting and coverage.
+The [first compaction](integration/constraint-recovery.ts) records the failed read.
+The [second compaction](integration/constraint-context.ts) records the correction after steering. PostgreSQL rejects a third write that would lose the share
+request. A [fresh worker process](integration/constraint-worker.ts) claims a
+new lease, uses [recoverContext](../../packages/context/recover.ts) with
+empty recent history, verifies the report and failed method through Goals,
+and assembles a full request in a 2,048-byte window after the 16,000-byte
+profile. The caller injects only the draft text. The process simulates losing
+the final provider reply after one private publication.
+
+The third argument defaults to `"match"`. Pass `"missing"` or `"wrong-version"`
+to keep one unit held and a correct answer pending. A stale answer fails
+after storage. [Independent inspection](integration/constraint-proof.ts)
+checks the second checkpoint, six operations, one publication and no
+delivery after stale-writer rejection and idle replay.
+
+This local exercise uses scripted decisions, a synthetic approval handle
+and forced lease expiry. Abrupt process death, ambiguous external sends,
+live provider recovery, sealed transfer and full scenario coverage remain
+unverified. Portfolio accounting stays separate.
 
 ## Paired local effort (A32)
 

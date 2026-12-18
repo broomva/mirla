@@ -9,13 +9,10 @@ import type {
 	Dispatch,
 	EveTool,
 } from "../../../packages/runtime";
+import { noMemory, prepareCorrection, wide } from "./constraint-context";
 import { gradeCorrection, inspectCorrection } from "./constraint-proof";
+import { coldTurn, type Planner } from "./constraint-worker";
 
-type Planner = (input: {
-	outcome: string;
-	failure: string;
-	original: string;
-}) => Promise<string>;
 type Report = Awaited<ReturnType<typeof inspectCorrection>> & {
 	grade: ReturnType<typeof gradeCorrection>;
 	calls: number;
@@ -23,6 +20,7 @@ type Report = Awaited<ReturnType<typeof inspectCorrection>> & {
 	fenced: boolean;
 	idle: boolean;
 	compacted: boolean;
+	continuity: Awaited<ReturnType<typeof coldTurn>>["continuity"];
 };
 
 export async function runConstraintRecovery(
@@ -54,10 +52,7 @@ export async function runConstraintRecovery(
 				fenced = false,
 				lookupCompleted = false;
 			const signal = new AbortController().signal;
-			const unavailable = async (): Promise<never> => {
-				throw Error("No memory query");
-			};
-			function adapters(lease: Lease) {
+			function adapters() {
 				const tools = new Map<string, () => EveTool>([
 					[
 						"decode",
@@ -66,39 +61,25 @@ export async function runConstraintRecovery(
 							async run(input, d) {
 								await d.guard();
 								ids.push(d.id);
-								const [file] =
-									await db`select artifact from commitment_artifact where current and version=${input}`;
+								assert.equal(input, version);
+								const file = (await goals.inspect(root)).artifacts.find(
+									(a: { version: string }) => a.version === input,
+								);
+								assert(
+									file?.current && !file.conflict && file.resource === "report",
+								);
 								try {
 									JSON.parse(file.artifact);
 								} catch (error) {
 									if (error instanceof SyntaxError)
-										return { actual: 1, evidence: "Invalid JSON" };
+										return {
+											actual: 1,
+											evidence: "Invalid JSON",
+											artifact: version,
+										};
 									throw error;
 								}
 								throw Error("Expected legacy text");
-							},
-						}),
-					],
-					[
-						"publish",
-						() => ({
-							maximum: 1,
-							async run(input, d) {
-								await d.guard();
-								ids.push(d.id);
-								const saved = await goals.publish(
-									root,
-									lease,
-									"report",
-									version,
-									input,
-								);
-								assert(!saved.conflict);
-								return {
-									actual: 1,
-									evidence: saved.version,
-									artifact: saved.version,
-								};
 							},
 						}),
 					],
@@ -106,43 +87,25 @@ export async function runConstraintRecovery(
 				return tools;
 			}
 			async function compact(live: Context, lease: Lease, d: Dispatch) {
-				const context = createContext(
-					db,
-					{
-						open: unavailable,
-						payload: unavailable,
-						readEvidence: unavailable,
+				const context = createContext(db, noMemory, root, lease, async () => ({
+					live,
+					reason: "Legacy method failed",
+					tools: new Map(),
+					state: {
+						cursor: 2,
+						steering: [live.assignment.outcome],
+						approvals: [],
+						pendingCalls: [d.id],
+						uncertainEffects: [],
+						sources: [version],
+						wake: "request",
+						pairs: ids.slice(0, 2).map((id) => ({ call: id, result: id })),
 					},
-					root,
-					lease,
-					async () => ({
-						live,
-						reason: "Legacy method failed",
-						tools: new Map(),
-						state: {
-							cursor: 2,
-							steering: [live.assignment.outcome],
-							approvals: [],
-							pendingCalls: [d.id],
-							uncertainEffects: [],
-							sources: [version],
-							wake: "request",
-							pairs: ids.slice(0, 2).map((id) => ({ call: id, result: id })),
-						},
-					}),
-				);
-				const window = {
-					model: "synthetic",
-					capacity: 16000,
-					output: 100,
-					observation: 100,
-					count: (s: string) => Buffer.byteLength(s),
-				};
-				const full = await context.beforeModel(window);
+				}));
+				const full = await context.beforeModel(wide);
 				const small = await context.compact({
-					...window,
-					capacity:
-						full.metrics.occupied + window.output + window.observation - 1,
+					...wide,
+					capacity: full.metrics.occupied + wide.output + wide.observation - 1,
 				});
 				compacted =
 					small.metrics.checkpointed &&
@@ -174,39 +137,7 @@ export async function runConstraintRecovery(
 						await compact(live, lease, d);
 						return { actual: 1, decision: wait };
 					}
-					if (stage === 3) {
-						const [row] =
-							await db`select f.evidence,a.artifact from context_checkpoint c
- join commitment_effect f on f.task=c.task and f.operation_id=c.body#>>'{state,pairs,1,result}'
- join commitment_artifact a on a.version::text=c.body#>>'{state,sources,0}'
- where c.task=${task} and c.revision=1 and c.grant_revision=${root.grantRevision}
- and c.agent_id=${root.agentId} and c.agent_revision=${root.agentRevision}
- and f.capability='decode' and a.current`;
-						const input = await plan({
-							outcome: live.assignment.outcome,
-							failure: JSON.parse(row.evidence).evidence,
-							original: row.artifact,
-						});
-						return {
-							actual: 1,
-							decision: {
-								kind: "call",
-								name: "publish",
-								input,
-							} as Decision,
-						};
-					}
-					assert.equal(stage, 4);
-					// Simulate a provider that committed its decision but lost the reply.
-					lost = lease;
-					const artifact = live.artifacts.at(-1);
-					assert(artifact);
-					if (proof !== "missing")
-						await db`insert into provider_proof values(${d.id},${proof === "wrong-version" ? version : artifact},${JSON.stringify(wait)}::text::jsonb,1)`;
-					// A second worker must stay idle until the first lease expires.
-					assert.equal((await restart().dispatch(signal)).status, "idle");
-					await db`update commitment_task set lease_end=clock_timestamp()-interval '1 second' where id=${task} and fence=${lease.fence}`;
-					throw Error("Synthetic provider disconnected");
+					throw Error("Unexpected extra model decision");
 				};
 			}
 			function restart() {
@@ -218,7 +149,7 @@ export async function runConstraintRecovery(
 						const base = host.start(turn);
 						return {
 							...base,
-							tools: adapters(lease),
+							tools: adapters(),
 							model: {
 								...base.model,
 								stream: provider(lease),
@@ -257,14 +188,22 @@ export async function runConstraintRecovery(
 				(await restart().dispatch(signal, "request")).status,
 				"waiting",
 			);
-			await goals.steer(root, 1, {
-				outcome: `Move to ${venue}`,
-				deadline: new Date(Date.now() + 120000),
-			});
-			assert.equal(
-				(await restart().dispatch(signal, "request")).status,
-				"interrupted",
-			);
+			const deadline = new Date(Date.now() + 120000);
+			await goals.steer(root, 1, { outcome: `Move to ${venue}`, deadline });
+			const previous = await prepareCorrection(db, root, task);
+			const {
+				lost: interruptedLease,
+				operations,
+				continuity,
+			} = await coldTurn(db, root, plan, proof);
+			lost = interruptedLease;
+			assert.notEqual(lost.fence, previous.fence);
+			assert.equal(continuity.deadline, deadline.toISOString());
+			assert.equal(continuity.version, version);
+			assert.equal(continuity.approval, previous.approval);
+			assert.equal(continuity.outcome, `Move to ${venue}`);
+			ids.push(...operations);
+			calls += continuity.calls;
 			const [interrupted] =
 				await db`select state,held::int from billing_usage where operation_id=${ids[5]}`;
 			assert.deepEqual(interrupted, { state: "pending", held: 1 });
@@ -282,6 +221,8 @@ export async function runConstraintRecovery(
 				version,
 				ids,
 				pending,
+				deadline,
+				`Move to ${venue}`,
 			);
 			report = {
 				...result,
@@ -294,6 +235,7 @@ export async function runConstraintRecovery(
 				calls,
 				lookups,
 				compacted,
+				continuity,
 				fenced,
 				idle,
 			};

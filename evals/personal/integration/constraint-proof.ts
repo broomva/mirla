@@ -20,7 +20,26 @@ export async function inspectCorrection(
 	base: string,
 	ids: string[],
 	pending: boolean,
+	deadline: Date,
+	outcome: string,
 ) {
+	const [savedContext] =
+		await db`select c.generation,c.revision,c.body->'state' as state,g.deadline,t.checkpoint->'questions' as questions
+ from context_checkpoint c join commitment_task t on t.id=c.task join commitment_goal g on g.id=t.goal
+ where c.task=${task} and c.revision=g.revision and c.grant_revision=${root.grantRevision}
+ and c.agent_id=${root.agentId} and c.agent_revision=${root.agentRevision}`;
+	assert.equal(savedContext.generation, 2);
+	assert.equal(savedContext.revision, 2);
+	assert.deepEqual(savedContext.deadline, deadline);
+	assert.deepEqual(savedContext.state.steering, [outcome]);
+	assert.deepEqual(savedContext.state.sources, [base]);
+	assert.deepEqual(savedContext.state.approvals, [`share/2/${base}`]);
+	assert(savedContext.questions.includes(`share/2/${base}`));
+	assert.deepEqual(
+		savedContext.state.pairs,
+		ids.slice(0, 2).map((id) => ({ call: id, result: id })),
+	);
+
 	const rows = await db`select operation_id,task,revision,capability,evidence,
  person_id,workspace_id,goal_id,grant_revision,resource,maximum::int,
  state,spent::int,held::int,invalid from commitment_effect
