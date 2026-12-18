@@ -7,19 +7,19 @@ import type { Execution } from "../../packages/identity";
 import { json, maxEmptyChunks, requireValid } from "./response";
 
 const version = "2025-06-18";
-const uuid =
+export const uuid =
 	/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 type Transport = "http" | "tool" | "resource";
 
 // This adapter serializes compact JSON. Reject ambiguous duplicate fields
 // both in the outer response and in the embedded MCP text.
-function compact(text: string) {
+export function compact(text: string) {
 	const value = JSON.parse(text);
 	requireValid(JSON.stringify(value) === text);
 	return value;
 }
 
-function exact(value: unknown, keys: string) {
+export function exact(value: unknown, keys: string) {
 	requireValid(
 		value &&
 			typeof value === "object" &&
@@ -28,7 +28,7 @@ function exact(value: unknown, keys: string) {
 				JSON.stringify(keys ? keys.split(" ") : []),
 	);
 }
-function evidence(
+export function evidence(
 	page: Record<string, unknown>,
 	workspace: string,
 	alert: string,
