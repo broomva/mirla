@@ -118,6 +118,25 @@ The supervisor retains a digest in memory. This check covers one worker exit at 
 
 ## Public benchmark replay
 
+### Synthetic rotation (A39)
+
+Run `bun run check evals/personal/benchmark/rotation.test.ts`. Pass a fresh
+`rotationTrials()` array to [reviewRotation](benchmark/rotation.ts).
+The two rounds use fictional evaluator receipts for four public families,
+two model labels and three repeats. Change one receipt to simulate a leak,
+an unknown origin or a quality loss. A leak retires the case into regression
+for the supplied history, including both model labels. Submit both rounds
+together. The exercise has no persistent registry. Compare reported
+receipts with planned provenance, source, structure and grader version.
+A missing repeat stays pending. A known safety breach or failed outcome
+requires rollback even if the candidate costs less everywhere.
+
+Freshness is simulated. The evaluator identity is a fixture label.
+All cases remain public and ineligible for promotion. No answers, sealed
+cases, integrated runtime evidence or consented observations are used.
+
+### Fixed replay
+
 Inspect [joint coverage](benchmark/joint.ts) in `fixturePlan.joint` after
 running the focused check below. Each planned fixture, scenario, horizon,
 execution label, harness variant and model has its own repeat IDs. A repeat

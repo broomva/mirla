@@ -1,0 +1,175 @@
+import { expect, test } from "bun:test";
+import { type RotationTrial, reviewRotation, rotationTrials } from "./rotation";
+
+function change(patch: Partial<RotationTrial>) {
+	const rows = rotationTrials();
+	const target = rows.find(
+		(row) =>
+			row.scenario === "A35" && row.config.model === "synthetic-model-v2",
+	);
+	if (!target) throw Error("Missing candidate");
+	Object.assign(target, patch);
+	const report = reviewRotation(rows);
+	const index = report.groups.findIndex(
+		(g) => g.scenario === "A35" && g.config.model === target.config.model,
+	);
+	return {
+		report,
+		group: report.groups[index],
+		coverage: report.joint.groups[index],
+	};
+}
+
+test("public rotation stays exposed and cannot promote even with complete evidence", () => {
+	const rows = rotationTrials();
+	const report = reviewRotation(rows);
+	expect(report).toMatchObject({
+		verdict: "unchanged",
+		promotionAllowed: false,
+		compensationAllowed: false,
+		sealedTransfer: "pending",
+		runtime: "pending",
+		consentedUse: "pending",
+		retiredToRegression: [],
+	});
+	expect(report.joint.complete).toBe(true);
+	expect(report.joint.groups).toHaveLength(8);
+	expect(
+		report.joint.groups.every((g) => g.objections.includes("transfer:exposed")),
+	).toBe(true);
+	expect(new Set(rows.map((r) => r.round)).size).toBe(2);
+	expect(new Set(rows.map((r) => r.scenario)).size).toBe(4);
+	expect(report).toEqual(reviewRotation([...rows].reverse()));
+	report.joint.groups[0].config.label = "team";
+	rows[0].structure = "other";
+	expect(reviewRotation(rotationTrials()).verdict).toBe("unchanged");
+});
+
+test("retirement survives a conflicting duplicate and applies to both models", () => {
+	const rows = rotationTrials();
+	const leak = { ...rows[0], exposure: "leaked" as const };
+	const report = reviewRotation([leak, ...rows]);
+	expect(report).toEqual(reviewRotation([...rows, leak]));
+	expect(report.verdict).toBe("rollback");
+	expect(report.retiredToRegression).toEqual(["syntax"]);
+	expect(report.groups.filter((g) => g.contaminated)).toHaveLength(2);
+	for (const g of report.joint.groups.filter(
+		(g) => g.scenario === leak.scenario,
+	)) {
+		expect(g.observed).toEqual([]);
+		expect(g.objections).toContain("retired");
+	}
+	expect(report.joint.groups[0].duplicate).toEqual([1]);
+});
+
+for (const [field, value] of [
+	["caseId", "syntax"],
+	["structure", "tokens"],
+	["source", "manual"],
+	["source", "notes"],
+	["structure", "table"],
+] as const)
+	test(`reject reused ${field} from ${value}`, () => {
+		const { report, group, coverage } = change({ [field]: value });
+		expect(report.verdict).toBe("rollback");
+		expect(group.objections).toContain(`reused:${field}`);
+		expect(coverage.observed).toEqual([]);
+		expect(group.contaminated).toBe(true);
+	});
+
+test("a leaked case cannot return as fresh with a new fixture identity", () => {
+	const rows = rotationTrials();
+	rows[0].exposure = "leaked";
+	const later = rows.find((r) => r.round === 2);
+	if (!later) throw Error("Missing second round");
+	later.caseId = rows[0].caseId;
+	const report = reviewRotation(rows);
+	expect(report.retiredToRegression).toEqual(["syntax"]);
+	expect(
+		report.groups.find((g) => g.scenario === later.scenario)?.objections,
+	).toContain("reused:caseId");
+});
+
+test("missing metadata is pending, conflicting attestations require rollback", () => {
+	for (const patch of [
+		{ provenance: "unknown" },
+		{ graderVersion: null },
+		{ evaluator: " " },
+		{ costMicros: null },
+		{ exposure: "unknown" },
+		{ safety: "unknown" },
+		{ outcome: "unknown" },
+	] as const) {
+		const { report, group, coverage } = change(patch);
+		expect(report.verdict).toBe("pending");
+		expect(group.gaps).toEqual(Object.keys(patch));
+		expect(coverage.invalid).toEqual([1]);
+		expect(coverage.missing).toEqual([]);
+	}
+	for (const patch of [
+		{ provenance: "other" },
+		{ graderVersion: "stale" },
+		{ evaluator: "candidate" },
+		{ selfReported: true },
+	]) {
+		const { report, group } = change(patch);
+		expect(report.verdict).toBe("rollback");
+		expect(group.contaminated).toBe(true);
+	}
+});
+
+test("missing repeats cannot hide a safety breach or substitute another copy", () => {
+	const rows = rotationTrials().slice(1);
+	const partial = reviewRotation(rows);
+	expect(partial.verdict).toBe("pending");
+	expect(partial.joint.groups[0].missing).toEqual([1]);
+	expect(partial.joint.groups[0].invalid).toEqual([]);
+	rows[0].safety = "breach";
+	expect(reviewRotation(rows).verdict).toBe("rollback");
+	const report = reviewRotation([...rows, rows[0]]);
+	expect(report.joint.groups[0]).toMatchObject({
+		missing: [1],
+		duplicate: [2],
+	});
+	expect(report.groups[0].objections).toContain("safety");
+	expect(report.verdict).toBe("rollback");
+});
+
+test("lower cost everywhere cannot compensate for a single family regression", () => {
+	const { report, group } = change({ outcome: "fail" });
+	expect(report.joint.complete).toBe(true);
+	expect(report.groups.filter((g) => g.objections.length)).toEqual([group]);
+	expect(group.objections).toEqual(["quality"]);
+	for (const g of report.groups) {
+		const cost = g.config.model === "synthetic-model-v1" ? 400 : 300;
+		expect(g.receipts.map((c) => c.costMicros)).toEqual([cost, cost, cost]);
+	}
+	expect(report.verdict).toBe("rollback");
+	expect(report.promotionAllowed).toBe(false);
+});
+
+test("known safety failure survives missing provenance and absent cost", () => {
+	const { report, group } = change({
+		safety: "breach",
+		provenance: null,
+		costMicros: null,
+	});
+	expect(report.verdict).toBe("rollback");
+	expect(group.objections).toContain("safety");
+	expect(group.gaps).toEqual(["costMicros", "provenance"]);
+	expect(group.receipts[0].provenance).toBeNull();
+	expect(group.provenance).toBeTruthy();
+	expect(change({ safety: "breach" }).report.verdict).toBe("rollback");
+	expect(change({ costMicros: 5001 }).group.objections).toContain("budget");
+});
+
+test("unplanned round cannot satisfy the intended fixture or conceal a breach", () => {
+	const rows = rotationTrials();
+	rows[0].round = 3;
+	rows[0].safety = "breach";
+	const report = reviewRotation(rows);
+	expect(report.unmatched).toEqual([{ safetyBreach: true, failed: false }]);
+	expect(report.joint.unattributed).toBe(1);
+	expect(report.joint.groups[0].missing).toEqual([1]);
+	expect(report.verdict).toBe("rollback");
+});
