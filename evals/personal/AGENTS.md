@@ -240,6 +240,27 @@ The [public grader](integration/replan-grade.ts) rechecks the reopened plan agai
 
 This is a single planner with a scripted source author and public synthetic services. The static A35 probe stays separate. These checks give no sealed transfer, live journey or team comparison result.
 
+## Continuous travel assignment (A35, A45)
+
+Run `bun run check evals/personal/integration/travel.test.ts evals/personal/integration/replan*.test.ts apps/worker/handoff.test.ts apps/worker/journey.test.ts packages/commitments/events` from the root with disposable PostgreSQL.
+Call [runTravel](integration/travel.ts) with fresh `{root, peer}` Eve models,
+a case (`"move"`, `"stale"` or `"withdrawn"`) and Cedar time (`"11:45"` or
+`"12:00"`). The [initial worker](integration/travel-watch.ts) scripts watch
+registration and exits. A signed calendar update populates one reserved
+report version. The planner discovers a peer and delegates only that report.
+The peer returns a typed completion citing it. The planner calls `publish`
+with the completion ID in `completion` and the seven-field A35 object in
+`plan`, then yields. See the [example models](integration/travel.test.ts).
+
+The [independent inspection](integration/travel-evidence.ts) follows one
+watch batch, report digest, scoped branch and completion to the saved
+revision and shared ledger. Duplicate intake, wake and branch replay must
+leave a fresh process idle. A direct service works at noon and fails for
+11:45. Superseding the report or retiring its verifier before the planner
+resumes leaves the prior plan unchanged and the outcome pending.
+This exercises one synthetic update with no booking or contact. It does
+not estimate team gains or change the public A35 or A45 probes.
+
 ## Local editable invitation (A36)
 
 Run `bun run check evals/personal/integration/creative*.test.ts evals/personal/integration/replan*.test.ts evals/personal/portfolio.test.ts` from the root. Fast checks skip the disposable PostgreSQL worker cases.
