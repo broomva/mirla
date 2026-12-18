@@ -286,3 +286,27 @@ test("A30 even matching digests cannot excuse invalid dates or echoed credential
 		);
 	}
 });
+
+for (const mode of ["tool", "resource"] as const) {
+	test(`A30 ${mode} accepts empty 202 streams and rejects any payload`, async () => {
+		for (const bytes of [0, 1]) {
+			const { connection, send, requests } = await fixture();
+			const read = alertProfile(connection, alert, mode, async (request) => {
+				const response = await send(request);
+				if (response.status !== 202) return response;
+				return new Response(
+					new ReadableStream<Uint8Array>({
+						start(controller) {
+							controller.enqueue(new Uint8Array(0));
+							if (bytes) controller.enqueue(new Uint8Array([32]));
+							controller.close();
+						},
+					}),
+					{ status: 202 },
+				);
+			});
+			expect((await read(caller)).status).toBe(bytes ? "failed" : "completed");
+			expect(requests).toHaveLength(bytes ? 2 : 3);
+		}
+	});
+}

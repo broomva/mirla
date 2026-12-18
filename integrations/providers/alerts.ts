@@ -133,7 +133,11 @@ export function alertProfile(
 						}),
 					);
 					if (initialized && response.status === 202) {
-						requireValid(!response.redirected && !response.body);
+						requireValid(!response.redirected);
+						if (response.body) {
+							for await (const chunk of response.body)
+								requireValid(chunk.byteLength === 0);
+						}
 						return;
 					}
 					const data = await json(response, compact);
