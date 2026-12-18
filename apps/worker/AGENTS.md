@@ -80,3 +80,5 @@ The local responder receives only question, revision and cause IDs. Return `"ans
 Run `bun run check apps/worker/peer.test.ts apps/worker/peer-denial.test.ts apps/worker/findings.test.ts apps/worker/handoff.test.ts`. Compare the reopened plan with the same input when the planner skips the question. Supersede the answer before publication and verify that the old plan remains current. Omit the route to retain ordinary standing decisions.
 
 In the [synthetic finding fixture](finding-fixture.ts), `discover()` uses the planner's current execution and the researcher's project. The [matched venue checks](../../evals/personal/AGENTS.md#matched-venue-controls) must withhold a withdrawn entrance even when its prior revision exists.
+
+Only the [elapsed silence harness](../../evals/personal/AGENTS.md#elapsed-silence) opts into extended synthetic fixture lifetimes. Keep the short defaults for ordinary tests. Run `bash scripts/check.sh silence --short` and verify that both control operations settle outside the window. Expiring a session must leave the observation pending.
