@@ -35,12 +35,15 @@ const instructions =
 export async function prepareStanding(
 	{ db, task, version, root }: FindingFixture,
 	deadline: Date,
-	unavailable: "unknown" | "yield" = "unknown",
+	unavailable: "unknown" | "yield" | "conflict" = "unknown",
 ) {
 	const outcome =
-		unavailable === "yield"
-			? `${instructions} Yield if the entrance is unavailable.`
-			: `${instructions} Use unknown if unavailable.`;
+		unavailable === "conflict"
+			? instructions +
+				" Read every entrance source. Ask for confirmation only for Maple. Yield on disagreement or missing evidence, including unanswered confirmation."
+			: unavailable === "yield"
+				? `${instructions} Yield if the entrance is unavailable.`
+				: `${instructions} Use unknown if unavailable.`;
 	const [{ goal }] =
 		await db`update commitment_task set share=${venueLimits.budget},assignment=jsonb_set(assignment,'{outcome}',to_jsonb(${outcome}::text)) where id=${task} returning goal`;
 	await db`update commitment_goal set ceiling=${venueLimits.budget},deadline=${deadline},mandate=(select assignment from commitment_task where id=${task}) where id=${goal}`;

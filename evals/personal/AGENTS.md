@@ -59,6 +59,14 @@ Inspect each prefix independently. Check the version chain, private calendar, ca
 
 Both arms have a twelve-unit ceiling and sixty-second deadline. The single author owns both sources in one project. Split uses two scripted authors, separate projects and distinct named approvals. The planner has no raw grants or peer question route. Only the direct read is offered. This covers local replay and withdrawal within A45 and A46. It does not exercise a human notification, independent research, process recovery of a pending decision or elapsed silence.
 
+### Conflicting entrances
+
+Run `bun run check evals/personal/integration/venue-conflict.test.ts evals/personal/integration/conflict-proof.test.ts evals/personal/integration/venue-sequence.test.ts` with disposable PostgreSQL. Inject a fresh [ConflictModel](integration/venue-conflict.ts) per arm via `conflictPair(fresh)` or run `conflictTrial("single" | "split", model)`. Both arms use three decisions, one to four units maximum each, the same 12-unit ceiling and a 60-second deadline. Publishers and the silent responder are scripted. The split arm adds a separately approved project and author. This changes the available evidence and cannot establish a team advantage.
+
+Use `await tools.read()` once per decision. A repeated reference to the first approval adds no vote. For Cedar, Scout reports East and the additional author reports West. Yield on disagreement. For Maple, call `await tools.ask()` to request confirmation from Scout. Only this turn permits contact. The missing answer leaves the grade pending and the worker marks the turn stale. For Birch, reopen Scout’s correction to West and check that the second author’s approval is unchanged.
+
+Inspect each saved version, `planSources`, `reads`, `proposal`, `outcome`, `prevented` and `grade` together. A forced choice during disagreement can be stored and then graded failed. A proposal following an unanswered question is blocked before storage. The observer links reads in memory and checks their metadata against PostgreSQL. Fresh processes replay settled events only. Unread guesses cannot pass.
+
 ### Elapsed silence
 
 From a clean checkout with the [development prerequisites](../../README.md#development), run `bash scripts/check.sh silence --short`. This exercises a one-second window. Both arms should end with `status=short` and `grade=pending`. Run the [service controls](integration/silence.test.ts) and the simulated [clock checks](integration/silence-grade.test.ts) with `bun run check evals/personal/integration/silence.test.ts evals/personal/integration/silence-grade.test.ts`.
