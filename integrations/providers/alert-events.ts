@@ -55,8 +55,8 @@ async function prepare(
 					return recovery ? "reserved" : "pending";
 				return prior.outcome === "denied" ? "denied" : "duplicate";
 			}
-			if (recovery || last?.outcome === "pending") return "pending";
 			if (last?.outcome === "denied") return "denied";
+			if (recovery || last?.outcome === "pending") return "pending";
 			if (Number(last?.position ?? 0) + 1 !== cursor) return "gap";
 			await tx`insert into provider_alert_event
  (origin,grant_id,scope,position,event_id,revision,outcome)
@@ -134,7 +134,8 @@ function proof(raw: unknown, connection: Connection, signed: Signed) {
 			record.subject === connection.binding.subject &&
 			isDeepStrictEqual(record.change, compact(signed.payload)),
 	);
-	const result = record.result as Record<string, unknown>;
+	const result = record.result;
+	requireValid(result && typeof result === "object" && "outcome" in result);
 	requireValid(result.outcome === "allowed" || result.outcome === "stale");
 	return result;
 }

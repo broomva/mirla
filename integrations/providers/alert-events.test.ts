@@ -422,6 +422,8 @@ exercise(
 			);
 			expect(lookups).toBe(0);
 			const invalid = [
+				{ ...proof, result: null },
+				{ ...proof, result: undefined },
 				null,
 				{ grant, eventId: one.eventId, cursor: 1 },
 				allowed,
@@ -623,5 +625,32 @@ exercise(
 		expect(await recover(signed)).toEqual({ status: "duplicate" });
 		expect(sends).toBe(1);
 		expect(lookups).toBe(2);
+	},
+);
+
+exercise(
+	"A30 recovery honors a closed stream for unseen changes",
+	async (db) => {
+		const { connection } = await fixture();
+		let calls = 0;
+		const receive = alertSubscription(
+			connection,
+			db,
+			grant,
+			alert,
+			async () => ({ outcome: "denied" }),
+		);
+		const recover = alertRecovery(connection, db, grant, alert, async () => {
+			calls++;
+			return null;
+		});
+		expect((await receive(sign(change(1)))).status).toBe("denied");
+		const next = sign(change(2));
+		expect(await recover(next)).toEqual({ status: "denied" });
+		expect(await receive(next)).toEqual({ status: "denied" });
+		expect(calls).toBe(0);
+		expect(await db`select outcome from provider_alert_event`).toEqual([
+			{ outcome: "denied" },
+		]);
 	},
 );
