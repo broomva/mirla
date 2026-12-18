@@ -130,6 +130,11 @@ export async function openAlertWatch(
 	}
 	// A provider duplicate proves nothing about the separate intake commit.
 	async function missingIntake() {
+		// The first receipt can settle independently of the typed store.
+		const [prior] =
+			await db`select from provider_alert_event where origin=${origin}
+ and grant_id=${grant} and scope=${scope} and outcome='allowed' limit 1`;
+		if (!prior) return false;
 		const [gap] =
 			await db`select from provider_alert_event p where p.origin=${origin}
  and p.grant_id=${grant} and p.scope=${scope} and p.outcome='allowed'
@@ -243,32 +248,38 @@ export async function openAlertWatch(
 				expiresAt: new Date(Date.now() + 120000),
 			}),
 		async accept(signed: unknown, mode: "receive" | "recover" = "receive") {
-			const read = mode === "receive" ? intake : recover;
-			if (!read || !(await watching())) return "pending";
-			const result = await read(signed);
-			if (result.status === "duplicate" && (await missingIntake()))
-				return "pending";
-			if (result.status !== "allowed") return result.status;
-			const { eventId, cursor, receipt, value } = result;
-			// Local receipt order excludes stale positions. No provider event time exists.
-			const [row] =
-				await db`select count(*)::int as version from provider_alert_event
+			// Serialize intake across processes without merging the two durable commits.
+			return db.begin(async (tx) => {
+				const [lock] =
+					await tx`select pg_try_advisory_xact_lock(hashtextextended(${resource},1)) as acquired`;
+				if (!lock.acquired) return "pending";
+				const read = mode === "receive" ? intake : recover;
+				if (!read || !(await watching()) || (await missingIntake()))
+					return "pending";
+				const result = await read(signed);
+
+				if (result.status !== "allowed") return result.status;
+				const { eventId, cursor, receipt, value } = result;
+				// Local receipt order excludes stale positions. No provider event time exists.
+				const [row] =
+					await db`select count(*)::int as version from provider_alert_event
  where scope=${scope} and origin=${origin} and grant_id=${grant} and outcome='allowed' and position<=${cursor}`;
-			const change = {
-				resource,
-				id: JSON.stringify([eventId, cursor, value.revision, receipt]),
-				version: row.version,
-				occurredAt: new Date(),
-				parent: null,
-			};
-			const mac = createHmac("sha256", internalKey)
-				.update(envelope(source, change))
-				.digest();
-			const { wakes } = await worker(() => {}).receive(change, mac);
-			return wakes.length === 1 ? "queued" : "pending";
+				const change = {
+					resource,
+					id: JSON.stringify([eventId, cursor, value.revision, receipt]),
+					version: row.version,
+					occurredAt: new Date(),
+					parent: null,
+				};
+				const mac = createHmac("sha256", internalKey)
+					.update(envelope(source, change))
+					.digest();
+				const { wakes } = await worker(() => {}).receive(change, mac);
+				return wakes.length === 1 ? "queued" : "pending";
+			});
 		},
 		async dispatch() {
-			if (!(await watching())) return "pending";
+			if (!(await watching()) || (await missingIntake())) return "pending";
 			let saved = false;
 			const { status } = await worker(() => {
 				saved = true;

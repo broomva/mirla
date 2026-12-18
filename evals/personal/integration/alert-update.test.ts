@@ -320,6 +320,8 @@ local(
 			).toHaveLength(1);
 			const b = await openAlertWatch(db, ctx, trial);
 			if (!b) throw Error();
+			expect(await b.accept(event(2).signed)).toBe("pending");
+			expect(calls.events).toBe(1);
 			expect(await b.accept(one.signed)).toBe("pending");
 			expect(await b.dispatch()).toBe("pending");
 			expect(calls).toEqual({ events: 1, reads: 0 });
@@ -328,6 +330,44 @@ local(
 			).toHaveLength(0);
 			await verify(db, 0, 0);
 			b.close();
+		}),
+	30000,
+);
+
+local(
+	"A30 loss of authority inside publication rolls the note back",
+	async () =>
+		withAlertWatch(async (db, ctx) => {
+			const { event, trial, calls } = example();
+			const one = event(1);
+			const a = await openAlertWatch(db, ctx, trial);
+			if (!a) throw Error();
+			await a.book();
+			expect(await a.accept(one.signed)).toBe("queued");
+			// Sequence increments survive rollback and witness the attempted insert.
+			await db`create sequence attempted_insert`;
+			await db`create function revoke_on_insert() returns trigger language plpgsql as $$
+begin
+update identity_source set active=false where source_id='alerts';
+if found then perform nextval('attempted_insert'); end if;
+return new;
+end $$`;
+			await db`create trigger revoke_after_save after insert on commitment_artifact for each row execute function revoke_on_insert()`;
+			expect(await a.dispatch()).toBe("pending");
+			expect(calls).toEqual({ events: 1, reads: 1 });
+			expect(
+				await db`select from attempted_insert where is_called and last_value=1`,
+			).toHaveLength(1);
+			expect(
+				await db`select from identity_source where active and source_id='alerts'`,
+			).toHaveLength(1);
+			expect(
+				await db`select from commitment_artifact where resource<>'report'`,
+			).toHaveLength(0);
+			expect(
+				await db`select from delivery_receipt union all select from delivery_result`,
+			).toHaveLength(0);
+			a.close();
 		}),
 	30000,
 );
