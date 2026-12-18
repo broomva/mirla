@@ -71,19 +71,26 @@ export async function inspectPickup(
 			held: 0,
 			invalid: false,
 		});
+	const expected = variant === "disabled" || variant === "unrelated" ? 0 : 1;
+	assert.equal(Number(Boolean(batch)), expected);
 	const subscriptions =
-		await db`select task,kind,revision,cursor,resource,grant_revision from personal_commitment`;
+		await db`select person_id,workspace_id,goal_id,source,state,task,kind,revision,cursor,resource,grant_revision from personal_commitment`;
 	assert.equal(subscriptions.length, variant === "disabled" ? 0 : 1);
 	if (subscriptions.length)
 		assert.deepEqual(subscriptions[0], {
+			person_id: e.personId,
+			workspace_id: e.workspaceId,
+			goal_id: e.goalId,
+			source: e.sourceId,
+			state: "active",
 			task: null,
 			kind: "discovery",
 			revision: null,
-			cursor: batch ? 2 : 1,
+			cursor: 1 + expected,
 			resource: "holds",
 			grant_revision: e.grantRevision,
 		});
-	const expected = batch ? 1 : 0;
+
 	assert.equal(
 		(await db`select from personal_batch`).length,
 		expected,
@@ -100,7 +107,7 @@ export async function inspectPickup(
  where b.subscription=v.subscription and c.resource='holds' and c.version=2
  and c.person_id=${e.personId} and c.workspace_id=${e.workspaceId} and c.goal_id=${e.goalId}
  and c.source=${e.sourceId} and c.grant_revision=${e.grantRevision}`;
-	assert.equal(evidence.length, batch ? 1 : 0);
+	assert.equal(evidence.length, expected);
 	if (batch)
 		assert.deepEqual(evidence[0], {
 			id: batch,
