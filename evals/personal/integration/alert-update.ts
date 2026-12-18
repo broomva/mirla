@@ -33,6 +33,7 @@ import {
 	publicationStatus,
 	trackPublication,
 } from "./alert-publication";
+import { queueResume, rollback } from "./alert-resume";
 import { admitLocalSource, authority } from "./local-source";
 
 export type AlertTrial = Credentials & {
@@ -166,11 +167,18 @@ export async function openAlertWatch(
 						await d.guard(source);
 						const pending = { actual: 1, evidence: "pending" };
 						if (turn.claim.events.length !== 1) return pending;
-						const [batch] = turn.claim.events;
+						const [wake] = turn.claim.events;
+						const resume = wake.startsWith("resume/");
+						const prior = resume
+							? await db.begin((tx) => rollback(tx, resource, { wake }))
+							: null;
+						if (resume && !prior) return pending;
+						const batch = prior?.batch ?? wake;
 						const proof = await new Events(db, key).evidence(source, batch);
 						if (proof.resource !== resource || proof.changes.length !== 1)
 							return pending;
 						const [change] = proof.changes;
+						if (prior && prior.change_id !== change.id) return pending;
 						const [id, cursor, revision, receipt] = JSON.parse(change.id);
 						// A separate scoped read checks current visibility, never historical outcome.
 						const live = await current(source);
@@ -191,6 +199,11 @@ export async function openAlertWatch(
 								batch,
 							);
 							assert.deepEqual(reopened, proof);
+							if (resume) {
+								const old = await rollback(tx, resource, { wake });
+								if (old?.batch !== batch || old.change_id !== change.id)
+									return pending;
+							}
 							if (
 								!(await confirmed(
 									tx,
@@ -199,7 +212,6 @@ export async function openAlertWatch(
 										cursor,
 										revision,
 										receipt,
-										version: change.version,
 									},
 									live.receipt,
 								))
@@ -270,6 +282,33 @@ export async function openAlertWatch(
 				at: null,
 				expiresAt: new Date(Date.now() + 120000),
 			}),
+		async resume(signed: unknown) {
+			if (!(await watching())) return "pending";
+			const input = await verify(signed);
+			if (!input) return "pending";
+			return db
+				.begin(async (tx) => {
+					const [lock] =
+						await tx`select pg_try_advisory_xact_lock(hashtextextended(${resource},1)) as acquired`;
+					if (!lock.acquired || (await inspect("dispatch"))) return "pending";
+					const [row] =
+						await tx`select receipt from alert_settlement where event_id=${input.eventId} and outcome='allowed'`;
+					if (!row) return "pending";
+					const allowance = { ...input, receipt: row.receipt };
+					if (
+						!(await confirmed(tx, allowance)) ||
+						!(await queueResume(tx, root, resource, typedId(allowance)))
+					)
+						return "pending";
+					if (!(await pin(tx, source)).initiative || connection.signal.aborted)
+						throw new ExecutionDenied("Resume withheld");
+					return "queued" as const;
+				})
+				.catch((error) => {
+					if (error instanceof ExecutionDenied) return "pending" as const;
+					throw error;
+				});
+		},
 		async accept(signed: unknown, mode: "receive" | "recover" = "receive") {
 			// Serialize intake across processes without merging the two durable commits.
 			return db
@@ -284,6 +323,7 @@ export async function openAlertWatch(
 					if (allowance === "invalid") return "pending";
 					const [busy] =
 						await tx`select from commitment_event where not processed
+ union all select from commitment_task where fence is not null
  union all select from commitment_effect where capability='publish' and evidence is null limit 1`;
 					if (allowance || busy) {
 						const signedChange = await verify(signed);

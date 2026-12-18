@@ -615,8 +615,51 @@ local(
 				await db`select from commitment_effect where capability='publish' and evidence::jsonb->>'evidence'='rolled-back'`,
 			).toHaveLength(1);
 			expect(calls).toEqual({ events: 1, reads: 1 });
+			const before = await originalCharges(db);
+			expect(await a.resume(event(1).signed)).toBe("pending");
+			expect(await a.resume({ ...one.signed, signature: "0".repeat(64) })).toBe(
+				"pending",
+			);
+			const race = await Promise.all([
+				a.resume(one.signed),
+				b.resume(one.signed),
+			]);
+			expect(race.sort()).toEqual(["pending", "queued"]);
+			const two = event(2);
+			expect(await a.accept(two.signed)).toBe("pending");
 			a.close();
 			b.close();
+			const send = trial.send;
+			const during: string[] = [];
+			trial.send = async (...args) => {
+				if (calls.reads === 1) {
+					const concurrent = await openAlertWatch(db, ctx, trial);
+					if (!concurrent) throw Error();
+					during.push(await concurrent.accept(two.signed));
+					concurrent.close();
+				}
+				return send(...args);
+			};
+			const c = await openAlertWatch(db, ctx, trial),
+				d = await openAlertWatch(db, ctx, trial);
+			if (!c || !d) throw Error();
+			expect(await c.resume(one.signed)).toBe("pending");
+			const results = await Promise.all([c.dispatch(), d.dispatch()]);
+			expect(results).toContain("waiting");
+			expect(await d.dispatch()).toBe("idle");
+			expect(await d.resume(one.signed)).toBe("pending");
+			expect(await c.accept(one.signed)).toBe("duplicate");
+			expect(calls).toEqual({ events: 1, reads: 2 });
+			expect(during).toEqual(["pending"]);
+			await resumed(db, 5, 1);
+			expect(await c.accept(two.signed)).toBe("queued");
+			expect(await d.dispatch()).toBe("waiting");
+			expect(await c.dispatch()).toBe("idle");
+			expect(calls).toEqual({ events: 2, reads: 3 });
+			await resumed(db, 8, 2);
+			expect(await originalCharges(db)).toEqual(before);
+			c.close();
+			d.close();
 		}),
 	30000,
 );
@@ -662,6 +705,7 @@ for (const cut of ["commit", "lost proof", "changed artifact", "revoked"]) {
 				const a = await openAlertWatch(db, ctx, trial),
 					b = await openAlertWatch(db, ctx, trial);
 				if (!a || !b) throw Error();
+				expect(await a.resume(one.signed)).toBe("pending");
 				if (cut === "lost proof") await db`delete from alert_publication`;
 				if (cut === "changed artifact")
 					await db`update commitment_artifact set artifact='other' where version=${original.version}`;
@@ -710,6 +754,138 @@ for (const cut of ["commit", "lost proof", "changed artifact", "revoked"]) {
 					).toHaveLength(2);
 				}
 				a.close();
+				b.close();
+			}),
+		30000,
+	);
+}
+
+function originalCharges(db: import("bun").SQL) {
+	return db`select operation_id,evidence,spent,held from commitment_effect join billing_usage using(operation_id)
+ where evidence::jsonb->>'evidence'='rolled-back' order by operation_id`;
+}
+
+async function resumed(db: import("bun").SQL, spent: number, notes: number) {
+	expect(
+		await db`select from billing_usage where spent=1 and held=0 and state='settled' and not invalid`,
+	).toHaveLength(spent);
+	expect(
+		await db`select from billing_balances where spent=${spent} and reserved=0`,
+	).toHaveLength(2);
+	expect(
+		await db`select from commitment_artifact where resource like 'alert/%'`,
+	).toHaveLength(notes);
+	const saved =
+		await db`select a.version,a.resource,a.artifact,p.change_id,f.evidence from commitment_artifact a join alert_publication p using(version)
+ join commitment_effect f using(operation_id) where a.current and not a.conflict`;
+	expect(saved).toHaveLength(notes);
+	for (const row of saved) {
+		const [id, cursor, revision, receipt] = JSON.parse(row.change_id);
+		expect(row.resource).toBe(`alert/${id}`);
+		expect(JSON.parse(row.artifact)).toMatchObject({
+			id,
+			cursor,
+			revision,
+			receipt,
+		});
+		expect(JSON.parse(row.evidence).artifact).toBe(row.version);
+	}
+	expect(
+		await db`select from delivery_receipt union all select from delivery_result`,
+	).toHaveLength(0);
+}
+
+for (const cut of [
+	"short budget",
+	"withdrawal",
+	"changed",
+	"lost proof",
+	"second rollback",
+	"lost acknowledgement",
+	"revised mandate",
+]) {
+	local(
+		`A30 explicit resume: ${cut}`,
+		async () =>
+			withAlertWatch(async (db, ctx) => {
+				const { trial, event, calls, page } = example();
+				const one = event(1);
+				const a = await openAlertWatch(db, ctx, trial);
+				if (!a) throw Error();
+				await a.book();
+				expect(await a.accept(one.signed)).toBe("queued");
+				await db`alter table commitment_artifact add constraint interrupt_note check(resource='report')`;
+				expect(await a.dispatch()).toBe("pending");
+				expect(await a.resume(one.signed)).toBe("pending");
+				expect(await a.dispatch()).toBe("pending");
+				a.close();
+				const prior = await originalCharges(db);
+				expect(prior).toHaveLength(1);
+				if (cut !== "second rollback")
+					await db`alter table commitment_artifact drop constraint interrupt_note`;
+				if (cut === "lost acknowledgement")
+					trial.afterPublication = () => {
+						throw Error("lost acknowledgement");
+					};
+				if (cut === "changed")
+					trial.send = async () => {
+						calls.reads++;
+						const item = { ...page.items[0], level: "high" };
+						item.revision = createHash("sha256")
+							.update(
+								JSON.stringify([
+									item.reference,
+									item.level,
+									item.state,
+									item.createdAt,
+								]),
+							)
+							.digest("hex");
+						return Response.json({ ...page, items: [item] });
+					};
+				const b = await openAlertWatch(db, ctx, trial);
+				if (!b) throw Error();
+				if (cut === "short budget")
+					await db`update billing_limits set ceiling=4 where kind='workspace'`;
+				if (cut === "lost proof") await db`delete from alert_publication`;
+				if (cut === "revised mandate")
+					await db`update commitment_goal set revision=revision+1`;
+				if (["short budget", "lost proof", "revised mandate"].includes(cut)) {
+					expect(await b.resume(one.signed)).toBe("pending");
+					expect(
+						await db`select from commitment_event where not processed`,
+					).toHaveLength(0);
+					await resumed(db, 2, 0);
+					expect(calls).toEqual({ events: 1, reads: 1 });
+				} else {
+					expect(await b.resume(one.signed)).toBe("queued");
+					if (cut === "withdrawal")
+						await db`update identity_source set active=false where source_id='alerts'`;
+					expect(await b.dispatch()).toBe("pending");
+					expect(await b.resume(one.signed)).toBe("pending");
+					if (cut === "second rollback") {
+						await db`alter table commitment_artifact drop constraint interrupt_note`;
+						expect(await b.dispatch()).toBe("pending");
+						await resumed(db, 4, 0);
+						expect(await b.resume(one.signed)).toBe("queued");
+						expect(await b.dispatch()).toBe("waiting");
+						expect(await b.dispatch()).toBe("idle");
+						await resumed(db, 7, 1);
+					} else if (cut === "lost acknowledgement") {
+						expect(await b.dispatch()).toBe("waiting");
+						expect(await b.resume(one.signed)).toBe("pending");
+						expect(await b.dispatch()).toBe("idle");
+						await resumed(db, 4, 1);
+					} else {
+						expect(await b.dispatch()).toBe("pending");
+						await resumed(db, cut === "changed" ? 5 : 2, 0);
+					}
+					expect(calls).toEqual({
+						events: 1,
+						reads: cut === "withdrawal" ? 1 : cut === "second rollback" ? 3 : 2,
+					});
+				}
+				expect(await originalCharges(db)).toContainEqual(prior[0]);
 				b.close();
 			}),
 		30000,

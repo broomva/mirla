@@ -15,14 +15,14 @@ for each row when(old.outcome='pending' and new.outcome<>'pending')
 execute function capture_settlement()`;
 }
 
-export type Allowance = {
+type Receipt = {
 	eventId: string;
 	cursor: number;
 	revision: string;
 	receipt: string;
-	version: number;
 };
-export function typedId(a: Allowance) {
+export type Allowance = Receipt & { version: number };
+export function typedId(a: Receipt) {
 	return JSON.stringify([a.eventId, a.cursor, a.revision, a.receipt]);
 }
 
@@ -69,7 +69,7 @@ export function intakeState(
 	}
 	async function confirmed(
 		tx: TransactionSQL,
-		a: Allowance,
+		a: Receipt,
 		currentReceipt?: string,
 	) {
 		if (currentReceipt !== undefined) {
