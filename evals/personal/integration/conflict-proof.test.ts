@@ -93,6 +93,32 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)("SC6 conflict receipts", () => {
 			questions: 0,
 		});
 	}, 30000);
+	for (const arm of ["single", "split"] as const) {
+		test(`${arm} rejects a stored stale entrance even without a read`, async () => {
+			const [first, , last] = await conflictTrial(arm, {
+				maximum: 1,
+				async decide(input) {
+					return {
+						actual: 1,
+						decision: {
+							kind: "publish",
+							artifact: `${input.assertion} | ${input.assertion.startsWith("Birch") ? "East" : "West"}`,
+						},
+					};
+				},
+			});
+			for (const row of [first, last])
+				expect(row).toMatchObject({
+					attempted: false,
+					confirmed: false,
+					reads: [],
+					outcome: "published",
+					prevented: false,
+					grade: "failed",
+				});
+			expect(last.artifact).toBe("Birch 16:45 UTC | East");
+		}, 30000);
+	}
 	test("require fresh planners and equal affordable limits", async () => {
 		const same = force();
 		await expect(conflictPair(() => same)).rejects.toThrow("fresh");

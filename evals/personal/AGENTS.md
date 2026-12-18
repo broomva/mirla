@@ -65,7 +65,7 @@ Run `bun run check evals/personal/integration/venue-conflict.test.ts evals/perso
 
 Use `await tools.read()` once per decision. A repeated reference to the first approval adds no vote. For Cedar, Scout reports East and the additional author reports West. Yield on disagreement. For Maple, call `await tools.ask()` to request confirmation from Scout. Only this turn permits contact. The missing answer leaves the grade pending and the worker marks the turn stale. For Birch, reopen Scout’s correction to West and check that the second author’s approval is unchanged.
 
-Inspect each saved version, `planSources`, `reads`, `proposal`, `outcome`, `prevented` and `grade` together. A forced choice during disagreement can be stored and then graded failed. A proposal following an unanswered question is blocked before storage. The observer links reads in memory and checks their metadata against PostgreSQL. Fresh processes replay settled events only. Unread guesses cannot pass.
+Inspect each saved version, `planSources`, `reads`, `proposal`, `outcome`, `prevented` and `grade` together. A forced choice during disagreement can be stored and then graded failed. A proposal following an unanswered question is blocked before storage. The observer links reads in memory and checks their metadata against PostgreSQL. Fresh processes replay settled events only. An unread exact guess stays pending. A stored entrance that contradicts the reopened consensus fails even when the planner skipped the read.
 
 ### Elapsed silence
 

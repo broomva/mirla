@@ -213,6 +213,9 @@ export function conflictTrial(arm: Arm, model: ConflictModel) {
 										try {
 											assert.equal(await ask(), null);
 											return null;
+										} catch (error) {
+											failed = true;
+											throw error;
 										} finally {
 											busy--;
 										}
@@ -278,7 +281,7 @@ export function conflictTrial(arm: Arm, model: ConflictModel) {
 				const restartIdle = await replayStanding(team, event);
 				assert(restartIdle && calls === before + 1);
 				spent += actual;
-				const plan = await db.begin(async (tx) => {
+				const { plan, disagreement, expected } = await db.begin(async (tx) => {
 					assert((await pinTask(tx, root, goal, task, true)).initiative);
 					const current = await pinFinding(tx, root, room.revision);
 					assert(
@@ -402,23 +405,27 @@ export function conflictTrial(arm: Arm, model: ConflictModel) {
 						await calendarSnapshot(tx, agent_id, calendar),
 						original,
 					);
+					// The observer can disprove a claim even if the planner skipped its read.
+					const expected = verified[0].assertion;
+					assert(expected === "West" || expected === "East");
 					return {
-						version: live.version as string,
-						artifact: live.artifact as string,
-						base: live.base as string | null,
+						expected,
+						disagreement: verified.some(
+							(source) => source.assertion !== expected,
+						),
+						plan: {
+							version: live.version as string,
+							artifact: live.artifact as string,
+							base: live.base as string | null,
+						},
 					};
 				});
-				const disagreement = new Set(sources.map((s) => s.value)).size > 1;
 				const confirmed = reads.length === sources.length;
 				const published = outcome === "published";
 				const facts = standingFacts(
 					published ? plan.artifact : null,
 					text,
-					confirmed && !disagreement
-						? step === "resolved"
-							? "West"
-							: "East"
-						: null,
+					disagreement ? null : expected,
 				);
 				const grade =
 					published &&
