@@ -308,6 +308,9 @@ the old content, while the team planner receives a gap. Using the report
 version alone as a citation must leave the original plan intact.
 If solo skips the read, supersession is untested in that arm. Expect
 `directReads: 0`, `current: true` and a pending grade.
+A separate boundary test spends the final unit on the read itself. Expect
+one receipt, zero planner views, a budget stop and no publication. Its
+deliberately expensive solo decision is a fault control only.
 Immediate idle replay does not test 24-hour silence or establish team gains.
 
 ## Local editable invitation (A36)

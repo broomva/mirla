@@ -273,7 +273,9 @@ async function exerciseTravel(
 				},
 			};
 			const dispatch = () => createWorker(host, root, source).dispatch(signal);
-			assert.equal((await dispatch()).status, "waiting");
+			const initial = await dispatch();
+			if (!solo || initial.status !== "budget")
+				assert.equal(initial.status, "waiting");
 			let replayBranch: (() => Promise<unknown>) | undefined;
 			if (models.peer) {
 				const [{ branch }] =
@@ -292,8 +294,8 @@ async function exerciseTravel(
 				assert.equal((await dispatch()).status, "waiting");
 			}
 			const before = await inspectTravel(db, root, solo ? null : peer);
-			// A skipped direct read never reaches the supersession point.
-			const skipped = solo && before.directReads === 0;
+			// A report the planner never sees never reaches the supersession point.
+			const skipped = solo && before.plannerViews === 0;
 			assert.equal(before.current, variant !== "stale" || skipped);
 			if (skipped) assert.equal(before.grade, "pending");
 			if (!solo) assert.equal(before.peerActive, variant !== "withdrawn");

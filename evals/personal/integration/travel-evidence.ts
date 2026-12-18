@@ -20,7 +20,7 @@ export async function inspectTravel(
 	assert.equal(ceiling, 16);
 	assert.equal(revision, 1);
 	const tasks =
-		await db`select id,parent,assignment,share::int,state from commitment_task where goal=${goal} order by parent nulls first`;
+		await db`select id,parent,assignment,share::int,state,reason from commitment_task where goal=${goal} order by parent nulls first`;
 	assert.equal(tasks.length, peer ? 2 : 1);
 	const [planner, child] = tasks;
 	assert.equal(planner.parent, null);
@@ -148,7 +148,10 @@ export async function inspectTravel(
 	}
 	const exposures =
 		await db`select o.*,f.capability,f.task as actor from travel_observation o left join commitment_effect f on f.operation_id=o.operation order by o.operation`;
-	assert.equal(exposures.length > 0, !!citation);
+	// A read may settle without enough budget for the next inference.
+	if (!peer && citation && !exposures.length)
+		assert.equal(planner.reason, "budget");
+	else assert.equal(exposures.length > 0, !!citation);
 	for (const row of exposures) {
 		assert(row.task === planner.id || row.task === child?.id);
 		assert.equal(row.actor, row.task);
@@ -253,6 +256,7 @@ export async function inspectTravel(
 		batch,
 		report,
 		completion: citation,
+		stopReason: planner.reason,
 		directReads: reads.length,
 		plannerViews,
 		verifierViews,

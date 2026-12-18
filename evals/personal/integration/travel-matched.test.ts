@@ -3,6 +3,71 @@ import { call, messages, scripted, wait } from "../../../apps/worker/handoff";
 import { initialPlan } from "./replan-grade";
 import { runMatchedTravel } from "./travel";
 
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"A35 A48 last unit settles a read without another planner turn",
+	async () => {
+		let calls = 0;
+		const { solo, team } = await runMatchedTravel((role) => {
+			if (role === "solo")
+				return {
+					profile: "synthetic",
+					levels: new Map([["default", 13]]),
+					async *stream(_context, d) {
+						await d.guard();
+						calls++;
+						yield "";
+						return { actual: 13, decision: call("calendar.read", {}) };
+					},
+				};
+			return scripted((c) => {
+				const [message] = messages(c);
+				if (role === "verifier")
+					return call("agents.message", {
+						kind: "work.completed",
+						cause: message.id,
+						requestId: "done",
+						resource: "report",
+						version: message.inputs.report.version,
+					});
+				if (c.evidence.length === 1) return call("agents.discover", {});
+				if (c.evidence.length === 2)
+					return call("agents.delegate", {
+						recipient: JSON.parse(c.evidence[1]).peers[0].agentId,
+						requestId: "verify",
+						inputs: c.assignment.inputs,
+						outcome: "Verify meeting",
+						stop: "One citation",
+						share: 4,
+					});
+				return wait;
+			});
+		}, "stale");
+		expect(calls).toBe(1);
+		expect(solo).toMatchObject({
+			grade: "pending",
+			stopReason: "budget",
+			current: true,
+			directReads: 1,
+			plannerViews: 0,
+			publications: 0,
+			artifact: initialPlan,
+			spent: 16,
+			held: 0,
+			notices: 0,
+		});
+		expect(team).toMatchObject({
+			grade: "pending",
+			current: false,
+			verifierViews: 1,
+			publications: 0,
+			spent: 7,
+			held: 0,
+			notices: 0,
+		});
+	},
+	30000,
+);
+
 for (const scenario of [
 	"noon",
 	"earlier",
