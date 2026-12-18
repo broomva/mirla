@@ -332,6 +332,16 @@ a denial. With `"withdraw-after"`, recovery must preserve the single earlier
 acceptance without further contact. All cases use forced lease expiry and
 scripted decisions. No external transport or live provider is exercised.
 
+The [late receipt cases](integration/constraint-late.ts) start from that
+unavailable outcome. In `"late-match"`, making the original receipt readable
+leaves a fresh worker idle. The trusted host submits the same operation-specific
+wake twice and races two fresh workers. One claims it and settles the original
+hold once. Spending stays at seven units with one adapter entry. In
+`"late-withdrawn"`, the destination is revoked before that wake.
+`"late-missing"`, `"late-wrong-operation"` and `"late-wrong-version"` keep
+one unit held. In `"late-repaired"`, a second distinct wake with exact proof
+resolves the version mismatch. Replaying either wake cannot restart work.
+
 ## Paired local effort (A32)
 
 Run `bun run check evals/personal/integration/paired-effort.test.ts evals/personal/integration/effort-contention.test.ts evals/personal/integration/effort-prefix.test.ts evals/personal/portfolio.test.ts`.
