@@ -117,7 +117,7 @@ export function runDiscovery(model: DiscoveryModel, variant: Variant) {
 			if (variant === "disabled")
 				await assert.rejects(book, /Discovery denied/);
 			else await book();
-			assert.deepEqual((await events.due(e)).wakes, []);
+			assert.deepEqual(await events.due(e), { wakes: [], gaps: [] });
 			assert.equal(await events.discover(e), null);
 			const closed = variant === "decision" || variant === "private-only";
 			const body = JSON.stringify({
@@ -211,8 +211,8 @@ export function runDiscovery(model: DiscoveryModel, variant: Variant) {
 					change,
 					{ ...change, version: 1, id: digest("older") },
 				])
-					assert.deepEqual((await send(c)).wakes, []);
-				assert.deepEqual((await events.due(e)).wakes, []);
+					assert.deepEqual(await send(c), { wakes: [], gaps: [] });
+				assert.deepEqual(await events.due(e), { wakes: [], gaps: [] });
 				assert.equal(await events.discover(e), null);
 				if (batch)
 					assert.deepEqual(
