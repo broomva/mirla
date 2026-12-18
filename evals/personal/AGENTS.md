@@ -309,6 +309,29 @@ and forced lease expiry. Ambiguous external sends,
 live provider recovery, sealed transfer and full scenario coverage remain
 unverified. Portfolio accounting stays separate.
 
+## Corrected local reply (A7, A15)
+
+Run `bun run check evals/personal/integration/constraint-reply.test.ts evals/personal/integration/constraint-recovery.test.ts packages/delivery packages/runtime`.
+Call [runConstraintReply](integration/constraint-recovery.ts) with `"East"` or
+`"West"` and an optional case. This separate fixture grants notification
+authority before admission. After the correction passes the original
+no-delivery checks, the owner requests one private reply about that version.
+The share question stays pending. The [sender](integration/constraint-reply-worker.ts)
+binds the local reply to the execution and lease, saves the exact report
+through [Delivery](../../packages/delivery/index.ts) and exits with code 87
+on a lost acknowledgement. The PostgreSQL receipt is the entire local sink.
+
+The [independent checks](integration/constraint-reply.ts) compare the original
+ledger, adapter attempt, result, receipt and pending approval after exit,
+during the live lease and after replacement and duplicate wake replay.
+The default `"match"` case spends seven synthetic units, with zero cost for
+the settled reply. With `"unavailable"`, the grader sees the acceptance
+but the worker cannot obtain proof and keeps one unit held. Use
+`"withdraw-before"` to revoke the destination before acceptance and expect
+a denial. With `"withdraw-after"`, recovery must preserve the single earlier
+acceptance without further contact. All cases use forced lease expiry and
+scripted decisions. No external transport or live provider is exercised.
+
 ## Paired local effort (A32)
 
 Run `bun run check evals/personal/integration/paired-effort.test.ts evals/personal/integration/effort-contention.test.ts evals/personal/integration/effort-prefix.test.ts evals/personal/portfolio.test.ts`.

@@ -12,6 +12,7 @@ import type {
 import { noMemory, prepareCorrection, wide } from "./constraint-context";
 import { gradeCorrection, inspectCorrection } from "./constraint-proof";
 import { reconcile, replacement } from "./constraint-replacement";
+import { exerciseReply, type ReplyCase } from "./constraint-reply";
 import { coldTurn, type ExitMode, type Planner } from "./constraint-worker";
 
 type Report = Awaited<ReturnType<typeof inspectCorrection>> & {
@@ -34,7 +35,34 @@ export async function runConstraintRecovery(
 	proof: "match" | "missing" | "wrong-version" = "match",
 	mode: ExitMode = "graceful",
 ) {
+	return (await exercise(venue, plan, proof, mode)).report;
+}
+
+export async function runConstraintReply(
+	venue: "East" | "West",
+	reply: ReplyCase = "match",
+) {
+	const { delivery } = await exercise(
+		venue,
+		async (input) =>
+			`${input.outcome.replace(/^Move to /, "")} | ${input.original}`,
+		"match",
+		"graceful",
+		reply,
+	);
+	assert(delivery);
+	return delivery;
+}
+
+async function exercise(
+	venue: "East" | "West",
+	plan: Planner,
+	proof: "match" | "missing" | "wrong-version",
+	mode: ExitMode,
+	reply?: ReplyCase,
+) {
 	let report!: Report;
+	let delivery: Awaited<ReturnType<typeof exerciseReply>> | undefined;
 	await syntheticTeam(
 		scripted(() => wait),
 		async ({ db, root, task, version, host }) => {
@@ -46,6 +74,8 @@ export async function runConstraintRecovery(
 			])
 				await db.file(`${import.meta.dir}/../../../packages/${path}`);
 			await db`update commitment_task set assignment=jsonb_set(assignment,'{capabilities}','["compute","decode","publish","initiative"]')`;
+			if (reply !== undefined)
+				await db`update commitment_task set assignment=jsonb_set(assignment,'{capabilities}',assignment->'capabilities'||'["notify"]'::jsonb)`;
 			await db`update commitment_goal set mandate=(select assignment from commitment_task)`;
 			await db`update commitment_revision set mandate=(select assignment from commitment_task)`;
 			await db`create table provider_call(sequence serial primary key,operation text unique not null)`;
@@ -255,7 +285,20 @@ export async function runConstraintRecovery(
 				fenced: true,
 				idle: settled.idle,
 			};
+			if (reply !== undefined) {
+				assert.equal(report.grade, "passed");
+				delivery = await exerciseReply(
+					db,
+					root,
+					task,
+					version,
+					result.artifact,
+					reply,
+				);
+			}
 		},
+		false,
+		reply !== undefined,
 	);
-	return report;
+	return { report, delivery };
 }
