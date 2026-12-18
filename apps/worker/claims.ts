@@ -134,7 +134,8 @@ export async function supportFor(
 		!claim ||
 		trigger.subject !== policy.triggerSubject ||
 		[trigger.assertion, claim.assertion].some(
-			(value) => typeof value !== "string" || /[|\r\n]/.test(value),
+			(value) =>
+				typeof value !== "string" || /[|\p{Cc}\p{Zl}\p{Zp}]/u.test(value),
 		) ||
 		claim.subject !== policy.subject ||
 		!Array.isArray(claim.revisions) ||

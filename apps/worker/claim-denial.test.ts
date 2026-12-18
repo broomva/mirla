@@ -11,6 +11,10 @@ const CASES = [
 	"no claim",
 	"guessed unread",
 	"false artifact",
+	"reversed fields",
+	"line separator",
+	"paragraph separator",
+	"next line",
 	"wrong revision",
 	"wrong subject",
 	"duplicate revision",
@@ -27,9 +31,10 @@ async function setup(
 	{ db, root, peer, task, publish }: FindingFixture,
 	confirm: boolean,
 	response: "answer" | null,
+	assertion: string,
 ) {
 	const initial = await publish("venue", "Juniper");
-	const constraint = await publish("entrance", "East");
+	const constraint = await publish("entrance", assertion);
 	await subscribeFinding(
 		db,
 		root,
@@ -77,15 +82,24 @@ async function exercise(team: FindingFixture, kind: Case) {
 	const { db, publish, version, withdraw } = team;
 	const confirm = kind === "unanswered question" || kind === "skipped question";
 	const response = kind === "unanswered question" ? null : "answer";
+	const assertion =
+		kind === "line separator"
+			? "East\u2028Gate"
+			: kind === "paragraph separator"
+				? "East\u2029Gate"
+				: kind === "next line"
+					? "East\u0085Gate"
+					: "East";
 	const { change, constraint, questions, run } = await setup(
 		team,
 		confirm,
 		response,
+		assertion,
 	);
 	const expected = {
 		subject: "entrance",
 		revision: constraint.revision,
-		assertion: "East",
+		assertion,
 	};
 	let calls = 0;
 	const model: FindingModel = {
@@ -110,15 +124,17 @@ async function exercise(team: FindingFixture, kind: Case) {
 				await publish("entrance", "West", constraint);
 			}
 			const artifact =
-				kind === "false artifact"
-					? `${input.assertion} | West`
-					: `${input.assertion} | East`;
+				kind === "reversed fields"
+					? `${assertion} | ${input.assertion}`
+					: kind === "false artifact"
+						? `${input.assertion} | West`
+						: `${input.assertion} | ${assertion}`;
 			if (kind === "no claim") {
 				return { actual: 1, decision: { kind: "publish", artifact } };
 			}
 			const claim = {
 				subject: kind === "wrong subject" ? "venue" : "entrance",
-				assertion: "East",
+				assertion,
 				revisions:
 					kind === "wrong revision"
 						? [change.revision]
