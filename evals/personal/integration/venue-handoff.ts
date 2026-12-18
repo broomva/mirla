@@ -298,7 +298,8 @@ export async function handoffEntrance(
 				"Unexpected receipt count",
 			);
 
-			let computeCount = 0;
+			let rootCompute = 0;
+			let peerCompute = 0;
 			let discoverCount = 0;
 			let delegateCount = 0;
 			let messageCount = 0;
@@ -327,7 +328,8 @@ export async function handoffEntrance(
 							row.tool_evidence === null,
 						"Invalid compute receipt",
 					);
-					computeCount++;
+					if (row.task === task) rootCompute++;
+					else peerCompute++;
 				} else if (row.capability === "agents.discover") {
 					const parsed = JSON.parse(row.tool_evidence ?? "null");
 					check(
@@ -369,7 +371,8 @@ export async function handoffEntrance(
 			}
 
 			check(
-				computeCount === calls &&
+				rootCompute === rootCalls &&
+					peerCompute === peerCalls &&
 					discoverCount === 1 &&
 					delegateCount === 1 &&
 					messageCount === 1 &&
