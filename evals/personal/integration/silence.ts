@@ -17,6 +17,7 @@ type Arm = "solo" | "team";
 const processId = crypto.randomUUID();
 
 // Disposable DB only. Keep a record even of changes reverted between samples.
+// billing_usage is a view. Its holds and spending come from billing_receipts.
 // The start control precedes installation. The end control follows the last sample.
 async function instrument(db: SQL) {
 	await db

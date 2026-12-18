@@ -14,10 +14,11 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 						point.mono = 0;
 					},
 					async (db) => {
-						const [state] =
-							await db`select least(g.deadline,a.expires_at,s."expiresAt",sub.expires_at,v.expires_at,d.expires_at,m.expires_at)>clock_timestamp()+interval '24 hours' as valid
- from commitment_goal g cross join identity_authority a cross join "session" s cross join agent_finding_subscription sub
- join agent_finding_event v on v.correlation=sub.record_id
+						const [state] = await db`select count(distinct d.grant_id)=2 and
+ bool_and(least(g.deadline,a.expires_at,ig.expires_at,s."expiresAt",sub.expires_at,v.expires_at,d.expires_at,m.expires_at)>clock_timestamp()+interval '24 hours') as valid
+ from commitment_goal g cross join identity_authority a cross join identity_goal ig
+ cross join "session" s cross join agent_finding_subscription sub
+ cross join agent_finding_event v
  join memory_disclosure d on v.revision=d.grant_id and d.current join memory_record m on m.revision=d.summary`;
 						expect(state.valid).toBeTrue();
 					},
@@ -94,6 +95,39 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				grade: "pending",
 			});
 		}, 15000);
+		for (const revoke of [false, true])
+			test(`released hold breaks silence even after expiry=${revoke}`, async () => {
+				const report = await observeSilence(
+					"team",
+					20,
+					undefined,
+					async (db) => {
+						// billing_usage is a view over billing_receipts. Observe the hold
+						// through the view before releasing it between samples.
+						await db`insert into billing_receipts(operation_id,person_id,workspace_id,goal_id,grant_revision,resource,maximum,state)
+ select 'transient',person_id,workspace_id,goal_id,grant_revision,resource,1,'reserved' from billing_receipts`;
+						const [row] =
+							await db`select held::int from billing_usage where operation_id='transient'`;
+						expect(row.held).toBe(1);
+						await db`update billing_receipts set state='cancelled' where operation_id='transient'`;
+						if (revoke) await db`update "session" set "expiresAt"=now()`;
+					},
+				);
+				expect(report).toMatchObject({
+					before: true,
+					after: false,
+					stopped: revoke,
+					grade: "failed",
+					activity: true,
+					status: "activity",
+				});
+				if (!revoke)
+					expect(report.samples.at(-1)).toMatchObject({
+						holds: 0,
+						spent: 0,
+						effects: 2,
+					});
+			}, 15000);
 		test("restored artifact still records an effect", async () => {
 			const report = await observeSilence("team", 20, undefined, async (db) => {
 				await db`update commitment_artifact set artifact='Changed'`;
