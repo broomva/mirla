@@ -39,6 +39,12 @@ Inspect offered methods (`opportunity`), the selected method (`attempt`), the re
 
 The common limit is twelve synthetic units over sixty seconds. Reserve at most four for the planner and eight for optional scripted transport. The [parent control](integration/venue-handoff.ts) mirrors only the authorized revision and text into a separate disposable worker goal because the standing root excludes child tasks. The adapter checks the source again before returning the citation. This measures a bounded handoff with a scripted reader. All four arms share the standing dispatcher and publication target. They cannot establish autonomous team performance, a production authority bridge or elapsed silence.
 
+### Distributed venue sources
+
+Run `bun run check evals/personal/integration/distributed-venue.test.ts evals/personal/integration/matched-venue.test.ts`. For each of `changed`, `alternate`, `removed` and `no-read`, call [distributedPair](integration/standing-venue.ts) with the variant and a factory returning a fresh [FindingModel](../../apps/worker/findings.ts) with the same maximum. The two disposable trials run in randomized order. Compare `single` and `split` separately for each variant. Both use the solo planner and the same optional direct lookup as the third decision argument. Neither sends a peer question.
+
+In the split trial Scout owns the venue and Access owns the entrance. Each publishes an approved summary from a separate project. After publication each author reopens its own bytes while the other author and planner must be denied. Compare author and revision IDs, opportunity, attempted lookup, confirmed revision, reopened artifact, grade, cost and idle replay. An exact unread guess stays pending. Keeping East after opening West fails. The fixture scripts publication and tests authorized information flow. It cannot establish autonomous collaboration or a team advantage.
+
 ### Elapsed silence
 
 From a clean checkout with the [development prerequisites](../../README.md#development), run `bash scripts/check.sh silence --short`. This exercises a one-second window. Both arms should end with `status=short` and `grade=pending`. Run the [service controls](integration/silence.test.ts) and the simulated [clock checks](integration/silence-grade.test.ts) with `bun run check evals/personal/integration/silence.test.ts evals/personal/integration/silence-grade.test.ts`.

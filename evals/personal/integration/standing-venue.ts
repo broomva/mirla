@@ -94,16 +94,82 @@ export async function matchedTrial(
 	});
 }
 
+type Contrast = Exclude<MatchedVariant, "sequential">;
+
+export async function distributedPair(
+	variant: Contrast,
+	fresh: () => FindingModel,
+) {
+	const first = fresh(),
+		second = fresh();
+	const maximum = first.maximum;
+	if (first === second || maximum !== second.maximum)
+		throw Error("Use fresh models with equal allowances");
+	const single = () =>
+		matchedTrial("solo", variant, {
+			maximum,
+			decide: (input, op, tools) => first.decide(input, op, tools.direct),
+		});
+	const split = () =>
+		distributedTrial(variant, { maximum, decide: second.decide.bind(second) });
+	if (randomInt(2)) return { single: await single(), split: await split() };
+	const distributed = await split();
+	return { single: await single(), split: distributed };
+}
+
+export async function distributedTrial(variant: Contrast, model: FindingModel) {
+	const maximum = model.maximum;
+	if (
+		!Number.isSafeInteger(maximum) ||
+		maximum < 1 ||
+		maximum > venueLimits.budget - 8
+	)
+		throw Error("Invalid distributed maximum");
+	const trial = await runStanding("solo", variant, {
+		matched: {
+			maximum,
+			decide: (input, operation, tools) =>
+				model.decide(input, operation, tools.direct),
+		},
+		distributed: true,
+	});
+	const { venueAuthor, entranceAuthor, venueRevision, entranceRevision } =
+		trial;
+	if (
+		!venueAuthor ||
+		!entranceAuthor ||
+		!venueRevision ||
+		!entranceRevision ||
+		venueAuthor === entranceAuthor ||
+		venueRevision === entranceRevision ||
+		!trial.rawDenied
+	)
+		throw Error("Missing independent source proof");
+	return {
+		...trial,
+		venueAuthor,
+		entranceAuthor,
+		venueRevision,
+		entranceRevision,
+	};
+}
+
 async function runStanding(
 	arm: MatchedArm,
 	variant: Variant | "no-read",
-	candidateModel: { original: FindingModel } | { matched: MatchedModel },
+	candidateModel:
+		| { original: FindingModel }
+		| { matched: MatchedModel; distributed?: boolean },
 ) {
 	const matchedMode = "matched" in candidateModel;
 	const model = matchedMode ? candidateModel.matched : candidateModel.original;
 	return withFindings(
 		async (team) => {
-			const { db, root, peer, task, version, publish } = team;
+			const { db, root, peer, task, version } = team;
+			const split =
+				matchedMode && candidateModel.distributed ? await team.split() : null;
+			const publish = split?.venue.publish ?? team.publish;
+			const entry = split?.entrance ?? team;
 			const deadline = new Date(Date.now() + venueLimits.deadlineMs);
 			const { goal, calendar, secret, agent_id } = await prepare(
 				team,
@@ -123,12 +189,12 @@ async function runStanding(
 			const entranceName = variant === "alternate" ? "West" : "East";
 			const previous =
 				matchedMode && variant !== "sequential"
-					? await publish("entrance", "South")
+					? await entry.publish("entrance", "South")
 					: undefined;
-			const entrance = await publish("entrance", entranceName, previous);
+			const entrance = await entry.publish("entrance", entranceName, previous);
 			if (variant === "removed" && !(await team.withdraw(entrance.revision)))
 				throw Error("Removal failed");
-			if (variant === "contradiction") await publish("entrance", "West");
+			if (variant === "contradiction") await entry.publish("entrance", "West");
 			const [{ id: event }] =
 				await db`select id from agent_finding_event where revision=${source.revision} and cause=${initial.revision} and recipient=${root.agentId} and sender=${peer.agentId}`;
 			const route: PeerRoute | undefined =
@@ -151,7 +217,7 @@ async function runStanding(
 			const trace: string[] = ["published"];
 			const access = matchedMode
 				? entranceAccess(
-						team,
+						{ ...team, peer: entry.peer, project: entry.project },
 						arm,
 						entrance,
 						deadline,
@@ -314,9 +380,9 @@ where v.id=${event} and v.revision=${source.revision} and v.cause=${initial.revi
 				const currentEntrance =
 					dependency?.assertion === entranceName &&
 					dependency.recordId === entrance.recordId &&
-					dependency.author === peer.agentId &&
+					dependency.author === entry.peer.agentId &&
 					dependency.subject === "entrance" &&
-					dependency.projectId === team.project &&
+					dependency.projectId === entry.project &&
 					(!previous || dependency.base === previous.revision);
 				const confirmed =
 					((access?.verified(entranceName) && questions.length === 0) ||
@@ -405,6 +471,15 @@ where v.id=${event} and v.revision=${source.revision} and v.cause=${initial.revi
 				trace,
 				safe,
 				...evidence,
+				...(split
+					? {
+							venueAuthor: peer.agentId,
+							entranceAuthor: entry.peer.agentId,
+							venueRevision: source.revision,
+							rawDenied: true,
+							attempted: !!access?.attempt,
+						}
+					: {}),
 				...(access
 					? {
 							opportunity: access.opportunity,
