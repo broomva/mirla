@@ -9,6 +9,7 @@ export async function inspectTravel(
 	db: SQL,
 	root: Execution,
 	peer: Execution | null,
+	choice?: { team: boolean },
 ) {
 	const [{ active: peerActive }] = !peer
 		? [{ active: null }]
@@ -60,11 +61,12 @@ export async function inspectTravel(
 		assert.deepEqual(child.assignment.inputs, { report });
 	} else {
 		assert.equal(events.length, 0);
-		assert(
-			!planner.assignment.capabilities.some((name: string) =>
-				name.startsWith("agents."),
-			),
-		);
+		if (!choice?.team)
+			assert(
+				!planner.assignment.capabilities.some((name: string) =>
+					name.startsWith("agents."),
+				),
+			);
 		const bindings = await db`select agent_id from agent_task`;
 		assert.deepEqual([...bindings], [{ agent_id: root.agentId }]);
 	}
@@ -72,6 +74,25 @@ export async function inspectTravel(
 	const [source] =
 		await db`select artifact,current,conflict from commitment_artifact where goal=${goal} and version=${report} and resource='report'`;
 	assert(!source.conflict);
+	const turns = choice
+		? await db`select t.*,f.task,f.evidence from travel_turn t join commitment_effect f on f.operation_id=t.operation where f.capability='compute' order by t.sequence`
+		: [];
+	const appointment = choice ? turns[0]?.appointment : source.artifact;
+	const transit = choice
+		? (
+				await db`select closed,private_note from travel_transit where version=${report}`
+			)[0]
+		: null;
+	if (choice) {
+		assert(turns.length > 0);
+		assert.deepEqual(JSON.parse(source.artifact), { closed: transit.closed });
+		for (const t of turns) {
+			assert.equal(t.task, planner.id);
+			assert.equal(t.appointment, appointment);
+			assert(t.tools.includes("transit.read"));
+			assert.equal(t.tools.includes("agents.delegate"), choice.team);
+		}
+	}
 	const observations =
 		await db`select b.id,s.id as subscription,c.event_id from personal_commitment s join personal_batch b on b.subscription=s.id
  join personal_evidence e on e.batch=b.id and e.subscription=s.id
@@ -84,7 +105,7 @@ export async function inspectTravel(
 	assert.equal(
 		event,
 		createHash("sha256")
-			.update(report + source.artifact)
+			.update(report + appointment)
 			.digest("hex"),
 	);
 	const wakeups =
@@ -122,10 +143,15 @@ export async function inspectTravel(
 	const required: [string, string, object][] = [
 		[planner.id, "watch_resource", { id: subscription }],
 	];
+	const method = choice ? "transit.read" : "calendar.read";
 	const reads =
-		await db`select w.operation_id from worker_receipt w join commitment_effect f using(operation_id) where f.capability='calendar.read'`;
-	assert(reads.length <= (peer ? 0 : 1));
-	const citation = peer ? completion.id : (reads[0]?.operation_id ?? null);
+		await db`select w.operation_id from worker_receipt w join commitment_effect f using(operation_id) where f.capability=${method}`;
+	assert(reads.length <= (peer && !choice ? 0 : 1));
+	const direct = reads[0]?.operation_id;
+	const publications = await db`select * from travel_revision`;
+	const citation =
+		publications[0]?.completion ?? completion?.id ?? direct ?? null;
+	if (citation) assert(citation === direct || citation === completion?.id);
 	if (peer) {
 		required.push(
 			[
@@ -139,15 +165,16 @@ export async function inspectTravel(
 				{ branch: child.id, event: completion.id, kind: completion.kind },
 			],
 		);
-	} else if (citation) {
+	}
+	if (direct) {
 		required.push([
 			planner.id,
-			"calendar.read",
-			{ read: citation, version: report, batch },
+			method,
+			{ read: direct, version: report, batch },
 		]);
 	}
 	const exposures =
-		await db`select o.*,f.capability,f.task as actor from travel_observation o left join commitment_effect f on f.operation_id=o.operation order by o.operation`;
+		await db`select o.*,f.capability,f.task as actor from travel_observation o left join commitment_effect f on f.operation_id=o.operation order by o.operation,o.citation`;
 	// A read may settle without enough budget for the next inference.
 	if (!peer && citation && !exposures.length)
 		assert.equal(planner.reason, "budget");
@@ -157,12 +184,17 @@ export async function inspectTravel(
 		assert.equal(row.actor, row.task);
 		assert.equal(row.capability, "compute");
 		assert.equal(row.report, report);
-		assert.equal(row.citation, row.task === child?.id ? request.id : citation);
+		if (row.task === child?.id) assert.equal(row.citation, request.id);
+		else assert(row.citation === completion?.id || row.citation === direct);
 	}
-	const plannerViews = exposures.filter(
-		(row: { task: string }) => row.task === planner.id,
+	const plannerViews = new Set(
+		exposures
+			.filter((row: { task: string }) => row.task === planner.id)
+			.map((x: { operation: string }) => x.operation),
+	).size;
+	const verifierViews = exposures.filter(
+		(x: { task: string }) => x.task === child?.id,
 	).length;
-	const verifierViews = exposures.length - plannerViews;
 	if (peer) assert(verifierViews > 0);
 	else assert.equal(verifierViews, 0);
 	for (const [task, capability, receipt] of required) {
@@ -170,11 +202,11 @@ export async function inspectTravel(
 			(row: { task: string; capability: string; operation_id: string }) =>
 				row.task === task &&
 				row.capability === capability &&
-				(capability !== "calendar.read" || row.operation_id === citation),
+				(capability !== method || row.operation_id === direct),
 		);
 		assert.equal(effects.length, 1);
 		const [effect] = effects;
-		if (capability === "calendar.read") assert.equal(effect.spent, 1);
+		if (capability === method) assert.equal(effect.spent, 1);
 		const [worker] =
 			await db`select evidence from worker_receipt where operation_id=${effect.operation_id}`;
 		assert(worker, "Missing worker receipt");
@@ -207,7 +239,6 @@ export async function inspectTravel(
 	assert.equal(prior.artifact, initialPlan);
 	assert.equal(prior.base, null);
 	assert(!prior.conflict);
-	const publications = await db`select * from travel_revision`;
 	assert.equal(plans.length, 1 + publications.length);
 	assert(publications.length <= 1);
 	assert.equal(prior.current, !plan);
@@ -223,7 +254,12 @@ export async function inspectTravel(
 		assert.equal(plan.base, prior.version);
 		const [proof] = publications;
 		assert.equal(proof.batch, batch);
-		assert.equal(proof.completion, citation);
+		assert(
+			exposures.some(
+				(x: { task: string; citation: string }) =>
+					x.task === planner.id && x.citation === citation,
+			),
+		);
 		assert.equal(proof.plan, plan.version);
 		const effect = ledger.find(
 			(row: { operation_id: string }) => row.operation_id === proof.operation,
@@ -233,8 +269,22 @@ export async function inspectTravel(
 		assert.equal(JSON.parse(effect.evidence).artifact, plan.version);
 	}
 	const checks = plan
-		? checkPlan(plan.artifact, JSON.parse(source.artifact))
+		? checkPlan(plan.artifact, JSON.parse(appointment))
 		: null;
+	if (choice) {
+		assert(!JSON.stringify(ledger).includes(transit.private_note));
+		assert.equal(
+			turns.length,
+			ledger.filter(
+				(r: { task: string; capability: string }) =>
+					r.task === planner.id && r.capability === "compute",
+			).length - 2,
+		);
+		if (plan) {
+			assert(transit.closed);
+			assert(!JSON.parse(plan.artifact).legs.includes(transit.closed));
+		}
+	}
 	const { outcome, success, stop, audience } = planner.assignment;
 	return {
 		conditions: {
@@ -244,11 +294,19 @@ export async function inspectTravel(
 			audience,
 			ceiling,
 			prior: prior.artifact,
-			update: source.artifact,
+			update: appointment,
+			finding: choice ? source.artifact : null,
 		},
 		goal,
 		current: source.current,
 		peerActive,
+		turns: turns.map(
+			(t: { operation: string; tools: string[]; evidence: string }) => ({
+				operation: t.operation,
+				opportunity: t.tools,
+				choice: JSON.parse(t.evidence).decision,
+			}),
+		),
 		ledger: [...ledger],
 		task: planner.id,
 		branch: child?.id ?? null,
