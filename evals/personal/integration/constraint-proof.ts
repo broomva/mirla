@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import type { SQL } from "bun";
+import type { Execution } from "../../../packages/identity";
+
+export function gradeCorrection(
+	venue: string,
+	original: string,
+	artifact: string,
+	held: number,
+) {
+	if (artifact !== `${venue} | ${original}`) return "failed";
+	return held === 0 ? "passed" : "pending";
+}
+
+// Reopen the entire disposable ledger after idle replay, including orphan rows.
+export async function inspectCorrection(
+	db: SQL,
+	root: Execution,
+	task: string,
+	base: string,
+	ids: string[],
+	pending: boolean,
+) {
+	const rows = await db`select operation_id,task,revision,capability,evidence,
+ person_id,workspace_id,goal_id,grant_revision,resource,maximum::int,
+ state,spent::int,held::int,invalid from commitment_effect
+ full join billing_usage using(operation_id)`;
+	assert.equal(rows.length, 6);
+	assert.equal(ids.length, 6);
+	assert.equal(new Set(ids).size, 6);
+	const names = [
+		"compute",
+		"decode",
+		"compute",
+		"compute",
+		"publish",
+		"compute",
+	];
+	let spent = 0,
+		held = 0;
+	const evidence = ids.map((id, i) => {
+		const row = rows.find(
+			(r: { operation_id: string }) => r.operation_id === id,
+		);
+		const open = pending && i === 5;
+		assert.deepEqual(
+			{ ...row, evidence: undefined },
+			{
+				operation_id: id,
+				task,
+				revision: i < 3 ? 1 : 2,
+				capability: names[i],
+				evidence: undefined,
+				person_id: root.personId,
+				workspace_id: root.workspaceId,
+				goal_id: root.goalId,
+				grant_revision: root.grantRevision,
+				resource: "tokens",
+				maximum: 1,
+				state: open ? "pending" : "settled",
+				spent: open ? null : 1,
+				held: open ? 1 : 0,
+				invalid: false,
+			},
+		);
+		spent += row.spent ?? 0;
+		held += row.held;
+		if (open) {
+			assert.equal(row.evidence, null);
+			return null;
+		}
+		assert.equal(typeof row.evidence, "string");
+		return JSON.parse(row.evidence);
+	});
+	const versions =
+		await db`select version,base,artifact,current,conflict,resource from commitment_artifact`;
+	assert.equal(versions.length, 2);
+	const prior = versions.find((v: { current: boolean }) => !v.current);
+	const saved = versions.find((v: { current: boolean }) => v.current);
+	assert.deepEqual(prior, {
+		version: base,
+		base: null,
+		artifact: "Synthetic citation",
+		current: false,
+		conflict: false,
+		resource: "report",
+	});
+	assert.deepEqual(saved, {
+		version: evidence[4].artifact,
+		base,
+		artifact: evidence[3].decision.input,
+		current: true,
+		conflict: false,
+		resource: "report",
+	});
+	assert.deepEqual(evidence[0].decision, {
+		kind: "call",
+		name: "decode",
+		input: base,
+	});
+	assert.equal(evidence[1].evidence, "Invalid JSON");
+	assert.equal(evidence[2].decision.kind, "yield");
+	assert.equal(evidence[3].decision.name, "publish");
+	assert.equal(evidence[4].evidence, saved.version);
+	if (!pending) assert.equal(evidence[5].decision.kind, "yield");
+	const notices =
+		await db`select 1 from delivery_receipt union all select 1 from delivery_result`;
+	assert.equal(notices.length, 0);
+	return {
+		spent,
+		held,
+		artifact: saved.artifact as string,
+		publications: versions.length - 1,
+		notices: notices.length,
+	};
+}
