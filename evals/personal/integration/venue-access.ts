@@ -1,3 +1,4 @@
+import type { TransactionSQL } from "bun";
 import type {
 	FindingFixture,
 	FindingRef,
@@ -32,40 +33,14 @@ export function entranceAccess(
 	trace: string[],
 	noRead: boolean,
 ) {
-	const { db, task, root, peer, project } = team;
 	const opportunity: Method[] = ["direct"];
 	if (arm === "parent") opportunity.push("delegate");
 	if (arm === "records" || arm === "questions") opportunity.push("discover");
 	if (arm === "questions") opportunity.push("ask");
 
 	if (noRead) opportunity.length = 0;
-	async function current(operation: string) {
-		return db.begin(async (tx) => {
-			const [row] =
-				await tx`select g.id from commitment_goal g join commitment_task t on t.goal=g.id
- join agent_finding_turn f on f.task=t.id and f.fence=t.fence and f.mandate=g.revision
- join billing_usage b on b.operation_id=f.operation_id
- where t.id=${task} and t.execution=${root.executionId} and f.operation_id=${operation} and f.outcome is null
- and b.state='started' and not b.invalid and g.status='active' and t.assignment->'capabilities' ? 'records.read'
- and clock_timestamp()<least(t.lease_end,g.deadline,${deadline}) for update of g,t`;
-			if (!row || !(await pinTask(tx, root, row.id, task, true)).initiative)
-				return null;
-			const finding = await pinFinding(tx, root, ref.revision);
-			if (
-				!finding ||
-				finding.recordId !== ref.recordId ||
-				finding.projectId !== project ||
-				finding.author !== peer.agentId ||
-				finding.subject !== "entrance"
-			)
-				return null;
-			return {
-				revision: finding.revision,
-				subject: finding.subject,
-				assertion: finding.assertion,
-			};
-		});
-	}
+	const current = (operation: string) =>
+		team.db.begin((tx) => currentEntrance(tx, team, ref, deadline, operation));
 
 	let attempt: Method | null = null,
 		opened: string | null = null,
@@ -176,5 +151,38 @@ export function entranceAccess(
 				closed = true;
 			}
 		},
+	};
+}
+
+export async function currentEntrance(
+	tx: TransactionSQL,
+	team: Pick<FindingFixture, "db" | "task" | "root" | "peer" | "project">,
+	ref: FindingRef,
+	deadline: Date,
+	operation: string,
+) {
+	const { task, root, peer, project } = team;
+	const [row] =
+		await tx`select g.id from commitment_goal g join commitment_task t on t.goal=g.id
+ join agent_finding_turn f on f.task=t.id and f.fence=t.fence and f.mandate=g.revision
+ join billing_usage b on b.operation_id=f.operation_id
+ where t.id=${task} and t.execution=${root.executionId} and f.operation_id=${operation} and f.outcome is null
+ and b.state='started' and not b.invalid and g.status='active' and t.assignment->'capabilities' ? 'records.read'
+ and clock_timestamp()<least(t.lease_end,g.deadline,${deadline}) for update of g,t`;
+	if (!row || !(await pinTask(tx, root, row.id, task, true)).initiative)
+		return null;
+	const finding = await pinFinding(tx, root, ref.revision);
+	if (
+		!finding ||
+		finding.recordId !== ref.recordId ||
+		finding.projectId !== project ||
+		finding.author !== peer.agentId ||
+		finding.subject !== "entrance"
+	)
+		return null;
+	return {
+		revision: finding.revision,
+		subject: finding.subject,
+		assertion: finding.assertion,
 	};
 }
