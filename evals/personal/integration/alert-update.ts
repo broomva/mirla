@@ -27,13 +27,14 @@ import { Goals } from "../../../packages/commitments/goals";
 import { pin } from "../../../packages/commitments/goals/authority";
 import { type Execution, ExecutionDenied } from "../../../packages/identity";
 import type { EveTool } from "../../../packages/runtime";
+import { fundingJournal, fundingPending } from "./alert-funding";
 import { intakeState, journal, typedId } from "./alert-intake";
 import {
 	publicationJournal,
 	publicationStatus,
 	trackPublication,
 } from "./alert-publication";
-import { queueResume, rollback } from "./alert-resume";
+import { queueResume, resumeProof } from "./alert-resume";
 import { admitLocalSource, authority } from "./local-source";
 
 export type AlertTrial = Credentials & {
@@ -75,6 +76,7 @@ export async function withAlertWatch(
 			await db`create table alert_broker(id uuid primary key, operation text, outcome text not null)`;
 			await journal(db);
 			await publicationJournal(db);
+			await fundingJournal(db);
 			await run(db, { root, source, internalKey: randomBytes(32) });
 		},
 	);
@@ -164,13 +166,16 @@ export async function openAlertWatch(
 				const publish: EveTool = {
 					maximum: 1,
 					async run(_, d) {
+						// A budget checkpoint can already contain the publish decision.
+						attempted = true;
 						await d.guard(source);
 						const pending = { actual: 1, evidence: "pending" };
 						if (turn.claim.events.length !== 1) return pending;
 						const [wake] = turn.claim.events;
-						const resume = wake.startsWith("resume/");
+						const resume =
+							wake.startsWith("fund/") || wake.startsWith("resume/");
 						const prior = resume
-							? await db.begin((tx) => rollback(tx, resource, { wake }))
+							? await db.begin((tx) => resumeProof(tx, resource, wake))
 							: null;
 						if (resume && !prior) return pending;
 						const batch = prior?.batch ?? wake;
@@ -200,7 +205,7 @@ export async function openAlertWatch(
 							);
 							assert.deepEqual(reopened, proof);
 							if (resume) {
-								const old = await rollback(tx, resource, { wake });
+								const old = await resumeProof(tx, resource, wake);
 								if (old?.batch !== batch || old.change_id !== change.id)
 									return pending;
 							}
@@ -321,10 +326,11 @@ export async function openAlertWatch(
 					let currentReceipt: string | undefined;
 					let allowance = await inspect("accept");
 					if (allowance === "invalid") return "pending";
-					const [busy] =
+					const [active] =
 						await tx`select from commitment_event where not processed
  union all select from commitment_task where fence is not null
  union all select from commitment_effect where capability='publish' and evidence is null limit 1`;
+					const busy = active || (await fundingPending(tx, resource));
 					if (allowance || busy) {
 						const signedChange = await verify(signed);
 						if (!signedChange) return "pending";
@@ -397,16 +403,19 @@ export async function openAlertWatch(
 		},
 		async dispatch() {
 			if (!(await watching()) || (await inspect("dispatch"))) return "pending";
+			// Settle interrupted writes before considering a previous funding stop.
 			const outstanding = await publicationStatus(db, resource);
 			if (outstanding) return outstanding;
 			let saved = false;
 			const { status } = await worker(() => {
 				saved = true;
 			}).dispatch(connection.signal);
-			if (status === "idle")
+			if (status === "idle") {
+				if (await fundingPending(db, resource)) return "pending";
 				return (await inspect("dispatch"))
 					? "pending"
 					: ((await publicationStatus(db, resource, true)) ?? status);
+			}
 			return status === "waiting" && saved ? status : "pending";
 		},
 	};
