@@ -16,6 +16,26 @@ import { travelProcess } from "./travel-watch";
 
 type Models = Readonly<Record<JourneyActor, EveModel>>;
 type Variant = "move" | "stale" | "withdrawn";
+function publication(input: string) {
+	try {
+		const value = JSON.parse(input);
+		if (
+			typeof value?.completion === "string" &&
+			value.plan &&
+			typeof value.plan === "object" &&
+			!Array.isArray(value.plan)
+		) {
+			return {
+				completion: value.completion,
+				artifact: JSON.stringify(value.plan),
+			};
+		}
+	} catch (error) {
+		if (!(error instanceof SyntaxError)) throw error;
+	}
+	return null;
+}
+
 export async function runTravel(
 	models: Models,
 	variant: Variant = "move",
@@ -97,9 +117,14 @@ export async function runTravel(
 					const publish: EveTool = {
 						maximum: 1,
 						async run(input, d) {
-							const { completion, plan } = JSON.parse(input);
-							const artifact = JSON.stringify(plan);
 							await d.guard(source);
+							const parsed = publication(input);
+							if (!parsed)
+								return {
+									actual: 0,
+									evidence: "Expected a completion ID and itinerary object",
+								};
+							const { completion, artifact } = parsed;
 							return db.begin(async (tx) => {
 								const client = joined(tx);
 								const [reply] = await inbox(client, root, lease);
@@ -107,7 +132,6 @@ export async function runTravel(
 									reply?.kind !== "work.completed" ||
 									reply.gap ||
 									reply.id !== completion ||
-									!artifact ||
 									reply.sender !== peer.agentId ||
 									reply.version !== report ||
 									reply.artifact !== text

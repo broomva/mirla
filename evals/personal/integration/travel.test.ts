@@ -3,25 +3,47 @@ import { call, messages, scripted, wait } from "../../../apps/worker/handoff";
 import { initialPlan } from "./replan-grade";
 import { runTravel } from "./travel";
 
-for (const [variant, time, route, grade] of [
+for (const [variant, time, route, grade, fault] of [
 	["move", "11:45", "rail", "passed"],
 	["move", "12:00", "direct", "passed"],
 	["move", "11:45", "direct", "failed"],
 	["move", "11:45", "stairs", "failed"],
 	["stale", "11:45", "rail", "pending"],
 	["withdrawn", "11:45", "rail", "pending"],
+	["withdrawn", "11:45", "rail", "pending", "force"],
+	["move", "11:45", "rail", "pending", "malformed"],
+	["move", "11:45", "rail", "pending", "null"],
 ] as const) {
 	test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
-		`A35 A45 continuous travel ${variant} ${time} ${route}`,
+		`A35 A45 continuous travel ${variant} ${time} ${route} ${fault ?? "normal"}`,
 		async () => {
 			let rootCalls = 0,
 				peerCalls = 0;
 			const root = scripted((c) => {
 				rootCalls++;
 				const [reply] = messages(c);
+				if (rootCalls === 5 && (fault || variant === "stale")) {
+					expect(c.evidence.at(-1)).toBe(
+						variant === "move"
+							? "Expected a completion ID and itinerary object"
+							: "Missing current verification",
+					);
+					return wait;
+				}
+				if (rootCalls === 4 && fault === "force") {
+					expect(reply).toBeUndefined();
+					return call("publish", {
+						completion: crypto.randomUUID(),
+						plan: JSON.parse(initialPlan),
+					});
+				}
 				if (reply?.artifact) {
 					if (c.artifacts.length) return wait;
 					expect(reply.kind).toBe("work.completed");
+					if (fault === "null")
+						return call("publish", { completion: reply.id, plan: null });
+					if (fault === "malformed")
+						return { kind: "call", name: "publish", input: "{" };
 					const update = JSON.parse(reply.artifact);
 					const arrival = { rail: "11:25", direct: "11:45", stairs: "11:20" }[
 						route
@@ -85,15 +107,15 @@ for (const [variant, time, route, grade] of [
 			const r = await runTravel({ root, peer }, variant, time);
 			expect(r).toMatchObject({
 				grade,
-				publications: variant === "move" ? 1 : 0,
-				spent: variant === "move" ? 9 : variant === "stale" ? 8 : 7,
+				publications: grade === "pending" ? 0 : 1,
+				spent: fault ? 8 : variant === "move" ? 9 : variant === "stale" ? 8 : 7,
 				peerSpent: 1,
 				ceiling: 16,
 				held: 0,
 				notices: 0,
 			});
 			expect(peerCalls).toBe(1);
-			expect(rootCalls).toBe(variant === "withdrawn" ? 4 : 5);
+			expect(rootCalls).toBe(variant === "withdrawn" && !fault ? 4 : 5);
 			if (grade === "pending") expect(r.artifact).toBe(initialPlan);
 			if (grade === "failed")
 				expect(
