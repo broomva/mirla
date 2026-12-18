@@ -104,7 +104,15 @@ test("A37 forgetting includes cached context", () => {
 		output: [],
 	};
 	expect(probes.A37(memory)).toEqual({ learned: true, forgotten: true });
-	expect(probes.A37({ ...memory, cache: ["metric"] }).forgotten).toBe(false);
+	for (const field of ["cache", "retrieval", "output"]) {
+		expect(probes.A37({ ...memory, [field]: ["metric"] }).forgotten).toBe(
+			false,
+		);
+	}
+	expect(probes.A37({ ...memory, transferred: [] })).toEqual({
+		learned: false,
+		forgotten: true,
+	});
 });
 test("A38 silence alone misses an opportunity", () => {
 	const events = {
