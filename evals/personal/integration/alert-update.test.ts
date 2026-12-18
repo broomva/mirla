@@ -1048,3 +1048,29 @@ for (const cut of [
 		30000,
 	);
 }
+
+local(
+	"A30 rollback after funding recovery holds the successor until publication",
+	async () =>
+		withAlertWatch(async (db, ctx) => {
+			const { open, one, two, calls } = await budgetCase(db, ctx, false, 1);
+			await db`update billing_limits set ceiling=12 where kind='workspace'`;
+			const a = await open();
+			expect(await a.resume(one.signed)).toBe("queued");
+			await db`alter table commitment_artifact add constraint funding_cut check(resource='report')`;
+			expect(await a.dispatch()).toBe("pending");
+			a.close();
+			await db`alter table commitment_artifact drop constraint funding_cut`;
+			const b = await open();
+			expect(await b.dispatch()).toBe("pending");
+			await resumed(db, 2, 0);
+			expect(await b.accept(two.signed)).toBe("pending");
+			expect(await b.resume(one.signed)).toBe("queued");
+			expect(await b.dispatch()).toBe("waiting");
+			expect(await b.dispatch()).toBe("idle");
+			await resumed(db, 5, 1);
+			expect(calls).toEqual({ events: 1, reads: 2 });
+			expect(await b.accept(two.signed)).toBe("queued");
+			b.close();
+		}),
+);
