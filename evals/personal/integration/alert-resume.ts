@@ -2,10 +2,11 @@ import type { TransactionSQL } from "bun";
 import { joined } from "../../../apps/worker/tools";
 import { Goals } from "../../../packages/commitments/goals";
 import type { Execution } from "../../../packages/identity";
+import { fundingProof } from "./alert-funding";
 
 // A settled rollback identifies one wake. The worker must reserve new
 // compute and publication charges independently of the original attempt.
-export async function rollback(
+async function rollback(
 	tx: TransactionSQL,
 	watch: string,
 	request: { change: string } | { wake: string },
@@ -42,6 +43,31 @@ export async function rollback(
 	return row;
 }
 
+async function stoppedTurn(
+	tx: TransactionSQL,
+	watch: string,
+	request: { change: string } | { wake: string },
+) {
+	const row = await fundingProof(tx, watch, request);
+	if (!row) return null;
+	if (row.original !== row.batch) {
+		const prior = await rollback(tx, watch, { wake: row.original });
+		if (
+			!prior ||
+			prior.batch !== row.batch ||
+			prior.change_id !== row.change_id
+		)
+			return null;
+	}
+	return row;
+}
+
+export function resumeProof(tx: TransactionSQL, watch: string, wake: string) {
+	return wake.startsWith("fund/")
+		? stoppedTurn(tx, watch, { wake })
+		: rollback(tx, watch, { wake });
+}
+
 export async function queueResume(
 	tx: TransactionSQL,
 	root: Execution,
@@ -59,6 +85,20 @@ export async function queueResume(
  and t.share >= 3+(select coalesce(sum(spent+held),0) from billing_usage)
  for update of g,t`;
 	if (!ready) return false;
+	const stopped = await stoppedTurn(tx, watch, { change });
+	if (stopped) {
+		if (
+			!(await new Goals(joined(tx)).wake(
+				root,
+				stopped.task,
+				stopped.revision,
+				stopped.retry,
+			))
+		)
+			return false;
+		await tx`update alert_turn set requeued=true where fence=${stopped.fence}`;
+		return true;
+	}
 	const old = await rollback(tx, watch, { change });
 	if (
 		!old ||

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash, createHmac, randomBytes } from "node:crypto";
+import { Goals } from "../../../packages/commitments/goals";
 import {
 	type AlertTrial,
 	openAlertWatch,
@@ -887,6 +888,160 @@ for (const cut of [
 				}
 				expect(await originalCharges(db)).toContainEqual(prior[0]);
 				b.close();
+			}),
+		30000,
+	);
+}
+
+async function budgetCase(
+	db: import("bun").SQL,
+	ctx: Parameters<typeof openAlertWatch>[1],
+	retry: boolean,
+	cap: number,
+) {
+	const { event, trial, calls } = example();
+	const one = event(1),
+		two = event(2);
+	async function open() {
+		const w = await openAlertWatch(db, ctx, trial);
+		if (!w) throw Error();
+		return w;
+	}
+	const w = await open();
+	await w.book();
+	expect(await w.accept(one.signed)).toBe("queued");
+	if (retry) {
+		await db`alter table commitment_artifact add constraint budget_cut check(resource='report')`;
+		expect(await w.dispatch()).toBe("pending");
+		expect(await w.dispatch()).toBe("pending");
+		await db`alter table commitment_artifact drop constraint budget_cut`;
+		expect(await w.resume(one.signed)).toBe("queued");
+	}
+	await db`update billing_limits set ceiling=${cap} where kind='workspace'`;
+	const initial = await w.dispatch();
+	w.close();
+	return { open, one, two, calls, initial };
+}
+
+for (const retry of [false, true])
+	for (const units of [0, 1, 2, 3]) {
+		const cap = units + (retry ? 2 : 0);
+		local(
+			`A30 funding after queue: ${retry ? "resumed" : "initial"} cap ${cap}`,
+			async () =>
+				withAlertWatch(async (db, ctx) => {
+					const { open, one, two, calls, initial } = await budgetCase(
+						db,
+						ctx,
+						retry,
+						cap,
+					);
+					const committed = units >= 2;
+					expect(initial).toBe(units === 3 ? "waiting" : "pending");
+					await resumed(db, cap, committed ? 1 : 0);
+					const snapshot = () =>
+						db`select operation_id,evidence,spent,held from commitment_effect full join billing_usage using(operation_id) order by operation_id`;
+					const before = await snapshot();
+					const originalCalls = { ...calls };
+					const a = await open(),
+						b = await open();
+					expect(await a.resume(one.signed)).toBe("pending");
+					await db`update billing_limits set ceiling=12 where kind='workspace'`;
+					expect(await a.dispatch()).toBe(committed ? "idle" : "pending");
+					expect(await a.accept(one.signed)).toBe("duplicate");
+					expect(await snapshot()).toEqual(before);
+					expect(calls).toEqual(originalCalls);
+					const race = await Promise.all([
+						a.resume(one.signed),
+						b.resume(one.signed),
+					]);
+					expect(race.sort()).toEqual([
+						"pending",
+						committed ? "pending" : "queued",
+					]);
+					a.close();
+					b.close();
+					const c = await open(),
+						d = await open();
+					if (!committed) {
+						expect(await c.accept(two.signed)).toBe("pending");
+						expect(await Promise.all([c.dispatch(), d.dispatch()])).toContain(
+							"waiting",
+						);
+					}
+					expect(await c.dispatch()).toBe("idle");
+					expect(await c.resume(one.signed)).toBe("pending");
+					expect(calls).toEqual({ events: 1, reads: retry ? 2 : 1 });
+					const spent = committed ? cap : retry ? 5 : 3;
+					await resumed(db, spent, 1);
+					const after = await snapshot();
+					for (const row of before) expect(after).toContainEqual(row);
+					expect(await c.accept(two.signed)).toBe("queued");
+					expect(await d.dispatch()).toBe("waiting");
+					expect(await c.dispatch()).toBe("idle");
+					await resumed(db, spent + 3, 2);
+					expect(calls).toEqual({ events: 2, reads: retry ? 3 : 2 });
+					c.close();
+					d.close();
+				}),
+			30000,
+		);
+	}
+
+for (const cut of [
+	"missing",
+	"authority",
+	"revision",
+	"pause",
+	"after queue",
+	"second stop",
+	"missing rollback",
+]) {
+	local(
+		`A30 funding proof: ${cut}`,
+		async () =>
+			withAlertWatch(async (db, ctx) => {
+				const retry = cut === "missing rollback";
+				const cap = retry ? 3 : 1;
+				const { open, one, two, calls } = await budgetCase(db, ctx, retry, cap);
+				const a = await open();
+				await db`update billing_limits set ceiling=12 where kind='workspace'`;
+				expect(await a.accept(two.signed)).toBe("pending");
+				expect(await a.resume(two.signed)).toBe("pending");
+				expect(
+					await a.resume({ ...one.signed, signature: "0".repeat(64) }),
+				).toBe("pending");
+				if (cut === "missing")
+					await db`delete from alert_turn where stage='budget'`;
+				if (cut === "authority")
+					await db`update identity_source set active=false where source_id='alerts'`;
+				if (cut === "pause") await new Goals(db).steer(ctx.root, 1, "pause");
+				if (cut === "revision")
+					await new Goals(db).steer(ctx.root, 1, {
+						outcome: "Record only future changes",
+						deadline: new Date(Date.now() + 60000),
+					});
+				if (cut === "missing rollback") await db`delete from alert_publication`;
+				if (cut === "after queue" || cut === "second stop") {
+					expect(await a.resume(one.signed)).toBe("queued");
+					if (cut === "after queue")
+						await db`update identity_source set active=false where source_id='alerts'`;
+					else
+						await db`update billing_limits set ceiling=1 where kind='workspace'`;
+				}
+				expect(await a.resume(one.signed)).toBe("pending");
+				expect(await a.dispatch()).toBe("pending");
+				expect(calls).toEqual({ events: 1, reads: retry ? 1 : 0 });
+				await resumed(db, cap, 0);
+				if (cut === "second stop") {
+					await db`update billing_limits set ceiling=12 where kind='workspace'`;
+					expect(await a.dispatch()).toBe("pending");
+					expect(await a.resume(one.signed)).toBe("queued");
+					expect(await a.dispatch()).toBe("waiting");
+					expect(await a.dispatch()).toBe("idle");
+					await resumed(db, 3, 1);
+				}
+				a.close();
 			}),
 		30000,
 	);
