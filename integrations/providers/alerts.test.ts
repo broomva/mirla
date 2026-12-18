@@ -76,6 +76,7 @@ async function fixture() {
 		Response.json({ jsonrpc: "2.0", id, result });
 	const faults = {
 		deny: false,
+		serverVersion: "1.0.0" as unknown,
 		version,
 		body: JSON.stringify(page),
 		malformed: false,
@@ -101,7 +102,7 @@ async function fixture() {
 			return rpc(id, {
 				protocolVersion: faults.version,
 				capabilities: { tools: {}, resources: {} },
-				serverInfo: { name: "control-vivo", version: "1.0.0" },
+				serverInfo: { name: "control-vivo", version: faults.serverVersion },
 			});
 		if (method === "notifications/initialized")
 			return new Response(null, { status: 202 });
@@ -312,6 +313,19 @@ for (const mode of ["tool", "resource"] as const) {
 			expect((await read(caller)).status).toBe(bytes ? "failed" : "completed");
 			expect(requests).toHaveLength(bytes ? 2 : 3);
 			expect(canceled).toBe(Boolean(bytes));
+		}
+	});
+}
+
+for (const mode of ["tool", "resource"] as const) {
+	test(`A30 ${mode} refuses missing, malformed or incompatible server versions before acknowledging`, async () => {
+		for (const bad of [{}, undefined, "", "2.0.0"]) {
+			const { connection, send, requests, faults } = await fixture();
+			faults.serverVersion = bad;
+			expect(await alertProfile(connection, alert, mode, send)(caller)).toEqual(
+				{ status: "failed" },
+			);
+			expect(requests).toHaveLength(1);
 		}
 	});
 }

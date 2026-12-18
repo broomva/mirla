@@ -155,9 +155,11 @@ export function alertProfile(
 					const result = data.result;
 					if (name === "initialize") {
 						exact(result, "capabilities protocolVersion serverInfo");
+						exact(result.serverInfo, "name version");
 						requireValid(
 							result.protocolVersion === version &&
-								result.serverInfo?.name === provider,
+								result.serverInfo.name === provider &&
+								result.serverInfo.version === "1.0.0",
 						);
 						exact(result.capabilities?.[tool ? "tools" : "resources"], "");
 						return;

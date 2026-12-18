@@ -22,7 +22,8 @@ profile or retries against another protocol.
 
 HTTP uses one GET to `/api/provider/v1` with workspace and alert. Budget
 three requests per MCP read. Each has a separate broker grant and receipt.
-The client initializes at `2025-06-18`, requires that version and capability,
+The client initializes at `2025-06-18`, requires that protocol, the
+selected capability and server identity `control-vivo` version `1.0.0`,
 sends the initialized notification and calls `list_alerts_v1` or reads the
 exact resource URI. The returned receipt identifies the final request.
 HTTP 401/403 and a matching JSON-RPC `-32001` denial map to `denied`.
