@@ -11,7 +11,8 @@ import type {
 } from "../../../packages/runtime";
 import { noMemory, prepareCorrection, wide } from "./constraint-context";
 import { gradeCorrection, inspectCorrection } from "./constraint-proof";
-import { coldTurn, type Planner } from "./constraint-worker";
+import { reconcile, replacement } from "./constraint-replacement";
+import { coldTurn, type ExitMode, type Planner } from "./constraint-worker";
 
 type Report = Awaited<ReturnType<typeof inspectCorrection>> & {
 	grade: ReturnType<typeof gradeCorrection>;
@@ -19,14 +20,19 @@ type Report = Awaited<ReturnType<typeof inspectCorrection>> & {
 	lookups: number;
 	fenced: boolean;
 	idle: boolean;
+	exit: number;
+	replacementPid: number;
 	compacted: boolean;
-	continuity: Awaited<ReturnType<typeof coldTurn>>["continuity"];
+	continuity: Awaited<ReturnType<typeof coldTurn>>["continuity"] & {
+		calls: number;
+	};
 };
 
 export async function runConstraintRecovery(
 	venue: "East" | "West",
 	plan: Planner,
 	proof: "match" | "missing" | "wrong-version" = "match",
+	mode: ExitMode = "graceful",
 ) {
 	let report!: Report;
 	await syntheticTeam(
@@ -42,15 +48,12 @@ export async function runConstraintRecovery(
 			await db`update commitment_task set assignment=jsonb_set(assignment,'{capabilities}','["compute","decode","publish","initiative"]')`;
 			await db`update commitment_goal set mandate=(select assignment from commitment_task)`;
 			await db`update commitment_revision set mandate=(select assignment from commitment_task)`;
+			await db`create table provider_call(sequence serial primary key,operation text unique not null)`;
 			await db`create table provider_proof(operation text primary key,version uuid,decision jsonb,actual int)`;
 			const goals = new Goals(db);
 			const ids: string[] = [];
-			let lost!: Lease,
-				calls = 0,
-				lookups = 0,
-				compacted = false,
-				fenced = false,
-				lookupCompleted = false;
+			let calls = 0,
+				compacted = false;
 			const signal = new AbortController().signal;
 			function adapters() {
 				const tools = new Map<string, () => EveTool>([
@@ -140,7 +143,7 @@ export async function runConstraintRecovery(
 					throw Error("Unexpected extra model decision");
 				};
 			}
-			function restart() {
+			function initialWorker() {
 				const local: Host = {
 					...host,
 					targets: undefined,
@@ -154,76 +157,87 @@ export async function runConstraintRecovery(
 								...base.model,
 								stream: provider(lease),
 							},
-							async lookup(id) {
-								lookups++;
-								assert.notEqual(lease.fence, lost.fence);
-								assert.equal(id, ids[5]);
-								await assert.rejects(
-									goals.publish(root, lost, "report", version, "stale"),
-									/Stale lease/,
-								);
-								fenced = true;
-								const [p] =
-									await db`select p.actual,p.decision from provider_proof p
- join commitment_effect f on f.operation_id=p.operation
- join commitment_artifact a on a.version=p.version and a.current
- join commitment_task t on t.id=f.task and t.goal=a.goal
- where p.operation=${id} and f.task=${task} and f.revision=${lease.revision}
- and f.capability='compute' and p.actual=1 and p.decision=${JSON.stringify(wait)}::text::jsonb
- and exists(select from commitment_effect pub where pub.task=t.id
- and pub.revision=f.revision and pub.capability='publish'
- and pub.evidence::jsonb->>'artifact'=p.version::text)
- and a.base=${version} and a.resource='report'`;
-								lookupCompleted = true;
-								return p
-									? { actual: p.actual, result: { decision: p.decision } }
-									: null;
-							},
 						};
 					},
 				};
 				return createWorker(local, root);
 			}
 			assert.equal(
-				(await restart().dispatch(signal, "request")).status,
+				(await initialWorker().dispatch(signal, "request")).status,
 				"waiting",
 			);
 			const deadline = new Date(Date.now() + 120000);
 			await goals.steer(root, 1, { outcome: `Move to ${venue}`, deadline });
 			const previous = await prepareCorrection(db, root, task);
-			const {
-				lost: interruptedLease,
-				operations,
-				continuity,
-			} = await coldTurn(db, root, plan, proof);
-			lost = interruptedLease;
-			assert.notEqual(lost.fence, previous.fence);
+			const turn = await coldTurn(db, root, plan, proof, mode);
+			const { continuity } = turn;
 			assert.equal(continuity.deadline, deadline.toISOString());
 			assert.equal(continuity.version, version);
 			assert.equal(continuity.approval, previous.approval);
 			assert.equal(continuity.outcome, `Move to ${venue}`);
-			ids.push(...operations);
-			calls += continuity.calls;
-			const [interrupted] =
-				await db`select state,held::int from billing_usage where operation_id=${ids[5]}`;
-			assert.deepEqual(interrupted, { state: "pending", held: 1 });
 			const pending = proof !== "match";
-			assert.equal(
-				(await restart().dispatch(signal)).status,
-				pending ? "uncertain" : "waiting",
+			const models =
+				await db`select operation from provider_call order by sequence`;
+			assert.equal(models.length, 2);
+			calls += models.length;
+			const [publication] =
+				await db`select operation_id from commitment_effect where task=${task} and capability='publish'`;
+			ids.push(
+				models[0].operation,
+				publication.operation_id,
+				models[1].operation,
 			);
-			const idle = (await restart().dispatch(signal)).status === "idle";
-			assert(idle && lookupCompleted && fenced && lookups === 1 && calls === 4);
-			const result = await inspectCorrection(
-				db,
-				root,
-				task,
-				version,
-				ids,
-				pending,
-				deadline,
-				`Move to ${venue}`,
+			const inspect = (state: "started" | "pending" | "settled") =>
+				inspectCorrection(
+					db,
+					root,
+					task,
+					version,
+					ids,
+					state,
+					proof,
+					deadline,
+					`Move to ${venue}`,
+				);
+			let lost: Lease;
+			if (turn.exit === 86) {
+				const [dead] =
+					await db`select id as task,revision,fence from commitment_task where id=${task} and fence is not null and lease_end>clock_timestamp()`;
+				assert(dead && dead.revision === 2);
+				lost = dead;
+				await inspect("started");
+				const early = await replacement(db, root);
+				assert.equal(early.status, "idle");
+				assert(early.idle);
+				assert.equal(early.fence, null);
+				assert.deepEqual(early.lookups, []);
+				await inspect("started");
+				const expired =
+					await db`update commitment_task set lease_end=clock_timestamp()-interval '1 second'
+ where id=${task} and fence=${lost.fence} and lease_end>clock_timestamp() returning id`;
+				assert.equal(expired.length, 1);
+			} else {
+				lost = turn.lost;
+				assert.deepEqual(turn.operations, ids.slice(3));
+				const [interrupted] =
+					await db`select state,held::int from billing_usage where operation_id=${ids[5]}`;
+				assert.deepEqual(interrupted, { state: "pending", held: 1 });
+			}
+			assert.notEqual(lost.fence, previous.fence);
+			const settled =
+				turn.exit === 86
+					? await replacement(db, root)
+					: await reconcile(db, root, lost);
+			assert.notEqual(settled.pid, continuity.pid);
+			assert(settled.fence && settled.fence !== lost.fence);
+			assert.equal(settled.status, pending ? "uncertain" : "waiting");
+			assert.deepEqual(settled.lookups, [ids[5]]);
+			assert(settled.idle && calls === 4);
+			await assert.rejects(
+				goals.publish(root, lost, "report", version, "stale"),
+				/Stale lease/,
 			);
+			const result = await inspect(pending ? "pending" : "settled");
 			report = {
 				...result,
 				grade: gradeCorrection(
@@ -233,11 +247,13 @@ export async function runConstraintRecovery(
 					result.held,
 				),
 				calls,
-				lookups,
+				lookups: settled.lookups.length,
+				exit: turn.exit,
+				replacementPid: settled.pid,
 				compacted,
-				continuity,
-				fenced,
-				idle,
+				continuity: { ...continuity, calls: models.length },
+				fenced: true,
+				idle: settled.idle,
 			};
 		},
 	);
