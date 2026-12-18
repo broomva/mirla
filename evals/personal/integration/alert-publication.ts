@@ -9,6 +9,9 @@ export async function publicationJournal(db: SQL) {
  watch text not null, change_id text not null, writer xid8 not null unique,
  version uuid unique, digest text,
  check ((version is null) = (digest is null)))`;
+	await db`create table alert_resume (
+ operation_id text primary key references commitment_effect,
+ change_id text not null, batch uuid not null references personal_batch)`;
 }
 
 export async function trackPublication(
@@ -40,7 +43,11 @@ export async function publicationStatus(db: SQL, watch: string, idle = false) {
  left join commitment_artifact a on a.goal=t.goal and a.version=p.version and a.current and not a.conflict
  and a.resource='alert/' || (c.event_id::jsonb->>0)
  and p.digest=encode(sha256(convert_to(a.artifact,'UTF8')),'hex')
- where f.capability='publish' and (f.evidence is null or (${idle} and f.evidence=${JSON.stringify({ evidence: "rolled-back" })}))
+ where f.capability='publish' and (f.evidence is null or (${idle} and f.evidence=${JSON.stringify({ evidence: "rolled-back" })}
+ and not exists(select from alert_publication x join commitment_artifact note on note.version=x.version
+ where x.change_id=p.change_id and x.watch=p.watch and note.goal=t.goal and note.current and not note.conflict
+ and note.resource='alert/'||(c.event_id::jsonb->>0)
+ and x.digest=encode(sha256(convert_to(note.artifact,'UTF8')),'hex'))))
  order by f.evidence nulls first limit 1`;
 	if (!effect) return null;
 	if (effect.evidence) return "pending";
