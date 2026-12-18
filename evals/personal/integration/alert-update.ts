@@ -28,6 +28,11 @@ import { pin } from "../../../packages/commitments/goals/authority";
 import { type Execution, ExecutionDenied } from "../../../packages/identity";
 import type { EveTool } from "../../../packages/runtime";
 import { intakeState, journal, typedId } from "./alert-intake";
+import {
+	publicationJournal,
+	publicationStatus,
+	trackPublication,
+} from "./alert-publication";
 import { admitLocalSource, authority } from "./local-source";
 
 export type AlertTrial = Credentials & {
@@ -39,6 +44,8 @@ export type AlertTrial = Credentials & {
 	alert: string;
 	receive: Parameters<typeof alertSubscription>[4];
 	send: Parameters<typeof alertProfile>[3];
+	// Synthetic interruption after commit and before the worker receives proof.
+	afterPublication?: () => void;
 	lookup?: Parameters<typeof alertRecovery>[4];
 };
 
@@ -66,6 +73,7 @@ export async function withAlertWatch(
 			await db`update commitment_revision set mandate=${mandate}`;
 			await db`create table alert_broker(id uuid primary key, operation text, outcome text not null)`;
 			await journal(db);
+			await publicationJournal(db);
 			await run(db, { root, source, internalKey: randomBytes(32) });
 		},
 	);
@@ -150,7 +158,8 @@ export async function openAlertWatch(
 			clock: () => new Date(),
 			leaseMs: 30000,
 			start(turn) {
-				let attempted = false;
+				// A reclaimed checkpoint without a new event may only finish the turn.
+				let attempted = turn.claim.events.length === 0;
 				const publish: EveTool = {
 					maximum: 1,
 					async run(_, d) {
@@ -169,6 +178,13 @@ export async function openAlertWatch(
 							return pending;
 						await d.guard(source);
 						const result = await db.begin(async (tx) => {
+							const record = await trackPublication(
+								db,
+								tx,
+								d.id,
+								resource,
+								change.id,
+							);
 							const client = joined(tx);
 							const reopened = await new Events(client, key).evidence(
 								source,
@@ -186,10 +202,10 @@ export async function openAlertWatch(
 										version: change.version,
 									},
 									live.receipt,
-								)) ||
-								connection.signal.aborted
+								))
 							)
 								return pending;
+							connection.signal.throwIfAborted();
 							const note = JSON.stringify({
 								id,
 								cursor,
@@ -206,11 +222,15 @@ export async function openAlertWatch(
 								note,
 							);
 							assert(!saved.conflict);
+							await record(saved.version, note);
 							assert((await pin(tx, source)).initiative);
 							connection.signal.throwIfAborted();
 							return { actual: 1, artifact: saved.version, evidence: d.id };
 						});
-						if ("artifact" in result) onSave();
+						if ("artifact" in result) {
+							trial.afterPublication?.();
+							onSave();
+						}
 						return result;
 					},
 				};
@@ -263,7 +283,8 @@ export async function openAlertWatch(
 					let allowance = await inspect("accept");
 					if (allowance === "invalid") return "pending";
 					const [busy] =
-						await tx`select from commitment_event where not processed limit 1`;
+						await tx`select from commitment_event where not processed
+ union all select from commitment_effect where capability='publish' and evidence is null limit 1`;
 					if (allowance || busy) {
 						const signedChange = await verify(signed);
 						if (!signedChange) return "pending";
@@ -336,12 +357,16 @@ export async function openAlertWatch(
 		},
 		async dispatch() {
 			if (!(await watching()) || (await inspect("dispatch"))) return "pending";
+			const outstanding = await publicationStatus(db, resource);
+			if (outstanding) return outstanding;
 			let saved = false;
 			const { status } = await worker(() => {
 				saved = true;
 			}).dispatch(connection.signal);
 			if (status === "idle")
-				return (await inspect("dispatch")) ? "pending" : status;
+				return (await inspect("dispatch"))
+					? "pending"
+					: ((await publicationStatus(db, resource, true)) ?? status);
 			return status === "waiting" && saved ? status : "pending";
 		},
 	};

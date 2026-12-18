@@ -337,6 +337,11 @@ end $$`;
 				await db`select from delivery_receipt union all select from delivery_result`,
 			).toHaveLength(0);
 			a.close();
+			const b = await openAlertWatch(db, ctx, trial);
+			if (!b) throw Error();
+			expect(await b.dispatch()).toBe("pending");
+			await checkPublication(db, 0);
+			b.close();
 		}),
 	30000,
 );
@@ -565,11 +570,14 @@ local(
 	"A30 disconnect during receipt confirmation prevents publication",
 	async () =>
 		withAlertWatch(async (db, ctx) => {
-			const { event, trial } = example();
+			const { event, trial, calls } = example();
 			const w = await openAlertWatch(db, ctx, trial);
 			if (!w) throw Error();
 			await w.book();
-			expect(await w.accept(event(1).signed)).toBe("queued");
+			const one = event(1);
+			expect(await w.accept(one.signed)).toBe("queued");
+			const observer = await openAlertWatch(db, ctx, trial);
+			if (!observer) throw Error();
 			let dispatched: ReturnType<typeof w.dispatch> | undefined;
 			await db.begin(async (tx) => {
 				await tx`select from provider_alert_event for update`;
@@ -582,12 +590,128 @@ local(
 					if (Date.now() > deadline) throw Error("No receipt lock wait");
 					await Bun.sleep(10);
 				}
+				expect(await observer.dispatch()).toBe("pending");
+				expect(
+					await db`select from billing_usage where held=1 and spent is null`,
+				).toHaveLength(1);
+				observer.close();
 				w.close();
 			});
 			expect(await dispatched).toBe("pending");
 			expect(
 				await db`select from commitment_artifact where resource like 'alert/%'`,
 			).toHaveLength(0);
+			const a = await openAlertWatch(db, ctx, trial);
+			const b = await openAlertWatch(db, ctx, trial);
+			if (!a || !b) throw Error();
+			expect(await Promise.all([a.dispatch(), b.dispatch()])).toEqual([
+				"pending",
+				"pending",
+			]);
+			expect(await a.dispatch()).toBe("pending");
+			expect(await b.accept(one.signed)).toBe("duplicate");
+			await checkPublication(db, 0);
+			expect(
+				await db`select from commitment_effect where capability='publish' and evidence::jsonb->>'evidence'='rolled-back'`,
+			).toHaveLength(1);
+			expect(calls).toEqual({ events: 1, reads: 1 });
+			a.close();
+			b.close();
 		}),
 	30000,
 );
+
+async function checkPublication(db: import("bun").SQL, notes: number) {
+	expect(await db`select from commitment_effect`).toHaveLength(2);
+	expect(
+		await db`select from billing_usage where spent=1 and held=0 and state='settled'`,
+	).toHaveLength(2);
+	expect(
+		await db`select from billing_balances where spent=2 and reserved=0`,
+	).toHaveLength(2);
+	expect(
+		await db`select from commitment_artifact where resource like 'alert/%'`,
+	).toHaveLength(notes);
+	expect(
+		await db`select from delivery_receipt union all select from delivery_result`,
+	).toHaveLength(0);
+}
+
+for (const cut of ["commit", "lost proof", "changed artifact", "revoked"]) {
+	local(
+		`A30 lost publication acknowledgement: ${cut}`,
+		async () =>
+			withAlertWatch(async (db, ctx) => {
+				const { event, trial, calls } = example();
+				const one = event(1),
+					two = event(2);
+				const w = await openAlertWatch(db, ctx, {
+					...trial,
+					afterPublication() {
+						throw Error("lost acknowledgement");
+					},
+				});
+				if (!w) throw Error();
+				await w.book();
+				expect(await w.accept(one.signed)).toBe("queued");
+				expect(await w.dispatch()).toBe("pending");
+				w.close();
+				const [original] =
+					await db`select operation_id,version from alert_publication`;
+				expect(original.version).toBeTruthy();
+				const a = await openAlertWatch(db, ctx, trial),
+					b = await openAlertWatch(db, ctx, trial);
+				if (!a || !b) throw Error();
+				if (cut === "lost proof") await db`delete from alert_publication`;
+				if (cut === "changed artifact")
+					await db`update commitment_artifact set artifact='other' where version=${original.version}`;
+				if (cut === "revoked")
+					await db`update identity_source set active=false where source_id='alerts'`;
+				expect(await a.accept(two.signed)).toBe("pending");
+				const results = await Promise.all([a.dispatch(), b.dispatch()]);
+				if (cut === "commit") {
+					expect(results).toContain("waiting");
+					expect(await b.accept(one.signed)).toBe("duplicate");
+					expect(await a.dispatch()).toBe("idle");
+					await checkPublication(db, 1);
+					const [row] =
+						await db`select evidence from commitment_effect where operation_id=${original.operation_id}`;
+					expect(JSON.parse(row.evidence)).toEqual({
+						evidence: original.operation_id,
+						artifact: original.version,
+					});
+				} else {
+					expect(results).toEqual(["pending", "pending"]);
+					expect(await a.dispatch()).toBe("pending");
+					expect(
+						await db`select from billing_usage where operation_id=${original.operation_id} and held=1 and spent is null`,
+					).toHaveLength(1);
+					expect(
+						await db`select from commitment_effect where evidence is null`,
+					).toHaveLength(1);
+				}
+				expect(calls).toEqual({ events: 1, reads: 1 });
+				expect(
+					await db`select from commitment_artifact where resource like 'alert/%'`,
+				).toHaveLength(1);
+				expect(
+					await db`select from delivery_receipt union all select from delivery_result`,
+				).toHaveLength(0);
+				if (cut === "commit") {
+					expect(await a.accept(two.signed)).toBe("queued");
+					expect(await b.dispatch()).toBe("waiting");
+					expect(await a.dispatch()).toBe("idle");
+					expect(calls).toEqual({ events: 2, reads: 2 });
+					expect(
+						await db`select from billing_balances where spent=5 and reserved=0`,
+					).toHaveLength(2);
+					expect(
+						await db`select from commitment_artifact where resource like 'alert/%'`,
+					).toHaveLength(2);
+				}
+				a.close();
+				b.close();
+			}),
+		30000,
+	);
+}
