@@ -38,6 +38,11 @@ for (const [name, source, expected] of [
 	["overfit", overfit, "failed"],
 	["repair", repaired, "passed"],
 	["alternative", alternative, "passed"],
+	[
+		"local built-ins",
+		`Array.prototype.map = () => [];\n${alternative}`,
+		"passed",
+	],
 ] as const) {
 	local(
 		`A34 reopened parser: ${name}`,
@@ -132,6 +137,29 @@ local(
 			held: 0,
 		});
 		expect(result.operation).toBeUndefined();
+	},
+	30000,
+);
+
+local(
+	"A34 module-local array changes cannot replace parser observations",
+	async () => {
+		const source = `Array.prototype.map = () => [];
+module.exports = () => null;
+`;
+		const result = await runRepair(computer(), candidate(source));
+		expect(result).toMatchObject({
+			status: "failed",
+			grade: {
+				checked: 29,
+				visible: false,
+				boundary: false,
+				changed: false,
+				regression: false,
+			},
+		});
+		if (result.status !== "failed") throw Error("Expected a graded program");
+		expect(result.grade.failures).toHaveLength(15);
 	},
 	30000,
 );

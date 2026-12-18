@@ -59,7 +59,19 @@ export async function checkProgram(
 const fs=require("node:fs");
 const inputs=${JSON.stringify(inputs)};
 let parse;
-try { parse=require("/input/0"); } catch {}
+// Docker confines execution. Separate intrinsics keep candidate changes
+// out of the observation loop. Only primitive strings enter the parser.
+const vm=require("node:vm");
+const realm=vm.createContext(Object.create(null),{
+ codeGeneration:{strings:false,wasm:false}
+});
+try {
+ const mod=vm.runInContext("({exports:{}})",realm);
+ const init=vm.compileFunction(fs.readFileSync("/input/0","utf8"),
+  ["exports","module"],{parsingContext:realm});
+ Reflect.apply(init,mod.exports,[mod.exports,mod]);
+ parse=mod.exports;
+} catch {}
 const rows=inputs.map(input=>{
  try {
   const n=parse(input);
