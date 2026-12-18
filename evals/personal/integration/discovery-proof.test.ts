@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { Events } from "../../../packages/commitments/events";
+import { digest } from "../../../packages/sandbox";
 import { runDiscovery } from "./discovery";
+import { withPickup } from "./discovery-fixture";
+import { inspectPickup } from "./discovery-proof";
 
 describe.skipIf(!process.env.MIRLA_TEST_SOCKET)("A38 effect gates", () => {
 	test("no budget prevents inference", async () => {
@@ -48,6 +52,34 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				"decision",
 			),
 		).toMatchObject({ grade: "failed", notices: 0, updates: 0 });
+	},
+	30000,
+);
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"A38 reopened proof rejects an extra claimed batch without evidence",
+	async () => {
+		await withPickup(true, true, 1, async (db, e, reopen) => {
+			const events = new Events(db, () => Buffer.alloc(32));
+			const id = await events.book(e, {
+				kind: "discovery",
+				key: "pickup",
+				resource: "holds",
+				revision: null,
+				cursor: 1,
+				expiresAt: new Date(Date.now() + 180000),
+				reason: "Private pickup",
+			});
+			const body = JSON.stringify({ current: "South", choices: [] });
+			const revision = digest(body);
+			await db`insert into snapshot values(${revision},${body})`;
+			const fresh = await reopen();
+			const inspect = () =>
+				inspectPickup(fresh, e, "unrelated", revision, undefined, 0, null);
+			expect((await inspect()).grade).toBe("passed");
+			await fresh`insert into personal_batch(subscription,claimed) values(${id},true)`;
+			await expect(inspect()).rejects.toThrow("Unexpected discovery batches");
+		});
 	},
 	30000,
 );

@@ -73,6 +73,17 @@ export async function inspectPickup(
 			resource: "holds",
 			grant_revision: e.grantRevision,
 		});
+	const expected = batch ? 1 : 0;
+	assert.equal(
+		(await db`select from personal_batch`).length,
+		expected,
+		"Unexpected discovery batches",
+	);
+	assert.equal(
+		(await db`select from personal_evidence`).length,
+		expected,
+		"Unexpected discovery evidence",
+	);
 	const evidence =
 		await db`select b.id,b.claimed,c.event_id from personal_batch b
  join personal_evidence v on b.id=v.batch join personal_change c on c.version=v.version and c.event_id=${revision}

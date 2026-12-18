@@ -42,9 +42,15 @@ export async function withPickup<T>(
 		await billing.setLimit("person", "owner", "tokens", limit);
 		return await exercise(client, e, reopen);
 	} finally {
-		await db?.close();
-		if (created) await admin`drop database ${admin(database)}`.simple();
-		await admin.close();
+		try {
+			await db?.close();
+		} finally {
+			try {
+				if (created) await admin`drop database ${admin(database)}`.simple();
+			} finally {
+				await admin.close();
+			}
+		}
 	}
 }
 
