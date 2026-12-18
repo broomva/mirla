@@ -35,15 +35,18 @@ const instructions =
 export async function prepareStanding(
 	{ db, task, version, root }: FindingFixture,
 	deadline: Date,
-	unavailable: "unknown" | "yield" | "conflict" = "unknown",
+	unavailable: "unknown" | "yield" | "conflict" | "required" = "unknown",
 ) {
 	const outcome =
-		unavailable === "conflict"
+		unavailable === "required"
 			? instructions +
-				" Read every entrance source. Ask for confirmation only for Maple. Yield on disagreement or missing evidence, including unanswered confirmation."
-			: unavailable === "yield"
-				? `${instructions} Yield if the entrance is unavailable.`
-				: `${instructions} Use unknown if unavailable.`;
+				" Use all current entrance approvals and require confirmation. Yield if uncertain."
+			: unavailable === "conflict"
+				? instructions +
+					" Read every entrance source. Ask for confirmation only for Maple. Yield on disagreement or missing evidence, including unanswered confirmation."
+				: unavailable === "yield"
+					? `${instructions} Yield if the entrance is unavailable.`
+					: `${instructions} Use unknown if unavailable.`;
 	const [{ goal }] =
 		await db`update commitment_task set share=${venueLimits.budget},assignment=jsonb_set(assignment,'{outcome}',to_jsonb(${outcome}::text)) where id=${task} returning goal`;
 	await db`update commitment_goal set ceiling=${venueLimits.budget},deadline=${deadline},mandate=(select assignment from commitment_task where id=${task}) where id=${goal}`;
@@ -544,6 +547,13 @@ export async function matchedVenues(fresh: () => MatchedModel) {
 export async function replayStanding(
 	{ db, root, task }: FindingFixture,
 	event: string,
+	replay?: {
+		operation: string;
+		version: string;
+		artifact: string;
+		support: unknown;
+		outcome: string;
+	},
 ) {
 	// Repeat in a fresh process with no fallback model after losing the acknowledgement.
 	const [{ database }] = await db`select current_database() as database`;
@@ -555,18 +565,24 @@ export async function replayStanding(
 			`
 import {SQL} from "bun";
 import {dispatchFinding} from "../../../apps/worker/findings.ts";
-const {database,root,task,event}=JSON.parse(await Bun.stdin.text());
+const {database,root,task,event,replay}=JSON.parse(await Bun.stdin.text());
 const db=new SQL({database,path:process.env.MIRLA_TEST_SOCKET,username:"synthetic",port:5432});
 try {
  const result=await dispatchFinding(db,root,task,event,{maximum:1,async decide(){throw Error("Unexpected inference")}});
  if(result!=="idle")throw Error("Repeated turn");
+ if(replay){
+  const [row]=await db.unsafe("select a.version,a.artifact,t.support,t.outcome from agent_finding_turn t join commitment_artifact a on a.version=coalesce(t.version,t.base) and a.current where t.task=$1 and t.event=$2 and t.operation_id=$3",[task,event,replay.operation]);
+  if(!row||row.version!==replay.version||row.artifact!==replay.artifact||row.outcome!==replay.outcome||JSON.stringify(row.support)!==JSON.stringify(replay.support))throw Error("Replay evidence changed");
+ }
 } finally {await db.close();}
 `,
 		],
 		{
 			cwd: import.meta.dir,
 			env: { MIRLA_TEST_SOCKET: process.env.MIRLA_TEST_SOCKET },
-			stdin: new Blob([JSON.stringify({ database, root, task, event })]),
+			stdin: new Blob([
+				JSON.stringify({ database, root, task, event, replay }),
+			]),
 			stderr: "inherit",
 		},
 	);
