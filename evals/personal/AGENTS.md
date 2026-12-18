@@ -261,6 +261,23 @@ resumes leaves the prior plan unchanged and the outcome pending.
 This exercises one synthetic update with no booking or contact. It does
 not estimate team gains or change the public A35 or A45 probes.
 
+### Guarded itinerary publication
+
+Run `bun run check evals/personal/integration/travel*.test.ts evals/personal/integration/replan*.test.ts apps/worker/handoff.test.ts apps/worker/journey.test.ts packages/commitments/events`.
+Use [runGuardedTravel](integration/travel.ts) with the same arguments as
+`runTravel`. The original runner still saves proposals for independent
+post-storage grading. The guarded runner reopens the citation, approved
+change and saved itinerary before the [publication check](integration/travel-guard.ts).
+The check and the independent A35 grader use the same
+[fixed timetable](integration/replan-timetable.ts) and separate route checks.
+
+A rejected proposal returns one short reason without suggesting a route.
+A yield after rejection keeps the original version and a pending grade.
+In the [correction case](integration/travel-guard.test.ts), the direct
+service misses the earlier meeting buffer. The planner submits a feasible
+alternative against the same citation and saves one version. A second
+write using the old base must fail. No booking or contact is available.
+
 ## Local editable invitation (A36)
 
 Run `bun run check evals/personal/integration/creative*.test.ts evals/personal/integration/replan*.test.ts evals/personal/portfolio.test.ts` from the root. Fast checks skip the disposable PostgreSQL worker cases.
