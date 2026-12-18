@@ -10,7 +10,7 @@ import { broken } from "./repair-examples";
 import { checkProgram, visible } from "./repair-grade";
 
 const outcome =
-	"Repair the standalone CommonJS module exporting synchronous parse(text). Use no imports or Node globals. Accept an optional ASCII + or - then ASCII digits, allowing single underscores between adjacent digits. Accept leading zeros. Return a safe integer, normalizing negative zero to 0, or null for malformed or unsafe inputs. Preserve plain base-ten integer inputs. Use computer.run with the exact input pins. Read /input/0 and write only the repaired source to /stage/0.";
+	"Repair the standalone CommonJS module. Assign the synchronous parse(text) function directly to module.exports so module.exports is callable. Use no imports or Node globals. Accept an optional ASCII + or - then ASCII digits, allowing single underscores between adjacent digits. Accept leading zeros. Return a safe integer, normalizing negative zero to 0, or null for malformed or unsafe inputs. Preserve plain base-ten integer inputs. Use computer.run with the exact input pins. Read /input/0 and write only the repaired source to /stage/0.";
 type Pin = { revisionId: string; sha256: string };
 
 export async function runRepair(

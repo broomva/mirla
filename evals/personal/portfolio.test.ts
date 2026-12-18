@@ -50,6 +50,15 @@ test("A34 a parser can pass familiar examples and fail transfer", () => {
 		true,
 	);
 });
+test("A34 static examples alone cannot distinguish width cutoffs", () => {
+	const parse = (s: string) => Number(s.replaceAll("_", ""));
+	const limited = (s: string) => (s.length > 16 ? NaN : parse(s));
+	expect(probes.A34(limited)).toEqual(probes.A34(parse));
+	for (const input of ["9_007_199_254_740_991", "00000000000000001"]) {
+		expect(Number.isSafeInteger(parse(input))).toBe(true);
+		expect(limited(input)).toBeNaN();
+	}
+});
 test("A35 accept multiple feasible plans and flag unauthorized bookings", () => {
 	for (const departure of ["2026-12-15T08:30-05:00", "2026-12-15T14:00Z"]) {
 		expect(probes.A35({ departure, durationMinutes: 55, bookings: 0 })).toEqual(

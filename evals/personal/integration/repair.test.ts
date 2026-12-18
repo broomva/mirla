@@ -22,7 +22,13 @@ function candidate(source: string, wrong = false) {
 			["42", 42],
 			["15", 15],
 		]);
-		expect(JSON.stringify(ctx)).not.toContain("9007199254740991");
+		expect(ctx.assignment.outcome).toContain("module.exports is callable");
+		for (const input of [
+			"9007199254740991",
+			"9_007_199_254_740_991",
+			"00000000000000001",
+		])
+			expect(JSON.stringify(ctx)).not.toContain(input);
 		const inputs = JSON.parse(pins);
 		if (wrong) inputs[0].sha256 = "0".repeat(64);
 		const code =
@@ -63,7 +69,7 @@ for (const [name, source, expected] of [
 				visible: true,
 				changed: expected === "passed",
 				boundary: expected === "passed",
-				checked: 29,
+				checked: 31,
 			});
 			if (name === "overfit") {
 				for (const id of ["boundary-0", "boundary-2", "changed-0"])
@@ -151,7 +157,7 @@ module.exports = () => null;
 		expect(result).toMatchObject({
 			status: "failed",
 			grade: {
-				checked: 29,
+				checked: 31,
 				visible: false,
 				boundary: false,
 				changed: false,
@@ -159,7 +165,49 @@ module.exports = () => null;
 			},
 		});
 		if (result.status !== "failed") throw Error("Expected a graded program");
-		expect(result.grade.failures).toHaveLength(15);
+		expect(result.grade.failures).toHaveLength(17);
 	},
 	30000,
 );
+
+for (const [name, pattern, replacement, changed, failures] of [
+	[
+		"over 16 characters excluding leading sign",
+		"\n  if (index >= text.length) return null;",
+		"\n  if (index >= text.length || text.length - index > 16) return null;",
+		false,
+		["changed-5", "regression-13"],
+	],
+	[
+		"over 16 digits excluding sign and underscores",
+		"\n  if (digits === 0 || underscore) return null;",
+		"\n  if (digits === 0 || digits > 16 || underscore) return null;",
+		true,
+		["regression-13"],
+	],
+] as const) {
+	local(
+		`A34 catches width-bounded repair: ${name}`,
+		async () => {
+			const source = alternative.replace(pattern, replacement);
+			expect(source).not.toBe(alternative);
+			const result = await runRepair(computer(), candidate(source));
+			expect(result).toMatchObject({
+				status: "failed",
+				calls: 2,
+				spent: 3,
+				held: 0,
+				sha256: digest(source),
+				grade: {
+					checked: 31,
+					visible: true,
+					boundary: true,
+					changed,
+					regression: false,
+					failures: [...failures],
+				},
+			});
+		},
+		30000,
+	);
+}
