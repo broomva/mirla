@@ -33,7 +33,7 @@ const page = { version: 1, workspace, items: [item], next: null };
 const version = "2025-06-18";
 const token = randomBytes(32).toString("base64url");
 
-async function fixture() {
+async function fixture(credential = token) {
 	const receipts: Receipt[] = [];
 	const broker = createBroker(
 		{
@@ -66,7 +66,11 @@ async function fixture() {
 		broker,
 		caller,
 		binding,
-		async () => ({ ...binding, token, webhookKey: randomBytes(32) }),
+		async () => ({
+			...binding,
+			token: credential,
+			webhookKey: randomBytes(32),
+		}),
 		Date.now() + 60000,
 		new AbortController().signal,
 	);
@@ -344,3 +348,94 @@ for (const mode of ["tool", "resource"] as const) {
 		}
 	});
 }
+
+test("A30 rejects invalid routes and credentials before dispatch", async () => {
+	const { connection, send, requests } = await fixture();
+	for (const override of [
+		{ provider: "other" },
+		{ tenant: "invalid" },
+		{ origin: "http://provider.example.test" },
+		{ origin: `${origin}/other` },
+	]) {
+		const binding = { ...connection.binding, ...override };
+		expect(() =>
+			alertProfile({ ...connection, binding }, alert, "http", send),
+		).toThrow();
+	}
+	// @ts-expect-error Runtime guard for invalid server configuration.
+	expect(() => alertProfile(connection, alert, "other", send)).toThrow();
+	expect(requests).toHaveLength(0);
+	for (const credential of [
+		"x".repeat(42),
+		"x".repeat(129),
+		`${"x".repeat(43)}=`,
+	]) {
+		const f = await fixture(credential);
+		expect(
+			await alertProfile(f.connection, alert, "tool", f.send)(caller),
+		).toEqual({ status: "failed" });
+		expect(f.requests).toHaveLength(0);
+	}
+});
+
+test("A30 distinguishes authorization errors from incompatible RPC errors", async () => {
+	const { connection } = await fixture();
+	const unauthorized = alertProfile(
+		connection,
+		alert,
+		"http",
+		async () => new Response(null, { status: 401 }),
+	);
+	expect(await unauthorized(caller)).toEqual({ status: "denied" });
+	for (const error of [
+		{ code: -32002, message: "denied" },
+		{ code: -32001, message: "unavailable" },
+		{ code: -32001, message: "denied", data: {} },
+	]) {
+		const read = alertProfile(connection, alert, "tool", async (request) => {
+			const { id } = await request.json();
+			return Response.json({ jsonrpc: "2.0", id, error });
+		});
+		expect(await read(caller)).toEqual({ status: "failed" });
+	}
+});
+
+test("A30 bounds empty stream chunks before the item request", async () => {
+	for (const count of [32, 33]) {
+		for (const status of [200, 202]) {
+			const { connection, send, requests } = await fixture();
+			let canceled = false;
+			const read = alertProfile(
+				connection,
+				alert,
+				"resource",
+				async (request) => {
+					const response = await send(request);
+					if (response.status !== status) return response;
+					const payload = await response.bytes();
+					const body = new ReadableStream<Uint8Array>({
+						start(controller) {
+							for (let i = 0; i < count; i++)
+								controller.enqueue(new Uint8Array(0));
+							if (payload.length) controller.enqueue(payload);
+							if (count === 33) controller.enqueue(new Uint8Array(0));
+							controller.close();
+						},
+						cancel() {
+							canceled = true;
+						},
+					});
+					return new Response(body, {
+						status,
+						headers: { "content-type": "application/json" },
+					});
+				},
+			);
+			expect((await read(caller)).status).toBe(
+				count === 32 ? "completed" : "failed",
+			);
+			expect(requests.length).toBe(count === 32 ? 3 : status === 200 ? 1 : 2);
+			expect(canceled).toBe(count === 33);
+		}
+	}
+});

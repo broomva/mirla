@@ -4,7 +4,7 @@ import {
 	type Connection,
 } from "../../packages/capabilities/broker/connection";
 import type { Execution } from "../../packages/identity";
-import { json, requireValid } from "./response";
+import { json, maxEmptyChunks, requireValid } from "./response";
 
 const version = "2025-06-18";
 const uuid =
@@ -134,8 +134,11 @@ export function alertProfile(
 					);
 					if (initialized && response.status === 202 && !response.redirected) {
 						if (response.body) {
+							let empty = 0;
 							for await (const chunk of response.body)
-								requireValid(chunk.byteLength === 0);
+								requireValid(
+									chunk.byteLength === 0 && ++empty <= maxEmptyChunks,
+								);
 						}
 						return;
 					}
