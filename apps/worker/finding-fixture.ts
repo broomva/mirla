@@ -13,7 +13,13 @@ export interface FindingRef {
 	revision: string;
 }
 
+interface Publisher {
+	peer: Execution;
+	project: string;
+	publish: FindingFixture["publish"];
+}
 export interface FindingFixture {
+	split: () => Promise<{ venue: Publisher; entrance: Publisher }>;
 	db: SQL;
 	root: Execution;
 	peer: Execution;
@@ -108,34 +114,81 @@ export async function withFindings<T>(
 			const records = createRecords(pool, identity);
 			const memory = createMemory(pool, identity);
 			let sequence = 0;
-			const publish: FindingFixture["publish"] = async (
-				subject,
-				assertion,
-				base,
-				dependency,
-			) => {
-				const expiresAt = until ?? new Date(Date.now() + 240000);
-				const file = await workspace.importFile(
-					peer,
-					project,
-					`findings/${++sequence}.txt`,
-					Buffer.from(`${subject}: ${assertion}\n`),
+			function publisher(
+				peer: Execution,
+				project: string,
+				other?: Execution,
+			): FindingFixture["publish"] {
+				return async (subject, assertion, base, dependency) => {
+					const expiresAt = until ?? new Date(Date.now() + 240000);
+					const file = await workspace.importFile(
+						peer,
+						project,
+						`findings/${++sequence}.txt`,
+						Buffer.from(`${subject}: ${assertion}\n`),
+					);
+					if (file.status !== "published") throw Error("Missing source");
+					const summary = await memory.remember(
+						peer,
+						{ collection: "project", original: file.revision.revisionId },
+						{ subject, assertion, expiresAt },
+					);
+					const grant = await records.approve(headers, root, {
+						revision: summary.revision,
+						readerId,
+						expiresAt,
+						base: base ?? null,
+						dependency: dependency ?? null,
+					});
+					const ref = await records.publish(peer, grant, crypto.randomUUID());
+					if (other) {
+						const id = file.revision.revisionId;
+						const data = await workspace.download(peer, id);
+						if (
+							!Buffer.from(data).equals(
+								Buffer.from(`${subject}: ${assertion}\n`),
+							)
+						)
+							throw Error("Source mismatch");
+						for (const reader of [root, other]) {
+							const denied = await workspace.download(reader, id).then(
+								() => false,
+								(error) =>
+									error instanceof Error &&
+									error.message === "Workspace access denied",
+							);
+							if (!denied) throw Error("Raw source isolation failed");
+						}
+					}
+					return ref;
+				};
+			}
+			async function split() {
+				const [agent] =
+					await db`insert into agent_identity(person_id,name,responsibility,initiative) values(${root.personId},'Access','Entry instructions',true) returning agent_id,revision`;
+				const [e] =
+					await db`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id)
+ select person_id,workspace_id,goal_id,grant_revision,session_id from identity_execution where execution_id=${root.executionId} returning execution_id`;
+				await db`insert into agent_assignment(execution_id,person_id,agent_id,agent_revision) values(${e.execution_id},${root.personId},${agent.agent_id},${agent.revision})`;
+				const access: Execution = {
+					...root,
+					executionId: e.execution_id,
+					agentId: agent.agent_id,
+					agentRevision: agent.revision,
+				};
+				const second = await workspace.createProject(
+					access,
+					"Entrance findings",
 				);
-				if (file.status !== "published") throw Error("Missing source");
-				const summary = await memory.remember(
-					peer,
-					{ collection: "project", original: file.revision.revisionId },
-					{ subject, assertion, expiresAt },
-				);
-				const grant = await records.approve(headers, root, {
-					revision: summary.revision,
-					readerId,
-					expiresAt,
-					base: base ?? null,
-					dependency: dependency ?? null,
-				});
-				return records.publish(peer, grant, crypto.randomUUID());
-			};
+				return {
+					venue: { peer, project, publish: publisher(peer, project, access) },
+					entrance: {
+						peer: access,
+						project: second,
+						publish: publisher(access, second, peer),
+					},
+				};
+			}
 			result = await exercise({
 				db,
 				root,
@@ -143,7 +196,8 @@ export async function withFindings<T>(
 				task,
 				version,
 				project,
-				publish,
+				publish: publisher(peer, project),
+				split,
 				discover: () => records.discover(root, project),
 				withdraw: (revision) => records.withdraw(headers, root, revision),
 			});
