@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { SQL } from "bun";
+import { wait } from "../../../apps/worker/handoff";
 import type { Execution } from "../../../packages/identity";
 
 export function gradeCorrection(
@@ -12,14 +13,15 @@ export function gradeCorrection(
 	return held === 0 ? "passed" : "pending";
 }
 
-// Reopen the entire disposable ledger after idle replay, including orphan rows.
+// Reopen the entire disposable ledger before and after reconciliation, including orphan rows.
 export async function inspectCorrection(
 	db: SQL,
 	root: Execution,
 	task: string,
 	base: string,
 	ids: string[],
-	pending: boolean,
+	finalState: "started" | "pending" | "settled",
+	proof: "match" | "missing" | "wrong-version",
 	deadline: Date,
 	outcome: string,
 ) {
@@ -61,7 +63,7 @@ export async function inspectCorrection(
 		const row = rows.find(
 			(r: { operation_id: string }) => r.operation_id === id,
 		);
-		const open = pending && i === 5;
+		const open = finalState !== "settled" && i === 5;
 		assert.deepEqual(
 			{ ...row, evidence: undefined },
 			{
@@ -76,7 +78,7 @@ export async function inspectCorrection(
 				grant_revision: root.grantRevision,
 				resource: "tokens",
 				maximum: 1,
-				state: open ? "pending" : "settled",
+				state: open ? finalState : "settled",
 				spent: open ? null : 1,
 				held: open ? 1 : 0,
 				invalid: false,
@@ -121,7 +123,23 @@ export async function inspectCorrection(
 	assert.equal(evidence[2].decision.kind, "yield");
 	assert.equal(evidence[3].decision.name, "publish");
 	assert.equal(evidence[4].evidence, saved.version);
-	if (!pending) assert.equal(evidence[5].decision.kind, "yield");
+	if (finalState === "settled") assert.deepEqual(evidence[5].decision, wait);
+	const models =
+		await db`select operation from provider_call order by sequence`;
+	assert.deepEqual(
+		models.map((row: { operation: string }) => row.operation),
+		[ids[3], ids[5]],
+	);
+	const receipts =
+		await db`select operation,version,decision,actual from provider_proof`;
+	assert.equal(receipts.length, proof === "missing" ? 0 : 1);
+	if (proof !== "missing")
+		assert.deepEqual(receipts[0], {
+			operation: ids[5],
+			version: proof === "match" ? saved.version : base,
+			decision: wait,
+			actual: 1,
+		});
 	const notices =
 		await db`select 1 from delivery_receipt union all select 1 from delivery_result`;
 	assert.equal(notices.length, 0);

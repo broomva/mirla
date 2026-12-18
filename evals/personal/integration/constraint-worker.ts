@@ -7,11 +7,19 @@ import type { Execution } from "../../../packages/identity";
 import type { Decision, EveTool } from "../../../packages/runtime";
 import { reopenCorrection } from "./constraint-context";
 
+import { bounded } from "./constraint-process";
+
 type Input = Awaited<ReturnType<typeof reopenCorrection>>;
 export type Planner = (input: Input) => Promise<string>;
 type Proof = "match" | "missing" | "wrong-version";
 
-async function correctedWorker(db: SQL, root: Execution, proof: Proof) {
+export type ExitMode = "graceful" | "abrupt";
+async function correctedWorker(
+	db: SQL,
+	root: Execution,
+	proof: Proof,
+	mode: ExitMode,
+) {
 	const host = syntheticHost(
 		db,
 		scripted(() => wait),
@@ -56,6 +64,7 @@ async function correctedWorker(db: SQL, root: Execution, proof: Proof) {
 						await d.guard();
 						yield "";
 						operations.push(d.id);
+						await db`insert into provider_call(operation) values(${d.id})`;
 						if (++calls === 1) {
 							input = await reopenCorrection(db, root, turn.claim);
 							console.log(JSON.stringify(input));
@@ -76,6 +85,8 @@ async function correctedWorker(db: SQL, root: Execution, proof: Proof) {
 						assert(artifact && artifact !== input.version);
 						if (proof === "match" || proof === "wrong-version")
 							await db`insert into provider_proof values(${d.id},${proof === "match" ? artifact : input.version},${JSON.stringify(wait)}::text::jsonb,1)`;
+						// Exit inside the final inference, before the runtime can settle or release.
+						if (mode === "abrupt") process.exit(86);
 						assert.equal(
 							(await createWorker(local, root).dispatch(signal)).status,
 							"idle",
@@ -104,6 +115,7 @@ export async function coldTurn(
 	root: Execution,
 	plan: Planner,
 	proof: Proof,
+	mode: ExitMode = "graceful",
 ) {
 	const [{ database }] = await db`select current_database() as database`;
 	// Pass only database coordinates, actor identity and the provider fault.
@@ -112,7 +124,7 @@ export async function coldTurn(
 			process.execPath,
 			"--no-env-file",
 			import.meta.path,
-			JSON.stringify({ database, root, proof }),
+			JSON.stringify({ database, root, proof, mode }),
 		],
 		{
 			stdin: "pipe",
@@ -124,7 +136,7 @@ export async function coldTurn(
 			},
 		},
 	);
-	try {
+	return bounded(child, async () => {
 		let buffer = "";
 		let request: Input | undefined;
 		for await (const part of child.stdout.pipeThrough(
@@ -149,8 +161,14 @@ export async function coldTurn(
 				child.stdin.end();
 			}
 		}
-		assert.equal(await child.exited, 0);
 		assert(request);
+		assert.notEqual(child.pid, process.pid);
+		if (mode === "abrupt") {
+			assert.equal(await child.exited, 86);
+			assert.equal(buffer, "");
+			return { exit: 86 as const, continuity: { ...request, pid: child.pid } };
+		}
+		assert.equal(await child.exited, 0);
 		const result: Awaited<ReturnType<typeof correctedWorker>> =
 			JSON.parse(buffer);
 		assert.deepEqual(result.continuity, {
@@ -158,25 +176,22 @@ export async function coldTurn(
 			calls: 2,
 			pid: child.pid,
 		});
-		assert.notEqual(child.pid, process.pid);
-		return result;
-	} finally {
-		if (child.exitCode === null) child.kill();
-		await child.exited;
-	}
+		return { ...result, exit: 0 as const };
+	});
 }
 
 if (import.meta.main) {
-	const { database, root, proof } = JSON.parse(process.argv[2]);
+	const { database, root, proof, mode } = JSON.parse(process.argv[2]);
 	if (proof !== "match" && proof !== "missing" && proof !== "wrong-version")
 		throw Error("Invalid provider proof mode");
+	assert(mode === "graceful" || mode === "abrupt", "Invalid exit mode");
 	const path = process.env.MIRLA_TEST_SOCKET;
 	assert(
 		path?.startsWith("/tmp/mirla.") && /^team_[a-f0-9]{32}$/.test(database),
 	);
 	const db = new SQL({ path, username: "synthetic", port: 5432, database });
 	try {
-		console.log(JSON.stringify(await correctedWorker(db, root, proof)));
+		console.log(JSON.stringify(await correctedWorker(db, root, proof, mode)));
 	} finally {
 		await db.close();
 	}

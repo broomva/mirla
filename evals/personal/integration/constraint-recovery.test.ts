@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { bounded } from "./constraint-process";
 import { runConstraintRecovery } from "./constraint-recovery";
 
 type Venue = "East" | "West";
@@ -75,23 +76,69 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 						stderr: "pipe",
 					},
 				);
-				const [status, out, err] = await Promise.all([
-					child.exited,
-					new Response(child.stdout).text(),
-					new Response(child.stderr).text(),
-				]);
+				const [status, out, err] = await bounded(child, () =>
+					Promise.all([
+						child.exited,
+						new Response(child.stdout).text(),
+						new Response(child.stderr).text(),
+					]),
+				);
 				expect(status).not.toBe(0);
 				expect(out).toBe("");
 				expect(err).toContain("Invalid provider proof mode");
 			});
 		}
 
+		for (const proof of ["match", "missing", "wrong-version"] as const) {
+			test(`A15 abrupt exit after publication with ${proof} proof`, async () => {
+				const run = scripted(adaptive);
+				const report = await runConstraintRecovery(
+					"West",
+					run.plan,
+					proof,
+					"abrupt",
+				);
+				checkInput(run.seen, "West");
+				expect(report.exit).toBe(86);
+				expect(report.replacementPid).not.toBe(process.pid);
+				expect(report.replacementPid).not.toBe(report.continuity.pid);
+				expect(report.continuity.approval).toBe(
+					`share/2/${report.continuity.version}`,
+				);
+				expect(report).toMatchObject(
+					proof === "match"
+						? reportOf("passed", "West | Synthetic citation")
+						: reportOf("pending", "West | Synthetic citation", 5, 1),
+				);
+			}, 30000);
+		}
+		test("reap a child that never finishes its request", async () => {
+			const child = Bun.spawn(
+				[
+					process.execPath,
+					"--no-env-file",
+					"-e",
+					'process.stdout.write("{"); await Bun.stdin.text()',
+				],
+				{
+					stdin: "pipe",
+					stdout: "pipe",
+					stderr: "inherit",
+					env: { PATH: process.env.PATH },
+				},
+			);
+			await expect(
+				bounded(child, () => new Response(child.stdout).text(), 350),
+			).rejects.toThrow("Constraint worker timed out");
+			expect(child.signalCode).toBe("SIGKILL");
+		});
 		for (const venue of venues) {
 			test(`recovers adaptively after moving to ${venue}`, async () => {
 				const run = scripted(adaptive);
 				const report = await runConstraintRecovery(venue, run.plan);
 				checkInput(run.seen, venue);
 				const { continuity } = report;
+				expect(report.exit).toBe(0);
 				expect(continuity.pid).not.toBe(process.pid);
 				expect(continuity.reset).toBe(true);
 				expect(continuity.capacity).toBe(2048);

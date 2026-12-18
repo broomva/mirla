@@ -293,8 +293,19 @@ after storage. [Independent inspection](integration/constraint-proof.ts)
 checks the second checkpoint, six operations, one publication and no
 delivery after stale-writer rejection and idle replay.
 
+The fourth argument defaults to `"graceful"`. Use `"abrupt"` to exit with
+code 86 inside the final model call after the corrected report commits.
+No completion frame is available. A [replacement](integration/constraint-replacement.ts)
+receives only the database name and actor identity. A live lease must leave
+five units spent, one started unit held and no lookup. After forced expiry
+another process must claim a different fence, preserve the share question,
+perform one lookup and return to idle. Only matching proof settles the sixth unit.
+Run `bun run check evals/personal/integration/constraint-recovery.test.ts`
+for both paths and the partial-request timeout. Each subprocess exchange
+has ten seconds, with two seconds for cleanup after termination.
+
 This local exercise uses scripted decisions, a synthetic approval handle
-and forced lease expiry. Abrupt process death, ambiguous external sends,
+and forced lease expiry. Ambiguous external sends,
 live provider recovery, sealed transfer and full scenario coverage remain
 unverified. Portfolio accounting stays separate.
 
