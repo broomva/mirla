@@ -326,8 +326,9 @@ export async function openAlertWatch(
 					let currentReceipt: string | undefined;
 					let allowance = await inspect("accept");
 					if (allowance === "invalid") return "pending";
-					const [busy] =
-						await tx`select from commitment_event where not processed
+					const [busy] = await tx`select from commitment_event ev
+ left join alert_turn a on a.fence=ev.observed_by and a.wake=ev.event_id
+ where not ev.processed or a.fence is null
  union all select from commitment_task where fence is not null
  union all select from alert_turn where stage='budget' and not requeued
  union all select from commitment_effect where capability='publish' and evidence is null limit 1`;

@@ -1011,8 +1011,10 @@ for (const cut of [
 				expect(
 					await a.resume({ ...one.signed, signature: "0".repeat(64) }),
 				).toBe("pending");
-				if (cut === "missing")
+				if (cut === "missing") {
 					await db`delete from alert_turn where stage='budget'`;
+					expect(await a.accept(two.signed)).toBe("pending");
+				}
 				if (cut === "authority")
 					await db`update identity_source set active=false where source_id='alerts'`;
 				if (cut === "pause") await new Goals(db).steer(ctx.root, 1, "pause");
