@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { withFindings } from "../../../apps/worker/finding-fixture";
 import type { FindingModel } from "../../../apps/worker/findings";
-import { sequencePair, venueSequence } from "./venue-sequence";
+import { prepareStanding } from "./standing-venue";
+import {
+	calendarSnapshot,
+	sequencePair,
+	venueSequence,
+} from "./venue-sequence";
 
 function planner(guess = false): FindingModel {
 	return {
@@ -88,4 +94,26 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			).rejects.toThrow();
 		});
 	},
+);
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"an additional private revision invalidates calendar evidence",
+	async () => {
+		await withFindings(async (team) => {
+			const { db } = team;
+			const { calendar, agent_id } = await prepareStanding(
+				team,
+				new Date(Date.now() + 60000),
+			);
+			const snapshot = () =>
+				db.begin((tx) => calendarSnapshot(tx, agent_id, calendar));
+			const original = await snapshot();
+			await db`update memory_record set expires_at=expires_at-interval '1 second' where revision=${calendar}`;
+			expect(await snapshot()).not.toEqual(original);
+			await db`insert into memory_record(person_id,workspace_id,goal_id,execution_id,collection,subject,assertion,expires_at,agent_id,supersedes)
+ select person_id,workspace_id,goal_id,execution_id,collection,subject,'changed',expires_at,agent_id,revision from memory_record where revision=${calendar}`;
+			await expect(snapshot()).rejects.toThrow("Unexpected calendar revision");
+		});
+	},
+	15000,
 );

@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { randomInt } from "node:crypto";
+import type { TransactionSQL } from "bun";
 import {
 	type FindingRef,
 	withFindings,
@@ -25,6 +26,20 @@ const steps = [
 	"withdrawn",
 	"correction",
 ] as const;
+
+// This fixture seeds exactly one private row. Compare the complete row
+// again after every step, including the unrelated and duplicate events.
+export async function calendarSnapshot(
+	tx: TransactionSQL,
+	agent: string,
+	revision: string,
+) {
+	const rows =
+		await tx`select revision,to_jsonb(m)::text as snapshot from memory_record m where agent_id=${agent} or collection='private'`;
+	assert.equal(rows.length, 1, "Unexpected calendar revision");
+	assert.equal(rows[0].revision, revision);
+	return rows[0].snapshot as string;
+}
 
 export async function sequencePair(fresh: () => FindingModel) {
 	const models = [fresh(), fresh()];
@@ -60,6 +75,9 @@ export async function venueSequence(arm: Arm, model: FindingModel) {
 		const { goal, calendar, secret, agent_id } = await prepareStanding(
 			team,
 			deadline,
+		);
+		const originalCalendar = await db.begin((tx) =>
+			calendarSnapshot(tx, agent_id, calendar),
 		);
 		await db`update commitment_artifact set artifact=${prior} where version=${version}`;
 		const authors =
@@ -317,8 +335,7 @@ export async function venueSequence(arm: Arm, model: FindingModel) {
 				}
 				const [counts] =
 					await tx`select (select count(*)::int from billing_usage) as bills,(select count(*)::int from commitment_effect) as effects,(select count(*)::int from agent_finding_turn) as turns,
- (select count(*)::int from delivery_receipt)+(select count(*)::int from delivery_result) as notices,
- (select count(*)::int from memory_record where revision=${calendar} and agent_id=${agent_id} and collection='private' and assertion=${secret}) as untouched`;
+ (select count(*)::int from delivery_receipt)+(select count(*)::int from delivery_result) as notices`;
 				assert.deepEqual(
 					{ ...counts },
 					{
@@ -326,8 +343,12 @@ export async function venueSequence(arm: Arm, model: FindingModel) {
 						effects: calls,
 						turns: calls,
 						notices: 0,
-						untouched: 1,
 					},
+				);
+				assert.equal(
+					await calendarSnapshot(tx, agent_id, calendar),
+					originalCalendar,
+					"Calendar changed",
 				);
 				assert(!plan.artifact.includes(secret));
 				return {
