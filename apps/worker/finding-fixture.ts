@@ -64,6 +64,7 @@ export async function withFindings<T>(
 			"workspace/migrations/013_agent_isolation.sql",
 			"memory/migrations/017_records.sql",
 			"agents/migrations/018_findings.sql",
+			"agents/migrations/020_finding_claims.sql",
 		])
 			await db.file(`${import.meta.dir}/../../packages/${path}`);
 
