@@ -4,6 +4,7 @@ import {
 	type Connection,
 } from "../../packages/capabilities/broker/connection";
 import type { Execution } from "../../packages/identity";
+import { json, requireValid } from "./response";
 
 export const protocol = "2026-07-28";
 type Route = { label: string; reference: string } & (
@@ -12,45 +13,6 @@ type Route = { label: string; reference: string } & (
 	| { kind: "http"; path: string }
 );
 type Send = (request: Request) => Promise<Response>;
-
-function requireValid(value: unknown): asserts value {
-	if (!value) throw Error("Invalid provider response");
-}
-
-async function json(response: Response) {
-	const type = response.headers
-		.get("content-type")
-		?.split(";")[0]
-		.trim()
-		.toLowerCase();
-	if (
-		response.status !== 200 ||
-		response.redirected ||
-		type !== "application/json" ||
-		!response.body
-	) {
-		void response.body?.cancel().catch(() => {});
-		if (response.status === 401 || response.status === 403)
-			throw new AccessDenied();
-		throw Error("Invalid provider response");
-	}
-	const reader = response.body.getReader();
-	const decoder = new TextDecoder("utf8", { fatal: true });
-	let body = "",
-		size = 0;
-	try {
-		while (true) {
-			const chunk = await reader.read();
-			if (chunk.done) break;
-			size += chunk.value.byteLength;
-			requireValid(size <= 1_048_576);
-			body += decoder.decode(chunk.value, { stream: true });
-		}
-		return JSON.parse(body + decoder.decode());
-	} finally {
-		await reader.cancel();
-	}
-}
 
 function snapshot(
 	data: unknown,
