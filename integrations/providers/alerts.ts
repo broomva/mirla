@@ -132,8 +132,7 @@ export function alertProfile(
 								: JSON.stringify({ jsonrpc: "2.0", id, method: name, params }),
 						}),
 					);
-					if (initialized && response.status === 202) {
-						requireValid(!response.redirected);
+					if (initialized && response.status === 202 && !response.redirected) {
 						if (response.body) {
 							for await (const chunk of response.body)
 								requireValid(chunk.byteLength === 0);
