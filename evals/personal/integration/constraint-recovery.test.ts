@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { bounded } from "./constraint-process";
 import { runConstraintRecovery } from "./constraint-recovery";
 
+import { replacementFrame } from "./constraint-replacement";
+
 type Venue = "East" | "West";
 type Proof = "match" | "missing" | "wrong-version";
 type Grade = "passed" | "pending" | "failed";
@@ -52,6 +54,37 @@ function checkInput(seen: PlanInput[], venue: Venue) {
 	expect(seen[0].failure.trim().length).toBeGreaterThan(0);
 	expect(seen[0].original).toBe("Synthetic citation");
 }
+
+test("A15 reject malformed replacement evidence", () => {
+	const early = {
+		pid: 17,
+		status: "idle",
+		idle: true,
+		lookups: [],
+		fence: null,
+	};
+	const settled = {
+		...early,
+		status: "waiting",
+		lookups: ["operation"],
+		fence: crypto.randomUUID(),
+	};
+	for (const frame of [early, settled, { ...settled, status: "uncertain" }]) {
+		expect(replacementFrame(JSON.stringify(frame), 17)).toEqual(frame);
+	}
+	for (const frame of [
+		{ ...early, idle: "false" },
+		{ ...early, idle: false },
+		{ ...early, pid: 18 },
+		{ ...early, lookups: ["unexpected"] },
+		{ ...settled, fence: true },
+		{ ...settled, fence: "invalid" },
+		{ ...settled, lookups: [] },
+		{ ...settled, status: "unknown" },
+	]) {
+		expect(() => replacementFrame(JSON.stringify(frame), 17)).toThrow();
+	}
+});
 
 describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	"A31 constraint recovery",

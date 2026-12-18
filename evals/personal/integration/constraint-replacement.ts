@@ -6,7 +6,19 @@ import { Goals, type Lease } from "../../../packages/commitments/goals";
 import type { Execution } from "../../../packages/identity";
 import { bounded } from "./constraint-process";
 
-export async function reconcile(db: SQL, root: Execution, lost?: Lease) {
+type Recovery = {
+	status: string;
+	lookups: string[];
+	fence: string | null;
+	idle: boolean;
+	pid: number;
+};
+
+export async function reconcile(
+	db: SQL,
+	root: Execution,
+	lost?: Lease,
+): Promise<Recovery> {
 	const host = syntheticHost(
 		db,
 		scripted(() => {
@@ -68,6 +80,33 @@ export async function reconcile(db: SQL, root: Execution, lost?: Lease) {
 	return { status, lookups, fence, idle, pid: process.pid };
 }
 
+// The child has no authority to declare success with an ambiguous replay.
+export function replacementFrame(output: string, pid: number) {
+	const result: Recovery = JSON.parse(output);
+	assert.equal(result.pid, pid);
+	assert.equal(result.idle, true);
+	const { status, fence, lookups } = result;
+	assert(Array.isArray(lookups));
+	if (status === "idle") {
+		assert.equal(fence, null);
+		assert.equal(lookups.length, 0);
+	} else {
+		assert(status === "waiting" || status === "uncertain");
+		assert(
+			typeof fence === "string" &&
+				/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+					fence,
+				),
+		);
+		assert(
+			lookups.length === 1 &&
+				typeof lookups[0] === "string" &&
+				lookups[0].length > 0,
+		);
+	}
+	return result;
+}
+
 export async function replacement(db: SQL, root: Execution) {
 	const [{ database }] = await db`select current_database() as database`;
 	const child = Bun.spawn(
@@ -88,10 +127,8 @@ export async function replacement(db: SQL, root: Execution) {
 			new Response(child.stdout).text(),
 		]);
 		assert.equal(status, 0);
-		const result: Awaited<ReturnType<typeof reconcile>> = JSON.parse(output);
-		assert.equal(result.pid, child.pid);
 		assert.notEqual(child.pid, process.pid);
-		return result;
+		return replacementFrame(output, child.pid);
 	});
 }
 
