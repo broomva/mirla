@@ -101,6 +101,27 @@ export async function inspectPickup(
 		expected,
 		"Unexpected discovery evidence",
 	);
+	// An authorized subscription stores even the older signed version.
+	const changes =
+		await db`select version,event_id,resource,person_id,workspace_id,goal_id,source,grant_revision from personal_change order by version`;
+	const versions = !expected
+		? []
+		: variant === "revoked" || variant === "revoked-during"
+			? [2]
+			: [1, 2];
+	assert.deepEqual(
+		[...changes],
+		versions.map((version) => ({
+			version,
+			event_id: version === 2 ? revision : digest("older"),
+			resource: "holds",
+			person_id: e.personId,
+			workspace_id: e.workspaceId,
+			goal_id: e.goalId,
+			source: e.sourceId,
+			grant_revision: e.grantRevision,
+		})),
+	);
 	const evidence =
 		await db`select b.id,b.claimed,c.event_id from personal_batch b
  join personal_evidence v on b.id=v.batch join personal_change c on c.version=v.version and c.event_id=${revision}
@@ -154,6 +175,5 @@ export async function inspectPickup(
 		notices,
 		updates,
 		location: owner.location as string,
-		idle: true as const,
 	};
 }

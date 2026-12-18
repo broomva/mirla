@@ -220,7 +220,7 @@ export function runDiscovery(model: DiscoveryModel, variant: Variant) {
 						[change],
 					);
 			}
-			return inspectPickup(
+			const proof = await inspectPickup(
 				fresh,
 				e,
 				variant,
@@ -229,6 +229,7 @@ export function runDiscovery(model: DiscoveryModel, variant: Variant) {
 				calls,
 				decision,
 			);
+			return { ...proof, idle: true as const };
 		},
 	);
 }

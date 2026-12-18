@@ -93,7 +93,9 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			const fresh = await reopen();
 			const inspect = () =>
 				inspectPickup(fresh, e, "unrelated", revision, undefined, 0, null);
-			expect((await inspect()).grade).toBe("passed");
+			const proof = await inspect();
+			expect(proof.grade).toBe("passed");
+			expect(proof).not.toHaveProperty("idle");
 			await fresh`insert into personal_batch(subscription,claimed) values(${id},true)`;
 			await expect(inspect()).rejects.toThrow("Unexpected discovery batches");
 		});
