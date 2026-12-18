@@ -278,6 +278,41 @@ service misses the earlier meeting buffer. The planner submits a feasible
 alternative against the same citation and saves one version. A second
 write using the old base must fail. No booking or contact is available.
 
+### Matched guarded travel (A35, A48)
+
+Run `bun run check evals/personal/integration/travel*.test.ts evals/personal/integration/replan*.test.ts apps/worker/handoff.test.ts apps/worker/journey.test.ts packages/commitments/events`.
+Use [runMatchedTravel](integration/travel.ts) with a factory returning a
+fresh Eve model for each of `solo`, `planner` and `verifier`, then
+`"move"` or `"stale"` and `"11:45"` or `"12:00"`. Each arm gets a new
+disposable database. The harness randomizes order and compares the stored
+assignment text, original itinerary, calendar update and ceiling. Both
+arms use the same relative deadlines, guarded publication and reopened
+grader. Keep model state private to each role.
+
+The [examples](integration/travel-matched.test.ts) use the same root prompt
+with different tools. Solo calls `calendar.read` with `{}` and cites
+`read` from the resulting evidence as `completion`. The
+[reader](integration/travel-verification.ts) reopens current content into
+`artifact` in the model context. The journal holds a receipt. The team
+discovers a verifier, delegates and resumes on a child wake. It cites
+the returned completion. The solo database contains an unused roster
+identity from fixture setup. No target, peer task or handoff is available.
+
+Inspect `solo` and `team` separately. `directReads` counts settled direct
+receipts. `plannerViews` and `verifierViews` count model contexts containing
+the report, including repeat views. These do not measure comprehension.
+A direct read costs one synthetic unit. Team handoff tools cost zero and
+model decisions use the shared budget. In the stale case the report changes
+after the verifier sees it and before publication. Solo has already seen
+the old content, while the team planner receives a gap. Using the report
+version alone as a citation must leave the original plan intact.
+If solo skips the read, supersession is untested in that arm. Expect
+`directReads: 0`, `current: true` and a pending grade.
+A separate boundary test spends the final unit on the read itself. Expect
+one receipt, zero planner views, a budget stop and no publication. Its
+deliberately expensive solo decision is a fault control only.
+Immediate idle replay does not test 24-hour silence or establish team gains.
+
 ## Local editable invitation (A36)
 
 Run `bun run check evals/personal/integration/creative*.test.ts evals/personal/integration/replan*.test.ts evals/personal/portfolio.test.ts` from the root. Fast checks skip the disposable PostgreSQL worker cases.

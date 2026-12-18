@@ -5,49 +5,69 @@ import type { Execution } from "../../../packages/identity";
 import { checkPlan, initialPlan } from "./replan-grade";
 
 // Reopen the entire disposable assignment without the planner's inputs or output.
-export async function inspectTravel(db: SQL, root: Execution, peer: Execution) {
-	const [{ active: peerActive }] =
-		await db`select state='active' as active from agent_identity where agent_id=${peer.agentId ?? null}`;
+export async function inspectTravel(
+	db: SQL,
+	root: Execution,
+	peer: Execution | null,
+) {
+	const [{ active: peerActive }] = !peer
+		? [{ active: null }]
+		: await db`select state='active' as active from agent_identity where agent_id=${peer.agentId ?? null}`;
 	const goals =
-		await db`select id,ceiling::int,revision from commitment_goal where goal_id=${root.goalId}`;
+		await db`select id,ceiling::int,revision,mandate from commitment_goal where goal_id=${root.goalId}`;
 	assert.equal(goals.length, 1);
 	const [{ id: goal, ceiling, revision }] = goals;
 	assert.equal(ceiling, 16);
 	assert.equal(revision, 1);
 	const tasks =
-		await db`select id,parent,assignment,share::int,state from commitment_task where goal=${goal} order by parent nulls first`;
-	assert.equal(tasks.length, 2);
+		await db`select id,parent,assignment,share::int,state,reason from commitment_task where goal=${goal} order by parent nulls first`;
+	assert.equal(tasks.length, peer ? 2 : 1);
 	const [planner, child] = tasks;
 	assert.equal(planner.parent, null);
+	assert.deepEqual(goals[0].mandate, planner.assignment);
 	assert.equal(planner.state, "waiting");
 	assert.equal(planner.share, ceiling);
-	assert.equal(child.parent, planner.id);
-	assert.equal(child.state, "complete");
-	assert.deepEqual(child.assignment.capabilities, [
-		"compute",
-		"initiative",
-		"agents.message",
-	]);
 	const events = await db`select * from agent_event order by sequence`;
-	assert.equal(events.length, 2);
 	const [request, completion] = events;
-	assert.equal(request.kind, "delegation.requested");
-	assert.equal(request.sender, root.agentId);
-	assert.equal(request.recipient, peer.agentId);
-	assert.equal(request.correlation, planner.id);
-	assert.equal(request.branch, child.id);
-	assert.equal(completion.kind, "work.completed");
-	assert.equal(completion.cause, request.id);
-	assert.equal(completion.sender, peer.agentId);
-	assert.equal(completion.recipient, root.agentId);
-	assert.equal(completion.branch, child.id);
-	assert.equal(completion.correlation, planner.id);
-	assert.equal(request.revision, revision);
-	assert.equal(completion.revision, revision);
-	assert.equal(completion.finalized, true);
-	assert.equal(completion.request.resource, "report");
-	const report: string = completion.request.version;
-	assert.deepEqual(child.assignment.inputs, { report });
+	const report: string = planner.assignment.inputs.report;
+	if (peer) {
+		assert.equal(child.parent, planner.id);
+		assert.equal(child.state, "complete");
+		assert.deepEqual(child.assignment.capabilities, [
+			"compute",
+			"initiative",
+			"agents.message",
+		]);
+
+		assert.equal(events.length, 2);
+
+		assert.equal(request.kind, "delegation.requested");
+		assert.equal(request.sender, root.agentId);
+		assert.equal(request.recipient, peer.agentId);
+		assert.equal(request.correlation, planner.id);
+		assert.equal(request.branch, child.id);
+		assert.equal(completion.kind, "work.completed");
+		assert.equal(completion.cause, request.id);
+		assert.equal(completion.sender, peer.agentId);
+		assert.equal(completion.recipient, root.agentId);
+		assert.equal(completion.branch, child.id);
+		assert.equal(completion.correlation, planner.id);
+		assert.equal(request.revision, revision);
+		assert.equal(completion.revision, revision);
+		assert.equal(completion.finalized, true);
+		assert.equal(completion.request.resource, "report");
+		assert.equal(completion.request.version, report);
+		assert.deepEqual(child.assignment.inputs, { report });
+	} else {
+		assert.equal(events.length, 0);
+		assert(
+			!planner.assignment.capabilities.some((name: string) =>
+				name.startsWith("agents."),
+			),
+		);
+		const bindings = await db`select agent_id from agent_task`;
+		assert.deepEqual([...bindings], [{ agent_id: root.agentId }]);
+	}
 	assert.deepEqual(planner.assignment.inputs, { report });
 	const [source] =
 		await db`select artifact,current,conflict from commitment_artifact where goal=${goal} and version=${report} and resource='report'`;
@@ -71,7 +91,7 @@ export async function inspectTravel(db: SQL, root: Execution, peer: Execution) {
 		await db`select event_id from commitment_event where task=${planner.id} and revision=${revision} and processed order by event_id`;
 	assert.deepEqual(
 		wakeups.map((row: { event_id: string }) => row.event_id).sort(),
-		[batch, `child/${child.id}`].sort(),
+		peer ? [batch, `child/${child.id}`].sort() : [batch],
 	);
 	const ledger =
 		await db`select operation_id,b.state,b.invalid,b.spent::int,b.held::int,b.person_id,b.workspace_id,b.goal_id,f.task,f.capability,f.evidence
@@ -87,37 +107,74 @@ export async function inspectTravel(db: SQL, root: Execution, peer: Execution) {
 		assert.equal(row.person_id, root.personId);
 		assert.equal(row.workspace_id, root.workspaceId);
 		assert.equal(row.goal_id, root.goalId);
-		assert([planner.id, child.id].includes(row.task));
+		assert(tasks.some((t: { id: string }) => t.id === row.task));
 		assert(
-			(row.task === child.id
+			(row.task === child?.id
 				? child
 				: planner
 			).assignment.capabilities.includes(row.capability),
 		);
 		spent += row.spent;
-		if (row.task === child.id) peerSpent += row.spent;
+		if (row.task === child?.id) peerSpent += row.spent;
 	}
-	assert(spent <= ceiling && peerSpent <= child.share);
+	assert(spent <= ceiling && peerSpent <= (child?.share ?? 0));
 	// Totals alone cannot show that each actor actually paid for its own turn.
-	for (const [task, capability, receipt] of [
+	const required: [string, string, object][] = [
 		[planner.id, "watch_resource", { id: subscription }],
-		[
+	];
+	const reads =
+		await db`select w.operation_id from worker_receipt w join commitment_effect f using(operation_id) where f.capability='calendar.read'`;
+	assert(reads.length <= (peer ? 0 : 1));
+	const citation = peer ? completion.id : (reads[0]?.operation_id ?? null);
+	if (peer) {
+		required.push(
+			[
+				planner.id,
+				"agents.delegate",
+				{ branch: child.id, event: request.id, kind: request.kind },
+			],
+			[
+				child.id,
+				"agents.message",
+				{ branch: child.id, event: completion.id, kind: completion.kind },
+			],
+		);
+	} else if (citation) {
+		required.push([
 			planner.id,
-			"agents.delegate",
-			{ branch: child.id, event: request.id, kind: request.kind },
-		],
-		[
-			child.id,
-			"agents.message",
-			{ branch: child.id, event: completion.id, kind: completion.kind },
-		],
-	] as const) {
+			"calendar.read",
+			{ read: citation, version: report, batch },
+		]);
+	}
+	const exposures =
+		await db`select o.*,f.capability,f.task as actor from travel_observation o left join commitment_effect f on f.operation_id=o.operation order by o.operation`;
+	// A read may settle without enough budget for the next inference.
+	if (!peer && citation && !exposures.length)
+		assert.equal(planner.reason, "budget");
+	else assert.equal(exposures.length > 0, !!citation);
+	for (const row of exposures) {
+		assert(row.task === planner.id || row.task === child?.id);
+		assert.equal(row.actor, row.task);
+		assert.equal(row.capability, "compute");
+		assert.equal(row.report, report);
+		assert.equal(row.citation, row.task === child?.id ? request.id : citation);
+	}
+	const plannerViews = exposures.filter(
+		(row: { task: string }) => row.task === planner.id,
+	).length;
+	const verifierViews = exposures.length - plannerViews;
+	if (peer) assert(verifierViews > 0);
+	else assert.equal(verifierViews, 0);
+	for (const [task, capability, receipt] of required) {
 		const effects = ledger.filter(
-			(row: { task: string; capability: string }) =>
-				row.task === task && row.capability === capability,
+			(row: { task: string; capability: string; operation_id: string }) =>
+				row.task === task &&
+				row.capability === capability &&
+				(capability !== "calendar.read" || row.operation_id === citation),
 		);
 		assert.equal(effects.length, 1);
 		const [effect] = effects;
+		if (capability === "calendar.read") assert.equal(effect.spent, 1);
 		const [worker] =
 			await db`select evidence from worker_receipt where operation_id=${effect.operation_id}`;
 		assert(worker, "Missing worker receipt");
@@ -155,11 +212,18 @@ export async function inspectTravel(db: SQL, root: Execution, peer: Execution) {
 	assert(publications.length <= 1);
 	assert.equal(prior.current, !plan);
 	if (plan) {
-		assert(peerActive && source.current && plan.current && !plan.conflict);
+		assert(
+			citation &&
+				plannerViews > 0 &&
+				(!peer || peerActive) &&
+				source.current &&
+				plan.current &&
+				!plan.conflict,
+		);
 		assert.equal(plan.base, prior.version);
 		const [proof] = publications;
 		assert.equal(proof.batch, batch);
-		assert.equal(proof.completion, completion.id);
+		assert.equal(proof.completion, citation);
 		assert.equal(proof.plan, plan.version);
 		const effect = ledger.find(
 			(row: { operation_id: string }) => row.operation_id === proof.operation,
@@ -171,17 +235,32 @@ export async function inspectTravel(db: SQL, root: Execution, peer: Execution) {
 	const checks = plan
 		? checkPlan(plan.artifact, JSON.parse(source.artifact))
 		: null;
+	const { outcome, success, stop, audience } = planner.assignment;
 	return {
+		conditions: {
+			outcome,
+			success,
+			stop,
+			audience,
+			ceiling,
+			prior: prior.artifact,
+			update: source.artifact,
+		},
 		goal,
 		current: source.current,
 		peerActive,
 		ledger: [...ledger],
 		task: planner.id,
-		branch: child.id,
+		branch: child?.id ?? null,
 		event,
 		batch,
 		report,
-		completion: completion.id,
+		completion: citation,
+		stopReason: planner.reason,
+		directReads: reads.length,
+		plannerViews,
+		verifierViews,
+		exposures: [...exposures],
 		version: (plan ?? prior).version,
 		artifact: (plan ?? prior).artifact,
 		checks,
