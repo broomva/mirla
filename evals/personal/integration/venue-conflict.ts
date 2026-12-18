@@ -433,7 +433,7 @@ export function conflictTrial(arm: Arm, model: ConflictModel) {
 					step,
 					...plan,
 					grade,
-					proposal,
+					proposal: proposal as string | null,
 					outcome,
 					prevented: proposal !== null && !published,
 					planSources: links.get(plan.version) ?? null,
