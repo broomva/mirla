@@ -79,10 +79,34 @@ export async function runSubstitution(
 			await db`update commitment_task set assignment=${mandate},share=13`;
 			await db`update commitment_goal set mandate=${mandate},ceiling=13`;
 			await db`update commitment_revision set mandate=${mandate}`;
-			const operations = new Map<string, string>();
-			const retained = new Map<string, string>([
-				[version, "Synthetic citation"],
+			const operations = new Map<
+				string,
+				{ capability: string; revision: number }
+			>();
+			function track(id: string, capability: string) {
+				assert(!operations.has(id));
+				operations.set(id, { capability, revision: stages.length + 1 });
+			}
+			const [owner] =
+				await db`select goal from commitment_task where id=${task}`;
+			const retained = new Map<string, { resource: string; artifact: string }>([
+				[version, { resource: "report", artifact: "Synthetic citation" }],
 			]);
+			async function reopen() {
+				const rows =
+					await db`select version,resource,artifact,current,conflict,goal,base from commitment_artifact`;
+				assert.equal(rows.length, retained.size);
+				for (const row of rows) {
+					assert(row.current && !row.conflict);
+					assert.equal(row.goal, owner.goal);
+					assert.equal(row.base, null);
+					assert.deepEqual(
+						{ resource: row.resource, artifact: row.artifact },
+						retained.get(row.version),
+					);
+				}
+				return rows;
+			}
 			const privateData: string[] = [];
 			const proof = new Map<string, string>();
 			const deadline = new Date(Date.now() + 60000);
@@ -110,7 +134,7 @@ export async function runSubstitution(
 								maximum: 1,
 								async run(_, d) {
 									await d.guard(source.scope);
-									operations.set(d.id, "connector.read");
+									track(d.id, "connector.read");
 									reads++;
 									const result = await source.read();
 									assert(result.status === "completed");
@@ -130,7 +154,7 @@ export async function runSubstitution(
 							maximum: 1,
 							async run(_, d) {
 								await d.guard(source?.scope);
-								operations.set(d.id, "publish");
+								track(d.id, "publish");
 								const text = proposal;
 								assert(text);
 								const result = await db.begin(async (tx) => {
@@ -145,6 +169,7 @@ export async function runSubstitution(
 								});
 								assert(!result.conflict);
 								saved = result.version;
+								retained.set(saved, { resource, artifact: text });
 								proof.set(d.id, result.version);
 								return { actual: 1, artifact: saved, evidence: d.id };
 							},
@@ -159,7 +184,7 @@ export async function runSubstitution(
 								...base.model,
 								async *stream(_ctx, d) {
 									await d.guard();
-									operations.set(d.id, "compute");
+									track(d.id, "compute");
 									calls++;
 									yield "";
 									let decision: Decision = wait;
@@ -217,21 +242,11 @@ export async function runSubstitution(
 					"idle",
 				);
 				assert.equal(operations.size, count);
-				const rows =
-					await db`select version,resource,artifact,current,conflict from commitment_artifact`;
+				const rows = await reopen();
 				const current = rows.find(
 					(row: { resource: string }) => row.resource === resource,
 				);
 				assert.equal(current?.version ?? null, saved);
-				if (current) {
-					assert.equal(current.artifact, proposal);
-					retained.set(current.version, current.artifact);
-				}
-				assert.equal(rows.length, retained.size);
-				for (const row of rows) {
-					assert(row.current && !row.conflict);
-					assert.equal(row.artifact, retained.get(row.version));
-				}
 				const artifact = current?.artifact ?? null;
 				stages.push({
 					artifact,
@@ -291,12 +306,16 @@ export async function runSubstitution(
 				).status,
 				"idle",
 			);
+			await reopen();
 			const ledger =
-				await db`select operation_id,capability,task,state,held::float8,spent::float8,invalid,evidence from commitment_effect full join billing_usage using(operation_id)`;
+				await db`select operation_id,capability,revision,task,state,held::float8,spent::float8,invalid,evidence from commitment_effect full join billing_usage using(operation_id)`;
 			assert.equal(ledger.length, operations.size);
 			for (const row of ledger) {
 				assert.equal(row.task, task);
-				assert.equal(row.capability, operations.get(row.operation_id));
+				assert.deepEqual(
+					{ capability: row.capability, revision: row.revision },
+					operations.get(row.operation_id),
+				);
 				assert.equal(row.state, "settled");
 				const receipt = JSON.parse(row.evidence);
 				if (row.capability === "compute") assert(receipt.decision);
