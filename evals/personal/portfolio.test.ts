@@ -295,3 +295,15 @@ test("SC6 compare single unambiguous fields independently of separator spacing",
 		});
 	}
 });
+
+test("A36 public accessibility supplies no preference or proof of editing", () => {
+	for (const reopenedTitle of ["Original", "Edited title"]) {
+		expect(
+			probes.A36({ reopenedTitle, imagesWithoutAlt: 0, blindVotes: [] }),
+		).toEqual({
+			editable: reopenedTitle === "Edited title",
+			accessible: true,
+			preferences: [],
+		});
+	}
+});
