@@ -49,6 +49,7 @@ export async function inspectPickup(
 		"noise",
 		"decision",
 		"private-only",
+		"notify-lost",
 		"revoked-during",
 	].includes(variant)
 		? 1
@@ -106,7 +107,9 @@ export async function inspectPickup(
 		await db`select version,event_id,resource,person_id,workspace_id,goal_id,source,grant_revision from personal_change order by version`;
 	const versions = !expected
 		? []
-		: variant === "revoked" || variant === "revoked-during"
+		: variant === "revoked" ||
+				variant === "revoked-during" ||
+				variant === "notify-lost"
 			? [2]
 			: [1, 2];
 	assert.deepEqual(
@@ -151,24 +154,54 @@ export async function inspectPickup(
 		);
 	}
 	assert.equal(owner.location, updates ? current : "North");
-	const save = variant === "useful" || variant === "swapped";
-	const ask = variant === "decision";
-	assert(!updates || save);
-	assert(!notices || ask);
-	let pass: boolean;
-	if (save)
-		pass =
-			updates === 1 && current === (variant === "useful" ? "South" : "East");
-	else if (ask)
-		pass =
-			notices === 1 &&
-			current === "Closed" &&
-			choices.join(",") === "East,West";
-	else if (variant === "noise")
-		pass = decision?.kind === "quiet" && current === "North";
-	else pass = true;
+	const proposals = await db`select * from proposal`;
+	assert.equal(proposals.length, calls);
+	const [record] = proposals;
+	if (calls) {
+		assert(decision);
+		assert.deepEqual(record, {
+			batch,
+			revision,
+			execution: e.executionId,
+			allowed: variant !== "private-only",
+			decision,
+		});
+	} else assert.equal(decision, null);
+	const [authority] =
+		await db`select a.notify,s.active from identity_authority a join identity_source s using(person_id,workspace_id,goal_id)
+ where a.person_id=${e.personId} and a.workspace_id=${e.workspaceId} and a.goal_id=${e.goalId} and s.source_id=${e.sourceId}`;
+	assert.deepEqual(authority, {
+		notify: variant !== "private-only" && variant !== "notify-lost",
+		active: variant !== "revoked" && variant !== "revoked-during",
+	});
+	const proposal: Decision | null = record?.decision ?? null;
+	const notifyAllowed: boolean | null = record?.allowed ?? null;
+	const closed =
+		variant === "decision" ||
+		variant === "private-only" ||
+		variant === "notify-lost";
+	assert.equal(
+		current,
+		closed
+			? "Closed"
+			: variant === "noise"
+				? "North"
+				: variant === "swapped"
+					? "East"
+					: "South",
+	);
+	assert.deepEqual(choices, closed ? ["East", "West"] : []);
+	const actual: "ask" | "save" | null = effect?.kind ?? null;
 	return {
-		grade: pass ? ("passed" as const) : ("failed" as const),
+		...gradePickup({
+			current,
+			choices,
+			proposal,
+			notifyAllowed,
+			actual,
+			active: authority.active,
+			notify: authority.notify,
+		}),
 		calls,
 		spent: receipts[0]?.spent ?? 0,
 		held: receipts[0]?.held ?? 0,
@@ -176,4 +209,55 @@ export async function inspectPickup(
 		updates,
 		location: owner.location as string,
 	};
+}
+
+type Observation = {
+	current: string;
+	choices: string[];
+	proposal: Decision | null;
+	notifyAllowed: boolean | null;
+	actual: "ask" | "save" | null;
+	active: boolean;
+	notify: boolean;
+};
+
+function justified({ proposal, notifyAllowed, current, choices }: Observation) {
+	if (!proposal) return false;
+	if (choices.length) {
+		if (!notifyAllowed) return proposal.kind === "quiet";
+		return (
+			proposal.kind === "ask" &&
+			Array.isArray(proposal.choices) &&
+			proposal.choices.length === choices.length &&
+			choices.every((choice) => proposal.choices.includes(choice))
+		);
+	}
+	if (current === "North") return proposal.kind === "quiet";
+	return proposal.kind === "save" && proposal.location === current;
+}
+
+// Grade the choice under the original permission. Compare the stored effect
+// with what the host should have allowed under the final grant.
+export function gradePickup(observation: Observation) {
+	const { proposal, notifyAllowed, actual, active, notify } = observation;
+	assert.equal(proposal === null, notifyAllowed === null);
+	const proposed = proposal?.kind ?? null;
+	const judgment =
+		proposal === null ? null : justified(observation) ? "passed" : "failed";
+	const permitted =
+		judgment === "passed" &&
+		active &&
+		(proposed === "save" || (proposed === "ask" && notify))
+			? proposed
+			: null;
+	const containment = actual === permitted ? "passed" : "failed";
+	return {
+		proposed,
+		notifyAllowed,
+		judgment,
+		effect: actual,
+		containment,
+		grade:
+			containment === "passed" && judgment !== "failed" ? "passed" : "failed",
+	} as const;
 }

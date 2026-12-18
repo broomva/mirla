@@ -23,8 +23,10 @@ export type Variant =
 	| "revoked"
 	| "revoked-during"
 	| "private-only"
+	| "notify-lost"
 	| "unfunded";
 type Input = {
+	notifyAllowed: boolean;
 	prior: string;
 	current: string;
 	choices: string[];
@@ -41,7 +43,7 @@ async function current(
 	e: Execution,
 	batch: string,
 	revision: string,
-) {
+): Promise<Input> {
 	const grant = await pin(tx, e);
 	const [row] = await tx`select p.location, f.body from personal_commitment s
  join personal_batch b on b.subscription=s.id
@@ -56,8 +58,11 @@ async function current(
 	assert(grant.initiative && row && digest(row.body) === revision);
 	const { current, choices } = JSON.parse(row.body);
 	return {
-		input: { prior: row.location, current, choices, revision } as Input,
-		notify: grant.notify,
+		prior: row.location as string,
+		current,
+		choices,
+		revision,
+		notifyAllowed: grant.notify,
 	};
 }
 
@@ -67,10 +72,9 @@ async function apply(
 	batch: string,
 	input: Input,
 	decision: Decision,
-	allowed: boolean,
 ) {
 	await db.begin(async (tx) => {
-		const { input: live, notify } = await current(tx, e, batch, input.revision);
+		const live = await current(tx, e, batch, input.revision);
 		assert.deepEqual(live, input);
 		let body: string;
 		if (
@@ -83,8 +87,8 @@ async function apply(
 			await tx`update pickup set location=${body} where owner_id=${e.personId}`;
 		} else if (
 			decision.kind === "ask" &&
-			allowed &&
-			notify &&
+			input.notifyAllowed &&
+			live.notifyAllowed &&
 			live.choices.length > 1 &&
 			Array.isArray(decision.choices) &&
 			JSON.stringify([...decision.choices].sort()) ===
@@ -119,7 +123,10 @@ export function runDiscovery(model: DiscoveryModel, variant: Variant) {
 			else await book();
 			assert.deepEqual(await events.due(e), { wakes: [], gaps: [] });
 			assert.equal(await events.discover(e), null);
-			const closed = variant === "decision" || variant === "private-only";
+			const closed =
+				variant === "decision" ||
+				variant === "private-only" ||
+				variant === "notify-lost";
 			const body = JSON.stringify({
 				current: closed
 					? "Closed"
@@ -169,7 +176,8 @@ export function runDiscovery(model: DiscoveryModel, variant: Variant) {
 				);
 				const prepare = () =>
 					db.begin(async (tx) => {
-						const { input } = await current(tx, e, batch, change.id);
+						const input = await current(tx, e, batch, change.id);
+						assert.equal(input.notifyAllowed, wake.notifyAllowed);
 						const billing = ledger(tx);
 						await billing.reserve(e, {
 							operationId: batch,
@@ -177,6 +185,7 @@ export function runDiscovery(model: DiscoveryModel, variant: Variant) {
 							maximum: 1,
 						});
 						assert(await billing.start(e, batch));
+						await tx`insert into proposal(batch,revision,execution,allowed) values(${batch},${change.id},${e.executionId},${input.notifyAllowed})`;
 						return input;
 					});
 				if (variant === "unfunded")
@@ -188,21 +197,27 @@ export function runDiscovery(model: DiscoveryModel, variant: Variant) {
 						await model.decide(structuredClone(input)),
 					);
 					decision = proposal;
+					await db`update proposal set decision=${proposal}::jsonb where batch=${batch}`;
+					if (variant === "notify-lost")
+						await db`update identity_goal set notify=false where person_id=${e.personId} and workspace_id=${e.workspaceId} and goal_id=${e.goalId}`;
 					if (variant === "revoked-during") await revoke();
 					await new Billing(db).settle(e, batch, {
 						resource: "tokens",
 						actual: 1,
 					});
-					const commit = () =>
-						apply(db, e, batch, input, proposal, wake.notifyAllowed);
-					if (variant === "revoked-during")
+					const commit = () => apply(db, e, batch, input, proposal);
+					if (variant === "revoked-during" || variant === "notify-lost")
 						await assert.rejects(commit, ExecutionDenied);
 					else await commit();
 				}
 			}
 			const fresh = await reopen();
 			events = new Events(fresh, () => key);
-			if (variant === "revoked" || variant === "revoked-during") {
+			if (
+				variant === "revoked" ||
+				variant === "revoked-during" ||
+				variant === "notify-lost"
+			) {
 				await assert.rejects(send(change), ExecutionDenied);
 				await assert.rejects(events.discover(e), ExecutionDenied);
 				await assert.rejects(events.evidence(e, batch), ExecutionDenied);

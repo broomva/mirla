@@ -74,6 +74,8 @@ async function setup(db: SQL, enabled: boolean, notify: boolean) {
 	await db`create table intake(revision text primary key references snapshot, execution uuid, resource text, version int, batch uuid, gaps int)`;
 	await db`create table pickup(owner_id text primary key,location text not null)`;
 	await db`insert into pickup values ('owner','North'),('other','Private')`;
+	await db`create table proposal(batch uuid primary key references personal_batch, revision text not null references snapshot,
+ execution uuid not null, allowed boolean not null, decision jsonb)`;
 	await db`create table local_effect(batch uuid primary key references personal_batch, revision text references snapshot, recipient text not null,kind text not null,body text not null)`;
 	return actor;
 }
