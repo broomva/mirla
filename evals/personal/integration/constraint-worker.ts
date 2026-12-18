@@ -74,8 +74,8 @@ async function correctedWorker(db: SQL, root: Execution, proof: Proof) {
 						lost = lease;
 						const artifact = live.artifacts.at(-1);
 						assert(artifact && artifact !== input.version);
-						if (proof !== "missing")
-							await db`insert into provider_proof values(${d.id},${proof === "wrong-version" ? input.version : artifact},${JSON.stringify(wait)}::text::jsonb,1)`;
+						if (proof === "match" || proof === "wrong-version")
+							await db`insert into provider_proof values(${d.id},${proof === "match" ? artifact : input.version},${JSON.stringify(wait)}::text::jsonb,1)`;
 						assert.equal(
 							(await createWorker(local, root).dispatch(signal)).status,
 							"idle",
@@ -155,6 +155,8 @@ export async function coldTurn(
 
 if (import.meta.main) {
 	const { database, root, proof } = JSON.parse(process.argv[2]);
+	if (proof !== "match" && proof !== "missing" && proof !== "wrong-version")
+		throw Error("Invalid provider proof mode");
 	const path = process.env.MIRLA_TEST_SOCKET;
 	assert(
 		path?.startsWith("/tmp/mirla.") && /^team_[a-f0-9]{32}$/.test(database),

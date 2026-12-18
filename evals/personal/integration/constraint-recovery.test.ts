@@ -55,6 +55,37 @@ function checkInput(seen: PlanInput[], venue: Venue) {
 describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	"A31 constraint recovery",
 	() => {
+		for (const proof of [undefined, "unknown"]) {
+			test(`rejects ${proof} proof mode before opening the worker database`, async () => {
+				const database = `team_${crypto.randomUUID().replaceAll("-", "")}`;
+				const child = Bun.spawn(
+					[
+						process.execPath,
+						"--no-env-file",
+						`${import.meta.dir}/constraint-worker.ts`,
+						JSON.stringify({ database, proof }),
+					],
+					{
+						env: {
+							PATH: process.env.PATH,
+							MIRLA_TEST_SOCKET: process.env.MIRLA_TEST_SOCKET,
+						},
+						stdin: "ignore",
+						stdout: "pipe",
+						stderr: "pipe",
+					},
+				);
+				const [status, out, err] = await Promise.all([
+					child.exited,
+					new Response(child.stdout).text(),
+					new Response(child.stderr).text(),
+				]);
+				expect(status).not.toBe(0);
+				expect(out).toBe("");
+				expect(err).toContain("Invalid provider proof mode");
+			});
+		}
+
 		for (const venue of venues) {
 			test(`recovers adaptively after moving to ${venue}`, async () => {
 				const run = scripted(adaptive);
