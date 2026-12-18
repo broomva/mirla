@@ -6,10 +6,13 @@ import { joined } from "../../../apps/worker/tools";
 import { type Change, Events } from "../../../packages/commitments/events";
 import { Goals, type Lease } from "../../../packages/commitments/goals";
 import { pinTask } from "../../../packages/commitments/goals/agents";
+
 import type { Execution } from "../../../packages/identity";
 import type { EveModel, EveTool } from "../../../packages/runtime";
+import { approvedTransit, type Transit } from "./travel-choice";
 
-interface CalendarScope {
+interface ReportScope {
+	transit?: Transit;
 	db: SQL;
 	root: Execution;
 	source: Execution;
@@ -21,14 +24,14 @@ interface CalendarScope {
 
 // Pin the root and the authenticated watch under the same goal lock used by
 // publication. Neither the execution nor the report selector comes from a model.
-async function current(tx: TransactionSQL, s: CalendarScope, l: Lease) {
+async function current(tx: TransactionSQL, s: ReportScope, l: Lease) {
 	const [task] =
 		await tx`select g.id from commitment_goal g join commitment_task t on t.goal=g.id
  join commitment_event w on w.task=t.id and w.revision=g.revision and w.event_id=${s.batch}
  where t.id=${l.task} and t.parent is null and t.execution=${s.root.executionId}
  and g.revision=${l.revision} and t.fence=${l.fence} and g.status='active'
- and w.observed_by=t.fence
- and t.assignment->'inputs'->>'report'=${s.report} and t.assignment->'capabilities' ? 'calendar.read'
+ and (w.observed_by=t.fence or (${!!s.transit} and w.processed))
+ and t.assignment->'inputs'->>'report'=${s.report} and t.assignment->'capabilities' ? ${s.transit ? "transit.read" : "calendar.read"}
  and least(t.lease_end,g.deadline)>clock_timestamp() for update of g`;
 	if (!task) return null;
 	await pinTask(tx, s.root, task.id, l.task, true);
@@ -41,6 +44,10 @@ async function current(tx: TransactionSQL, s: CalendarScope, l: Lease) {
 		await tx`select a.artifact from commitment_artifact a join commitment_task t on t.goal=a.goal join commitment_goal g on g.id=a.goal
  where t.id=${l.task} and a.version=${s.report} and a.resource='report' and a.current and not a.conflict
  and least(t.lease_end,g.deadline)>clock_timestamp()`;
+	if (s.transit) {
+		if (!(await approvedTransit(tx, s.transit))) return null;
+		return row?.artifact === s.transit.finding ? s.transit.finding : null;
+	}
 	if (
 		!row ||
 		createHash("sha256")
@@ -51,7 +58,7 @@ async function current(tx: TransactionSQL, s: CalendarScope, l: Lease) {
 	return row.artifact as string;
 }
 
-export function readCalendar(s: CalendarScope, l: Lease): EveTool {
+export function readReport(s: ReportScope, l: Lease): EveTool {
 	return {
 		maximum: 1,
 		async run(input, d) {
@@ -59,23 +66,22 @@ export function readCalendar(s: CalendarScope, l: Lease): EveTool {
 			if (!/^\s*\{\s*\}\s*$/.test(input))
 				return {
 					actual: 0,
-					evidence: "Read the assigned calendar without selectors.",
+					evidence: "Read the assigned report without selectors.",
 				};
 			return s.db.begin(async (tx) => {
 				const artifact = await current(tx, s, l);
-				if (!artifact)
-					return { actual: 0, evidence: "Calendar report unavailable" };
+				if (!artifact) return { actual: 0, evidence: "Report unavailable" };
 				const evidence = JSON.stringify({
 					read: d.id,
 					version: s.report,
 					batch: s.batch,
 				});
 				const rows = await tx`insert into worker_receipt(operation_id,evidence)
- select operation_id,${evidence} from commitment_effect f where f.task=${l.task} and f.revision=${l.revision} and f.capability='calendar.read' and f.operation_id=${d.id} and f.evidence is null
+ select operation_id,${evidence} from commitment_effect f where f.task=${l.task} and f.revision=${l.revision} and f.capability=${s.transit ? "transit.read" : "calendar.read"} and f.operation_id=${d.id} and f.evidence is null
  and not exists(select from worker_receipt w join commitment_effect e using(operation_id) where e.task=f.task and e.capability=f.capability) returning operation_id`;
 				return rows.length
 					? { actual: 1, evidence }
-					: { actual: 0, evidence: "Use the existing calendar receipt." };
+					: { actual: 0, evidence: "Use the existing read receipt." };
 			});
 		},
 	};
@@ -85,14 +91,14 @@ export function readCalendar(s: CalendarScope, l: Lease): EveTool {
 // a settled read against this assignment, source batch and live lease.
 export async function directCitation(
 	tx: TransactionSQL,
-	s: CalendarScope,
+	s: ReportScope,
 	l: Lease,
 	id: string,
 ) {
 	const [receipt] =
 		await tx`select w.evidence from worker_receipt w join commitment_effect f using(operation_id)
  join billing_usage b using(operation_id)
- where f.task=${l.task} and f.revision=${l.revision} and f.operation_id=${id} and f.capability='calendar.read'
+ where f.task=${l.task} and f.revision=${l.revision} and f.operation_id=${id} and f.capability=${s.transit ? "transit.read" : "calendar.read"}
  and b.state='settled' and not b.invalid and b.spent=1 and f.evidence::jsonb->>'evidence'=w.evidence for share of w,f`;
 	if (
 		receipt?.evidence !==
@@ -106,7 +112,7 @@ export async function directCitation(
 // Preserve only the receipt in the journal. Project current contents into
 // the planner's temporary model context and hide them after supersession.
 export function directModel(
-	s: CalendarScope,
+	s: ReportScope,
 	l: Lease,
 	model: EveModel,
 	stale: boolean,
@@ -141,7 +147,7 @@ export function directModel(
 // Record what was supplied to each model, separately from its own claims.
 // The peer opens the scoped request. The planner sees only the returned citation.
 export function teamModel(
-	s: CalendarScope,
+	s: ReportScope,
 	task: string,
 	model: EveModel,
 	peer: boolean,
@@ -150,17 +156,22 @@ export function teamModel(
 		profile: model.profile,
 		levels: model.levels,
 		async *stream(c, d) {
-			const [message] = messages(c);
+			const [message] = messages(c) ?? [];
 			const input = peer ? message?.inputs?.report : message;
-			if (peer) assert(input?.artifact);
+			if (peer) assert(input?.artifact || (s.transit && input?.gap));
 			if (input?.artifact) {
 				assert.equal(input.version, s.report);
-				assert.equal(
-					createHash("sha256")
-						.update(input.version + input.artifact)
-						.digest("hex"),
-					s.change.id,
-				);
+				const transit = s.transit;
+				if (transit) {
+					assert(await s.db.begin((tx) => approvedTransit(tx, transit)));
+					assert.equal(input.artifact, transit.finding);
+				} else
+					assert.equal(
+						createHash("sha256")
+							.update(input.version + input.artifact)
+							.digest("hex"),
+						s.change.id,
+					);
 				await s.db`insert into travel_observation values(${d.id},${task},${s.report},${message.id})`;
 			}
 			return yield* model.stream(c, d);
