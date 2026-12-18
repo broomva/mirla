@@ -44,6 +44,7 @@ export async function lateReceipt(
 	if (mode === "late-withdrawn") await withdraw(db);
 	const rounds = mode === "late-repaired" ? 2 : 1;
 	const history = [];
+	const signals: string[] = [];
 	for (let round = 1; round <= rounds; round++) {
 		const signal = `receipt/${operation}/${round}`;
 		const wrongVersion =
@@ -86,7 +87,10 @@ export async function lateReceipt(
 				claims: 1,
 			},
 		]);
-		assert.equal(await wake(), false);
+		signals.push(signal);
+		for (const previous of signals) {
+			assert.equal(await goals.wake(root, task, 2, previous), false);
+		}
 		assert.deepEqual(await replyProcess(db, root, "recover"), idle);
 		const usage = await inspect(match ? "settled" : "pending");
 		const settled = await db`select operation from reply_settlement`;
