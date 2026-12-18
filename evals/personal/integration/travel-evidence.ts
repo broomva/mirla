@@ -4,6 +4,23 @@ import type { SQL } from "bun";
 import type { Execution } from "../../../packages/identity";
 import { checkPlan, initialPlan } from "./replan-grade";
 
+// A receipt shows that verification happened. Only the saved publication
+// establishes which verification the planner used.
+export function publicationCitation(
+	publication: { completion: string | null } | undefined,
+	direct: string | undefined,
+	handoff: string | undefined,
+) {
+	if (!publication) return handoff ?? direct ?? null;
+	const id = publication.completion;
+	assert(
+		typeof id === "string" && id.length > 0,
+		"Missing publication citation",
+	);
+	assert(id === direct || id === handoff, "Unknown publication citation");
+	return id;
+}
+
 // Reopen the entire disposable assignment without the planner's inputs or output.
 export async function inspectTravel(
 	db: SQL,
@@ -149,9 +166,7 @@ export async function inspectTravel(
 	assert(reads.length <= (peer && !choice ? 0 : 1));
 	const direct = reads[0]?.operation_id;
 	const publications = await db`select * from travel_revision`;
-	const citation =
-		publications[0]?.completion ?? completion?.id ?? direct ?? null;
-	if (citation) assert(citation === direct || citation === completion?.id);
+	const citation = publicationCitation(publications[0], direct, completion?.id);
 	if (peer) {
 		required.push(
 			[

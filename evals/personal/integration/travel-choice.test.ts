@@ -3,6 +3,22 @@ import { call, messages, scripted, wait } from "../../../apps/worker/handoff";
 import { initialPlan } from "./replan-grade";
 import { runTravelChoice } from "./travel";
 
+import { publicationCitation } from "./travel-evidence";
+
+test("A35 a read or handoff cannot fill in a missing publication citation", () => {
+	for (const completion of [null, "", "unrelated"]) {
+		expect(() => publicationCitation({ completion }, "read", "reply")).toThrow(
+			/publication citation/,
+		);
+	}
+	expect(publicationCitation({ completion: "read" }, "read", "reply")).toBe(
+		"read",
+	);
+	expect(publicationCitation({ completion: "reply" }, "read", "reply")).toBe(
+		"reply",
+	);
+});
+
 const appointment = { venue: "Cedar", meeting: "2027-01-12T12:00-06:00" };
 
 function itinerary(
