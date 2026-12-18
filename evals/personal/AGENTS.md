@@ -39,6 +39,25 @@ Inspect offered methods (`opportunity`), the selected method (`attempt`), the re
 
 The common limit is twelve synthetic units over sixty seconds. Reserve at most four for the planner and eight for optional scripted transport. The [parent control](integration/venue-handoff.ts) mirrors only the authorized revision and text into a separate disposable worker goal because the standing root excludes child tasks. The adapter checks the source again before returning the citation. This measures a bounded handoff with a scripted reader. All four arms share the standing dispatcher and publication target. They cannot establish autonomous team performance, a production authority bridge or elapsed silence.
 
+### Elapsed silence
+
+From a clean checkout with the [development prerequisites](../../README.md#development), run `bash scripts/check.sh silence --short`. This exercises a one-second window. Both arms should end with `status=short` and `grade=pending`. Run the [service controls](integration/silence.test.ts) and the simulated [clock checks](integration/silence-grade.test.ts) with `bun run check evals/personal/integration/silence.test.ts evals/personal/integration/silence-grade.test.ts`.
+
+For an explicitly authorized elapsed run, keep the host awake with a stable system clock and PostgreSQL available for over 24 hours. Record the clean commit separately. Run once in the foreground and save the output to a new private directory outside the repository.
+
+```sh
+umask 077
+receipt=$(mktemp -d)
+git rev-parse HEAD > "$receipt/revision"
+bash scripts/check.sh silence --24h > "$receipt/window.jsonl"
+```
+
+Keep the exit status and all JSON lines. Check each arm independently. Require start, ordered samples and a final end record with two distinct control operations, both controls true, no gap, zero idle activity and at least 86,400,000 ms on each clock. A missing end, interrupted command, expired grant, changed eligibility or unobserved interval leaves evidence pending. Start fresh after interruption. Never join windows. A short run or a simulated trace cannot establish 24-hour silence.
+
+[observeSilence](integration/silence.ts) accepts `("solo" | "team", durationMs, onSample?, intervene?)`. Use the final callback only to inject faults into the disposable database after the first sample. Both isolated planners receive a real approved revision before and after observation. Solo uses no peer route. Team requires a scoped answer at each control. Each control yields and settles one synthetic unit. While waiting, the harness replays the consumed event through the standing dispatcher and checks the current mandate, source, task and receipts. It observes committed row changes even if reversed between samples. An inserted and removed notice must fail. A pause followed by restoration invalidates eligibility.
+
+The observer uses passive database waits of at most 30 seconds. It compares host wall, process monotonic and database time, rejects sample gaps over 60 seconds and rejects divergence over one second. Sampling bounds liveness evidence. It cannot detect every shorter connectivity loss. No model provider, real delivery, recurring job or product timer is involved. These results apply only to local duplicate-event dispatch. Keep runtime receipts separate from public benchmark coverage and consented trials.
+
 ## Portable spreadsheet exercise
 
 From the root with [local Docker settings](../../packages/sandbox/README.md#local-tests), run `bun run check evals/personal/integration/meeting.test.ts`. The tests require disposable PostgreSQL and a pinned image with Bash and Python 3 at `/usr/bin/python3`. They skip without the service settings. A raw XLSX export must fail UTF-8 validation. A report with a misplaced claim link must fail grading even when every amount matches.

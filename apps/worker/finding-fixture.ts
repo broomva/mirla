@@ -36,10 +36,19 @@ const dummyModel = scripted(() => wait);
 
 export async function withFindings<T>(
 	exercise: (fixture: FindingFixture) => Promise<T>,
-	options: { questions?: boolean } = {},
+	options: { questions?: boolean; observation?: boolean } = {},
 ): Promise<T> {
 	let result!: T;
-	await syntheticTeam(dummyModel, async ({ db, root, peer, task, version }) => {
+	const until = options.observation
+		? new Date(Date.now() + 25 * 3600000)
+		: null;
+	const setup: Parameters<typeof syntheticTeam>[1] = async ({
+		db,
+		root,
+		peer,
+		task,
+		version,
+	}) => {
 		if (!root.agentId || !peer.agentId) throw Error("Missing agent assignment");
 		const readerId = root.agentId;
 
@@ -105,7 +114,7 @@ export async function withFindings<T>(
 				base,
 				dependency,
 			) => {
-				const expiresAt = new Date(Date.now() + 240000);
+				const expiresAt = until ?? new Date(Date.now() + 240000);
 				const file = await workspace.importFile(
 					peer,
 					project,
@@ -141,6 +150,7 @@ export async function withFindings<T>(
 		} finally {
 			await pool.end();
 		}
-	});
+	};
+	await syntheticTeam(dummyModel, setup, options.observation);
 	return result;
 }

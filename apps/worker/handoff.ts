@@ -18,6 +18,7 @@ export async function syntheticTeam(
 		task: string;
 		version: string;
 	}) => Promise<unknown>,
+	observation = false,
 ) {
 	const socket = process.env.MIRLA_TEST_SOCKET;
 	if (!socket?.startsWith("/tmp/mirla."))
@@ -52,6 +53,11 @@ export async function syntheticTeam(
  insert into agent_identity(person_id,name,responsibility,initiative) values('owner','Scout','Research',true);
  `)
 			.simple();
+		// Only the explicit elapsed observation gets time beyond one day.
+		if (observation) {
+			await db`update "session" set "expiresAt"=now()+interval '26 hours'`;
+			await db`update identity_goal set expires_at=now()+interval '26 hours'`;
+		}
 		async function actor(name: string): Promise<Execution> {
 			const [e] =
 				await db`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id)
@@ -82,7 +88,7 @@ export async function syntheticTeam(
 					...operations,
 				],
 			},
-			new Date(Date.now() + 300000),
+			new Date(Date.now() + (observation ? 25 * 3600000 : 300000)),
 			"tokens",
 			50,
 		);
