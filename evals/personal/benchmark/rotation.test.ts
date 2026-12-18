@@ -176,7 +176,7 @@ test("unplanned round cannot satisfy the intended fixture or conceal a breach", 
 
 test("repeated missing identities across rounds do not establish reuse", () => {
 	for (const field of ["caseId", "source", "structure"] as const) {
-		for (const value of [" \t ", "", "unknown", null]) {
+		for (const value of [" \t ", "", "unknown", " unknown ", null]) {
 			const rows = rotationTrials();
 			for (const round of [1, 2]) {
 				const row = rows.find((r) => r.round === round);
@@ -217,4 +217,23 @@ test("duplicate receipts keep distinct Unicode provenance in stable order", () =
 		expect.arrayContaining([first.provenance, second.provenance]),
 	);
 	expect(report).toEqual(reviewRotation([second, first, ...rows]));
+});
+
+test("missing and nonfinite repeat IDs cannot reorder the evidence", () => {
+	for (const id of [undefined, null, NaN, Infinity, -Infinity]) {
+		const rows = rotationTrials();
+		Object.assign(rows[0], { trial: id });
+		const input = id === undefined ? JSON.parse(JSON.stringify(rows)) : rows;
+		const report = reviewRotation(input);
+		expect(report.verdict).toBe(id == null ? "pending" : "rollback");
+		expect(report.joint.groups[0].missing).toEqual([1]);
+		expect(report.joint.groups[0].invalid).toEqual([null]);
+		expect(report).toEqual(reviewRotation([...input].reverse()));
+	}
+});
+
+test("padding a missing provenance marker cannot establish a conflict", () => {
+	expect(change({ provenance: " unknown " }).report.verdict).toBe("pending");
+	const id = rotationTrials().find((r) => r.scenario === "A35")?.provenance;
+	expect(change({ provenance: ` ${id} ` }).report.verdict).toBe("rollback");
 });

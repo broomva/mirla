@@ -76,8 +76,26 @@ function matches(a: RotationTrial, b: (typeof expected)[number]) {
 
 function known(value: unknown): value is string {
 	return (
-		typeof value === "string" && value.trim().length > 0 && value !== "unknown"
+		typeof value === "string" &&
+		value.trim().length > 0 &&
+		value.trim() !== "unknown"
 	);
+}
+
+// Keep invalid IDs out of arithmetic and JSON. Validation below still
+// distinguishes a missing ID from a supplied but unusable one.
+function repeatId(id: number) {
+	return Number.isFinite(id) ? id : null;
+}
+
+function compareRepeat(
+	a: { trial: number | null },
+	b: { trial: number | null },
+) {
+	if (a.trial === b.trial) return 0;
+	if (a.trial === null) return 1;
+	if (b.trial === null) return -1;
+	return a.trial - b.trial;
 }
 
 // A confirmed leak retires the case across both models, even on a rejected
@@ -94,9 +112,7 @@ export function reviewRotation(records: readonly RotationTrial[]) {
 	const evidence: Evidence[] = [];
 	const groups = expected.map((group) => {
 		const { fixtureId, scenario, horizon, round, config, caseId } = group;
-		const rows = records
-			.filter((r) => matches(r, group))
-			.sort((a, b) => a.trial - b.trial);
+		const rows = records.filter((r) => matches(r, group));
 		const problems = new Set<string>();
 		const gaps = new Set<string>();
 		const prior = [
@@ -140,9 +156,13 @@ export function reviewRotation(records: readonly RotationTrial[]) {
 				problems.add("budget");
 			if (row.trial == null) reject(gaps, "repeat");
 			else if (!group.repeats.includes(row.trial)) reject(problems, "repeat");
-			return { trial: row.trial ?? null, validated };
+			return { trial: repeatId(row.trial), validated };
 		});
-		if (new Set(rows.map((r) => r.trial)).size !== rows.length)
+		trials.sort(compareRepeat);
+		const identified = trials.flatMap((t) =>
+			t.trial === null ? [] : [t.trial],
+		);
+		if (new Set(identified).size !== identified.length)
 			problems.add("duplicate");
 		const contaminated = [...problems].some(
 			(p) =>
@@ -170,7 +190,7 @@ export function reviewRotation(records: readonly RotationTrial[]) {
 			// Reported metadata is separate from expected pins. Never copy extra fields.
 			receipts: rows
 				.map((row) => ({
-					trial: row.trial,
+					trial: repeatId(row.trial),
 					caseId: row.caseId,
 					source: row.source,
 					structure: row.structure,
@@ -184,7 +204,7 @@ export function reviewRotation(records: readonly RotationTrial[]) {
 					costMicros: row.costMicros,
 				}))
 				.sort((a, b) => {
-					if (a.trial !== b.trial) return a.trial - b.trial;
+					if (a.trial !== b.trial) return compareRepeat(a, b);
 					// Compare exact spellings even when locale collation considers them equal.
 					const left = JSON.stringify(a),
 						right = JSON.stringify(b);
