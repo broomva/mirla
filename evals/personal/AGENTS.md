@@ -257,3 +257,28 @@ rejection and idle replay.
 This public synthetic exercise leaves process death, real provider
 recovery, sealed transfer and live use unverified. The portfolio probe
 and benchmark keep their own accounting and coverage.
+
+## Paired local effort (A32)
+
+Run `bun run check evals/personal/integration/paired-effort.test.ts evals/personal/integration/effort-contention.test.ts evals/personal/integration/effort-prefix.test.ts evals/personal/portfolio.test.ts`.
+Pass a fresh async planner factory to [runEffortPair](integration/paired-effort.ts).
+Both synthetic workers have the same grants, publication tool and six-unit
+limit in separate disposable databases. Only the signed entries vary. No proper prefix has the full sum.
+The planner can save a final total, write a draft, request effort or yield.
+Default inference and each publication cost one synthetic unit. Deep
+inference costs three. Unsupported effort produces feedback. When deep
+effort is denied with a draft and budget left, a new worker gets one
+wake to reopen it at default effort.
+
+The [grader](integration/effort-proof.ts) compares the stored decimal
+integer with an independent sum. Early completion means a single
+inference and final write. Report it separately from correctness.
+A wrong subtotal fails even if cheap. A draft alone stays pending.
+[contendForUnit](integration/effort-contention.ts) separately races two
+scripted workers on distinct goals for one shared workspace unit.
+Only the admitted worker should incur a charge.
+
+These public controls use injected decisions and fresh workers in one
+process. Live model effort selection, actual provider cost, process death,
+sealed transfer and consented use remain pending. The static portfolio
+and benchmark retain separate evidence.

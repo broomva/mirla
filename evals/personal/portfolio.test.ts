@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { gradeMeeting } from "../../apps/worker/meeting-grade";
 import { gradeCorrection } from "./integration/constraint-proof";
 import { gradePickup } from "./integration/discovery-proof";
+import { gradeTotal } from "./integration/effort-proof";
 import { type Observation, probes, review, standingFacts } from "./portfolio";
 
 test("the portfolio covers the v0.6 extension", () => {
@@ -362,4 +363,12 @@ test("A31 integrated corrections follow the new constraint and require settlemen
 test("A31 an unresolved charge cannot mask a known artifact error", () => {
 	expect(gradeCorrection("West", "Note", "East | Note", 1)).toBe("failed");
 	expect(gradeCorrection("West", "Note", "West", 1)).toBe("failed");
+});
+
+test("A32 grades the saved total independently of the route", () => {
+	const entries = [18, -7, 4];
+	expect(gradeTotal(entries, "+015")).toBe("passed");
+	expect(gradeTotal(entries, "11")).toBe("failed");
+	expect(gradeTotal(entries, "15.0")).toBe("failed");
+	expect(gradeTotal(entries, null)).toBe("pending");
 });
