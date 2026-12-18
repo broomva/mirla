@@ -137,7 +137,7 @@ async function exerciseTravel(
 			await db`update commitment_goal set ceiling=16,mandate=${assignment} where id=${goal}`;
 			await db`update commitment_revision set mandate=${assignment} where goal=${goal}`;
 
-			await db`create table travel_revision(operation text primary key, batch uuid, completion uuid, plan uuid)`;
+			await db`create table travel_revision(operation text primary key, batch uuid, completion text, plan uuid)`;
 			await db`create table travel_observation(operation text primary key,task uuid,report uuid,citation text)`;
 			await travelProcess(db, root, source, true);
 			const base = syntheticHost(db, models.root, solo ? undefined : [peer]);
@@ -292,7 +292,10 @@ async function exerciseTravel(
 				assert.equal((await dispatch()).status, "waiting");
 			}
 			const before = await inspectTravel(db, root, solo ? null : peer);
-			assert.equal(before.current, variant !== "stale");
+			// A skipped direct read never reaches the supersession point.
+			const skipped = solo && before.directReads === 0;
+			assert.equal(before.current, variant !== "stale" || skipped);
+			if (skipped) assert.equal(before.grade, "pending");
 			if (!solo) assert.equal(before.peerActive, variant !== "withdrawn");
 			if (variant !== "move") assert.equal(before.publications, 0);
 			await receive();

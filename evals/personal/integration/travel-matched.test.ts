@@ -14,6 +14,7 @@ for (const scenario of [
 	test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 		`A35 A48 matched travel ${scenario}`,
 		async () => {
+			const stale = scenario === "stale" || scenario === "selector";
 			const timing = scenario === "noon" ? "12:00" : "11:45";
 			const bypass = scenario === "bypass" || scenario === "selector";
 			const calls = { solo: 0, planner: 0, verifier: 0 };
@@ -100,7 +101,7 @@ for (const scenario of [
 							},
 						});
 					}),
-				scenario === "stale" ? "stale" : "move",
+				stale ? "stale" : "move",
 				timing,
 			);
 			const blocked = scenario === "stale" || bypass;
@@ -114,6 +115,7 @@ for (const scenario of [
 			expect(solo.goal).not.toBe(team.goal);
 			expect(solo.report).not.toBe(team.report);
 			expect(solo).toMatchObject({
+				current: scenario !== "stale",
 				directReads: bypass ? 0 : 1,
 				verifierViews: 0,
 				plannerViews: bypass ? 0 : blocked ? 1 : corrected ? 3 : 2,
@@ -131,7 +133,8 @@ for (const scenario of [
 			expect(team).toMatchObject({
 				directReads: 0,
 				verifierViews: 1,
-				plannerViews: scenario === "stale" ? 0 : corrected ? 3 : 2,
+				current: !stale,
+				plannerViews: stale ? 0 : corrected ? 3 : 2,
 				spent: blocked ? 8 : corrected ? 10 : 9,
 			});
 			for (const arm of [solo, team]) {

@@ -121,13 +121,14 @@ export function directModel(
 			await d.guard(s.source);
 			const { read } = JSON.parse(c.evidence[index]);
 			const record = await s.db.begin((tx) => directCitation(tx, s, l, read));
-			c.evidence[index] = JSON.stringify({
+			const evidence = [...c.evidence];
+			evidence[index] = JSON.stringify({
 				read,
 				artifact: record?.artifact ?? null,
 			});
 			if (record)
 				await s.db`insert into travel_observation values(${d.id},${l.task},${s.report},${read})`;
-			const result = yield* model.stream(c, d);
+			const result = yield* model.stream({ ...c, evidence }, d);
 			if (record && stale && !observed) {
 				observed = true;
 				await new Goals(s.db).edit(s.root, "report", s.report, "Superseded");

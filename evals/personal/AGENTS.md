@@ -306,6 +306,8 @@ model decisions use the shared budget. In the stale case the report changes
 after the verifier sees it and before publication. Solo has already seen
 the old content, while the team planner receives a gap. Using the report
 version alone as a citation must leave the original plan intact.
+If solo skips the read, supersession is untested in that arm. Expect
+`directReads: 0`, `current: true` and a pending grade.
 Immediate idle replay does not test 24-hour silence or establish team gains.
 
 ## Local editable invitation (A36)
