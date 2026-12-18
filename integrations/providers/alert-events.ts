@@ -1,4 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { SQL } from "bun";
 import type { Connection } from "../../packages/capabilities/broker/connection";
 import { compact, evidence, exact, uuid } from "./alerts";
@@ -22,12 +23,13 @@ function snapshot(input: unknown) {
 
 // The provider sequences a grant, not an item digest. Each grant here
 // subscribes to exactly one alert. Never hold a SQL lock across dispatch.
-async function reserve(
+async function prepare(
 	db: SQL,
 	origin: string,
 	grant: string,
 	scope: string,
 	{ eventId, cursor, revision }: Change,
+	recovery: boolean,
 ) {
 	return db.begin(
 		async (
@@ -49,13 +51,11 @@ async function reserve(
 					prior.revision !== revision
 				)
 					return "denied";
-				return prior.outcome === "pending"
-					? "pending"
-					: prior.outcome === "denied"
-						? "denied"
-						: "duplicate";
+				if (prior.outcome === "pending")
+					return recovery ? "reserved" : "pending";
+				return prior.outcome === "denied" ? "denied" : "duplicate";
 			}
-			if (last?.outcome === "pending") return "pending";
+			if (recovery || last?.outcome === "pending") return "pending";
 			if (last?.outcome === "denied") return "denied";
 			if (Number(last?.position ?? 0) + 1 !== cursor) return "gap";
 			await tx`insert into provider_alert_event
@@ -92,18 +92,61 @@ function verifyReply(
 	return { status: "allowed", value } as const;
 }
 
+type Receive = (
+	token: string,
+	signed: Signed,
+	signal: AbortSignal,
+) => Promise<unknown>;
+type Lookup = (
+	token: string,
+	key: Readonly<{ grant: string; eventId: string; cursor: number }>,
+	signal: AbortSignal,
+) => Promise<unknown>;
+
 // Trusted host injection of the direct adapter function. No webhook route.
 export function alertSubscription(
 	connection: Connection,
 	db: SQL,
 	grant: string,
 	alert: string,
-	receive: (
-		token: string,
-		signed: Signed,
-		signal: AbortSignal,
-	) => Promise<unknown>,
+	receive: Receive,
 ) {
+	return reader(connection, db, grant, alert, { receive });
+}
+
+// A separate authenticated read-only lookup. Never send a signed change
+// to this callback or fall back to the effectful receive path.
+export function alertRecovery(
+	connection: Connection,
+	db: SQL,
+	grant: string,
+	alert: string,
+	lookup: Lookup,
+) {
+	return reader(connection, db, grant, alert, { lookup });
+}
+
+function proof(raw: unknown, connection: Connection, signed: Signed) {
+	const record = structuredClone(raw) as Record<string, unknown>;
+	exact(record, "change origin result subject");
+	requireValid(
+		record.origin === connection.binding.origin &&
+			record.subject === connection.binding.subject &&
+			isDeepStrictEqual(record.change, compact(signed.payload)),
+	);
+	const result = record.result as Record<string, unknown>;
+	requireValid(result.outcome === "allowed" || result.outcome === "stale");
+	return result;
+}
+
+function reader(
+	connection: Connection,
+	db: SQL,
+	grant: string,
+	alert: string,
+	mode: { receive: Receive } | { lookup: Lookup },
+) {
+	const recovery = "lookup" in mode;
 	const { binding, execution: e } = connection;
 	const { origin, tenant: workspace, provider, audience } = binding;
 	const url = new URL(origin);
@@ -182,7 +225,14 @@ export function alertSubscription(
 				async ({ webhookKey, token }) => {
 					const change = authenticate(signed, webhookKey, token);
 					if (!change) return { status: "denied" } as const;
-					const status = await reserve(db, origin, grant, scope, change);
+					const status = await prepare(
+						db,
+						origin,
+						grant,
+						scope,
+						change,
+						recovery,
+					);
 					return { status, change };
 				},
 			);
@@ -192,10 +242,20 @@ export function alertSubscription(
 			const { eventId, cursor, revision } = start.value.change;
 			const result = await connection.read(
 				e,
-				`event:receive:${eventId}`,
+				`event:${recovery ? "lookup" : "receive"}:${eventId}`,
 				async ({ token }, signal) =>
 					verifyReply(
-						await receive(token, signed, signal),
+						recovery
+							? proof(
+									await mode.lookup(
+										token,
+										Object.freeze({ grant, eventId, cursor }),
+										signal,
+									),
+									connection,
+									signed,
+								)
+							: await mode.receive(token, signed, signal),
 						workspace,
 						alert,
 						token,

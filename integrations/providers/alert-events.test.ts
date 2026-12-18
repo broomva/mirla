@@ -2,8 +2,11 @@ import { expect, test } from "bun:test";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { SQL } from "bun";
 import { createBroker, type Receipt } from "../../packages/capabilities/broker";
-import { connect } from "../../packages/capabilities/broker/connection";
-import { alertSubscription } from "./alert-events";
+import {
+	AccessDenied,
+	connect,
+} from "../../packages/capabilities/broker/connection";
+import { alertRecovery, alertSubscription } from "./alert-events";
 
 const caller = {
 	personId: "alex",
@@ -369,5 +372,256 @@ exercise(
 			});
 			expect(calls).toBe(stage === 1 ? 0 : 1);
 		}
+	},
+);
+
+// Synthetic lookup contract only. The current adapter has no such API.
+function proofFor(event: ReturnType<typeof change>, result: unknown = allowed) {
+	return { origin, subject: "reader", change: event, result };
+}
+
+exercise(
+	"A30 lookup binds the exact pending change and original evidence",
+	async (db, reopen) => {
+		const one = change(1),
+			two = change(2);
+		const a = await fixture();
+		let sends = 0,
+			lookups = 0;
+		const send = async () => {
+			if (++sends === 1) throw Error("reply lost");
+			return allowed;
+		};
+		const read = alertSubscription(a.connection, db, grant, alert, send);
+		expect(await read(sign(one))).toEqual({ status: "pending" });
+		a.connection.disconnect();
+		const other = reopen();
+		try {
+			const b = await fixture();
+			const proof = proofFor(one);
+			let response: unknown;
+			const recover = alertRecovery(
+				b.connection,
+				other,
+				grant,
+				alert,
+				async (secret, key) => {
+					lookups++;
+					expect(secret).toBe(token);
+					expect(key).toEqual({ grant, eventId: one.eventId, cursor: 1 });
+					return response;
+				},
+			);
+			expect(await recover(sign(two))).toEqual({ status: "pending" });
+			expect(await recover(sign(change(1)))).toEqual({ status: "denied" });
+			expect(await recover(sign(one, randomBytes(32)))).toEqual({
+				status: "denied",
+			});
+			expect(await recover(sign({ ...one, revision: "d".repeat(64) }))).toEqual(
+				{ status: "denied" },
+			);
+			expect(lookups).toBe(0);
+			const invalid = [
+				null,
+				{ grant, eventId: one.eventId, cursor: 1 },
+				allowed,
+				{ ...proof, origin: "https://other.example.test" },
+				{ ...proof, subject: "other" },
+				...Object.keys(one).map((k) => ({
+					...proof,
+					change: { ...one, [k]: k === "cursor" ? 2 : crypto.randomUUID() },
+				})),
+				...[
+					{ outcome: "duplicate" },
+					{ outcome: "denied" },
+					{ outcome: "stale", page },
+					{ ...allowed, page: { ...page, next: alert } },
+					{
+						...allowed,
+						page: { ...page, items: [{ ...item, state: "changed" }] },
+					},
+				].map((x) => proofFor(one, x)),
+			];
+			for (response of invalid)
+				expect(await recover(sign(one))).toEqual({ status: "pending" });
+			const restart = alertSubscription(
+				b.connection,
+				other,
+				grant,
+				alert,
+				send,
+			);
+			expect(await restart(sign(one))).toEqual({ status: "pending" });
+			expect(await restart(sign(two))).toEqual({ status: "pending" });
+			expect(sends).toBe(1);
+			expect(
+				await db`select outcome,receipt from provider_alert_event`,
+			).toEqual([{ outcome: "pending", receipt: null }]);
+			response = proof;
+			const result = await recover(sign(one));
+			expect(result).toMatchObject({
+				status: "allowed",
+				eventId: one.eventId,
+				cursor: 1,
+				value: item,
+			});
+			if (result.status !== "allowed") throw Error();
+			expect(
+				await db`select outcome,receipt from provider_alert_event`,
+			).toEqual([{ outcome: "allowed", receipt: result.receipt }]);
+			expect(b.receipts).toContainEqual({
+				id: result.receipt,
+				operation: "connector.read",
+				outcome: "completed",
+			});
+			expect(await recover(sign(one))).toEqual({ status: "duplicate" });
+			expect(await restart(sign(one))).toEqual({ status: "duplicate" });
+			expect((await restart(sign(two))).status).toBe("allowed");
+			expect(lookups).toBe(invalid.length + 1);
+			expect(sends).toBe(2);
+		} finally {
+			await other.close();
+		}
+	},
+);
+
+exercise("A30 stale proof consumes only its own position", async (db) => {
+	const one = { ...change(1), revision: "a".repeat(64) };
+	const a = await fixture();
+	let calls = 0;
+	const read = alertSubscription(a.connection, db, grant, alert, async () =>
+		++calls === 1 ? null : allowed,
+	);
+	expect(await read(sign(one))).toEqual({ status: "pending" });
+	let answer: unknown = allowed;
+	const recover = alertRecovery(a.connection, db, grant, alert, async () =>
+		proofFor(one, answer),
+	);
+	expect(await recover(sign(one))).toEqual({ status: "pending" });
+	answer = { outcome: "stale" };
+	const result = await recover(sign(one));
+	expect(result.status).toBe("stale");
+	expect(result).not.toHaveProperty("value");
+	expect(await read(sign(one))).toEqual({ status: "duplicate" });
+	expect((await read(sign(change(2)))).status).toBe("allowed");
+	expect(calls).toBe(2);
+});
+
+exercise(
+	"A30 two concurrent lookups release at most one item",
+	async (db, reopen) => {
+		const one = sign(change(1));
+		const a = await fixture(),
+			b = await fixture();
+		const read = alertSubscription(
+			a.connection,
+			db,
+			grant,
+			alert,
+			async () => null,
+		);
+		expect(await read(one)).toEqual({ status: "pending" });
+		const both = Promise.withResolvers<void>();
+		let count = 0;
+		const lookup = async () => {
+			if (++count === 2) both.resolve();
+			await both.promise;
+			return proofFor(JSON.parse(one.payload));
+		};
+		const other = reopen();
+		try {
+			const first = alertRecovery(a.connection, db, grant, alert, lookup);
+			const second = alertRecovery(b.connection, other, grant, alert, lookup);
+			const results = await Promise.all([first(one), second(one)]);
+			expect(results.map((r) => r.status).sort()).toEqual([
+				"allowed",
+				"pending",
+			]);
+			expect(results.filter((r) => "value" in r)).toHaveLength(1);
+			expect(await second(one)).toEqual({ status: "duplicate" });
+			expect(count).toBe(2);
+			expect(await db`select outcome from provider_alert_event`).toEqual([
+				{ outcome: "allowed" },
+			]);
+		} finally {
+			await other.close();
+		}
+	},
+);
+
+exercise(
+	"A30 recheck scope and authority on either side of lookup",
+	async (db) => {
+		const one = change(1);
+		const a = await fixture();
+		const read = alertSubscription(
+			a.connection,
+			db,
+			grant,
+			alert,
+			async () => null,
+		);
+		expect(await read(sign(one))).toEqual({ status: "pending" });
+		let count = 0;
+		const lookup = async () => {
+			count++;
+			a.revoke();
+			return proofFor(one);
+		};
+		const denied = alertRecovery(a.connection, db, grant, alert, async () => {
+			throw new AccessDenied();
+		});
+		expect(await denied(sign(one))).toEqual({ status: "denied" });
+		const other = await fixture("other");
+		expect(
+			await alertRecovery(
+				other.connection,
+				db,
+				grant,
+				alert,
+				lookup,
+			)(sign(one)),
+		).toEqual({ status: "denied" });
+		const recover = alertRecovery(a.connection, db, grant, alert, lookup);
+		expect(await recover(sign(one))).toEqual({ status: "revoked" });
+		expect(await recover(sign(one))).toEqual({ status: "denied" });
+		expect(count).toBe(1);
+		expect(await db`select outcome,receipt from provider_alert_event`).toEqual([
+			{ outcome: "pending", receipt: null },
+		]);
+	},
+);
+
+exercise(
+	"A30 recovery cannot start a change or repeat a live receive",
+	async (db) => {
+		const a = await fixture(),
+			original = change(1),
+			signed = sign(original);
+		let lookups = 0,
+			sends = 0;
+		const recover = alertRecovery(a.connection, db, grant, alert, async () => {
+			lookups++;
+			if (lookups === 1) throw Error("Unavailable");
+			return proofFor(original);
+		});
+		expect(await recover(signed)).toEqual({ status: "pending" });
+		expect(lookups).toBe(0);
+		expect(await db`select position from provider_alert_event`).toHaveLength(0);
+		const attempts: unknown[] = [];
+		const read = alertSubscription(a.connection, db, grant, alert, async () => {
+			sends++;
+			attempts.push(await recover(signed), await recover(signed));
+			return allowed;
+		});
+		expect(await read(signed)).toEqual({ status: "pending" });
+		expect(attempts).toMatchObject([
+			{ status: "pending" },
+			{ status: "allowed", value: item },
+		]);
+		expect(await read(signed)).toEqual({ status: "duplicate" });
+		expect(await recover(signed)).toEqual({ status: "duplicate" });
+		expect(sends).toBe(1);
+		expect(lookups).toBe(2);
 	},
 );
