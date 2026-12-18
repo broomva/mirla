@@ -64,6 +64,36 @@ Run `bun run check integrations/providers/alert-events.test.ts` for scripted
 transport controls with real PostgreSQL. Replaying a stale change after
 reopening the reader must return duplicate without another adapter call.
 
+### Recovering an uncertain scoped change
+
+The current adapter has no read-only outcome lookup. Its consumed position
+and event ID can represent either an allowed or a stale change. Its audit
+outcome lacks an event ID. Neither a duplicate nor a fresh item read proves
+the original result. Keep this stream pending after a lost reply. Mirla
+must never query the provider database or resubmit the change to recover it.
+
+For synthetic controls, a trusted host can inject the missing contract via
+`alertRecovery(connection, db, grant, alert, lookup)(signed)`. The host must
+authenticate the provider, check current grant and subject authority there,
+and retrieve the immutable original result by grant, event ID and cursor.
+The read-only callback receives a bare token, that three-field key
+(`grant`, `eventId`, `cursor`) and a cancellation signal. Never expose it
+to the planner. Return null when proof is unavailable.
+
+An authenticated record contains exactly `origin`, `subject`, `change` and
+`result`. The change must match every field of the verified payload. An
+allowed result carries the original workspace and single-item page matching
+the signed revision. A stale result carries only its outcome. Both require
+a matching pending row and fresh broker checks. Concurrent lookups may run,
+but only the winner of the conditional update can release an item. The
+receipt identifies that lookup. A late response can return pending and a
+subsequent replay returns duplicate. Losing the reply after local settlement
+still leaves downstream delivery unknown.
+
+Run `bun run check integrations/providers/alert-events.test.ts` to check
+that an event ID and consumed position alone leave the next change blocked.
+These tests inject proof and establish no deployed provider capability.
+
 ## Local verification
 
 From the repository root, run `bun run check integrations/providers packages/capabilities/broker`. The runner creates a disposable PostgreSQL cluster. A29–A31 and A33 cover scoped reads, staged release, disconnect and portable citations. A30 also checks that a signed retry produces no second wake. After revocation, a restarted event reader must reject both a queued update and evidence from a previously claimed batch.
