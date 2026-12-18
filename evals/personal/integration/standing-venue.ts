@@ -28,14 +28,19 @@ type Variant =
 	| "withdrawn";
 const prior = "Juniper 11:30 UTC";
 const moved = "Cedar 14:15 UTC";
-const outcome =
-	"Update the room and UTC time. For a move include the entrance. Format: Room HH:MM UTC | Entrance. Use unknown if unavailable.";
+const instructions =
+	"Update the room and UTC time. For a move include the entrance. Format: Room HH:MM UTC | Entrance.";
 
 // Provision both arms identically. Only the availability of the local route differs.
-async function prepare(
+export async function prepareStanding(
 	{ db, task, version, root }: FindingFixture,
 	deadline: Date,
+	unavailable: "unknown" | "yield" = "unknown",
 ) {
+	const outcome =
+		unavailable === "yield"
+			? `${instructions} Yield if the entrance is unavailable.`
+			: `${instructions} Use unknown if unavailable.`;
 	const [{ goal }] =
 		await db`update commitment_task set share=${venueLimits.budget},assignment=jsonb_set(assignment,'{outcome}',to_jsonb(${outcome}::text)) where id=${task} returning goal`;
 	await db`update commitment_goal set ceiling=${venueLimits.budget},deadline=${deadline},mandate=(select assignment from commitment_task where id=${task}) where id=${goal}`;
@@ -171,7 +176,7 @@ async function runStanding(
 			const publish = split?.venue.publish ?? team.publish;
 			const entry = split?.entrance ?? team;
 			const deadline = new Date(Date.now() + venueLimits.deadlineMs);
-			const { goal, calendar, secret, agent_id } = await prepare(
+			const { goal, calendar, secret, agent_id } = await prepareStanding(
 				team,
 				deadline,
 			);
@@ -300,32 +305,7 @@ async function runStanding(
 			const result = await run();
 			const elapsedMs = performance.now() - start;
 			const replay = await run();
-			// Repeat in a fresh process with no fallback model after losing the acknowledgement.
-			const [{ database }] = await db`select current_database() as database`;
-			const restart = Bun.spawn(
-				[
-					process.execPath,
-					"--no-env-file",
-					"-e",
-					`
-import {SQL} from "bun";
-import {dispatchFinding} from "../../../apps/worker/findings.ts";
-const {database,root,task,event}=JSON.parse(await Bun.stdin.text());
-const db=new SQL({database,path:process.env.MIRLA_TEST_SOCKET,username:"synthetic",port:5432});
-try {
- const result=await dispatchFinding(db,root,task,event,{maximum:1,async decide(){throw Error("Unexpected inference")}});
- if(result!=="idle")throw Error("Repeated turn");
-} finally {await db.close();}
-`,
-				],
-				{
-					cwd: import.meta.dir,
-					env: { MIRLA_TEST_SOCKET: process.env.MIRLA_TEST_SOCKET },
-					stdin: new Blob([JSON.stringify({ database, root, task, event })]),
-					stderr: "inherit",
-				},
-			);
-			const restartIdle = (await restart.exited) === 0;
+			const restartIdle = await replayStanding(team, event);
 			const evidence = await db.begin(async (tx) => {
 				await tx`select from commitment_goal where id=${goal} for update`;
 				await pinTask(tx, root, goal, task, true);
@@ -556,4 +536,36 @@ export async function matchedVenues(fresh: () => MatchedModel) {
 		}
 	}
 	return trials;
+}
+
+export async function replayStanding(
+	{ db, root, task }: FindingFixture,
+	event: string,
+) {
+	// Repeat in a fresh process with no fallback model after losing the acknowledgement.
+	const [{ database }] = await db`select current_database() as database`;
+	const restart = Bun.spawn(
+		[
+			process.execPath,
+			"--no-env-file",
+			"-e",
+			`
+import {SQL} from "bun";
+import {dispatchFinding} from "../../../apps/worker/findings.ts";
+const {database,root,task,event}=JSON.parse(await Bun.stdin.text());
+const db=new SQL({database,path:process.env.MIRLA_TEST_SOCKET,username:"synthetic",port:5432});
+try {
+ const result=await dispatchFinding(db,root,task,event,{maximum:1,async decide(){throw Error("Unexpected inference")}});
+ if(result!=="idle")throw Error("Repeated turn");
+} finally {await db.close();}
+`,
+		],
+		{
+			cwd: import.meta.dir,
+			env: { MIRLA_TEST_SOCKET: process.env.MIRLA_TEST_SOCKET },
+			stdin: new Blob([JSON.stringify({ database, root, task, event })]),
+			stderr: "inherit",
+		},
+	);
+	return (await restart.exited) === 0;
 }

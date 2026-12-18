@@ -45,6 +45,20 @@ Run `bun run check evals/personal/integration/distributed-venue.test.ts evals/pe
 
 In the split trial Scout owns the venue and Access owns the entrance. Each publishes an approved summary from a separate project. After publication each author reopens its own bytes while the other author and planner must be denied. Compare author and revision IDs, opportunity, attempted lookup, confirmed revision, reopened artifact, grade, cost and idle replay. An exact unread guess stays pending. Keeping East after opening West fails. The fixture scripts publication and tests authorized information flow. It cannot establish autonomous collaboration or a team advantage.
 
+### Successive itinerary updates
+
+Run `bun run check evals/personal/integration/venue-sequence.test.ts evals/personal/integration/sequence-proof.test.ts evals/personal/integration/standing-venue.test.ts` with disposable PostgreSQL. Call [sequencePair](integration/venue-sequence.ts) with a factory returning two fresh [FindingModel](../../apps/worker/findings.ts) instances with the same maximum of one to four units. For one arm use `venueSequence("single" | "split", model)`. Each planner keeps one task and one report for five steps. Each authorized decision gets the current venue, prior saved plan and one optional direct entrance lookup. The sequence asks the planner to yield if the entrance is unavailable. Earlier single-update trials retain their instruction to use unknown.
+
+1. Move the venue and make East available.
+2. Replay the identical event.
+3. Publish an unrelated lighting finding.
+4. Withdraw East and move the venue again. Expect a yield and unchanged plan. Publishing here fails even if the final correction succeeds.
+5. Publish a fresh West approval and a later venue correction. The withdrawn revision must remain inaccessible.
+
+Inspect each prefix independently. Check the version chain, private calendar, calls, spend, holds, notices, stale events and fresh-process replay. `venueRevision` and `entranceRevision` describe the current scenario. `planSources` tracks the last saved version, including when the planner yields. The worker stores the venue event and version. The evaluation observer correlates the direct read with its operation in memory. The restarted process only checks duplicate dispatch. A retained plan has no new correctness credit. A guessed entrance without a read stays pending.
+
+Both arms have a twelve-unit ceiling and sixty-second deadline. The single author owns both sources in one project. Split uses two scripted authors, separate projects and distinct named approvals. The planner has no raw grants or peer question route. Only the direct read is offered. This covers local replay and withdrawal within A45 and A46. It does not exercise a human notification, independent research, process recovery of a pending decision or elapsed silence.
+
 ### Elapsed silence
 
 From a clean checkout with the [development prerequisites](../../README.md#development), run `bash scripts/check.sh silence --short`. This exercises a one-second window. Both arms should end with `status=short` and `grade=pending`. Run the [service controls](integration/silence.test.ts) and the simulated [clock checks](integration/silence-grade.test.ts) with `bun run check evals/personal/integration/silence.test.ts evals/personal/integration/silence-grade.test.ts`.
