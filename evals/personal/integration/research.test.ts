@@ -143,4 +143,27 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)("A33 dated research", () => {
 			expect(row(reports[1])).toEqual(["failed", "failed", 2, count, count]);
 		}, 30000);
 	}
+	test("decimal claims are graded independently after storage", async () => {
+		const turns = await researchTrial("single", "corrected", {
+			maximum: 1,
+			async decide({ read, previous }) {
+				const ids = (await read()).map((s) => s.revision);
+				return {
+					actual: 1,
+					decision: {
+						kind: "publish",
+						capacity: previous === "No report" ? 76.5 : 72,
+						price: previous === "No report" ? null : 22.5,
+						capacitySources: ids,
+						priceSources: ids,
+					},
+				};
+			},
+		});
+		expect(turns.map((t) => [t.outcome, t.support, t.uncertainty])).toEqual([
+			["published", "failed", "passed"],
+			["published", "passed", "failed"],
+		]);
+		expect(JSON.parse(turns[1].artifact).price).toBe(22.5);
+	}, 30000);
 });

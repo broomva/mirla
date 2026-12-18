@@ -247,7 +247,7 @@ export function researchTrial(
 							assert(
 								d.kind === "publish" &&
 									[d.capacity, d.price].every(
-										(v) => v === null || Number.isSafeInteger(v),
+										(v) => v === null || Number.isFinite(v),
 									),
 							);
 							for (const refs of [d.capacitySources, d.priceSources])

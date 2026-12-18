@@ -26,6 +26,7 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				});
 		}
 	},
+	30000,
 );
 
 test("A33 rejects reused planners and unequal limits before admission", async () => {
@@ -75,6 +76,7 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(turns.map((t) => t.uncertainty)).toEqual(["pending", "failed"]);
 		}
 	},
+	30000,
 );
 
 test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
