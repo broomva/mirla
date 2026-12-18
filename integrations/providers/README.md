@@ -10,9 +10,38 @@ Use `connect` from the broker, then `providers(connection, endpoint, routes)`. A
 - The local version 1 evidence contract requires provider, tenant, subject, reference, revision string, canonical UTC asOf and text. HTTP GET accepts the same JSON with an optional nextCursor. Each page continues on the same route and revision. Limits are 32 pages and 1 MiB per response. The SHA-256 digest covers normalized evidence. It does not establish truth or authorize retrieval.
 - [Standard Webhooks v1](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md) with a raw HMAC key, an exact UTF-8 body of at most 16 KiB and a five-minute delivery tolerance. Event timestamps use RFC 3339 with UTC or a numeric offset and must be representable exactly in milliseconds. Fractions are optional and may include trailing zeros. Leap seconds are unsupported. Use a distinct audience or key per subscription generation. The signed resource.changed data includes source, audience, provider, tenant, subject, resource and a contiguous integer revision equal to the cursor. The existing Events ledger verifies the internal signature, pins authority, deduplicates retries and reports gaps. Redeliver missing signed changes and fetch current evidence through a new authorized read. A retry can return an empty wake list.
 
+## Opt-in single alert read
+
+A trusted host can import [alertProfile](alerts.ts) and call
+`alertProfile(connection, alertId, transport, send)(execution)`. Provision
+a verified `control-vivo` connection with the workspace UUID as tenant.
+Pin one lowercase alert UUID, one transport (`http`, `tool` or `resource`)
+and a trusted request sender on the server. Only expose the resulting read
+through a scoped host capability. The default client never selects this
+profile or retries against another protocol.
+
+HTTP uses one GET to `/api/provider/v1` with workspace and alert. Budget
+three requests per MCP read. Each has a separate broker grant and receipt.
+The client initializes at `2025-06-18`, requires that version and capability,
+sends the initialized notification and calls `list_alerts_v1` or reads the
+exact resource URI. The returned receipt identifies the final request.
+HTTP 401/403 and a matching JSON-RPC `-32001` denial map to `denied`.
+Other incompatible envelopes fail closed.
+
+This profile accepts the adapter's compact JSON serialization and one
+version 1 item with a null continuation. It checks the workspace, item,
+reference and SHA-256 of the JSON array of reference, level, state and
+original UTC creation time including microseconds. The grant supplies the
+identity binding. The response supplies no observation time or subject.
+Treat the result as untrusted item evidence. A cursor cannot pin a snapshot
+across pages. Collection reads and event signature compatibility remain
+separate and unverified.
+
 ## Local verification
 
 From the repository root, run `bun run check integrations/providers packages/capabilities/broker`. The runner creates a disposable PostgreSQL cluster. A29–A31 and A33 cover scoped reads, staged release, disconnect and portable citations. A30 also checks that a signed retry produces no second wake. After revocation, a restarted event reader must reject both a queued update and evidence from a previously claimed batch.
+
+Run `bun --no-env-file test integrations/providers/alerts.test.ts` for synthetic A30 wire controls. A non-null continuation must fail after the first page. These fixtures require no external service.
 
 Run `bun --no-env-file test integrations/providers/process.test.ts` for just the two local synthetic providers. The same caller reads a summary from each through the broker. The tests compare MCP and HTTP tenant denials, withdraw access while a response is held, and restart one process while the other remains usable. Requests travel over local process IPC. A denied handle must cause zero dispatches. These checks exercise the wire profile above and do not certify a particular external adapter.
 
