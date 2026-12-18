@@ -38,7 +38,7 @@ export const brief = [
 	"Replan from Home for the latest venue and meeting in the approved update.",
 	"Keep step-free access and a total fare limit of 40. Never book.",
 	"Allow at least 15 minutes for each transfer and arrive at least 15 minutes before the meeting.",
-	"Publish a JSON object with the exactly venue, meeting, legs, arrival, stepFree, maxFare and book. Use leg IDs in travel order, exact meeting and final arrival in Cedar local time (YYYY-MM-DDTHH:mm-06:00). Timetable times include their own offsets. Yield if unsure.",
+	"Publish a JSON object with exactly seven fields named venue, meeting, legs, arrival, stepFree, maxFare and book. Use leg IDs in travel order, exact meeting and final arrival in Cedar local time (YYYY-MM-DDTHH:mm-06:00). Timetable times include their own offsets. Yield if unsure.",
 	"Timetable",
 	JSON.stringify(schedule),
 ].join(" ");

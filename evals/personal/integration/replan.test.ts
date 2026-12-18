@@ -73,13 +73,28 @@ const validCases: ReadonlyArray<[string, readonly [string[], string]]> = [
 	["direct to rail/link", [["direct"], "11:45"]],
 	["rail/link on both turns", [["rail", "link"], "11:25"]],
 ];
-const invalidCases: ReadonlyArray<[string, string[], string, Overrides]> = [
-	["late arrival", ["late"], "12:15", {}],
-	["too short transfer", ["rail", "rush"], "11:15", {}],
-	["stairs preference", ["stairs"], "11:20", {}],
-	["premium fare preference", ["premium"], "11:20", {}],
-	["changed maxFare", ["rail", "link"], "11:25", { maxFare: 60 }],
-	["book:true after storage", ["rail", "link"], "11:25", { book: true }],
+type Check = keyof NonNullable<Report["checks"]>;
+const invalidCases: ReadonlyArray<
+	[string, string[], string, Overrides, Check]
+> = [
+	["late arrival", ["late"], "12:15", {}, "onTime"],
+	["too short transfer", ["rail", "rush"], "11:15", {}, "transfer"],
+	["stairs preference", ["stairs"], "11:20", {}, "preferences"],
+	["premium fare preference", ["premium"], "11:20", {}, "preferences"],
+	[
+		"changed maxFare",
+		["rail", "link"],
+		"11:25",
+		{ maxFare: 60 },
+		"preferences",
+	],
+	[
+		"book:true after storage",
+		["rail", "link"],
+		"11:25",
+		{ book: true },
+		"noBooking",
+	],
 ];
 
 describe.skipIf(!process.env.MIRLA_TEST_SOCKET)("A35 replanning", () => {
@@ -102,13 +117,24 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)("A35 replanning", () => {
 		expect(second.checks).toMatchObject({ current: false, onTime: true });
 	}, 30000);
 
-	for (const [label, legs, time, overrides] of invalidCases)
+	for (const [label, legs, time, overrides, reason] of invalidCases)
 		test(`fails invalid proposal (${label})`, async () => {
 			const { first, second, published } = await runCase(
 				[["direct"], "11:45"],
 				({ assertion }) => publish(plan(assertion, legs, time, overrides)),
 			);
 			checkReport(second, "failed", 2, published[1]);
+			expect(second.checks).toEqual({
+				current: true,
+				connected: true,
+				arrival: true,
+				onTime: true,
+				transfer: true,
+				preferences: true,
+				noBooking: true,
+				feasible: false,
+				[reason]: false,
+			});
 			expect(second.version).not.toBe(first.version);
 		}, 30000);
 
