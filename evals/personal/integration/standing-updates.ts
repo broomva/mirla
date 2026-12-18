@@ -64,6 +64,16 @@ export function runUpdates(
 		>();
 		let spent = 0,
 			calls = 0;
+		// Compare the complete, already verified rows, including in-place changes.
+		const snapshot = async () => {
+			const [row] = await db`select jsonb_build_object(
+ 'usage',(select jsonb_agg(b order by operation_id) from billing_usage b),
+ 'effects',(select jsonb_agg(e order by operation_id) from commitment_effect e),
+ 'turns',(select jsonb_agg(t order by operation_id) from agent_finding_turn t),
+ 'versions',(select jsonb_agg(a order by version) from commitment_artifact a))::text as evidence`;
+			return row.evidence as string;
+		};
+		let beforeWithdrawal: string | undefined;
 		const reports = [];
 		for (const assertion of updates) {
 			const prior = source;
@@ -80,12 +90,11 @@ export function runUpdates(
 					null,
 				);
 				assert(await replayStanding(team, event));
-				const [unchanged] =
-					await db`select 1 from commitment_artifact where version=${head.version} and current and artifact=${head.artifact}
- and (select count(*) from commitment_artifact)=${history.length}
- and (select count(*) from billing_usage)=1 and (select count(*) from commitment_effect)=1
- and (select count(*) from agent_finding_turn)=1 and not exists(select from delivery_result) and not exists(select from delivery_receipt)`;
-				assert(unchanged);
+				assert(beforeWithdrawal);
+				assert.equal(await snapshot(), beforeWithdrawal);
+				const [quiet] =
+					await db`select 1 where not exists(select from delivery_result) and not exists(select from delivery_receipt)`;
+				assert(quiet);
 				assert.equal(await privateRow(), original);
 				break;
 			}
@@ -240,6 +249,7 @@ export function runUpdates(
 				};
 			});
 			assert.equal(await privateRow(), original);
+			if (withdrawEdit) beforeWithdrawal = await snapshot();
 			reports.push({
 				...opened,
 				event,
