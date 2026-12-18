@@ -260,10 +260,10 @@ and benchmark keep their own accounting and coverage.
 
 ## Paired local effort (A32)
 
-Run `bun run check evals/personal/integration/paired-effort.test.ts evals/personal/integration/effort-contention.test.ts evals/personal/portfolio.test.ts`.
+Run `bun run check evals/personal/integration/paired-effort.test.ts evals/personal/integration/effort-contention.test.ts evals/personal/integration/effort-prefix.test.ts evals/personal/portfolio.test.ts`.
 Pass a fresh async planner factory to [runEffortPair](integration/paired-effort.ts).
 Both synthetic workers have the same grants, publication tool and six-unit
-limit in separate disposable databases. Only the signed entries vary.
+limit in separate disposable databases. Only the signed entries vary. No proper prefix has the full sum.
 The planner can save a final total, write a draft, request effort or yield.
 Default inference and each publication cost one synthetic unit. Deep
 inference costs three. Unsupported effort produces feedback. When deep

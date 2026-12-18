@@ -228,7 +228,7 @@ export async function runEffortPair(make: () => Planner) {
 	return {
 		easy: await trial([11, -3], easy),
 		difficult: await trial(
-			[11, -3, 17, -8, 25, -19, 6, -12, 14, -9, 3, -2],
+			[11, -3, 17, -8, 25, -19, 6, -12, 14, -9, 3, -7],
 			difficult,
 		),
 	};
