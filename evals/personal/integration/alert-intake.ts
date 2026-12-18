@@ -34,14 +34,16 @@ export function intakeState(
 	origin: string,
 	grant: string,
 ) {
-	async function inspect(): Promise<Allowance | "invalid" | null> {
+	async function inspect(
+		mode: "accept" | "dispatch",
+	): Promise<Allowance | "invalid" | null> {
 		// One dedicated grant per database. Reject incomplete or altered history.
 		const rows =
 			await db`select s.position::text as cursor,s.event_id as "eventId",s.revision,s.receipt,s.outcome,
  (s.origin=${origin} and s.grant_id=${grant} and s.scope=${scope}
  and to_jsonb(s)=to_jsonb(p)) as intact
  from alert_settlement s full join provider_alert_event p using(origin,grant_id,position)
- where p.outcome is distinct from 'pending' or s.position is not null order by s.position`;
+ where ${mode === "dispatch"} or p.outcome is distinct from 'pending' or s.position is not null order by s.position`;
 		const allowed: Allowance[] = [];
 		let position = 0;
 		for (const row of rows) {

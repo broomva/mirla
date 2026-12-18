@@ -294,7 +294,7 @@ local(
 			expect(await b.accept(one.signed)).toBe("pending");
 			expect(await b.accept(one.signed, "recover")).toBe("pending");
 			expect(await b.accept(event(2).signed)).toBe("pending");
-			expect(await b.dispatch()).toBe("idle");
+			expect(await b.dispatch()).toBe("pending");
 			expect(calls).toEqual({ events: 1, reads: 0 });
 			b.close();
 			expect(await db`select from personal_change`).toHaveLength(0);
@@ -557,6 +557,37 @@ local(
 			expect(await db`select from billing_usage`).toHaveLength(1);
 			expect(calls).toEqual({ events: 1, reads: 1 });
 			w.close();
+		}),
+	30000,
+);
+
+local(
+	"A30 disconnect during receipt confirmation prevents publication",
+	async () =>
+		withAlertWatch(async (db, ctx) => {
+			const { event, trial } = example();
+			const w = await openAlertWatch(db, ctx, trial);
+			if (!w) throw Error();
+			await w.book();
+			expect(await w.accept(event(1).signed)).toBe("queued");
+			let dispatched: ReturnType<typeof w.dispatch> | undefined;
+			await db.begin(async (tx) => {
+				await tx`select from provider_alert_event for update`;
+				dispatched = w.dispatch();
+				const deadline = Date.now() + 5000;
+				while (true) {
+					const [blocked] =
+						await tx`select from pg_stat_activity where datname=current_database() and pg_backend_pid()=any(pg_blocking_pids(pid))`;
+					if (blocked) break;
+					if (Date.now() > deadline) throw Error("No receipt lock wait");
+					await Bun.sleep(10);
+				}
+				w.close();
+			});
+			expect(await dispatched).toBe("pending");
+			expect(
+				await db`select from commitment_artifact where resource like 'alert/%'`,
+			).toHaveLength(0);
 		}),
 	30000,
 );

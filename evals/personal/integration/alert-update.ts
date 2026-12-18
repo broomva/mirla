@@ -176,7 +176,6 @@ export async function openAlertWatch(
 							);
 							assert.deepEqual(reopened, proof);
 							if (
-								connection.signal.aborted ||
 								!(await confirmed(
 									tx,
 									{
@@ -187,7 +186,8 @@ export async function openAlertWatch(
 										version: change.version,
 									},
 									live.receipt,
-								))
+								)) ||
+								connection.signal.aborted
 							)
 								return pending;
 							const note = JSON.stringify({
@@ -260,7 +260,7 @@ export async function openAlertWatch(
 					const read = mode === "receive" ? intake : recover;
 					if (!read || !(await watching())) return "pending";
 					let currentReceipt: string | undefined;
-					let allowance = await inspect();
+					let allowance = await inspect("accept");
 					if (allowance === "invalid") return "pending";
 					const [busy] =
 						await tx`select from commitment_event where not processed limit 1`;
@@ -291,7 +291,7 @@ export async function openAlertWatch(
 					} else {
 						const result = await read(signed);
 						if (result.status !== "allowed") return result.status;
-						allowance = await inspect();
+						allowance = await inspect("accept");
 						if (
 							!allowance ||
 							allowance === "invalid" ||
@@ -335,12 +335,13 @@ export async function openAlertWatch(
 				});
 		},
 		async dispatch() {
-			if (!(await watching()) || (await inspect())) return "pending";
+			if (!(await watching()) || (await inspect("dispatch"))) return "pending";
 			let saved = false;
 			const { status } = await worker(() => {
 				saved = true;
 			}).dispatch(connection.signal);
-			if (status === "idle") return (await inspect()) ? "pending" : status;
+			if (status === "idle")
+				return (await inspect("dispatch")) ? "pending" : status;
 			return status === "waiting" && saved ? status : "pending";
 		},
 	};
