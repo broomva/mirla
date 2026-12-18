@@ -47,7 +47,7 @@ In the split trial Scout owns the venue and Access owns the entrance. Each publi
 
 ### Successive itinerary updates
 
-Run `bun run check evals/personal/integration/venue-sequence.test.ts evals/personal/integration/sequence-proof.test.ts evals/personal/integration/standing-venue.test.ts` with disposable PostgreSQL. Call [sequencePair](integration/venue-sequence.ts) with a factory returning two fresh [FindingModel](../../apps/worker/findings.ts) instances with the same maximum of one to four units. For one arm use `venueSequence("single" | "split", model)`. Each planner keeps one task and one report for five steps. Each authorized decision gets the current venue, prior saved plan and one optional direct entrance lookup. The model can publish or yield.
+Run `bun run check evals/personal/integration/venue-sequence.test.ts evals/personal/integration/sequence-proof.test.ts evals/personal/integration/standing-venue.test.ts` with disposable PostgreSQL. Call [sequencePair](integration/venue-sequence.ts) with a factory returning two fresh [FindingModel](../../apps/worker/findings.ts) instances with the same maximum of one to four units. For one arm use `venueSequence("single" | "split", model)`. Each planner keeps one task and one report for five steps. Each authorized decision gets the current venue, prior saved plan and one optional direct entrance lookup. The sequence asks the planner to yield if the entrance is unavailable. Earlier single-update trials retain their instruction to use unknown.
 
 1. Move the venue and make East available.
 2. Replay the identical event.

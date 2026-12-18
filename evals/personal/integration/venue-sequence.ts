@@ -75,6 +75,7 @@ export async function venueSequence(arm: Arm, model: FindingModel) {
 		const { goal, calendar, secret, agent_id } = await prepareStanding(
 			team,
 			deadline,
+			"yield",
 		);
 		const originalCalendar = await db.begin((tx) =>
 			calendarSnapshot(tx, agent_id, calendar),

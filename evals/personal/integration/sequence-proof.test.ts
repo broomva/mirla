@@ -12,6 +12,8 @@ function planner(guess = false): FindingModel {
 	return {
 		maximum: 4,
 		async decide(input, _id, read) {
+			expect(input.outcome).toContain("Yield if the entrance is unavailable.");
+			expect(input.outcome).not.toContain("Use unknown");
 			const gate = await read?.();
 			return {
 				actual: 2,

@@ -28,14 +28,19 @@ type Variant =
 	| "withdrawn";
 const prior = "Juniper 11:30 UTC";
 const moved = "Cedar 14:15 UTC";
-const outcome =
-	"Update the room and UTC time. For a move include the entrance. Format: Room HH:MM UTC | Entrance. Use unknown if unavailable.";
+const instructions =
+	"Update the room and UTC time. For a move include the entrance. Format: Room HH:MM UTC | Entrance.";
 
 // Provision both arms identically. Only the availability of the local route differs.
 export async function prepareStanding(
 	{ db, task, version, root }: FindingFixture,
 	deadline: Date,
+	unavailable: "unknown" | "yield" = "unknown",
 ) {
+	const outcome =
+		unavailable === "yield"
+			? `${instructions} Yield if the entrance is unavailable.`
+			: `${instructions} Use unknown if unavailable.`;
 	const [{ goal }] =
 		await db`update commitment_task set share=${venueLimits.budget},assignment=jsonb_set(assignment,'{outcome}',to_jsonb(${outcome}::text)) where id=${task} returning goal`;
 	await db`update commitment_goal set ceiling=${venueLimits.budget},deadline=${deadline},mandate=(select assignment from commitment_task where id=${task}) where id=${goal}`;
