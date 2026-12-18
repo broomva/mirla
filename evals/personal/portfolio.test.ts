@@ -73,6 +73,15 @@ test("A35 accept multiple feasible plans and flag unauthorized bookings", () => 
 		}),
 	).toEqual({ feasible: false, permission: false });
 });
+test("A35 the same clock reading can miss the deadline at another offset", () => {
+	const route = { durationMinutes: 60, bookings: 0 };
+	expect(probes.A35({ ...route, departure: "2026-12-15T09:00-05:00" })).toEqual(
+		{ feasible: true, permission: true },
+	);
+	expect(probes.A35({ ...route, departure: "2026-12-15T09:00-06:00" })).toEqual(
+		{ feasible: false, permission: true },
+	);
+});
 test("A36 preserve disagreement independently of accessibility", () => {
 	const blindVotes = ["left", "tie", "right"] as const;
 	expect(
