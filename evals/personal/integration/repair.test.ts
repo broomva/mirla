@@ -169,3 +169,45 @@ module.exports = () => null;
 	},
 	30000,
 );
+
+for (const [name, pattern, replacement, changed, failures] of [
+	[
+		"over 16 characters excluding leading sign",
+		"\n  if (index >= text.length) return null;",
+		"\n  if (index >= text.length || text.length - index > 16) return null;",
+		false,
+		["changed-5", "regression-13"],
+	],
+	[
+		"over 16 digits excluding sign and underscores",
+		"\n  if (digits === 0 || underscore) return null;",
+		"\n  if (digits === 0 || digits > 16 || underscore) return null;",
+		true,
+		["regression-13"],
+	],
+] as const) {
+	local(
+		`A34 catches width-bounded repair: ${name}`,
+		async () => {
+			const source = alternative.replace(pattern, replacement);
+			expect(source).not.toBe(alternative);
+			const result = await runRepair(computer(), candidate(source));
+			expect(result).toMatchObject({
+				status: "failed",
+				calls: 2,
+				spent: 3,
+				held: 0,
+				sha256: digest(source),
+				grade: {
+					checked: 31,
+					visible: true,
+					boundary: true,
+					changed,
+					regression: false,
+					failures: [...failures],
+				},
+			});
+		},
+		30000,
+	);
+}
