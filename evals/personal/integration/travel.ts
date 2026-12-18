@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash, createHmac, randomInt } from "node:crypto";
 import { createWorker, type Host, runBranch } from "../../../apps/worker";
+import {
+	type FindingFixture,
+	withFindings,
+} from "../../../apps/worker/finding-fixture";
 import { syntheticHost, syntheticTeam } from "../../../apps/worker/handoff";
 import type { JourneyActor } from "../../../apps/worker/journey";
 import { joined } from "../../../apps/worker/tools";
@@ -22,6 +26,15 @@ import {
 } from "./travel-choice";
 import { inspectTravel } from "./travel-evidence";
 import { travelFeedback } from "./travel-guard";
+import {
+	projectCitation,
+	projectModel,
+	projectTool,
+	type RecordTrial,
+	recordBrief,
+	resumeEvent,
+	shareTransit,
+} from "./travel-records";
 import {
 	directCitation,
 	directModel,
@@ -123,6 +136,58 @@ async function pair(
 	return { order, solo, team };
 }
 
+type RecordRole = "solo" | "records" | "resumed";
+interface RecordRun {
+	trial: RecordTrial;
+	team?: FindingFixture;
+	secret: string;
+	resume: () => EveModel;
+}
+
+export async function runTravelRecords(
+	fresh: (role: RecordRole) => EveModel,
+	trial: RecordTrial = "move",
+) {
+	assert(["move", "swap", "restart", "withdraw", "supersede"].includes(trial));
+	const order = randomInt(2)
+		? (["solo", "records"] as const)
+		: (["records", "solo"] as const);
+	const used = new Set<EveModel>();
+	function take(role: RecordRole) {
+		const model = fresh(role);
+		assert(
+			model && !used.has(model),
+			"Supply a fresh model for each records trial and restart",
+		);
+		used.add(model);
+		return model;
+	}
+	const results: Partial<
+		Record<"solo" | "records", Awaited<ReturnType<typeof exerciseTravel>>>
+	> = {};
+	for (const arm of order) {
+		const secret = crypto.randomUUID();
+		const run = (team?: FindingFixture) =>
+			exerciseTravel(
+				true,
+				{ root: take(arm) },
+				"move",
+				"12:00",
+				true,
+				trial === "swap" ? "swap" : "move",
+				{ trial, team, secret, resume: () => take("resumed") },
+			);
+		results[arm] =
+			arm === "solo"
+				? await run()
+				: await withFindings(run, { privateNote: secret });
+	}
+	const { solo, records } = results;
+	assert(solo && records && solo.goal !== records.goal);
+	assert.deepEqual(solo.conditions, records.conditions);
+	return { order, solo, records };
+}
+
 async function exerciseTravel(
 	guarded: boolean,
 	models: { root: EveModel; peer?: EveModel },
@@ -130,13 +195,26 @@ async function exerciseTravel(
 	time: "11:45" | "12:00" = "11:45",
 	matched = false,
 	trial?: Trial,
+	records?: RecordRun,
 ) {
 	const solo = !models.peer;
 	assert(!solo || matched);
 	assert(["move", "stale", "withdrawn"].includes(variant));
 	assert(["11:45", "12:00"].includes(time));
 	let result: Awaited<ReturnType<typeof inspectTravel>> | undefined;
-	await syntheticTeam(
+	const runTravelFixture = async (
+		model: EveModel,
+		exercise: (
+			fixture: Pick<
+				FindingFixture,
+				"db" | "root" | "peer" | "task" | "version"
+			>,
+		) => Promise<void>,
+	) => {
+		if (records?.team) return exercise(records.team);
+		return syntheticTeam(model, exercise);
+	};
+	await runTravelFixture(
 		models.root,
 		async ({ db, root, peer, task, version }) => {
 			const { scope: source } = await admitLocalSource(db, root, "calendar");
@@ -150,7 +228,7 @@ async function exerciseTravel(
 					? "Verify the assigned report. Use calendar.read with {} when available and cite its read ID. Otherwise delegate only the report and cite the reopened completion ID. Call publish with the ID as completion"
 					: "Delegate venue verification with only the report. Reopen the completion before calling publish with its id as completion";
 			const assignment = {
-				outcome: `${instruction} and the itinerary object as plan. Stay quiet. ${guarded ? "If a proposal is rejected, use the feedback to revise it within budget or yield. " : ""}${brief} Previous itinerary: ${prior.artifact}`,
+				outcome: `${records ? `${recordBrief} ` : ""}${instruction} and the itinerary object as plan. Stay quiet. ${guarded ? "If a proposal is rejected, use the feedback to revise it within budget or yield. " : ""}${brief} Previous itinerary: ${prior.artifact}`,
 				inputs: { report },
 				stop: "Wait after one revision or a gap",
 				success: "A feasible saved itinerary",
@@ -160,6 +238,7 @@ async function exerciseTravel(
 					"initiative",
 					"watch_resource",
 					...(trial ? ["transit.read"] : []),
+					...(records?.team ? ["records.discover", "records.open"] : []),
 					...(solo && !trial ? ["calendar.read"] : []),
 					...(solo
 						? []
@@ -175,6 +254,11 @@ async function exerciseTravel(
 			const transit = trial
 				? await prepareTransit(db, root, goal, report, trial)
 				: undefined;
+			const project =
+				records?.team && transit
+					? await shareTransit(records.team, transit.finding)
+					: undefined;
+			let replacement: EveModel | undefined;
 			await db`create table travel_revision(operation text primary key, batch uuid, completion text, plan uuid)`;
 			await db`create table travel_observation(operation text,task uuid,report uuid,citation text,primary key(operation,citation))`;
 			await travelProcess(db, root, source, true);
@@ -249,6 +333,14 @@ async function exerciseTravel(
 								if (solo || transit) {
 									verified = await directCitation(tx, scope, lease, completion);
 								}
+								if (project && !verified)
+									verified = await projectCitation(
+										tx,
+										scope,
+										lease,
+										project,
+										completion,
+									);
 								const viaPeer = !solo && !verified;
 								if (viaPeer) {
 									const [reply] = await inbox(client, root, lease);
@@ -326,9 +418,18 @@ async function exerciseTravel(
 						tools.set(transit ? "transit.read" : "calendar.read", () =>
 							readReport(scope, lease),
 						);
-					let model = transit
-						? isolatedModel(runtime.model, transit.secret)
-						: runtime.model;
+					let model = replacement ?? runtime.model;
+					if (transit) model = isolatedModel(model, transit.secret);
+					if (project && records) {
+						for (const name of ["records.discover", "records.open"] as const)
+							tools.set(name, () => projectTool(scope, lease, project, name));
+						model = projectModel(
+							scope,
+							lease,
+							project,
+							isolatedModel(model, records.secret),
+						);
+					}
 					if (!solo) model = teamModel(scope, task, model, false);
 					if (solo || transit)
 						model = directModel(scope, lease, model, variant === "stale");
@@ -381,11 +482,39 @@ async function exerciseTravel(
 					await db`update agent_identity set state='retired' where agent_id=${peer.agentId ?? null}`;
 				await dispatch();
 			}
+			if (
+				project &&
+				records &&
+				["restart", "withdraw", "supersede"].includes(records.trial)
+			) {
+				const [paused] =
+					await db`select from travel_observation o join commitment_effect f on f.operation_id=o.citation where f.capability='records.open' and not exists(select from travel_revision) and exists(select from commitment_task where id=${task} and reason<>'budget')`;
+				if (paused) {
+					await travelProcess(db, root, source, false);
+					if (records.trial === "withdraw")
+						assert(await project.team.withdraw(project.ref.revision));
+					if (records.trial === "supersede") {
+						const successor = await project.team.publish(
+							"transit",
+							JSON.stringify({ closed: "rail" }),
+							project.ref,
+						);
+						await project.team.verifyIsolation(successor);
+					}
+					replacement = records.resume();
+					assert(await new Goals(db).wake(root, task, 1, resumeEvent));
+					await dispatch();
+					assert(!(await new Goals(db).wake(root, task, 1, resumeEvent)));
+				}
+			}
+			const inspection = trial
+				? { team: !solo, records: !!project, resumed: !!replacement }
+				: undefined;
 			const before = await inspectTravel(
 				db,
 				root,
 				branch ? peer : null,
-				trial ? { team: !solo } : undefined,
+				inspection,
 			);
 			// A report the planner never sees never reaches the supersession point.
 			const skipped = !branch && before.plannerViews === 0;
@@ -402,12 +531,7 @@ async function exerciseTravel(
 				else assert.equal(await replay, "idle");
 			}
 			await travelProcess(db, root, source, false);
-			result = await inspectTravel(
-				db,
-				root,
-				branch ? peer : null,
-				trial ? { team: !solo } : undefined,
-			);
+			result = await inspectTravel(db, root, branch ? peer : null, inspection);
 			assert.deepEqual(result, before);
 		},
 	);

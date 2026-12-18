@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import type { SQL } from "bun";
 import type { Execution } from "../../../packages/identity";
 import { checkPlan, initialPlan } from "./replan-grade";
+import { inspectProject } from "./travel-record-proof";
 
 // A receipt shows that verification happened. Only the saved publication
 // establishes which verification the planner used.
@@ -26,7 +27,7 @@ export async function inspectTravel(
 	db: SQL,
 	root: Execution,
 	peer: Execution | null,
-	choice?: { team: boolean },
+	choice?: { team: boolean; records?: boolean; resumed?: boolean },
 ) {
 	const [{ active: peerActive }] = !peer
 		? [{ active: null }]
@@ -116,6 +117,8 @@ export async function inspectTravel(
 			assert.equal(t.appointment, appointment);
 			assert(t.tools.includes("transit.read"));
 			assert.equal(t.tools.includes("agents.delegate"), choice.team);
+			for (const tool of ["records.discover", "records.open"])
+				assert.equal(t.tools.includes(tool), !!choice.records);
 		}
 	}
 	const observations =
@@ -137,7 +140,11 @@ export async function inspectTravel(
 		await db`select event_id from commitment_event where task=${planner.id} and revision=${revision} and processed order by event_id`;
 	assert.deepEqual(
 		wakeups.map((row: { event_id: string }) => row.event_id).sort(),
-		peer ? [batch, `child/${child.id}`].sort() : [batch],
+		peer
+			? [batch, `child/${child.id}`].sort()
+			: choice?.resumed
+				? [batch, "travel/recheck"].sort()
+				: [batch],
 	);
 	const ledger =
 		await db`select operation_id,b.state,b.invalid,b.spent::int,b.held::int,b.person_id,b.workspace_id,b.goal_id,f.task,f.capability,f.evidence
@@ -174,7 +181,17 @@ export async function inspectTravel(
 	assert(reads.length <= (peer && !choice ? 0 : 1));
 	const direct = reads[0]?.operation_id;
 	const publications = await db`select * from travel_revision`;
-	const citation = publicationCitation(publications[0], direct, handoff);
+	const project = choice?.records
+		? await inspectProject(db, root, planner.id, source.artifact)
+		: null;
+	const citation = publicationCitation(
+		publications[0],
+		direct,
+		project?.opened ?? handoff,
+	);
+	if (project?.opened && publications.length && citation === project.opened)
+		assert(project.recordCurrent);
+
 	if (peer) {
 		required.push(
 			[
@@ -208,7 +225,12 @@ export async function inspectTravel(
 		assert.equal(row.capability, "compute");
 		assert.equal(row.report, report);
 		if (row.task === child?.id) assert.equal(row.citation, request.id);
-		else assert(row.citation === handoff || row.citation === direct);
+		else
+			assert(
+				row.citation === handoff ||
+					row.citation === direct ||
+					row.citation === project?.opened,
+			);
 	}
 	const plannerViews = new Set(
 		exposures
@@ -343,6 +365,11 @@ export async function inspectTravel(
 		completion: citation,
 		stopReason: planner.reason,
 		directReads: reads.length,
+		discoveries: project?.discovery ? 1 : 0,
+		opens: project?.opened ? 1 : 0,
+		project,
+		resumed: !!choice?.resumed,
+		publishedCitation: publications[0]?.completion ?? null,
 		plannerViews,
 		verifierViews,
 		exposures: [...exposures],
