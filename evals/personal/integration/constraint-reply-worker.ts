@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { SQL } from "bun";
 import { createWorker, type Host } from "../../../apps/worker";
 import { scripted, syntheticHost } from "../../../apps/worker/handoff";
+import { joined } from "../../../apps/worker/tools";
 import { Goals } from "../../../packages/commitments/goals";
 import { Delivery } from "../../../packages/delivery";
 import type { Execution } from "../../../packages/identity";
@@ -55,19 +56,27 @@ async function dispatch(db: SQL, root: Execution, phase: Phase) {
 						lookups.push(id);
 						// An unavailable proof source cannot establish either outcome.
 						if (phase === "unavailable") return null;
-						const [receipt] = await db`select from delivery_receipt r
+						// A later wake is not itself evidence. Require the exact receipt
+						// observed for this signal and pin it through Delivery.lookup.
+						return db.begin(async (tx) => {
+							const [receipt] = await tx`select from delivery_receipt r
  join delivery_result d on d.id=r.result and d.goal=r.goal and d.evidence=r.evidence
  join reply_attempt q on q.operation=r.operation_id and q.result=d.id and q.fence=d.fence
  and q.execution=${root.executionId} and q.link=r.link
  join commitment_task t on t.goal=d.goal and t.id=${lease.task}
  join commitment_effect f on f.task=t.id and f.operation_id=r.operation_id
+ join billing_receipts b on b.operation_id=f.operation_id and not b.invalid
  join commitment_artifact a on a.goal=t.goal and a.version::text=d.evidence
  where r.operation_id=${id} and f.capability='notify' and f.revision=${lease.revision}
  and d.goal_revision=f.revision and d.grant_revision=${root.grantRevision}
  and r.channel='local' and r.outcome in ('accepted','denied')
  and a.version=${version} and a.base=${assignment.inputs.report} and a.current and not a.conflict
- and a.resource='report' and a.artifact=d.artifact`;
-						return receipt ? delivery.lookup(id) : null;
+ and a.resource='report' and a.artifact=d.artifact
+ and (b.state='started' or (b.state='pending' and exists(
+ select from reply_proof p where p.signal=${events.length === 1 && events[0].startsWith(`receipt/${id}/`) ? events[0] : null}
+ and p.receipt=to_jsonb(r) for share))) for share of r,d,q,a`;
+							return receipt ? new Delivery(joined(tx)).lookup(id) : null;
+						});
 					},
 				};
 			assert.deepEqual(events, [`reply/${version}`]);

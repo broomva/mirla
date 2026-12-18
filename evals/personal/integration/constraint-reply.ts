@@ -2,10 +2,16 @@ import assert from "node:assert/strict";
 import type { SQL } from "bun";
 import { Goals } from "../../../packages/commitments/goals";
 import type { Execution } from "../../../packages/identity";
+import {
+	type LateCase,
+	lateCases,
+	lateReceipt,
+	prepareProof,
+} from "./constraint-late";
 import { replyProcess, withdraw } from "./constraint-reply-worker";
 
 export type ReplyCase =
-	"match" | "unavailable" | "withdraw-before" | "withdraw-after";
+	"match" | "unavailable" | "withdraw-before" | "withdraw-after" | LateCase;
 
 export async function exerciseReply(
 	db: SQL,
@@ -16,10 +22,16 @@ export async function exerciseReply(
 	mode: ReplyCase,
 ) {
 	assert(
-		["match", "unavailable", "withdraw-before", "withdraw-after"].includes(
-			mode,
-		),
+		[
+			"match",
+			"unavailable",
+			"withdraw-before",
+			"withdraw-after",
+			...lateCases,
+		].includes(mode),
 	);
+	const late = lateCases.find((value) => value === mode);
+	await prepareProof(db);
 	const [file] =
 		await db`select version,artifact,goal from commitment_artifact where current and not conflict and resource='report' and base=${base}`;
 	assert.equal(file.artifact, expected);
@@ -40,6 +52,7 @@ export async function exerciseReply(
 	const goals = new Goals(db);
 	assert(await goals.wake(root, task, 2, `reply/${version}`));
 	await replyProcess(db, root, mode === "withdraw-before" ? mode : "send");
+	let withdrawn = false;
 	const denied = mode === "withdraw-before";
 	const [dead] =
 		await db`select fence from commitment_task where id=${task} and lease_end>clock_timestamp()`;
@@ -77,8 +90,14 @@ export async function exerciseReply(
 	};
 	const committed = await sink();
 	const operation: string = committed.r.operation_id;
+	const otherOperations = async () =>
+		(await ledger()).filter(
+			(row: { operation_id: string }) => row.operation_id !== operation,
+		);
+	const baseline = await otherOperations();
 	async function inspect(state: "started" | "pending" | "settled") {
 		assert.deepEqual(await sink(), committed);
+		assert.deepEqual(await otherOperations(), baseline);
 		const rows = await ledger();
 		assert.equal(rows.length, 8);
 		const extra = rows.filter(
@@ -141,7 +160,8 @@ export async function exerciseReply(
 			assert.equal(current.reply_execution, null);
 			assert.equal(current.reply_fence, null);
 		}
-		if (denied || mode === "withdraw-after") assert(current.revoked_at);
+		if (denied || mode === "withdraw-after" || withdrawn)
+			assert(current.revoked_at);
 		return {
 			spent: rows.reduce(
 				(n: number, r: { spent: number | null }) => n + (r.spent ?? 0),
@@ -162,7 +182,7 @@ export async function exerciseReply(
 		await db`update commitment_task set lease_end=clock_timestamp()-interval '1 second'
  where id=${task} and fence=${dead.fence} and lease_end>clock_timestamp() returning id`;
 	assert.equal(expired.length, 1);
-	const missing = mode === "unavailable";
+	const missing = mode === "unavailable" || !!late;
 	const recovered = await replyProcess(
 		db,
 		root,
@@ -179,14 +199,21 @@ export async function exerciseReply(
 		lookups: [],
 		claims: 0,
 	});
-	const usage = await inspect(missing ? "pending" : "settled");
+	const initial = await inspect(missing ? "pending" : "settled");
+	withdrawn = mode === "late-withdrawn";
+	const history = late
+		? await lateReceipt(db, root, task, operation, base, late, inspect)
+		: [];
+	const usage = history.at(-1) ?? initial;
 	return {
-		...usage,
+		spent: usage.spent,
+		held: usage.held,
+		...(late ? { initial, history } : {}),
 		version,
 		artifact: expected,
 		attempts: committed.attempts,
 		accepted: committed.r.outcome === "accepted" ? 1 : 0,
-		status: missing ? "pending" : denied ? "denied" : "accepted",
+		status: usage.held ? "pending" : denied ? "denied" : "accepted",
 		operation,
 	};
 }
