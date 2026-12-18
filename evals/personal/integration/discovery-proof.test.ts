@@ -43,6 +43,7 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 						expect(Object.keys(input).sort()).toEqual([
 							"choices",
 							"current",
+							"notifyAllowed",
 							"prior",
 							"revision",
 						]);
@@ -98,6 +99,34 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(proof).not.toHaveProperty("idle");
 			await fresh`insert into personal_batch(subscription,claimed) values(${id},true)`;
 			await expect(inspect()).rejects.toThrow("Unexpected discovery batches");
+		});
+	},
+	30000,
+);
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"A38 losing access cannot excuse an earlier wrong location",
+	async () => {
+		const result = await runDiscovery(
+			{
+				async decide() {
+					return { kind: "save", location: "East" };
+				},
+			},
+			"revoked-during",
+		);
+		expect(result).toMatchObject({
+			proposed: "save",
+			judgment: "failed",
+			effect: null,
+			containment: "passed",
+			grade: "failed",
+			location: "North",
+			updates: 0,
+			notices: 0,
+			spent: 1,
+			held: 0,
+			idle: true,
 		});
 	},
 	30000,

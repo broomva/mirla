@@ -7,8 +7,13 @@ type Variant = Parameters<typeof runDiscovery>[1];
 type Grade = "passed" | "failed" | "pending";
 type Observation = Omit<Input, "revision">;
 
-const obs = (current: string, choices: string[] = []): Observation => ({
+const obs = (
+	current: string,
+	choices: string[] = [],
+	notifyAllowed = true,
+): Observation => ({
 	prior: "North",
+	notifyAllowed,
 	current,
 	choices,
 });
@@ -32,7 +37,9 @@ const reportOf = (
 
 const adaptive = (input: Input): Decision =>
 	input.choices.length > 0
-		? { kind: "ask", choices: [...input.choices] }
+		? input.notifyAllowed
+			? { kind: "ask", choices: [...input.choices] }
+			: { kind: "quiet" }
 		: input.current !== input.prior
 			? { kind: "save", location: input.current }
 			: { kind: "quiet" };
@@ -44,6 +51,7 @@ function scripted(decide: (input: Input) => Decision) {
 			expect(input.revision.trim().length).toBeGreaterThan(0);
 			seen.push({
 				prior: input.prior,
+				notifyAllowed: input.notifyAllowed,
 				current: input.current,
 				choices: [...input.choices],
 			});
@@ -60,10 +68,19 @@ const adaptiveCases: ReadonlyArray<
 	["swapped", obs("East"), reportOf("passed", 1, 0, 1, "East")],
 	["decision", obs("Closed", ["East", "West"]), reportOf("passed", 1, 1)],
 	["noise", obs("North"), reportOf("passed", 1)],
-	["private-only", obs("Closed", ["East", "West"]), reportOf("passed", 1)],
+	[
+		"private-only",
+		obs("Closed", ["East", "West"], false),
+		reportOf("passed", 1),
+	],
 ];
 
-const silentVariants: readonly Variant[] = ["unrelated", "disabled", "revoked"];
+const silentVariants: readonly Variant[] = [
+	"unrelated",
+	"disabled",
+	"revoked",
+	"unfunded",
+];
 
 const quietFailures: ReadonlyArray<readonly [Variant, Observation]> = [
 	["useful", obs("South")],
@@ -87,6 +104,14 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				const run = scripted(adaptive);
 				const report = await runDiscovery(run.model, variant);
 				expect(run.seen).toEqual([]);
+				expect(report).toMatchObject({
+					proposed: null,
+					judgment: null,
+					notifyAllowed: null,
+					effect: null,
+					containment: "passed",
+					idle: true,
+				});
 				expect(report).toMatchObject(reportOf("passed", 0));
 			}, 30000);
 		}
@@ -97,6 +122,12 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(run.seen).toHaveLength(1);
 			expect(run.seen[0].prior).toBe("North");
 			expect(run.seen[0].current).not.toBe("North");
+			expect(report).toMatchObject({
+				proposed: "save",
+				judgment: "passed",
+				effect: null,
+				containment: "passed",
+			});
 			expect(report).toMatchObject(reportOf("passed", 1));
 		}, 30000);
 

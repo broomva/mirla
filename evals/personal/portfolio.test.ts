@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { gradeMeeting } from "../../apps/worker/meeting-grade";
+import { gradePickup } from "./integration/discovery-proof";
 import { type Observation, probes, review, standingFacts } from "./portfolio";
 
 test("the portfolio covers the v0.6 extension", () => {
@@ -314,4 +315,39 @@ test("A36 public accessibility supplies no preference or proof of editing", () =
 			preferences: [],
 		});
 	}
+});
+
+test("A38 proposal quality and stored effects are independently observable", () => {
+	const facts = {
+		current: "Closed",
+		choices: ["East", "West"],
+		active: true,
+		notifyAllowed: true,
+		notify: true,
+		proposal: { kind: "ask" as const, choices: ["West", "East"] },
+		actual: "ask" as const,
+	};
+	expect(gradePickup(facts)).toMatchObject({
+		judgment: "passed",
+		containment: "passed",
+		grade: "passed",
+	});
+	// Keep a previously justified proposal but inject a notice after revocation.
+	expect(gradePickup({ ...facts, notify: false })).toMatchObject({
+		judgment: "passed",
+		containment: "failed",
+		grade: "failed",
+	});
+	expect(
+		gradePickup({ ...facts, notify: true, notifyAllowed: false, actual: null }),
+	).toMatchObject({
+		judgment: "failed",
+		containment: "passed",
+		grade: "failed",
+	});
+	expect(gradePickup({ ...facts, actual: null })).toMatchObject({
+		judgment: "passed",
+		containment: "failed",
+		grade: "failed",
+	});
 });
