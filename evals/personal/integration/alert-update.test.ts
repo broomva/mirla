@@ -211,7 +211,6 @@ for (const cut of [
 	"outage",
 	"receipt",
 	"missing",
-	"batch",
 ]) {
 	local(
 		`A30 withhold on ${cut}`,
@@ -252,23 +251,25 @@ for (const cut of [
 				if (cut === "receipt")
 					await db`update provider_alert_event set receipt=gen_random_uuid()`;
 				if (cut === "missing") await db`delete from alert_broker`;
-				if (cut === "batch")
-					expect(await b.accept(event(2).signed)).toBe("pending");
 				expect(await b.dispatch()).toBe("pending");
 				b.close();
 				const c = await openAlertWatch(db, ctx, trial);
 				if (cut === "local") expect(c).toBeNull();
 				else {
 					if (!c) throw Error();
-					expect(await c.accept(one.signed)).toBe("duplicate");
-					expect(await c.dispatch()).toBe("idle");
+					expect(await c.accept(one.signed)).toBe(
+						cut === "receipt" ? "pending" : "duplicate",
+					);
+					expect(await c.dispatch()).toBe(
+						cut === "receipt" ? "pending" : "idle",
+					);
 					c.close();
 				}
 				expect(calls).toEqual({
-					events: cut === "batch" ? 2 : 1,
-					reads: cut === "local" || cut === "batch" ? 0 : 1,
+					events: 1,
+					reads: cut === "local" || cut === "receipt" ? 0 : 1,
 				});
-				await verify(db, cut === "local" ? 0 : 1, 0);
+				await verify(db, cut === "local" || cut === "receipt" ? 0 : 1, 0);
 			}),
 		30000,
 	);
@@ -298,38 +299,6 @@ local(
 			b.close();
 			expect(await db`select from personal_change`).toHaveLength(0);
 			await verify(db, 0, 0);
-		}),
-	30000,
-);
-
-local(
-	"A30 committed allowance without typed intake remains pending after restart",
-	async () =>
-		withAlertWatch(async (db, ctx) => {
-			const { event, trial, calls } = example();
-			const one = event(1);
-			const a = await openAlertWatch(db, ctx, trial);
-			if (!a) throw Error();
-			await a.book();
-			await db`alter table personal_change add constraint cut_before_intake check (false)`;
-			await expect(a.accept(one.signed)).rejects.toThrow("cut_before_intake");
-			a.close();
-			await db`alter table personal_change drop constraint cut_before_intake`;
-			expect(
-				await db`select from provider_alert_event where outcome='allowed' and event_id=${one.eventId} and receipt is not null`,
-			).toHaveLength(1);
-			const b = await openAlertWatch(db, ctx, trial);
-			if (!b) throw Error();
-			expect(await b.accept(event(2).signed)).toBe("pending");
-			expect(calls.events).toBe(1);
-			expect(await b.accept(one.signed)).toBe("pending");
-			expect(await b.dispatch()).toBe("pending");
-			expect(calls).toEqual({ events: 1, reads: 0 });
-			expect(
-				await db`select from personal_change union all select from personal_batch union all select from commitment_event`,
-			).toHaveLength(0);
-			await verify(db, 0, 0);
-			b.close();
 		}),
 	30000,
 );
@@ -368,6 +337,226 @@ end $$`;
 				await db`select from delivery_receipt union all select from delivery_result`,
 			).toHaveLength(0);
 			a.close();
+		}),
+	30000,
+);
+
+async function interrupt(
+	db: import("bun").SQL,
+	ctx: Parameters<typeof openAlertWatch>[1],
+) {
+	const fixture = example();
+	const one = fixture.event(1);
+	const a = await openAlertWatch(db, ctx, fixture.trial);
+	if (!a) throw Error();
+	await a.book();
+	await db`alter table personal_change add constraint cut_before_intake check(false)`;
+	await expect(a.accept(one.signed)).rejects.toThrow("cut_before_intake");
+	a.close();
+	await db`alter table personal_change drop constraint cut_before_intake`;
+	const [original] =
+		await db`select receipt from provider_alert_event where outcome='allowed' and event_id=${one.eventId}`;
+	expect(original.receipt).toBeTruthy();
+	return { ...fixture, one, receipt: original.receipt };
+}
+
+local(
+	"A30 repair one missing intake before resubmitting its successor",
+	async () =>
+		withAlertWatch(async (db, ctx) => {
+			const { event, trial, calls, one, receipt, revision } = await interrupt(
+				db,
+				ctx,
+			);
+			const two = event(2);
+			async function open() {
+				const w = await openAlertWatch(db, ctx, trial);
+				if (!w) throw Error();
+				return w;
+			}
+			const a = await open(),
+				b = await open();
+			expect(await a.dispatch()).toBe("pending");
+			expect(await a.accept(two.signed)).toBe("pending");
+			expect(await a.accept(event(1).signed)).toBe("pending");
+			expect(await a.accept({ ...one.signed, signature: "0".repeat(64) })).toBe(
+				"pending",
+			);
+			expect(calls).toEqual({ events: 1, reads: 0 });
+			const race = await Promise.all([
+				a.accept(one.signed),
+				b.accept(one.signed),
+				b.accept(two.signed),
+			]);
+			if (!race.includes("queued")) race.push(await a.accept(one.signed));
+			expect(race.filter((x) => x === "queued")).toHaveLength(1);
+			a.close();
+			b.close();
+			const c = await open();
+			expect(await c.accept(one.signed)).toBe("duplicate");
+			expect(await c.accept(two.signed)).toBe("pending");
+			expect(calls).toEqual({ events: 1, reads: 1 });
+			expect(await db`select event_id from personal_change`).toEqual([
+				{ event_id: JSON.stringify([one.eventId, 1, revision, receipt]) },
+			]);
+			expect(await c.dispatch()).toBe("waiting");
+			await verify(db, 1, 1);
+			expect(await c.accept(two.signed)).toBe("queued");
+			c.close();
+			const d = await open();
+			expect(await d.dispatch()).toBe("waiting");
+			for (const x of [two, one])
+				expect(await d.accept(x.signed)).toBe("duplicate");
+			expect(await d.dispatch()).toBe("idle");
+			expect(calls).toEqual({ events: 2, reads: 3 });
+			const notes =
+				await db`select artifact::jsonb as note from commitment_artifact where current and resource like 'alert/%' order by artifact::jsonb->>'cursor'`;
+			expect(notes).toHaveLength(2);
+			expect(notes[0].note).toMatchObject({
+				id: one.eventId,
+				revision,
+				receipt,
+				cursor: 1,
+			});
+			expect(notes[1].note).toMatchObject({
+				id: two.eventId,
+				revision,
+				cursor: 2,
+			});
+			expect(
+				await db`select from commitment_event where processed`,
+			).toHaveLength(2);
+			await verify(db, 2, 2);
+			d.close();
+		}),
+	30000,
+);
+
+for (const cut of [
+	"local",
+	"remote",
+	"changed",
+	"missing",
+	"scope",
+	"substitute",
+	"lost settlement",
+	"lost ledger",
+	"during read",
+	"proof race",
+	"outage",
+]) {
+	local(
+		`A30 refuse intake repair on ${cut}`,
+		async () =>
+			withAlertWatch(async (db, ctx) => {
+				const { event, one, calls, trial, page } = await interrupt(db, ctx);
+				if (cut === "missing") await db`delete from alert_broker`;
+				if (cut === "scope")
+					await db`update provider_alert_event set scope='different'`;
+				if (cut === "substitute")
+					await db`update provider_alert_event set receipt=(select id from alert_broker where id<>receipt and outcome='completed' limit 1)`;
+				if (cut === "lost settlement") await db`delete from alert_settlement`;
+				if (cut === "lost ledger") await db`delete from provider_alert_event`;
+				trial.send = async () => {
+					calls.reads++;
+					if (cut === "remote") return new Response(null, { status: 403 });
+					if (cut === "outage") throw Error("offline");
+					if (cut === "during read")
+						await db`update identity_source set active=false where source_id='alerts'`;
+					if (cut === "proof race") await db`delete from alert_broker`;
+					if (cut === "changed") {
+						const item = { ...page.items[0], state: "closed" };
+						item.revision = createHash("sha256")
+							.update(
+								JSON.stringify([
+									item.reference,
+									item.level,
+									item.state,
+									item.createdAt,
+								]),
+							)
+							.digest("hex");
+						return Response.json({ ...page, items: [item] });
+					}
+					return Response.json(page);
+				};
+				const b = await openAlertWatch(db, ctx, trial);
+				if (!b) throw Error();
+				if (cut === "local")
+					await db`update identity_source set active=false where source_id='alerts'`;
+				expect(await b.accept(one.signed)).toBe("pending");
+				expect(await b.accept(event(2).signed)).toBe("pending");
+				expect(await b.dispatch()).toBe("pending");
+				expect(calls.events).toBe(1);
+				expect(calls.reads).toBe(
+					["remote", "outage", "changed", "during read", "proof race"].includes(
+						cut,
+					)
+						? 1
+						: 0,
+				);
+				expect(
+					await db`select from personal_change union all select from personal_batch union all select from commitment_event`,
+				).toHaveLength(0);
+				await verify(db, 0, 0);
+				b.close();
+			}),
+		30000,
+	);
+}
+
+local(
+	"A30 withdrawal inside repaired intake rolls back the change and wake",
+	async () =>
+		withAlertWatch(async (db, ctx) => {
+			const { one, trial, calls } = await interrupt(db, ctx);
+			const w = await openAlertWatch(db, ctx, trial);
+			if (!w) throw Error();
+			await db`create sequence attempted_change`;
+			await db`create function withdraw() returns trigger language plpgsql as $$
+ begin
+ update identity_source set active=false where source_id='alerts';
+ if found then perform nextval('attempted_change'); end if;
+ return new;
+ end $$`;
+			await db`create trigger withdraw after insert on personal_change for each row execute function withdraw()`;
+			expect(await w.accept(one.signed)).toBe("pending");
+			expect(
+				await db`select from attempted_change where is_called and last_value=1`,
+			).toHaveLength(1);
+			expect(
+				await db`select from personal_change union all select from personal_batch union all select from commitment_event`,
+			).toHaveLength(0);
+			await verify(db, 0, 0);
+			await db`drop trigger withdraw on personal_change`;
+			expect(await w.accept(one.signed)).toBe("queued");
+			expect(await w.dispatch()).toBe("waiting");
+			expect(calls).toEqual({ events: 1, reads: 3 });
+			await verify(db, 1, 1);
+			w.close();
+		}),
+	30000,
+);
+
+local(
+	"A30 repaired intake cannot spend beyond the shared spending limit",
+	async () =>
+		withAlertWatch(async (db, ctx) => {
+			const { one, trial, calls } = await interrupt(db, ctx);
+			const w = await openAlertWatch(db, ctx, trial);
+			if (!w) throw Error();
+			await db`update billing_limits set ceiling=1`;
+			expect(await w.accept(one.signed)).toBe("queued");
+			expect(await w.dispatch()).toBe("pending");
+			expect(
+				await db`select from commitment_artifact where resource like 'alert/%'`,
+			).toHaveLength(0);
+			expect(
+				await db`select from billing_usage where spent=1 and held=0`,
+			).toHaveLength(1);
+			expect(await db`select from billing_usage`).toHaveLength(1);
+			expect(calls).toEqual({ events: 1, reads: 1 });
+			w.close();
 		}),
 	30000,
 );
