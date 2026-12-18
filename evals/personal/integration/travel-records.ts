@@ -178,25 +178,29 @@ export function projectModel(
 			if (listing < 0) return yield* model.stream(c, d);
 			await d.guard(s.source);
 			const { discovery } = JSON.parse(evidence[listing]);
-			const current = await s.db.begin((tx) =>
-				live(tx, s, l, p, "records.discover"),
-			);
-			if (current)
-				await s.db`insert into travel_listing values(${d.id},${discovery})`;
-			else evidence[listing] = "Project finding no longer available.";
 			const index = evidence.findIndex((item) => item.startsWith('{"opened":'));
-			if (index < 0) return yield* model.stream({ ...c, evidence }, d);
-			const { opened } = JSON.parse(c.evidence[index]);
-			const record = await s.db.begin((tx) =>
-				projectCitation(tx, s, l, p, opened),
-			);
-
-			evidence[index] = JSON.stringify({
-				opened,
-				artifact: record?.artifact ?? null,
+			await s.db.begin(async (tx) => {
+				const valid =
+					typeof discovery === "string" &&
+					evidence[listing] === metadata(p, discovery) &&
+					(await receipt(tx, l, "records.discover", discovery)) ===
+						evidence[listing] &&
+					(await live(tx, s, l, p, "records.discover"));
+				if (valid)
+					await tx`insert into travel_listing values(${d.id},${discovery})`;
+				else evidence[listing] = "Project finding no longer available.";
+				if (index < 0) return;
+				const { opened } = JSON.parse(evidence[index]);
+				const record = valid
+					? await projectCitation(tx, s, l, p, opened)
+					: null;
+				evidence[index] = JSON.stringify({
+					opened,
+					artifact: record?.artifact ?? null,
+				});
+				if (record)
+					await tx`insert into travel_observation values(${d.id},${l.task},${s.report},${opened})`;
 			});
-			if (record)
-				await s.db`insert into travel_observation values(${d.id},${l.task},${s.report},${opened})`;
 			return yield* model.stream({ ...c, evidence }, d);
 		},
 	};
