@@ -57,10 +57,12 @@ type Stage = {
 	reads: number;
 	spent: number;
 	status: string;
+	localNotices?: number;
 };
 export async function runSubstitution(
 	plan: SourcePlanner,
-	cut: "none" | "after-read" | "before-save" = "none",
+	cut: "none" | "after-read" | "before-save" | "before-notice" = "none",
+	localNotice = false,
 ) {
 	const stages: Stage[] = [];
 	await syntheticTeam(
@@ -74,7 +76,13 @@ export async function runSubstitution(
 				stop: "One note per update",
 				inputs: {},
 				audience: "owner",
-				capabilities: ["compute", "initiative", "connector.read", "publish"],
+				capabilities: [
+					"compute",
+					"initiative",
+					"connector.read",
+					"publish",
+					...(localNotice ? ["notify"] : []),
+				],
 			};
 			await db`update commitment_task set assignment=${mandate},share=13`;
 			await db`update commitment_goal set mandate=${mandate},ceiling=13`;
@@ -116,6 +124,7 @@ export async function runSubstitution(
 				expected: string,
 			) {
 				let brief: Brief | null = null;
+				let localNotices = 0;
 				let proposal: string | null = null;
 				let saved: string | null = null;
 				let calls = 0,
@@ -179,7 +188,24 @@ export async function runSubstitution(
 							...base,
 							tools,
 							identity: authority(db),
-							policy: async (p) => (p.kind === "answer" ? "deny" : "allow"),
+							policy: async (p) =>
+								p.kind === "answer" &&
+								!(localNotice && resource === "second" && source && brief)
+									? "deny"
+									: "allow",
+							delivery: {
+								maximum: 1,
+								async run(text, d) {
+									assert(source && brief && localNotice);
+									assert.deepEqual(d.deliverySource, source.scope);
+									await d.guard(source.scope);
+									assert.equal(text, "Private update");
+									track(d.id, "notify");
+									localNotices++;
+									proof.set(d.id, brief.receipt);
+									return { actual: 1, evidence: brief.receipt };
+								},
+							},
 							model: {
 								...base.model,
 								async *stream(_ctx, d) {
@@ -204,7 +230,14 @@ export async function runSubstitution(
 										) {
 											proposal = choice.value;
 										}
-										if (resource === "first" && cut === "before-save" && brief)
+										if (
+											(resource === "first" &&
+												cut === "before-save" &&
+												brief) ||
+											(resource === "second" &&
+												cut === "before-notice" &&
+												decision.kind === "answer")
+										)
 											await source?.revoke();
 									}
 									return { actual: 1, decision };
@@ -249,6 +282,7 @@ export async function runSubstitution(
 				assert.equal(current?.version ?? null, saved);
 				const artifact = current?.artifact ?? null;
 				stages.push({
+					...(localNotice ? { localNotices } : {}),
 					artifact,
 					grade:
 						artifact === null
@@ -323,7 +357,9 @@ export async function runSubstitution(
 					assert.equal(receipt.artifact, proof.get(row.operation_id));
 					assert.equal(receipt.evidence, row.operation_id);
 				} else {
-					assert.equal(row.capability, "connector.read");
+					assert(
+						row.capability === "connector.read" || row.capability === "notify",
+					);
 					assert.equal(receipt.evidence, proof.get(row.operation_id));
 				}
 				assert(row.held === 0 && row.spent === 1 && !row.invalid);
@@ -345,6 +381,8 @@ export async function runSubstitution(
 				0,
 			);
 		},
+		false,
+		localNotice,
 	);
 	return stages;
 }

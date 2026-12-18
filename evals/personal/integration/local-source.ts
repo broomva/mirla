@@ -114,7 +114,8 @@ select ${x.execution_id},person_id,agent_id,agent_revision from agent_assignment
 		const discovery = child.dispatches;
 		assert.equal(discovery, 1);
 		async function revoke() {
-			await db`update identity_source set active=false where source_id=${profile} and active`;
+			await db`update identity_source set active=false where person_id=${scope.personId} and workspace_id=${scope.workspaceId}
+and goal_id=${scope.goalId} and source_id=${profile} and revision=${s.revision} and active`;
 			const count = child.dispatches;
 			assert.equal(await authority(db).recheck(scope), null);
 			assert.equal((await client.read(scope, handle)).status, "denied");

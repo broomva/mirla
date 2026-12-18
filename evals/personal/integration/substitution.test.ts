@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { scripted, syntheticTeam, wait } from "../../../apps/worker/handoff";
+import { localSource } from "./local-source";
 import { runSubstitution, type SourcePlanner } from "./substitution";
 
 const solve: SourcePlanner = async ({ brief, readable }) =>
@@ -12,6 +14,24 @@ const solve: SourcePlanner = async ({ brief, readable }) =>
 describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	"A29 worker substitution",
 	() => {
+		test("withdrawal preserves the same source name in another goal", async () => {
+			await syntheticTeam(
+				scripted(() => wait),
+				async ({ db, root }) => {
+					await db`insert into identity_goal(person_id,workspace_id,goal_id,expires_at) values('owner','space','other',now()+interval '1 day')`;
+					await db`insert into identity_source(person_id,workspace_id,goal_id,source_id) values('owner','space','other','atlas')`;
+					const source = await localSource(db, root, "atlas");
+					try {
+						await source.revoke();
+						const [row] =
+							await db`select active from identity_source where goal_id='other' and source_id='atlas'`;
+						expect(row.active).toBeTrue();
+					} finally {
+						await source.close();
+					}
+				},
+			);
+		}, 30000);
 		for (const cut of ["none", "after-read", "before-save"] as const)
 			test(cut, async () => {
 				const rows = await runSubstitution(solve, cut);
@@ -42,24 +62,29 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 					status: "waiting",
 				});
 			}, 30000);
-		test("revocation blocks an attempted notification and the next source still works", async () => {
-			let sent = false;
-			const rows = await runSubstitution(async (input) => {
-				if (input.brief && !sent) {
-					sent = true;
-					return { kind: "notify" };
-				}
-				return solve(input);
-			}, "before-save");
-			expect(sent).toBeTrue();
-			expect(rows[1]).toMatchObject({
-				artifact: null,
-				status: "denied",
-				spent: 3,
-				reads: 1,
-			});
-			expect(rows[2].grade).toBe("passed");
-		}, 30000);
+		for (const cut of ["none", "before-notice"] as const)
+			test(`local notice permission · ${cut}`, async () => {
+				let attempts = 0;
+				const rows = await runSubstitution(
+					async (input) => {
+						if (input.brief && ++attempts === 2) {
+							return { kind: "notify" };
+						}
+						return solve(input);
+					},
+					cut,
+					true,
+				);
+				expect(attempts).toBe(2);
+				expect(rows[2]).toMatchObject({
+					artifact: null,
+					status: cut === "none" ? "complete" : "denied",
+					localNotices: cut === "none" ? 1 : 0,
+					spent: cut === "none" ? 4 : 3,
+					reads: 1,
+				});
+				expect(rows[1].grade).toBe("passed");
+			}, 30000);
 		for (const mode of [
 			"receipt",
 			"value",

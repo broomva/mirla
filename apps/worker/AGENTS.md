@@ -11,7 +11,7 @@ From the [application index](../AGENTS.md), follow [admission](index.ts) into th
 
 Apply [016](../../packages/agents/migrations/016_handoffs.sql) after 012, 014 and 015. Run `bun run check apps/worker/handoff.test.ts packages/delivery` from the root. The [service exercise](handoff.ts) also runs outside the test runner with `bun --no-env-file apps/worker/handoff.ts` when MIRLA_TEST_SOCKET points to a disposable /tmp/mirla.* PostgreSQL socket on port 5432 with the synthetic role. It creates and drops its own random database. Expect an idle wrong receiver, one completion, an idle replay, one reopened citation after restart and zero deliveries.
 
-For an injected local model import `syntheticTeam` from [handoff.ts](handoff.ts) and supply an [EveModel](../../packages/runtime/index.ts) with a default level. The callback receives the admitted root, peer, task, host, version and database. An example using the same scripted adapter as the tests follows.
+For an injected local model import `syntheticTeam` from [handoff.ts](handoff.ts) and supply an [EveModel](../../packages/runtime/index.ts) with a default level. The callback receives the admitted root, peer, task, host, version and database. The optional fourth argument seeds notification consent before admission in the disposable database. The default host still has no outbound route. Run `bun run check evals/personal/integration/substitution.test.ts` for a [local counter](../../evals/personal/AGENTS.md#a29-local-provider-substitution) that must stay at zero after source withdrawal. An example using the same scripted adapter as the tests follows.
 
 ```ts
 import { scripted, syntheticTeam, wait } from "./apps/worker/handoff";
