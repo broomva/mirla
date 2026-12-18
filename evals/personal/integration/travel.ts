@@ -7,11 +7,13 @@ import { joined } from "../../../apps/worker/tools";
 import { inbox } from "../../../packages/agents/handoffs";
 import { Events, envelope } from "../../../packages/commitments/events";
 import { Goals } from "../../../packages/commitments/goals";
+import { pin } from "../../../packages/commitments/goals/authority";
 import { ExecutionDenied } from "../../../packages/identity";
 import type { EveModel, EveTool } from "../../../packages/runtime";
 import { admitLocalSource, authority } from "./local-source";
 import { brief, initialPlan } from "./replan-grade";
 import { inspectTravel } from "./travel-evidence";
+import { travelFeedback } from "./travel-guard";
 import { travelProcess } from "./travel-watch";
 
 type Models = Readonly<Record<JourneyActor, EveModel>>;
@@ -27,7 +29,7 @@ function publication(input: string) {
 		) {
 			return {
 				completion: value.completion,
-				artifact: JSON.stringify(value.plan),
+				plan: value.plan,
 			};
 		}
 	} catch (error) {
@@ -36,7 +38,24 @@ function publication(input: string) {
 	return null;
 }
 
-export async function runTravel(
+export function runTravel(
+	models: Models,
+	variant: Variant = "move",
+	time: "11:45" | "12:00" = "11:45",
+) {
+	return exerciseTravel(false, models, variant, time);
+}
+
+export function runGuardedTravel(
+	models: Models,
+	variant: Variant = "move",
+	time: "11:45" | "12:00" = "11:45",
+) {
+	return exerciseTravel(true, models, variant, time);
+}
+
+async function exerciseTravel(
+	guarded: boolean,
 	models: Models,
 	variant: Variant = "move",
 	time: "11:45" | "12:00" = "11:45",
@@ -53,7 +72,7 @@ export async function runTravel(
 			const [prior] =
 				await db`select artifact from commitment_artifact where version=${version} and resource='itinerary' and current and not conflict`;
 			const assignment = {
-				outcome: `Delegate venue verification with only the report. Reopen the completion before calling publish with its id as completion and the itinerary object as plan. Stay quiet. ${brief} Previous itinerary: ${prior.artifact}`,
+				outcome: `Delegate venue verification with only the report. Reopen the completion before calling publish with its id as completion and the itinerary object as plan. Stay quiet. ${guarded ? "If a proposal is rejected, use the feedback to revise it within budget or yield. " : ""}${brief} Previous itinerary: ${prior.artifact}`,
 				inputs: { report },
 				stop: "Wait after one revision or a gap",
 				success: "A feasible saved itinerary",
@@ -124,7 +143,7 @@ export async function runTravel(
 									actual: 0,
 									evidence: "Expected a completion ID and itinerary object",
 								};
-							const { completion, artifact } = parsed;
+							const { completion, plan } = parsed;
 							return db.begin(async (tx) => {
 								const client = joined(tx);
 								const [reply] = await inbox(client, root, lease);
@@ -146,9 +165,21 @@ export async function runTravel(
 								);
 								assert.deepEqual([...evidence.changes], [change]);
 								const previous =
-									await tx`select from commitment_artifact where goal=${goal} and resource='itinerary' and version=${version} and current and not conflict`;
-								if (!previous.length)
+									await tx`select artifact from commitment_artifact where goal=${goal} and resource='itinerary' and version=${version} and current and not conflict`;
+								if (previous[0]?.artifact !== prior.artifact)
 									return { actual: 0, evidence: "Itinerary changed" };
+								if (guarded) {
+									// Keep the verifier's grant pinned through the itinerary commit.
+									await pin(tx, peer, true);
+									const feedback = travelFeedback(
+										input,
+										plan,
+										JSON.parse(reply.artifact),
+										JSON.parse(previous[0].artifact),
+									);
+									if (feedback) return { actual: 0, evidence: feedback };
+								}
+								const artifact = JSON.stringify(plan);
 								const saved = await new Goals(client).publish(
 									root,
 									lease,
