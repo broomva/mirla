@@ -12,6 +12,7 @@ import {
 import { joined } from "../../../apps/worker/tools";
 import {
 	alertRecovery,
+	alertReplay,
 	alertScope,
 	alertSubscription,
 } from "../../../integrations/providers/alert-events";
@@ -24,8 +25,9 @@ import {
 import { Events, envelope } from "../../../packages/commitments/events";
 import { Goals } from "../../../packages/commitments/goals";
 import { pin } from "../../../packages/commitments/goals/authority";
-import type { Execution } from "../../../packages/identity";
+import { type Execution, ExecutionDenied } from "../../../packages/identity";
 import type { EveTool } from "../../../packages/runtime";
+import { intakeState, journal, typedId } from "./alert-intake";
 import { admitLocalSource, authority } from "./local-source";
 
 export type AlertTrial = Credentials & {
@@ -63,6 +65,7 @@ export async function withAlertWatch(
 			await db`update commitment_goal set mandate=${mandate},ceiling=12`;
 			await db`update commitment_revision set mandate=${mandate}`;
 			await db`create table alert_broker(id uuid primary key, operation text, outcome text not null)`;
+			await journal(db);
 			await run(db, { root, source, internalKey: randomBytes(32) });
 		},
 	);
@@ -128,29 +131,21 @@ export async function openAlertWatch(
  and source='alerts' and grant_revision=${source.grantRevision}`;
 		return !!row;
 	}
-	// A provider duplicate proves nothing about the separate intake commit.
-	async function missingIntake() {
-		// The first receipt can settle independently of the typed store.
-		const [prior] =
-			await db`select from provider_alert_event where origin=${origin}
- and grant_id=${grant} and scope=${scope} and outcome='allowed' limit 1`;
-		if (!prior) return false;
-		const [gap] =
-			await db`select from provider_alert_event p where p.origin=${origin}
- and p.grant_id=${grant} and p.scope=${scope} and p.outcome='allowed'
- and not exists(select from personal_change c where c.resource=${resource}
- and c.person_id=${source.personId} and c.workspace_id=${source.workspaceId}
- and c.goal_id=${source.goalId} and c.source='alerts' and c.grant_revision=${source.grantRevision}
- and c.event_id::jsonb->>0=p.event_id::text and c.event_id::jsonb->>1=p.position::text)
- limit 1`;
-		return !!gap;
-	}
+	const { inspect, confirmed } = intakeState(
+		db,
+		source,
+		resource,
+		scope,
+		origin,
+		grant,
+	);
+	const verify = alertReplay(connection, grant, alert);
 	const intake = alertSubscription(connection, db, grant, alert, receive);
 	const recover = lookup && alertRecovery(connection, db, grant, alert, lookup);
 	const current = alertProfile(connection, alert, "http", send);
-	const worker = (onSave: () => void) => {
+	const worker = (onSave: () => void, clientDb = db) => {
 		const host: Host = {
-			db,
+			db: clientDb,
 			key,
 			clock: () => new Date(),
 			leaseMs: 30000,
@@ -180,13 +175,21 @@ export async function openAlertWatch(
 								batch,
 							);
 							assert.deepEqual(reopened, proof);
-							const [confirmed] = await tx`select from provider_alert_event p
- join alert_broker b on b.id=p.receipt and b.operation='connector.read' and b.outcome='completed'
- join alert_broker l on l.id=${live.receipt} and l.operation='connector.read' and l.outcome='completed'
- where scope=${scope} and origin=${origin}
- and grant_id=${grant} and event_id=${id} and position=${cursor}
- and p.outcome='allowed' and receipt=${receipt} and revision=${revision} for share`;
-							if (!confirmed || connection.signal.aborted) return pending;
+							if (
+								!(await confirmed(
+									tx,
+									{
+										eventId: id,
+										cursor,
+										revision,
+										receipt,
+										version: change.version,
+									},
+									live.receipt,
+								)) ||
+								connection.signal.aborted
+							)
+								return pending;
 							const note = JSON.stringify({
 								id,
 								cursor,
@@ -249,43 +252,96 @@ export async function openAlertWatch(
 			}),
 		async accept(signed: unknown, mode: "receive" | "recover" = "receive") {
 			// Serialize intake across processes without merging the two durable commits.
-			return db.begin(async (tx) => {
-				const [lock] =
-					await tx`select pg_try_advisory_xact_lock(hashtextextended(${resource},1)) as acquired`;
-				if (!lock.acquired) return "pending";
-				const read = mode === "receive" ? intake : recover;
-				if (!read || !(await watching()) || (await missingIntake()))
-					return "pending";
-				const result = await read(signed);
-
-				if (result.status !== "allowed") return result.status;
-				const { eventId, cursor, receipt, value } = result;
-				// Local receipt order excludes stale positions. No provider event time exists.
-				const [row] =
-					await db`select count(*)::int as version from provider_alert_event
- where scope=${scope} and origin=${origin} and grant_id=${grant} and outcome='allowed' and position<=${cursor}`;
-				const change = {
-					resource,
-					id: JSON.stringify([eventId, cursor, value.revision, receipt]),
-					version: row.version,
-					occurredAt: new Date(),
-					parent: null,
-				};
-				const mac = createHmac("sha256", internalKey)
-					.update(envelope(source, change))
-					.digest();
-				const { wakes } = await worker(() => {}).receive(change, mac);
-				return wakes.length === 1 ? "queued" : "pending";
-			});
+			return db
+				.begin(async (tx) => {
+					const [lock] =
+						await tx`select pg_try_advisory_xact_lock(hashtextextended(${resource},1)) as acquired`;
+					if (!lock.acquired) return "pending";
+					const read = mode === "receive" ? intake : recover;
+					if (!read || !(await watching())) return "pending";
+					let currentReceipt: string | undefined;
+					let allowance = await inspect("accept");
+					if (allowance === "invalid") return "pending";
+					const [busy] =
+						await tx`select from commitment_event where not processed limit 1`;
+					if (allowance || busy) {
+						const signedChange = await verify(signed);
+						if (!signedChange) return "pending";
+						if (busy) {
+							const [prior] =
+								await tx`select from alert_settlement where event_id=${signedChange.eventId} and position=${signedChange.cursor} and revision=${signedChange.revision} and outcome='allowed'`;
+							return prior && !allowance ? "duplicate" : "pending";
+						}
+						if (
+							!allowance ||
+							signedChange.eventId !== allowance.eventId ||
+							signedChange.cursor !== allowance.cursor ||
+							signedChange.revision !== allowance.revision
+						)
+							return "pending";
+						const prior = allowance;
+						if (!(await db.begin((t) => confirmed(t, prior)))) return "pending";
+						const live = await current(source);
+						if (
+							live.status !== "completed" ||
+							live.value.revision !== allowance.revision
+						)
+							return "pending";
+						currentReceipt = live.receipt;
+					} else {
+						const result = await read(signed);
+						if (result.status !== "allowed") return result.status;
+						allowance = await inspect("accept");
+						if (
+							!allowance ||
+							allowance === "invalid" ||
+							allowance.eventId !== result.eventId ||
+							allowance.cursor !== result.cursor ||
+							allowance.receipt !== result.receipt ||
+							allowance.revision !== result.value.revision
+						)
+							return "pending";
+					}
+					if (
+						!(await watching()) ||
+						!(await confirmed(tx, allowance, currentReceipt))
+					)
+						return "pending";
+					const change = {
+						resource,
+						id: typedId(allowance),
+						version: allowance.version,
+						occurredAt: new Date(),
+						parent: null,
+					};
+					const mac = createHmac("sha256", internalKey)
+						.update(envelope(source, change))
+						.digest();
+					const { wakes } = await worker(() => {}, joined(tx)).receive(
+						change,
+						mac,
+					);
+					if (
+						wakes.length !== 1 ||
+						!(await pin(tx, source)).initiative ||
+						connection.signal.aborted
+					)
+						throw new ExecutionDenied("Intake withheld");
+					return "queued" as const;
+				})
+				.catch((error) => {
+					if (error instanceof ExecutionDenied) return "pending" as const;
+					throw error;
+				});
 		},
 		async dispatch() {
-			if (!(await watching()) || (await missingIntake())) return "pending";
+			if (!(await watching()) || (await inspect("dispatch"))) return "pending";
 			let saved = false;
 			const { status } = await worker(() => {
 				saved = true;
 			}).dispatch(connection.signal);
 			if (status === "idle")
-				return (await missingIntake()) ? "pending" : status;
+				return (await inspect("dispatch")) ? "pending" : status;
 			return status === "waiting" && saved ? status : "pending";
 		},
 	};

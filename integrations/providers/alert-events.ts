@@ -157,15 +157,8 @@ export function alertScope(connection: Connection, alert: string) {
 		.digest("hex");
 }
 
-function reader(
-	connection: Connection,
-	db: SQL,
-	grant: string,
-	alert: string,
-	mode: { receive: Receive } | { lookup: Lookup },
-) {
-	const recovery = "lookup" in mode;
-	const { binding, execution: e } = connection;
+function verifier(connection: Connection, grant: string, alert: string) {
+	const { binding } = connection;
 	const { origin, tenant: workspace, provider, audience } = binding;
 	const url = new URL(origin);
 	requireValid(
@@ -178,8 +171,8 @@ function reader(
 			!/[\0\uD800-\uDFFF]/u.test(audience) &&
 			Array.from(audience).length <= 128,
 	);
-	const scope = alertScope(connection, alert);
-	function authenticate(
+
+	return function authenticate(
 		signed: Signed,
 		webhookKey: Uint8Array,
 		token: string,
@@ -216,7 +209,46 @@ function reader(
 		} catch {
 			return null;
 		}
-	}
+	};
+}
+
+// Verify identity only. No reservation, provider dispatch or outcome inference.
+export function alertReplay(
+	connection: Connection,
+	grant: string,
+	alert: string,
+) {
+	const authenticate = verifier(connection, grant, alert);
+	return async (input: unknown) => {
+		try {
+			const signed = snapshot(input);
+			const result = await connection.read(
+				connection.execution,
+				`event:verify:${alert}`,
+				async ({ webhookKey, token }) =>
+					authenticate(signed, webhookKey, token),
+			);
+			return result.status === "completed" ? result.value : null;
+		} catch {
+			return null;
+		}
+	};
+}
+
+function reader(
+	connection: Connection,
+	db: SQL,
+	grant: string,
+	alert: string,
+	mode: { receive: Receive } | { lookup: Lookup },
+) {
+	const recovery = "lookup" in mode;
+	const {
+		binding: { origin, tenant: workspace },
+		execution: e,
+	} = connection;
+	const authenticate = verifier(connection, grant, alert);
+	const scope = alertScope(connection, alert);
 	return async (input: unknown) => {
 		let signed: Signed;
 		try {
