@@ -313,6 +313,33 @@ one receipt, zero planner views, a budget stop and no publication. Its
 deliberately expensive solo decision is a fault control only.
 Immediate idle replay does not test 24-hour silence or establish team gains.
 
+### Optional transit verification (A35, A48)
+
+Run `bun run check evals/personal/integration/travel*.test.ts` with disposable
+PostgreSQL. Call [runTravelChoice](integration/travel.ts) with the same
+fresh model factory as above and one of `move`, `swap`, `remove` or `stale`.
+The planner sees the signed noon appointment in the last entry of
+`events`. The [transit source](integration/travel-choice.ts) independently
+projects one approved field into the report before the change arrives.
+Both planners can call `transit.read` with `{}` and cite the returned
+`read` ID. The team planner can also discover a peer and delegate the
+report reference. The peer returns a typed completion as above. Either
+planner may wait without a read. A missing branch then leaves the peer idle.
+
+Inspect each arm's ordered `turns` for offered tools and decisions. Join
+the operation to `exposures` to check which report reached that context.
+Compare the reopened itinerary, grade, ledger and publication count
+separately. In `move` the direct service is closed. In `swap` rail is
+closed. Holding the same route across both must fail to publish in one.
+In `remove` the approved report lacks a usable closure. In `stale` the
+first verification triggers supersession. Skipping verification leaves
+that intervention untested. Expect the prior itinerary and a pending
+grade without current proof. See the [scripted cases](integration/travel-choice.test.ts).
+
+This exercise covers one scoped handoff or a direct read of the same
+approved projection. It does not measure general shared-record discovery,
+model judgment, team gains or elapsed silence.
+
 ## Local editable invitation (A36)
 
 Run `bun run check evals/personal/integration/creative*.test.ts evals/personal/integration/replan*.test.ts evals/personal/portfolio.test.ts` from the root. Fast checks skip the disposable PostgreSQL worker cases.
