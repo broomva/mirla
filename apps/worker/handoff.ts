@@ -19,6 +19,7 @@ export async function syntheticTeam(
 		version: string;
 	}) => Promise<unknown>,
 	observation = false,
+	localNotice = false,
 ) {
 	const socket = process.env.MIRLA_TEST_SOCKET;
 	if (!socket?.startsWith("/tmp/mirla."))
@@ -57,6 +58,11 @@ export async function syntheticTeam(
 		if (observation) {
 			await db`update "session" set "expiresAt"=now()+interval '26 hours'`;
 			await db`update identity_goal set expires_at=now()+interval '26 hours'`;
+		}
+		if (localNotice) {
+			await db`update identity_person set notify=true`;
+			await db`update identity_workspace set notify=true`;
+			await db`update identity_goal set notify=true`;
 		}
 		async function actor(name: string): Promise<Execution> {
 			const [e] =
