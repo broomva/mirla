@@ -84,6 +84,19 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 					reportOf("pending", `${venue} | Synthetic citation`, 5, 1),
 				);
 			}, 30000);
+
+			const other = venue === "East" ? "West" : "East";
+			for (const [fault, artifact] of [
+				["wrong destination", `${other} | Synthetic citation`],
+				["missing citation", venue],
+			] as const) {
+				test(`fails ${fault} with ${proof} proof and retains the hold`, async () => {
+					const run = scripted(() => artifact);
+					const report = await runConstraintRecovery(venue, run.plan, proof);
+					checkInput(run.seen, venue);
+					expect(report).toMatchObject(reportOf("failed", artifact, 5, 1));
+				}, 30000);
+			}
 		}
 	},
 );
