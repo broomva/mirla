@@ -18,3 +18,13 @@ For A46 use a distinct file session on a source-bound turn. Shorten only that se
 For A46 a stale local receipt carries `deferred: true` on dispatch and lookup. Run `bun run check packages/delivery packages/runtime`. Lose the response and recover the same evidence. A fresh lease needs its own verified reply binding or separately authorized contact. A child event cannot renew the old permission.
 
 Use the same file scope check as worker admission. Run `bun run check packages/delivery` with a direct execution substituted for a source and with a file execution from another goal. Both attempts must return denied and leave the reply available.
+
+## Optional suggestions across goals
+
+For the local synthetic destination only, apply [025](migrations/025_attention.sql) after 016. The trusted host marks each optional unsolicited suggestion with `delivery_policy.optional_suggestion=true` before review. The default is false. Keep required alerts unmarked. A valid direct reply uses its original addressed turn. Neither path consumes this allowance or gains permission. Model judgment fields cannot set the classification.
+
+Set one `delivery_attention` row per person with finite absolute `starts_at` (inclusive), `ends_at` (exclusive) and an explicit integer allowance from 0 to 10000. There is no default cadence or automatic reset. Set `history_complete` only when the local accepted suggestion history for that entire window is known, including across goals and channels. Leave it false for uncertain history, including unclassified legacy receipts. Keep receipts intact. Update the window and its completeness together. Overlapping windows count earlier acceptances within the new bounds.
+
+[The window check](attention.ts) locks the person's row through acceptance and reads committed receipts after acquiring the lock. Missing, inactive or incomplete windows and unsupported transaction isolation return deferred `attention_pending` for otherwise eligible suggestions. Exhaustion returns `limited`. Both are definitive local non-sends with zero actual cost. Recover the original operation before any new authorized attempt. Private results remain subject to current retrieval authority.
+
+Run `bun run check packages/delivery packages/runtime`. The [cross-goal replay](index.test.ts) loses both responses and reopens the database. Expect two acceptances by default and one with allowance one. Switching channels cannot create a second acceptance. This exercises no external transport or live model.

@@ -82,12 +82,12 @@ async function fileSource(e: Execution, sourceSession: string) {
 	return assigned(sourceRow, e.agentId);
 }
 
-async function fixture(agentId?: string) {
+async function fixture(agentId?: string, person = "owner") {
 	const goal = crypto.randomUUID();
-	await db`insert into identity_goal(person_id,workspace_id,goal_id,work,notify,initiative,expires_at) values('owner','space',${goal},true,true,true,now()+interval '1 day')`;
+	await db`insert into identity_goal(person_id,workspace_id,goal_id,work,notify,initiative,expires_at) values(${person},'space',${goal},true,true,true,now()+interval '1 day')`;
 	const [row] =
 		await db`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id)
- select person_id,workspace_id,goal_id,revision,'session' from identity_authority where goal_id=${goal}
+ select person_id,workspace_id,goal_id,revision,${person === "owner" ? "session" : person} from identity_authority where goal_id=${goal}
  returning execution_id as "executionId",person_id as "personId",workspace_id as "workspaceId",goal_id as "goalId",grant_revision as "grantRevision",source_id as "sourceId"`;
 	const e = await assigned(row, agentId);
 	const task = await goals.create(
@@ -110,7 +110,7 @@ async function fixture(agentId?: string) {
 	const [policy] =
 		await db`insert into delivery_policy(goal,evidence,previous,preferences,interruption_cost,allowed,link,channel,opens_at,closes_at,fresh_until,zone)
  select g.id,'revision-two','revision-one','Only time changes','In a meeting',true,l.link_id,l.channel,now()-interval '2 hours',now()+interval '1 hour',now()+interval '1 hour','America/Bogota'
- from commitment_goal g cross join identity_link l where g.goal_id=${goal} and l.person_id='owner' and l.channel='chat' returning goal`;
+ from commitment_goal g cross join identity_link l where g.goal_id=${goal} and l.person_id=${person} and l.channel='chat' returning goal`;
 	const key = policy.goal as string;
 	async function save(j: Judgment = notice) {
 		const review = await delivery.review(e);
@@ -167,6 +167,7 @@ describe.skipIf(!socket)("PA-02/10/16 synthetic delivery", () => {
 			"agents/migrations/014_agent_limits.sql",
 			"delivery/migrations/015_delivery.sql",
 			"agents/migrations/016_handoffs.sql",
+			"delivery/migrations/025_attention.sql",
 		])
 			await db.file(`${import.meta.dir}/../${file}`);
 		await db
@@ -185,6 +186,177 @@ insert into identity_link(person_id,channel,subject,proof_id) values('owner','ch
 		await db.close();
 		await admin`drop database ${admin(database)}`.simple();
 		await admin.close();
+	});
+
+	async function personWindow(complete = true, allowance = 1) {
+		const id = crypto.randomUUID();
+		await db`insert into "user"(id,name,email,"emailVerified") values(${id},'Owner',${`${id}@example.test`},true)`;
+		await db`insert into "session"(id,"expiresAt",token,"updatedAt","userId") values(${id},now()+interval '1 day',${id},now(),${id})`;
+		await db`insert into identity_person(person_id,work,notify,initiative) values(${id},true,true,true)`;
+		await db`insert into identity_member(person_id,workspace_id,role) values(${id},'space','owner')`;
+		await db`insert into identity_link(person_id,channel,subject,proof_id) values(${id},'chat',${id},${id}),(${id},'alternate',${id},${crypto.randomUUID()})`;
+		await new Billing(db).setLimit("person", id, "toolCalls", 30);
+		await db`insert into delivery_attention values(${id},now()-interval '1 hour',now()+interval '1 hour',${allowance},${complete})`;
+		return id;
+	}
+	async function suggestion(person: string) {
+		const f = await fixture(undefined, person);
+		await db`update delivery_policy set optional_suggestion=true,evidence=${f.key} where goal=${f.key}`;
+		return f;
+	}
+
+	for (const enabled of [false, true]) {
+		test(`A6/A7/A38 cross-goal lost acknowledgements, attention enabled=${enabled}`, async () => {
+			const person = await personWindow();
+			const make = () =>
+				enabled ? suggestion(person) : fixture(undefined, person);
+			const a = await make(),
+				b = await make();
+			await db`update delivery_policy set evidence='second-change' where goal=${b.key}`;
+			const entries = await Promise.all(
+				[a, b].map(async (f, i) => ({
+					f,
+					result: await f.save({ ...notice, changed: `Trip ${i}` }),
+					op: await f.reserve(),
+				})),
+			);
+			const replies = await Promise.allSettled(
+				entries.map(({ f, result, op }) =>
+					delivery.tool(f.e, f.l, result, "lose-response").run(artifact, op),
+				),
+			);
+			for (const reply of replies) {
+				if (reply.status !== "rejected") throw Error("Unexpected response");
+				expect(reply.reason.message).toBe("Unknown delivery outcome");
+			}
+			await db.close();
+			db = new SQL({ ...options, max: 3 });
+			goals = new Goals(db);
+			delivery = new Delivery(db);
+			const outcomes = [];
+			for (const [i, { f, result, op }] of entries.entries()) {
+				expect(await delivery.retrieve(f.e, result)).toEqual({
+					artifact,
+					judgment: { ...notice, changed: `Trip ${i}` },
+				});
+				const [proof, replay] = await Promise.all([
+					f.recover(op.id),
+					f.recover(op.id),
+				]);
+				expect(proof).toEqual(replay);
+				const outcome = JSON.parse(proof as string).outcome;
+				outcomes.push(outcome);
+				await db`update delivery_policy set channel='alternate',link=(select link_id from identity_link where channel='alternate' and person_id=${person}) where goal=${f.key}`;
+				expect(await f.attempt()).toBe(
+					outcome === "accepted" ? "duplicate" : "limited",
+				);
+			}
+			expect(outcomes.sort()).toEqual([
+				"accepted",
+				enabled ? "limited" : "accepted",
+			]);
+			const [audit] =
+				await db`select count(*)::int as operations,count(*) filter(where d.outcome='accepted')::int as accepted,
+ count(*) filter(where d.suggestion_person=u.person_id and d.outcome='accepted')::int as suggestions,sum(u.spent)::int as spent,sum(u.held)::int as held,
+ bool_and(u.state='settled' and not u.invalid) as settled
+ from billing_usage u left join delivery_receipt d using(operation_id) where u.person_id=${person}`;
+			expect(audit).toEqual({
+				operations: 4,
+				accepted: enabled ? 1 : 2,
+				suggestions: enabled ? 1 : 0,
+				spent: 0,
+				held: 0,
+				settled: true,
+			});
+			if (!enabled) return;
+			expect(await (await suggestion(await personWindow())).attempt()).toBe(
+				"accepted",
+			);
+			await db`update delivery_attention set starts_at=clock_timestamp() where person_id=${person}`;
+			expect(await (await suggestion(person)).attempt()).toBe("accepted");
+			expect(await (await suggestion(person)).attempt()).toBe("limited");
+		});
+	}
+	test("A38 incomplete history never authorizes an optional suggestion", async () => {
+		const person = await personWindow(false);
+		const f = await suggestion(person);
+		const result = await f.save(),
+			op = await f.reserve();
+		const receipt = await delivery.tool(f.e, f.l, result).run(artifact, op);
+		expect(receipt.deferred).toBe(true);
+		expect(await f.recover(op.id)).toContain("attention_pending");
+		expect((await delivery.lookup(op.id))?.result).toMatchObject({
+			deferred: true,
+		});
+		expect(await f.accepted()).toBe(0);
+		await db`update delivery_attention set history_complete=true,starts_at=now()+interval '1 minute' where person_id=${person}`;
+		expect(await f.attempt()).toBe("attention_pending");
+		await db`update delivery_attention set starts_at=now()-interval '1 hour',ends_at=now() where person_id=${person}`;
+		expect(await f.attempt()).toBe("attention_pending");
+		await db`delete from delivery_attention where person_id=${person}`;
+		expect(await f.attempt()).toBe("attention_pending");
+		expect((await delivery.retrieve(f.e, result))?.artifact).toBe(artifact);
+	});
+	test("A7 the accepted receipt counts before billing reconciliation and after reclassification", async () => {
+		const person = await personWindow(true, 2);
+		const f = await suggestion(person);
+		const saved = await f.save();
+		const op = await f.reserve();
+		await expect(
+			delivery.tool(f.e, f.l, saved, "lose-response").run(artifact, op),
+		).rejects.toThrow("Unknown delivery outcome");
+		expect(await goals.recover(op.id, async () => null)).toBeNull();
+		await db`update delivery_policy set optional_suggestion=false where goal=${f.key}`;
+		expect(await (await suggestion(person)).attempt()).toBe("accepted");
+		expect(await (await suggestion(person)).attempt()).toBe("limited");
+		expect(await f.recover(op.id)).toContain("accepted");
+		const [usage] =
+			await db`select count(*)::int as n,sum(spent)::int as spent,sum(held)::int as held from billing_usage where person_id=${person}`;
+		expect(usage).toEqual({ n: 3, spent: 0, held: 0 });
+	});
+	test("A6 optional suggestion requires current authority after reservation", async () => {
+		const f = await suggestion(await personWindow());
+		const result = await f.save();
+		const op = await f.reserve();
+		await expect(
+			delivery.tool(f.e, f.l, result).run(artifact, {
+				...op,
+				guard: async () => {
+					await db`update identity_goal set state='revoked' where goal_id=${f.e.goalId}`;
+				},
+			}),
+		).rejects.toThrow("Goal access denied");
+		expect(await f.recover(op.id)).toContain("abandoned");
+		expect(await f.accepted()).toBe(0);
+	});
+	test("A46 only trusted routing can exempt a reply or a required alert", async () => {
+		const person = await personWindow(true, 0);
+		const f = await suggestion(person);
+		const spoof = { ...notice, required: true, reply: true };
+		expect(await f.attempt(spoof)).toBe("limited");
+		await db`update delivery_policy set reply_execution=${f.e.executionId},reply_fence=${f.l.fence},allowed=false where goal=${f.key}`;
+		expect(await f.attempt()).toBe("denied");
+		await db`update delivery_policy set allowed=true where goal=${f.key}`;
+		expect(await f.attempt()).toBe("accepted");
+		expect(await f.attempt()).toBe("denied");
+		const alert = await fixture(undefined, person);
+		await db`update delivery_policy set allowed=false where goal=${alert.key}`;
+		expect(await alert.attempt()).toBe("denied");
+		await db`update delivery_policy set allowed=true where goal=${alert.key}`;
+		expect(await alert.attempt()).toBe("accepted");
+		expect(
+			await db`select from delivery_receipt where suggestion_person=${person} and outcome='accepted'`,
+		).toHaveLength(0);
+	});
+	test("A6 only accepted suggestions consume attention", async () => {
+		const person = await personWindow();
+		const f = await suggestion(person);
+		expect(await f.attempt(notice, "reject")).toBe("rejected");
+		await db`update delivery_policy set allowed=false where goal=${f.key}`;
+		expect(await f.attempt()).toBe("denied");
+		await db`update delivery_policy set allowed=true,quiet_start='00:00',quiet_end='00:00' where goal=${f.key}`;
+		expect(await f.attempt()).toBe("quiet");
+		expect(await (await suggestion(person)).attempt()).toBe("accepted");
 	});
 
 	test("A43 a sibling cannot inspect the root policy or private result", async () => {
