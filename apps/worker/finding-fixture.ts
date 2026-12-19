@@ -49,6 +49,7 @@ export async function withFindings<T>(
 	exercise: (fixture: FindingFixture) => Promise<T>,
 	options: {
 		questions?: boolean;
+		recordReads?: boolean;
 		localNotice?: boolean;
 		observation?: boolean;
 		privateNote?: string;
@@ -85,6 +86,9 @@ export async function withFindings<T>(
 		const capabilities = JSON.stringify([
 			"publish",
 			"records.read",
+			...(options.recordReads
+				? ["records.discover", "records.open", "workspace.projects"]
+				: []),
 			...(options.questions ? ["records.ask"] : []),
 			...(options.localNotice ? ["notify"] : []),
 		]);

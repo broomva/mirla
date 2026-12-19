@@ -8,6 +8,7 @@ import {
 	type PeerWork,
 	settlePeerDecision,
 } from "../worker/peer-decision";
+import { withProjection } from "./projection";
 
 export interface AgentQuestion
 	extends Omit<PeerDecision, "root" | "lease" | "operation"> {
@@ -76,74 +77,28 @@ export function withQuestion(
 		signal.throwIfAborted();
 		return finding ? JSON.stringify({ answered: id, ...finding }) : null;
 	}
-	// A model adapter guards immediately before contact. Fail its first guard
-	// through the runtime policy so a withdrawn projection releases the hold.
-	// Only a fresh decision made without a projection can establish independence.
-	// A recovered proposal has no such in-memory proof.
-	let latest: { id: string; value: string | null } | undefined;
-	let presenting = false;
-	return {
-		...local,
-		tools,
-		async finishCall(tool, observation) {
-			const id = tool === name && marker(observation.evidence);
-			if (id)
-				await settlePeerDecision(db, request(id), () =>
-					route.prepare({
-						...turn,
-						execution: structuredClone(root),
-						claim: structuredClone(turn.claim),
-					}),
-				);
-			return local.finishCall?.(tool, observation) ?? null;
-		},
-		async policy(proposal, c, s) {
-			if (proposal.kind === "answer") return "deny";
-			const verdict = await local.policy(proposal, c, s);
-			if (verdict === "deny") return verdict;
-			// Approval checkpoints this proposal. Require the same evidence as execution.
-			// Recovered calls must reopen the exact linked operation and revision.
-			if (proposal.kind !== "model" || presenting) {
-				const id = c.evidence.map(marker).reverse().find(Boolean);
-				if (id) {
-					const prior = latest?.id === id ? latest.value : undefined;
-					if (prior === null) return verdict;
-					const current = await read(id, c, s);
-					if (!current || (prior !== undefined && prior !== current))
-						return "deny";
-				}
-			}
-			return verdict;
-		},
-		model: {
-			profile: local.model.profile,
-			levels: local.model.levels,
-			async *stream(c, d) {
-				const id = c.evidence.map(marker).reverse().find(Boolean);
-				if (!id) return yield* local.model.stream(c, d);
-				const value = await read(id, c, d.signal);
-				const evidence = c.evidence.map((item) =>
-					marker(item) === id
-						? (value ?? "No verified peer confirmation")
-						: item,
-				);
-				latest = { id, value };
-				presenting = true;
-				try {
-					const result = yield* local.model.stream({ ...c, evidence }, d);
-					if (value && (await read(id, c, d.signal)) !== value)
-						return {
-							actual: result.actual,
-							decision: {
-								kind: "yield",
-								question: "Peer confirmation unavailable",
-							},
-						};
-					return result;
-				} finally {
-					presenting = false;
-				}
+	return withProjection(
+		{
+			...local,
+			tools,
+			async finishCall(tool, observation) {
+				const id = tool === name && marker(observation.evidence);
+				if (id)
+					await settlePeerDecision(db, request(id), () =>
+						route.prepare({
+							...turn,
+							execution: structuredClone(root),
+							claim: structuredClone(turn.claim),
+						}),
+					);
+				return local.finishCall?.(tool, observation) ?? null;
 			},
 		},
-	};
+		{
+			marker,
+			read,
+			unavailable: "No verified peer confirmation",
+			changed: "Peer confirmation unavailable",
+		},
+	);
 }

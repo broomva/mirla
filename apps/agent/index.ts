@@ -17,6 +17,7 @@ import {
 	verifyRevision,
 	workspaceReader,
 } from "./reads";
+import { type AgentRecords, recordEvidence, withRecords } from "./records";
 
 type Adapters = Pick<
 	Runtime,
@@ -33,12 +34,14 @@ type Services =
 	| (ReadServices & {
 			computer?: Computer;
 			question?: AgentQuestion;
+			records?: AgentRecords;
 			file?: never;
 	  })
 	| {
 			file: Pick<ReadServices["workspace"], "export">;
 			computer?: never;
 			question?: never;
+			records?: never;
 			workspace?: never;
 			memory?: never;
 			skills?: never;
@@ -203,7 +206,7 @@ export function createAgent(
 	if ("file" in services) {
 		if (
 			typeof services.file?.export !== "function" ||
-			["workspace", "memory", "skills", "computer", "question"].some(
+			["workspace", "memory", "skills", "computer", "question", "records"].some(
 				(key) => key in services,
 			)
 		)
@@ -211,6 +214,9 @@ export function createAgent(
 		services = { file: services.file };
 	}
 	const { db, clock, key, leaseMs } = host;
+	const records = services.records
+		? structuredClone(services.records)
+		: undefined;
 	return createWorker(
 		{
 			db,
@@ -220,16 +226,18 @@ export function createAgent(
 			start(turn) {
 				const scope = structuredClone(turn.execution);
 				const question = services.question;
-				if (!question) return local(host.start(turn), services, scope);
+				const hasRecords =
+					records || turn.claim.checkpoint?.evidence.some(recordEvidence);
+				if (!question && !hasRecords)
+					return local(host.start(turn), services, scope);
 				const claim = structuredClone(turn.claim);
 				const bound = { ...turn, execution: scope, claim };
 				const adapters = host.start(turn);
-				return withQuestion(
-					db,
-					bound,
-					question,
-					local({ ...adapters, reply: undefined }, services, scope),
-				);
+				const base = local({ ...adapters, reply: undefined }, services, scope);
+				const runtime = question
+					? withQuestion(db, bound, question, base)
+					: base;
+				return hasRecords ? withRecords(db, bound, records, runtime) : runtime;
 			},
 		},
 		execution,
