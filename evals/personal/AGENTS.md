@@ -564,6 +564,8 @@ For PA-01, PA-10, PA-17 and PA-21, run `bun run check evals/personal/integration
 
 For late usage (A38/A31), run `bun run check evals/personal/integration/agent-usage*.test.ts`. The [service trials](integration/agent-usage.test.ts) check mismatched receipts, competing calls and successor progress under shared limits. The [process tests](integration/agent-usage-process.test.ts) reopen the journal after a child exits during inference. Verify one settled charge, no new inference and no note. Usage alone cannot establish whether the model chose silence.
 
+For PA-10, call [runOwnerDiscovery(decide, trial)](integration/agent-owner.ts) with a synthetic decision function. Compare the observed proposal and permission with the independently reopened request, note and billing. Run `bun run check evals/personal/integration/agent-owner.test.ts` for the [controls](integration/agent-owner.test.ts). Swapping the options must change the accepted set. A stale catalog must block storage. The exercise uses private local state and measures no channel delivery.
+
 ## Local constraint recovery (A15, A31)
 
 Run `bun run check evals/personal/integration/constraint-recovery.test.ts evals/personal/portfolio.test.ts packages/context apps/worker/handoff.test.ts packages/delivery`.

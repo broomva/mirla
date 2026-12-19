@@ -50,6 +50,8 @@ Follow the [worker setup and recovery contract](../worker/AGENTS.md#opt-in-priva
 
 To settle late usage (A38/A31), supply a trusted local `host.discovery.lookupUsage` and call `await agent.reconcileDiscovery(operationId)` when a receipt arrives. The [worker contract](../worker/AGENTS.md#opt-in-private-discovery) uses the original grant and migration 022. A `settled` response accounts for tokens only. Run `bun run check evals/personal/integration/agent-usage*.test.ts` from the root. A wrong source revision must preserve the hold.
 
+For A38 and PA-10, opt into private owner decisions separately with [host.discovery.ownerDecision](../worker/owner-decision.ts). Follow the [worker contract](../worker/AGENTS.md#opt-in-private-discovery) to install migration 023 and pin current choices. A `requested` result means the worker stored one private question. No channel is invoked. Run `bun run check evals/personal/integration/agent-owner.test.ts` from the root. Revoking notification permission during a decision must prevent storage.
+
 ## Synthetic replay
 
 The disposable [fixture](fixture.ts) accepts an optional `prepare` callback to import private inputs and return a mandate before goal creation. The [spreadsheet exercise](../../evals/personal/AGENTS.md#portable-spreadsheet-exercise) uses it to pin two files. Run `bun run check evals/personal/integration/meeting.test.ts` with local Docker to check the single UTF-8 result boundary and publication.

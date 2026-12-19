@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHmac, randomBytes } from "node:crypto";
 import type { SQL } from "bun";
 import { createAgent } from "../../../apps/agent";
+import type { DiscoveryUsage } from "../../../apps/worker/discovery-usage";
 import type { OwnerDecision } from "../../../apps/worker/owner-decision";
 import { Events, envelope } from "../../../packages/commitments/events";
 import { type Execution, ExecutionDenied } from "../../../packages/identity";
@@ -23,6 +24,7 @@ type Trial =
 	| "concurrent"
 	| "off"
 	| "expired"
+	| "usage"
 	| "write-failed"
 	| "missing";
 type Facts = { current: string | null; choices: string[] };
@@ -128,6 +130,7 @@ export async function runOwnerDiscovery(
 				.digest();
 			const signal = new AbortController().signal;
 			let calls = 0;
+			let usage: DiscoveryUsage | null = null;
 			let now = Date.now();
 			const observed: { notifyAllowed: boolean; proposal: Proposal }[] = [];
 			function service(client: SQL) {
@@ -142,6 +145,7 @@ export async function runOwnerDiscovery(
 						},
 						discovery: {
 							maximum: 1,
+							lookupUsage: trial === "usage" ? async () => usage : undefined,
 							ownerDecision:
 								trial === "off" ? undefined : policy(source.personId),
 							async read(id) {
@@ -149,7 +153,7 @@ export async function runOwnerDiscovery(
 									await client`select body from snapshot where revision=${id}`;
 								return row?.body ?? null;
 							},
-							async decide(input) {
+							async decide(input, _signal, request) {
 								calls++;
 								const [prior] =
 									await client`select location from pickup where owner_id=${source.personId}`;
@@ -163,6 +167,10 @@ export async function runOwnerDiscovery(
 									}),
 								);
 								observed.push({ notifyAllowed, proposal });
+								if (trial === "usage") {
+									usage = { ...request, actual: 1 };
+									throw Error("Decision response lost");
+								}
 								if (trial === "notify-lost")
 									await client`update identity_goal set notify=false`;
 								if (trial === "revoked")
@@ -198,6 +206,15 @@ export async function runOwnerDiscovery(
 			const initialCalls = calls;
 			const fresh = await reopen();
 			const replacement = service(fresh);
+			if (trial === "usage") {
+				const [held] =
+					await fresh`select operation_id,held::int from billing_usage`;
+				assert.equal(held.held, 1);
+				assert.equal(
+					await replacement.reconcileDiscovery(held.operation_id),
+					"settled",
+				);
+			}
 			const replay = await (async () => {
 				try {
 					assert.deepEqual(
@@ -235,6 +252,17 @@ export async function runOwnerDiscovery(
 			const charges =
 				await final`select spent::int,held::int,operation_id,grant_revision from billing_usage`;
 			const effects = await final`select * from local_effect`;
+			const balances =
+				await final`select kind,spent,reserved,available from billing_balances where resource='tokens' order by kind`;
+			assert.deepEqual(
+				balances.map((row: { kind: string }) => row.kind),
+				["person", "workspace"],
+			);
+			for (const balance of balances) {
+				assert.equal(balance.spent, charges[0]?.spent ?? 0);
+				assert.equal(balance.reserved, charges[0]?.held ?? 0);
+				assert.ok(balance.available >= 0);
+			}
 			assert.equal(charges.length, calls);
 			assert.equal(journal.length, wakes.length);
 			if (calls) {
@@ -245,6 +273,7 @@ export async function runOwnerDiscovery(
 			}
 			return {
 				wakes: wakes.length,
+				state: journal[0]?.state ?? null,
 				calls,
 				notifyAllowed: observed[0]?.notifyAllowed ?? null,
 				proposal: observed[0]?.proposal ?? null,
