@@ -410,6 +410,39 @@ alongside `turns`, `discoveries`, `opens`, `exposures`, `publishedCitation`,
 confirmation per trial. This cannot establish peer inference, live model
 behavior, team advantage, elapsed silence or broader claims.
 
+### Executed peer confirmation for travel (A35, A48, SC5–6)
+
+Run `bun run check evals/personal/integration/travel-peer.test.ts` with
+disposable PostgreSQL. Call [runTravelPeer](integration/travel.ts) with a
+factory supplying a fresh deterministic [EveModel](../../packages/runtime/index.ts)
+for `planner`, `peer` and, when needed, `resumed`. This single opt-in exercise
+keeps the same itinerary, signed update, project tools, direct read and
+16-unit ceiling. The earlier scripted confirmation control stays separate.
+
+The planner can use `records.ask` with `{}`, read independently or wait.
+An invalid or repeated request cannot send another question. The request
+reserves one unit and settles at zero before the [peer turn](integration/travel-peer.ts)
+starts. A compute-only child receives the authorized transit finding as one
+JSON evidence entry with `subject`, `revision` and `assertion`. Return
+`{kind:"answer",text:"confirm"}`, decline with text `"decline"`, or yield.
+Answer proposals stay local. After settlement the parent cancels the waiting
+child to release unused capacity and retains its compute receipt.
+
+Use `move` and `swap` for the two closures. A current confirmation exposes
+`answered` and `artifact` to the planner. Cite `answered` as `completion`.
+In `withdraw` and `stale` the disclosure changes after peer settlement but
+before confirmation. The peer cost remains and the answer cannot support
+a save. In `restart` and `revoke`, yield after seeing the answer. The fresh
+planner can reuse the answer only in the unchanged control. Independent
+reads retain their own authority.
+
+Inspect [peerDecision](integration/travel-peer-proof.ts), `peerSpent`,
+`question`, `publishedCitation` and the reopened ledger separately. A skipped
+question or an unaffordable peer maximum must leave zero peer spend and
+no peer decision. The [examples](integration/travel-peer.test.ts) exercise
+local deterministic execution and immediate replay. Live model judgment,
+team gains and elapsed silence remain unverified.
+
 ## Local editable invitation (A36)
 
 Run `bun run check evals/personal/integration/creative*.test.ts evals/personal/integration/replan*.test.ts evals/personal/portfolio.test.ts` from the root. Fast checks skip the disposable PostgreSQL worker cases.
