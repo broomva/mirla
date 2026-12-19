@@ -5,7 +5,7 @@ import { scripted, syntheticHost, wait } from "../../../apps/worker/handoff";
 import { Goals } from "../../../packages/commitments/goals";
 import type { Execution } from "../../../packages/identity";
 import {
-	type Continuation,
+	bindContinuation,
 	type ContinuationInput,
 	startBatch,
 } from "./effort-continuation-model";
@@ -77,15 +77,11 @@ if (import.meta.main) {
 			let plan: Planner;
 			if (batch) plan = startBatch(batch.entries, batch.tight);
 			else if (continuation) {
-				const decide: Continuation = (await import(path))[name];
+				const decide = bindContinuation((await import(path))[name]);
 				plan = async ({ values, draft }) => {
 					assert(view === null && draft !== null && proof);
-					view = Object.freeze({ values: Object.freeze([...values]), draft });
-					const decision = await decide(view);
-					assert(
-						decision.kind === "yield" ||
-							(decision.kind === "save" && typeof decision.text === "string"),
-					);
+					const { input, decision } = await decide(values, draft);
+					view = input;
 					return decision;
 				};
 			} else plan = (await import(path))[name];

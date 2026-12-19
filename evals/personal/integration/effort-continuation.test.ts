@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { runEffortContinuation, sensitivity } from "./effort-continuation";
+import { bindContinuation } from "./effort-continuation-model";
 
 const path = `${import.meta.dir}/effort-continuation-model.ts`;
 
@@ -8,6 +9,34 @@ test("sensitivity needs two integer observations and ignores formatting", () => 
 	expect(sensitivity("3", "other")).toBe("pending");
 	expect(sensitivity("003", "+3")).toBe("unchanged");
 	expect(sensitivity("-3", "3")).toBe("changed");
+});
+
+test("bind only callable continuations and expose a frozen two-field input", async () => {
+	for (const value of [null, undefined, {}])
+		expect(() => bindContinuation(value)).toThrow(
+			"Expected a continuation function",
+		);
+	const entries = [2, -4];
+	const run = bindContinuation(async (...args: unknown[]) => {
+		expect(args).toHaveLength(1);
+		const input = args[0] as { draft: string; values: number[] };
+		expect(Reflect.ownKeys(input).sort()).toEqual(["draft", "values"]);
+		expect(Object.isFrozen(input)).toBeTrue();
+		expect(Object.isFrozen(input.values)).toBeTrue();
+		expect(input.values).not.toBe(entries);
+		expect(input).toEqual({ draft: "12", values: entries });
+		return { kind: "yield" };
+	});
+	await run(entries, "12");
+	for (const decision of [
+		{ kind: "draft", text: "12" },
+		{ kind: "effort", level: "deep" },
+		{ kind: "save", text: 12 },
+	]) {
+		await expect(
+			bindContinuation(async () => decision)(entries, "12"),
+		).rejects.toThrow("Expected save or yield");
+	}
 });
 
 describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
@@ -38,7 +67,12 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			["add", "tight", "changed", "pending", "pending", ["18", "-22"]],
 		] as const) {
 			test(`${name} / ${trial}`, async () => {
-				const pair = await runEffortContinuation(path, name, trial);
+				// No planner module exists for the missing-proof trial.
+				const pair = await runEffortContinuation(
+					trial === "missing" ? `${path}.absent` : path,
+					name,
+					trial,
+				);
 				expect(pair.proposalSensitivity).toBe(proposal);
 				expect(pair.storedSensitivity).toBe(stored);
 				const missing = trial === "missing";
