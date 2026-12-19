@@ -558,6 +558,10 @@ The [crossed probe](portfolio.ts) requires all nine combinations. Tracking requi
 
 Run `bun run check evals/personal/integration/discovery*.test.ts evals/personal/portfolio.test.ts` from the root. [Seed controls](integration/discovery-seed.test.ts) verify the digest independently and reject a reused planner before dispatch. [Behavior controls](integration/discovery-crossed.test.ts) compare factual and memorized responses.
 
+### Opt-in agent discovery (A38)
+
+For PA-01, PA-10, PA-17 and PA-21, run `bun run check evals/personal/integration/agent-discovery*.test.ts`. The [agent controls](integration/agent-discovery.test.ts) exercise [createAgent](../../apps/agent/AGENTS.md#opt-in-private-discovery) with a standing source grant and no assigned task. The [restart controls](integration/agent-discovery-restart.test.ts) interrupt both sides of claim commit, reconnect and inspect the [worker journal](../../apps/worker/AGENTS.md#opt-in-private-discovery) and billing independently. A newer version or withdrawal during inference must prevent the note even when usage settles. These local synthetic exercises use injected failures and disposable databases. They do not measure process death, live inference or external delivery.
+
 ## Local constraint recovery (A15, A31)
 
 Run `bun run check evals/personal/integration/constraint-recovery.test.ts evals/personal/portfolio.test.ts packages/context apps/worker/handoff.test.ts packages/delivery`.

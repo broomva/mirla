@@ -42,6 +42,12 @@ The runtime saves model decisions before checking tool policy. While a discovery
 
 Run `bun run check apps/agent/records.test.ts apps/agent/records-recovery.test.ts apps/agent/question.test.ts apps/worker/peer.test.ts` from the repository root with disposable PostgreSQL. Passing `{ file, records }` rejects at construction, attempting an `answer` proposal is denied, non-empty `records.discover` input returns `No verified shared finding`, an unsettled or unknown handle cannot open a finding, and withdrawing or superseding the approved finding between discovery, open, inference, approval and use withholds the record and blocks dependent approvals and tool proposals. See [projection.ts](projection.ts) for the checks shared with peer confirmation and [record-read.ts](../worker/record-read.ts) for the receipt and grant checks. The synthetic replay [runAgentRecords](records-replay.ts) runs local scripted models against disposable PostgreSQL and does not exercise live inference or real delivery.
 
+## Opt-in private discovery
+
+For A38, pass [host.discovery](../worker/discovery.ts) to [createAgent](index.ts) and a matched source execution as the fourth argument. The trusted host binds the reader and decision adapter to the source. Only wake dispatch without an active assigned goal uses this path. It cannot call tools or send replies. Omit the adapter to retain idle behavior.
+
+Follow the [worker setup and recovery contract](../worker/AGENTS.md#opt-in-private-discovery). Run `bun run check evals/personal/integration/agent-discovery*.test.ts` from the root. An unknown model outcome must keep its reservation and must never trigger a second decision.
+
 ## Synthetic replay
 
 The disposable [fixture](fixture.ts) accepts an optional `prepare` callback to import private inputs and return a mandate before goal creation. The [spreadsheet exercise](../../evals/personal/AGENTS.md#portable-spreadsheet-exercise) uses it to pin two files. Run `bun run check evals/personal/integration/meeting.test.ts` with local Docker to check the single UTF-8 result boundary and publication.

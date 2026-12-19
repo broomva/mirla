@@ -32,7 +32,7 @@ type Adapters = Pick<
 	reply?: Runtime["delivery"];
 };
 export interface AgentHost
-	extends Pick<Host, "db" | "key" | "leaseMs" | "clock"> {
+	extends Pick<Host, "db" | "key" | "leaseMs" | "clock" | "discovery"> {
 	start(turn: Parameters<Host["start"]>[0]): Adapters;
 }
 type Services =
@@ -218,7 +218,7 @@ export function createAgent(
 			throw Error("Expected an isolated file reader");
 		services = { file: services.file };
 	}
-	const { db, clock, key, leaseMs } = host;
+	const { db, clock, key, leaseMs, discovery } = host;
 	const records = services.records
 		? structuredClone(services.records)
 		: undefined;
@@ -228,6 +228,7 @@ export function createAgent(
 			clock,
 			key,
 			leaseMs,
+			discovery,
 			start(turn) {
 				const scope = structuredClone(turn.execution);
 				const question = services.question;
