@@ -238,7 +238,17 @@ window.sketchbook = (() => {
 	}
 	function open() {
 		if (!current || !visible(current)) current = pages.find(visible);
-		if (!current) return preferences();
+		if (!current) {
+			// Finish the original request to open the book after restoring a page.
+			menu.addEventListener(
+				"close",
+				() => {
+					if (inside && pages.some(visible)) open();
+				},
+				{ once: true },
+			);
+			return preferences();
+		}
 		main.hidden = true;
 		album.hidden = false;
 		paint();

@@ -191,9 +191,6 @@
 .chat-first #composer:has(button:focus-visible) {
 	outline: none;
 }
-.chat-first #conversation header #identity:has(.scout) {
-	font-size: 0;
-}
 .chat-first #conversation header #identity svg {
 	font-size: 14px;
 }
