@@ -35,6 +35,7 @@
         --secondary: light-dark(#536261, #b7c7c7);
         --mist: light-dark(#f1f5f3, #203037);
         --focus: light-dark(#1751bc, #a4caff);
+        --line: light-dark(#718993, #8ea6b0);
         --primary: light-dark(#21594e, #9dddd0);
         --danger: light-dark(#9f3030, #ffb2a9);
         --success: light-dark(#14624b, #99dfc3);
@@ -238,8 +239,7 @@
         display: grid;
         grid-template-columns: 1fr 1fr;
         gap: clamp(1.5rem, 5vw, 4rem);
-        border-top: 1px solid
-          color-mix(in srgb, var(--secondary) 30%, transparent);
+        border-top: 1px solid var(--line);
         padding-top: 1.75rem;
       }
       .byline {

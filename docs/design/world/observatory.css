@@ -1,0 +1,266 @@
+#door,
+#openBook {
+	min-height: 52px;
+	--wash: rgb(2 19 35 / 69%);
+	--trailing-tint: 90%;
+}
+.arriving fieldset:after,
+.arriving .paint img {
+	transition: none;
+}
+#choices:has(#decline:not([hidden])) :is(#decline, #proceed) {
+	color: var(--ink);
+	background: var(--mist);
+	backdrop-filter: none;
+	-webkit-backdrop-filter: none;
+}
+#home.inside .welcome:before {
+	background: linear-gradient(
+		transparent,
+		#081225ca 146px,
+		#0e142099 68%,
+		transparent
+	);
+}
+#home.inside .welcome:before {
+	mask-image: linear-gradient(90deg, black 24%, transparent 72%);
+}
+#talk {
+	--wash: rgb(255 255 250 / 66%);
+	--trailing-tint: 82%;
+}
+main:has(#home[hidden], .inside) header {
+	--wash: rgb(8 20 41 / 67%);
+	--trailing-tint: 88%;
+}
+#inspect,
+#landmark,
+#listen,
+#desk .quiet {
+	padding-inline: 0;
+	text-decoration: underline;
+	text-underline-offset: 4px;
+	color: var(--primary-ink);
+}
+#landmark,
+#listen {
+	display: flex;
+	margin-block-start: 8px;
+}
+#desk {
+	width: min(660px, 95%);
+	--wash: color-mix(in srgb, var(--paper) 95%, transparent);
+	--trailing-tint: 98%;
+	--diffusion: 14px;
+}
+#desk .row h2 {
+	margin-block-start: 5px;
+	font-size: clamp(2rem, 5vw, 2.5rem);
+}
+#desk nav {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px clamp(14px, 3vw, 28px);
+	margin: 12px 0 20px;
+}
+#desk nav button {
+	border-radius: 0;
+	padding-inline: 0;
+}
+#desk [aria-current] {
+	text-decoration: underline 2px;
+	text-underline-offset: 7px;
+}
+#desk button:focus-visible {
+	outline-offset: 1px;
+}
+#desk p,
+#desk small {
+	margin: 0;
+}
+#desk .spread {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 20px;
+}
+#desk figure {
+	margin: 0;
+	min-width: 0;
+}
+#desk img {
+	width: 100%;
+	height: 130px;
+	object-fit: cover;
+	display: block;
+	border-radius: 16px;
+	margin-bottom: 12px;
+}
+#desk figcaption p {
+	margin-block-start: 8px;
+	font:
+		500 1.35rem / 1.24 Newsreader,
+		Georgia,
+		serif;
+	white-space: pre-wrap;
+}
+#desk .entry-link {
+	background: var(--mist);
+	border-radius: 18px;
+	margin-top: 20px;
+	gap: 12px;
+	width: 100%;
+	padding: 14px;
+}
+#desk .entry-link span {
+	flex: 1;
+}
+#desk h3 {
+	font-size: 1.65rem;
+	margin-block-end: 8px;
+}
+#desk .walker {
+	display: flex;
+	gap: 12px;
+	align-items: center;
+	margin: 18px 0 12px;
+}
+#desk .tiny {
+	width: 50px;
+	height: 50px;
+	flex: none;
+	border-radius: 50%;
+	background: #e0e7e3 url(residents.webp) 48.55% 100% / 300% 200%;
+}
+#desk .trail {
+	margin-block: 12px;
+}
+#desk .trail svg {
+	display: block;
+	width: 100%;
+	height: auto;
+	stroke: none;
+	border-radius: 16px;
+	margin-bottom: 12px;
+}
+#choices {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 16px;
+}
+#decline {
+	background: var(--mist);
+}
+#desk #events {
+	padding-left: 1.2rem;
+}
+#events li {
+	padding: 6px 0 6px 6px;
+}
+#events li::marker {
+	color: var(--secondary-ink);
+}
+#desk #notice:not(:empty),
+#desk .simulation {
+	margin-top: 16px;
+}
+@media (max-width: 670px) {
+	#home:has(#door:not([hidden])) .actions {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 10px;
+	}
+	#door,
+	#talk {
+		padding-inline: 12px;
+		gap: 6px;
+	}
+	#door span {
+		text-align: center;
+	}
+	#openBook,
+	#invitation {
+		grid-column: 1 / -1;
+	}
+	#home.inside .paint .interior {
+		height: 100%;
+		object-position: 55% 50%;
+		mask-image: none;
+	}
+	#home.inside .paint:before {
+		display: none;
+	}
+	#home.inside .welcome {
+		margin-top: clamp(350px, 88vw, 430px);
+	}
+	#home.inside .welcome:before {
+		mask-image: linear-gradient(90deg, black 84%, transparent 112%);
+		background: linear-gradient(
+			transparent,
+			#081225cb 94px,
+			#0e142068 68%,
+			transparent
+		);
+	}
+}
+@media (max-width: 500px) {
+	#desk .spread {
+		grid-template-columns: 1fr;
+		gap: 16px;
+	}
+	#desk figure {
+		display: flex;
+		align-items: start;
+		gap: 14px;
+	}
+	#desk img {
+		width: 30%;
+		height: 96px;
+		margin: 0;
+		object-position: 57% center;
+	}
+	#desk figcaption {
+		min-width: 0;
+	}
+	#desk figcaption p {
+		font-size: 1.22rem;
+	}
+	#desk nav button {
+		font-size: 0.875rem;
+	}
+}
+@media (max-width: 400px) {
+	#door svg,
+	#home:has(#door:not([hidden])) #talk svg {
+		display: none;
+	}
+	#door,
+	#talk {
+		font-size: 0.875rem;
+	}
+}
+@media (prefers-reduced-motion: no-preference) {
+	#desk[open] {
+		animation: open-journal 175ms ease-out;
+	}
+	#paths[data-phase="working"] .tiny {
+		animation: read-map 1600ms steps(1, end) infinite;
+	}
+	@keyframes open-journal {
+		from {
+			opacity: 0;
+			transform: translateY(6px);
+		}
+	}
+	@keyframes read-map {
+		45%,
+		85% {
+			background-position-x: 97%;
+		}
+	}
+}
+@media (forced-colors: active) {
+	#home.inside .welcome:before {
+		background: none;
+	}
+}

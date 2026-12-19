@@ -1,0 +1,2374 @@
+<!doctype html>
+<html lang="en" data-hour="evening">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Mirla · Design system</title>
+    <style>
+      @font-face {
+        font-family: Newsreader;
+        src: url(world/newsreader.woff2);
+        font-weight: 200 800;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: Geist;
+        src: url(world/geist.woff2);
+        font-weight: 100 900;
+        font-display: swap;
+      }
+      :root {
+        color-scheme: light dark;
+        --m-paper: light-dark(#fdfdfc, #101c21);
+        --m-ink: light-dark(#1e2427, #f6f8f7);
+        --ink: var(--m-ink);
+        --paper: var(--m-paper);
+        --m-secondary: light-dark(#536261, #b7c7c7);
+        --m-mist: light-dark(#f1f5f3, #203037);
+        --m-primary: light-dark(#21594e, #9dddd0);
+        --m-lake: #102e40;
+        --m-snow: #ffffff;
+        --m-gold: #ffbf34;
+        --m-line: light-dark(#718993, #8ea6b0);
+        --m-focus: light-dark(#1751bc, #a4caff);
+        --m-caution: light-dark(#774000, #ffda98);
+        --m-daylight: light-dark(#fff2d5, #41321c);
+        --m-danger: light-dark(#9f3030, #ffb2a9);
+        --m-success: light-dark(#14624b, #99dfc3);
+        --rule: color-mix(in srgb, var(--m-line) 34%, transparent);
+        --space: clamp(15px, 3.6vw, 44px);
+      }
+      :root[data-mode="light"] {
+        color-scheme: light;
+      }
+      :root[data-mode="dark"] {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--m-paper);
+        color: var(--m-ink);
+        font:
+          425 1rem/1.5 Geist,
+          system-ui,
+          sans-serif;
+        letter-spacing: -0.012em;
+        overflow-wrap: anywhere;
+      }
+      main,
+      header,
+      footer {
+        width: min(1120px, 92%);
+        margin: auto;
+      }
+      h1,
+      h2,
+      h3,
+      p,
+      figure,
+      fieldset,
+      dl,
+      dd {
+        margin: 0;
+      }
+      h1,
+      h2,
+      h3,
+      .display,
+      .brand {
+        font:
+          500 26px/1.1 Newsreader,
+          Georgia,
+          serif;
+        letter-spacing: -0.03em;
+        text-wrap: balance;
+      }
+      h1 {
+        font-size: clamp(46px, 8vw, 100px);
+        line-height: 0.98;
+        letter-spacing: -0.05em;
+      }
+      h2 {
+        font-size: clamp(32px, 5vw, 52px);
+        margin-bottom: 10px;
+      }
+      h3 {
+        margin: 10px 0;
+      }
+      p {
+        max-width: 62ch;
+      }
+      a {
+        color: var(--m-primary);
+        text-underline-offset: 4px;
+      }
+      button,
+      summary,
+      select,
+      label,
+      .jump {
+        cursor: pointer;
+        color: inherit;
+        font:
+          560 0.9375rem/1.4 Geist,
+          system-ui,
+          sans-serif;
+      }
+      button,
+      select,
+      .jump,
+      .choice {
+        border: none;
+        border-radius: 999px;
+        min-height: 44px;
+        max-width: 100%;
+        background: var(--m-mist);
+        padding: 10px 18px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 9px;
+        text-decoration: none;
+      }
+      button,
+      .jump {
+        transition: transform 140ms ease-out;
+      }
+      button:active,
+      .jump:active {
+        transform: scale(0.97);
+      }
+      @media (hover: hover) {
+        button:hover,
+        .jump:hover,
+        select:hover {
+          box-shadow: inset 0 0 0 1px var(--m-line);
+        }
+      }
+      :focus-visible,
+      label:has(:focus-visible) {
+        outline: 3px solid var(--m-focus);
+        outline-offset: 3px;
+        box-shadow: 0 0 0 3px var(--m-paper);
+      }
+      .primary,
+      .choice:has(:checked) {
+        background: var(--m-ink);
+        color: var(--m-paper);
+      }
+      button:disabled {
+        cursor: default;
+        opacity: 0.65;
+      }
+
+      svg {
+        width: 21px;
+        height: 21px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.65;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        flex: none;
+      }
+      .row,
+      header,
+      footer,
+      .actions,
+      .brand {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 12px;
+      }
+      header,
+      footer,
+      .between {
+        justify-content: space-between;
+      }
+      header {
+        padding: 18px 0;
+        position: relative;
+        z-index: 3;
+      }
+      .brand {
+        text-decoration: none;
+        min-height: 44px;
+        color: inherit;
+        gap: 10px;
+        font-size: 30px;
+      }
+      .brand img {
+        border-radius: 10px;
+      }
+      .actions {
+        gap: 8px;
+      }
+      .circle {
+        width: 44px;
+        flex: none;
+        padding: 0;
+      }
+      details {
+        border-top: 1px solid var(--rule);
+      }
+      summary {
+        padding: 14px 0;
+        min-height: 48px;
+      }
+      details p {
+        padding-bottom: 16px;
+      }
+      header details {
+        border: 0;
+      }
+      header summary {
+        display: flex;
+        gap: 9px;
+        align-items: center;
+        padding: 12px;
+      }
+      summary::-webkit-details-marker {
+        display: none;
+      }
+      nav {
+        position: absolute;
+        top: 90%;
+        inset-inline-end: 0;
+        display: grid;
+        border-radius: 24px;
+        padding: 12px;
+        width: min(100%, 330px);
+        transform-origin: top right;
+      }
+      nav a {
+        padding: 10px 14px;
+        text-decoration: none;
+        border-radius: 14px;
+        color: inherit;
+      }
+      @media (hover: hover) {
+        nav a:hover {
+          background: var(--m-mist);
+        }
+      }
+      section {
+        padding: clamp(32px, 6vw, 76px) 0;
+        border-bottom: 1px solid var(--rule);
+        scroll-margin: 8px;
+      }
+      .kicker,
+      small,
+      figcaption,
+      .detail {
+        font:
+          450 13px/1.4 Geist,
+          system-ui,
+          sans-serif;
+        letter-spacing: 0;
+        color: var(--m-secondary);
+      }
+      .kicker {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 15px;
+        font-weight: 590;
+        letter-spacing: 0.09em;
+        text-transform: uppercase;
+      }
+      .kicker:before {
+        content: "";
+        width: 26px;
+        height: 1px;
+        background: currentColor;
+      }
+      .intro {
+        margin-bottom: 26px;
+        display: flex;
+        gap: 16px;
+        align-items: end;
+        justify-content: space-between;
+        flex-wrap: wrap;
+      }
+      .intro p {
+        color: var(--m-secondary);
+      }
+      .scene {
+        position: relative;
+        isolation: isolate;
+        overflow: hidden;
+        border-radius: 28px;
+        background: var(--m-lake);
+        color: white;
+        padding: var(--space);
+      }
+      .scenery,
+      .scene:before {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        z-index: -2;
+        object-fit: cover;
+        object-position: 73% 49%;
+        transition: opacity 600ms ease;
+      }
+      .scene:before {
+        content: "";
+        z-index: -1;
+        background: linear-gradient(
+          90deg,
+          #041c2de6 0%,
+          #041c2da8 46%,
+          transparent 68%
+        );
+      }
+      .hero {
+        min-height: clamp(365px, 42vw, 500px);
+        display: flex;
+        flex-direction: column;
+        justify-content: end;
+        gap: 26px;
+      }
+      .hero p {
+        max-width: min(24em, 46%);
+        margin-top: 10px;
+        color: white;
+      }
+      @media (min-width: 601px) and (max-width: 800px) {
+        .hero p {
+          max-width: min(28ch, 52%);
+        }
+      }
+      .hero h1,
+      .hero p {
+        text-shadow: 0 1px 12px #031523ac;
+      }
+      .scene .kicker {
+        color: white;
+      }
+      fieldset {
+        border: 0;
+        padding: 0;
+        min-width: 0;
+      }
+      label.choice {
+        position: relative;
+        background: transparent;
+        padding: 10px 16px;
+        font-size: 14px;
+      }
+      .choice input,
+      .sr {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        padding: 0;
+        border: 0;
+      }
+      .group {
+        border-radius: 26px;
+        background: var(--m-mist);
+        display: inline-flex;
+        gap: 2px;
+        flex-wrap: wrap;
+        padding: 4px;
+        max-width: 100%;
+      }
+      .glass {
+        border-radius: 24px;
+        padding: 18px;
+      }
+      .optics {
+        position: relative;
+        display: grid;
+        align-items: center;
+        min-height: 240px;
+        overflow: hidden;
+        border-radius: 24px;
+        margin: 24px 0 8px;
+        background: #eeeae1;
+        color: #172d2b;
+        isolation: isolate;
+        padding: 20px;
+      }
+      .type-sample {
+        font:
+          500 clamp(52px, 10vw, 128px)/0.91 Newsreader,
+          Georgia,
+          serif;
+        letter-spacing: -0.07em;
+        text-align: center;
+        padding-top: 0.1em;
+      }
+      .optics a {
+        --diffusion: 2.2px;
+        --wash: rgb(250 251 242 / 63%);
+        position: absolute;
+        left: 50%;
+        top: var(--position, 48%);
+        transform: translate(-50%, -50%);
+        width: min(88%, 490px);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        border-radius: 40px;
+        min-height: 66px;
+        gap: 16px;
+        padding: 14px 26px;
+        text-decoration: none;
+        font-weight: 620;
+        font-size: 1rem;
+      }
+      .optics-controls {
+        display: flex;
+        align-items: center;
+        gap: 12px 22px;
+        flex-wrap: wrap;
+      }
+      .optics-controls label {
+        display: flex;
+        align-items: center;
+        min-height: 44px;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      .optics-controls input {
+        accent-color: var(--m-primary);
+        margin: 0;
+        width: 20px;
+        height: 20px;
+      }
+      .optics-controls input[type="range"] {
+        width: clamp(110px, 20vw, 240px);
+        height: 44px;
+        cursor: pointer;
+      }
+      .optics-controls label:first-child {
+        flex: auto;
+      }
+      .finish {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 2px;
+      }
+      .finish .choice {
+        padding-inline: 10px;
+      }
+      .finish .choice,
+      .scene .choice {
+        background: none;
+        border-radius: 0;
+        -webkit-tap-highlight-color: transparent;
+      }
+      .scene .group {
+        padding: 4px;
+        align-self: start;
+        border-radius: 28px;
+      }
+      .finish .choice:has(:checked),
+      .scene .choice:has(:checked) {
+        background: none;
+        color: inherit;
+        text-decoration: underline 2px;
+        text-underline-offset: 6px;
+      }
+      .scene .choice:has(:focus-visible) {
+        outline: 2px solid currentColor;
+        outline-offset: -2px;
+        box-shadow: none;
+      }
+      :root[data-hour="morning"] .scenery:not(.sky .scenery):not(.morning),
+      :root[data-hour="evening"] .scenery:not(.sky .scenery):not(.evening),
+      :root[data-hour="night"] .scenery:not(.sky .scenery):not(.night) {
+        opacity: 0;
+      }
+      .grid,
+      .pair {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: clamp(15px, 3vw, 32px);
+      }
+      .panel {
+        background: var(--m-mist);
+        padding: clamp(14px, 2.2vw, 28px);
+        border-radius: 24px;
+      }
+      .portraits {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        justify-items: stretch;
+        gap: 8px;
+        text-align: center;
+      }
+      .bird {
+        position: relative;
+        display: inline-block;
+        width: min(100%, 130px);
+        aspect-ratio: 1;
+        overflow: hidden;
+        flex: none;
+        vertical-align: middle;
+      }
+      .bird img {
+        position: absolute;
+        width: 300%;
+        height: 200%;
+        max-width: none;
+        top: 0;
+        left: 0;
+      }
+      .bird.scout img {
+        top: -100%;
+      }
+      .bird.look img {
+        left: -100%;
+      }
+      .bird.study img {
+        left: -200%;
+      }
+      .avatar {
+        display: inline-block;
+        width: 40px;
+        height: 40px;
+        overflow: hidden;
+        border-radius: 50%;
+        background: #102e40;
+        position: relative;
+        flex: none;
+      }
+      .avatar .bird {
+        width: 180%;
+        position: absolute;
+        left: -42%;
+        top: 0;
+      }
+      .marks {
+        margin-top: 20px;
+        gap: 20px;
+      }
+      .marks .logo {
+        background: #102e40;
+        border-radius: 14px;
+        padding: 16px;
+      }
+      .mono {
+        background: white;
+        border-radius: 12px;
+      }
+      .swatches {
+        display: grid;
+        grid-template-columns: repeat(7, minmax(0, 1fr));
+        gap: 20px 12px;
+        margin: 24px 0;
+      }
+      .swatches button {
+        display: block;
+        text-align: start;
+        padding: 0 0 7px;
+        background: none;
+        border-radius: 14px;
+        overflow-wrap: anywhere;
+      }
+      .swatches i {
+        height: clamp(62px, 8vw, 100px);
+        display: block;
+        border-radius: 14px;
+        box-shadow: inset 0 0 0 1px var(--rule);
+        margin-bottom: 10px;
+      }
+      .swatches span,
+      .swatches small {
+        display: block;
+        padding-inline-start: 5px;
+      }
+      .swatches span {
+        text-transform: capitalize;
+      }
+      code,
+      .swatches small {
+        font-family: ui-monospace, monospace;
+        font-size: 12px;
+      }
+      .sample {
+        display: grid;
+        align-items: center;
+        gap: 12px;
+        grid-template-columns: 1fr 2fr 1fr;
+        padding: 18px 0;
+        border-bottom: 1px solid var(--rule);
+      }
+      .sample small:where(:last-child) {
+        text-align: end;
+      }
+      .scale {
+        margin-top: 30px;
+      }
+      .ruler,
+      .corners {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: end;
+        text-align: center;
+        margin-top: 18px;
+        gap: 6px;
+      }
+      .ruler i {
+        display: block;
+        width: 18px;
+        background: var(--m-primary);
+        border-radius: 4px;
+        margin: 0 auto 8px;
+      }
+      .corners i {
+        width: clamp(48px, 7vw, 86px);
+        height: 66px;
+        display: block;
+        background: var(--m-mist);
+        border: 1px solid var(--m-line);
+        margin-bottom: 8px;
+      }
+      .materials {
+        display: flex;
+        align-items: start;
+        flex-direction: column;
+        gap: 18px;
+      }
+      .materials:before {
+        background: none;
+      }
+      .materials .glass {
+        max-width: 100%;
+        width: 350px;
+      }
+      /* These samples cross the bright sky and reflected sunlight. */
+      .materials [data-lens="clear"] {
+        --wash: rgb(4 22 35 / 68%);
+        --trailing-tint: 92%;
+      }
+      .materials .clear {
+        width: auto;
+        border-radius: 40px;
+        padding: 12px 18px;
+      }
+      .materials .frost {
+        --diffusion: 6px;
+        color: var(--m-ink);
+      }
+      .glass h3 {
+        margin: 0 0 5px;
+      }
+      .link {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 44px;
+        font-weight: 560;
+      }
+      :dir(rtl).link svg,
+      #workspace-open:dir(rtl) svg {
+        transform: scaleX(-1);
+      }
+      .icons {
+        margin: 20px 0;
+        gap: 20px;
+      }
+      .icons span {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .chat {
+        border: 1px solid var(--rule);
+        border-radius: 28px;
+        overflow: hidden;
+      }
+      .chat > div {
+        padding: 20px;
+      }
+      .chat .bar {
+        border-bottom: 1px solid var(--rule);
+        justify-content: center;
+      }
+      .chat .identity {
+        display: grid;
+      }
+      .chat .bubble {
+        background: var(--m-ink);
+        color: var(--m-paper);
+        padding: 12px 18px;
+        border-radius: 22px;
+        width: fit-content;
+        max-width: 90%;
+        margin-block-end: 22px;
+        margin-inline-start: auto;
+      }
+      .chat .panel {
+        margin: 16px 0;
+      }
+      .chat .row {
+        gap: 8px;
+      }
+      .receipt {
+        color: var(--m-success);
+      }
+      .approval {
+        background: var(--m-daylight);
+        color: var(--m-caution);
+      }
+      .approval button:not(.primary) {
+        color: var(--m-ink);
+      }
+      .remove {
+        color: var(--m-danger);
+        background: var(--m-paper);
+        border: 1px solid currentColor;
+      }
+      #ratios,
+      .route {
+        font-variant-numeric: tabular-nums;
+      }
+      .route {
+        font-size: 20px;
+        font-weight: 560;
+      }
+      .route div small {
+        display: block;
+      }
+      .route .rail {
+        flex: 1;
+        height: 1px;
+        border-top: 1px dashed var(--m-line);
+      }
+      .motion {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        flex-wrap: wrap;
+        padding: 16px 0;
+      }
+      .motion .bird {
+        width: 64px;
+      }
+      .motion p {
+        flex: 1;
+        min-width: 130px;
+      }
+      .primitives {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0 32px;
+        margin-top: 26px;
+      }
+      .primitives div {
+        border-top: 1px solid var(--rule);
+        padding: 14px 0;
+      }
+      dt {
+        font-weight: 580;
+        color: var(--m-primary);
+      }
+      dd {
+        margin-top: 4px;
+      }
+      .timing {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 18px;
+        margin: 24px 0;
+      }
+      .timing b {
+        font:
+          500 30px/1.25 Newsreader,
+          Georgia,
+          serif;
+      }
+      .timing div small {
+        display: block;
+      }
+      #screens img {
+        display: block;
+        width: 100%;
+        border-radius: 20px;
+      }
+      footer {
+        padding: 24px 0 50px;
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        .busy .bird img {
+          animation: study 2.4s steps(1) 2;
+        }
+        @keyframes study {
+          0%,
+          100% {
+            left: 0;
+          }
+          30% {
+            left: -100%;
+          }
+          55% {
+            left: -200%;
+          }
+        }
+        nav {
+          animation: open 175ms ease-out;
+        }
+        @keyframes open {
+          from {
+            transform: translateY(-4px) scale(.94, .88);
+            opacity: 0;
+          }
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        button,
+        .jump,
+        summary,
+        select,
+        label,
+        .scenery {
+          transition: none;
+        }
+      }
+      @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+        :root:not([data-solid]) .glass {
+          background: var(--m-lake);
+          backdrop-filter: none;
+          -webkit-backdrop-filter: none;
+        }
+        :root:not([data-solid]) .glass.frost {
+          background: var(--m-paper);
+        }
+      }
+      @media (max-width: 800px) {
+        select {
+          font-size: 1rem;
+        }
+        .swatches {
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+        }
+        .grid {
+          grid-template-columns: 1fr;
+        }
+        .sample {
+          grid-template-columns: 1fr auto;
+        }
+        .sample > :nth-child(2) {
+          grid-row: 2;
+          grid-column: 1/-1;
+        }
+      }
+      @media (max-width: 600px) {
+        .hero {
+          min-height: 450px;
+          gap: 14px;
+        }
+        .hero:before {
+          content: none;
+        }
+        .hero > div {
+          position: relative;
+          margin-top: 232px;
+        }
+        /* Keep the shade behind the heading as larger text adds lines. */
+        .hero > div::before {
+          content: "";
+          position: absolute;
+          z-index: -1;
+          inset: -110px -32px -160px;
+          background: linear-gradient(transparent, #00142299 110px, #001422ed);
+        }
+        .hero .scenery {
+          object-position: 78% 49%;
+          height: 82%;
+          mask-image: linear-gradient(black 68%, transparent);
+        }
+        .hero .kicker {
+          display: none;
+        }
+        .hero p {
+          max-width: 100%;
+          font-size: 0.875rem;
+        }
+        .pair,
+        .primitives {
+          grid-template-columns: 1fr;
+        }
+        label.choice {
+          padding: 10px 11px;
+          font-size: 13px;
+        }
+        .swatches {
+          gap: 14px 8px;
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+        .swatches button {
+          font-size: 14px;
+        }
+        .timing {
+          grid-template-columns: 1fr 1fr;
+        }
+        .chat > div {
+          padding: 14px;
+        }
+        .route {
+          font-size: 17px;
+        }
+        header summary {
+          padding: 7px;
+        }
+        .brand {
+          font-size: 25px;
+        }
+        .brand img {
+          width: 30px;
+          height: 30px;
+        }
+        .materials {
+          padding-top: 200px;
+        }
+        .materials .scenery {
+          height: 100%;
+          object-position: 78% 46%;
+        }
+        .marks {
+          gap: 14px;
+        }
+        .material-text {
+          font-size: 14px;
+        }
+      }
+      @media (max-width: 360px) {
+        label.choice {
+          padding: 10px 9px;
+        }
+        .hero {
+          padding: 12px;
+        }
+        .brand img {
+          display: none;
+        }
+        .swatches {
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+        .corners i {
+          width: 42px;
+        }
+        .route .rail {
+          display: none;
+        }
+      }
+      @media (forced-colors: active) {
+        .group:where(:not(.glass)) .choice:has(:checked),
+        button[aria-pressed="true"] {
+          border: 2px solid Highlight;
+        }
+        .group:where(:not(.glass)) .choice:has(:checked)::before {
+          content: "✓" / "";
+        }
+        .scene .choice:has(:focus-visible) {
+          outline-color: CanvasText;
+        }
+      }
+      .chat {
+        display: grid;
+        grid-template-columns: 210px minmax(0, 1fr);
+      }
+      .workspace-list {
+        background: var(--m-mist);
+        padding: 26px;
+        grid-row: 1/3;
+        display: flex;
+        flex-direction: column;
+        gap: 22px;
+      }
+      .workspace-list span {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+      }
+      .workspace-list h3 {
+        margin: 0;
+      }
+      #workspace-drawer {
+        padding: 0;
+        width: min(20rem, 92%);
+        max-height: 90dvh;
+        overscroll-behavior: contain;
+        border: 0;
+        border-radius: 28px;
+        background: var(--m-mist);
+        color: var(--m-ink);
+        margin-inline-start: 4%;
+      }
+      #workspace-drawer::backdrop {
+        background: #03172766;
+      }
+      #workspace-close {
+        background: var(--m-paper);
+      }
+      #workspace-open,
+      .chat #workspace-close {
+        display: none;
+      }
+      .chat > div {
+        width: 100%;
+        max-width: 700px;
+        margin: auto;
+      }
+      .composer {
+        margin-top: 24px;
+        padding: 14px;
+        border: 1px solid var(--rule);
+        border-radius: 28px;
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        color: var(--m-secondary);
+      }
+      @media (max-width: 679px) {
+        .chat {
+          display: block;
+        }
+        .chat .workspace-list {
+          display: none;
+        }
+        #workspace-open {
+          display: inline-flex;
+        }
+        .chat .bar {
+          justify-content: start;
+        }
+      }
+
+      .screen-select {
+        display: none;
+      }
+      #screens figcaption {
+        margin: 12px 0;
+      }
+      @media (max-width: 679px) {
+        .screen-select {
+          display: block;
+          margin-bottom: 16px;
+        }
+        .crop {
+          position: relative;
+          overflow: hidden;
+          aspect-ratio: 194/365;
+          border-radius: 24px;
+          width: min(100%, 370px);
+          margin: auto;
+        }
+        #screens .crop img {
+          width: 346%;
+          max-width: none;
+          position: absolute;
+          top: -20%;
+          left: -13%;
+        }
+        :root[data-screen="chat"] #screens .crop img {
+          left: -123%;
+        }
+        :root[data-screen="review"] #screens .crop img {
+          left: -232%;
+        }
+      }
+      .portraits {
+        margin-top: 14px;
+      }
+      .marks {
+        margin-bottom: 16px;
+      }
+      .recipient {
+        padding: 20px 0;
+      }
+      .sky {
+        min-height: clamp(320px, 41vw, 460px);
+        display: flex;
+        align-items: end;
+      }
+      .sky .glass {
+        width: min(100%, 365px);
+      }
+      .sky h3 {
+        margin-top: 0;
+      }
+      .skyActions {
+        margin: 18px 0;
+      }
+      .stars {
+        position: absolute;
+        top: 9%;
+        left: 6%;
+        width: 40%;
+        height: auto;
+        filter: drop-shadow(0 0 5px white);
+        opacity: 0;
+      }
+      .sky.evolved .stars {
+        opacity: 1;
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        .stars {
+          transition: opacity 600ms ease;
+        }
+      }
+      @media (max-width: 600px) {
+        .sky {
+          min-height: 424px;
+          padding: 12px;
+        }
+        .sky .scenery {
+          object-position: 72% 50%;
+          height: 82%;
+          mask-image: linear-gradient(black 70%, transparent);
+        }
+        .stars {
+          width: 53%;
+          left: 4%;
+          top: 9%;
+        }
+        .sky .glass {
+          font-size: 14px;
+        }
+        .hero h1 {
+          font-size: clamp(39px, 11vw, 53px);
+        }
+        .swatches button {
+          font-size: 13px;
+        }
+      }
+    </style>
+    <link rel="stylesheet" href="world/glass.css" />
+    <script defer src="world/glass.js"></script>
+  </head>
+  <body>
+    <header id="top">
+      <a class="brand" href="#top"
+        ><img class="" width="36" src="app.png" alt="" />Mirla</a
+      >
+      <div class="actions">
+        <details id="jump">
+          <summary>
+            Chapters
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M3 6h18M3 12h18M3 18h12" />
+            </svg>
+          </summary>
+          <nav data-lens="reading" aria-label="Chapters">
+            <a href="#identity">01　Identity & presence</a
+            ><a href="#color">02　Color & contrast</a
+            ><a href="#type">03　Type & rhythm</a
+            ><a href="#material">04　Materials & components</a
+            ><a href="#world">05　World primitives</a
+            ><a href="#work">06　Work & recovery</a
+            ><a href="#screens">07　Home & conversation</a
+            ><a href="#workspace">08　Desktop workspace</a>
+          </nav>
+        </details>
+        <button
+          type="button"
+          class="circle"
+          id="theme"
+          aria-label="Dark appearance"
+          aria-pressed="false"
+          title="Toggle dark appearance"
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <path
+              d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 3v18a9 9 0 0 0 0-18"
+            />
+          </svg>
+        </button>
+      </div>
+    </header>
+    <main>
+      <div class="scene hero">
+        <img alt="" class="scenery morning" src="world/morning.webp" /><img
+          alt=""
+          class="scenery evening"
+          src="world/evening.webp"
+        /><img alt="" class="scenery night" src="world/night.webp" />
+        <div>
+          <div class="kicker">Mirla / Visual reference</div>
+          <h1>Design system</h1>
+          <p>One conversation. A world that grows with you.</p>
+        </div>
+        <fieldset class="group glass" data-lens="clear">
+          <legend class="sr">Landscape lighting</legend>
+          <label class="choice"
+            ><input type="radio" name="hour" value="morning" />Morning</label
+          ><label class="choice"
+            ><input
+              type="radio"
+              name="hour"
+              value="evening"
+              checked
+            />Evening</label
+          ><label class="choice"
+            ><input type="radio" name="hour" value="night" />Night</label
+          >
+        </fieldset>
+      </div>
+      <section id="identity">
+        <div class="intro">
+          <div>
+            <div class="kicker">01 / 08</div>
+            <h2>Identity & presence</h2>
+            <p>
+              Mirla keeps her white feathers, blue wing stripe, golden bill and
+              eye ring. Each new resident gets the same care, from the painted
+              scene to the smallest portrait.
+            </p>
+          </div>
+        </div>
+        <div class="pair">
+          <div class="panel">
+            <div class="row">
+              <span class="avatar"
+                ><span class="bird"
+                  ><img alt="" src="world/residents.webp" /></span
+              ></span>
+              <h3>Mirla</h3>
+              <small>Primary agent</small>
+            </div>
+            <div class="portraits">
+              <figure>
+                <span class="bird"
+                  ><img alt="" src="world/residents.webp"
+                /></span>
+                <figcaption>Rest</figcaption>
+              </figure>
+              <figure>
+                <span class="bird look"
+                  ><img alt="" src="world/residents.webp"
+                /></span>
+                <figcaption>Glance</figcaption>
+              </figure>
+              <figure>
+                <span class="bird study"
+                  ><img alt="" src="world/residents.webp"
+                /></span>
+                <figcaption>Study</figcaption>
+              </figure>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="row">
+              <span class="avatar"
+                ><span class="bird scout"
+                  ><img alt="" src="world/residents.webp" /></span
+              ></span>
+              <h3>Wayfinder</h3>
+              <small>Travel specialist</small>
+            </div>
+            <div class="portraits">
+              <figure>
+                <span class="bird scout"
+                  ><img alt="" src="world/residents.webp"
+                /></span>
+                <figcaption>Rest</figcaption>
+              </figure>
+              <figure>
+                <span class="bird scout look"
+                  ><img alt="" src="world/residents.webp"
+                /></span>
+                <figcaption>Glance</figcaption>
+              </figure>
+              <figure>
+                <span class="bird scout study"
+                  ><img alt="" src="world/residents.webp"
+                /></span>
+                <figcaption>Study</figcaption>
+              </figure>
+            </div>
+          </div>
+        </div>
+        <div class="row marks">
+          <img
+            class="logo"
+            width="149"
+            src="wordmark.svg"
+            alt="Mirla wordmark"
+          /><img class="" width="56" src="app.png" alt="App icon" /><img
+            class="mono"
+            width="44"
+            src="mono.svg"
+            alt="Monochrome mark"
+          /><img class="" width="24" src="small.svg" alt="Small mark" /><img
+            class=""
+            width="16"
+            src="favicon.png"
+            alt="Favicon"
+          /><small>Exploratory marks</small>
+        </div>
+        <p class="detail">
+          Portrait 35–40 px · Preview 46–56 px · Working miniature 56–68 px
+        </p>
+      </section>
+      <section id="color">
+        <div class="intro">
+          <div>
+            <div class="kicker">02 / 08</div>
+            <h2>Color & contrast</h2>
+            <p>
+              The landscape changes with the hour. Reading surfaces follow your
+              choice. Select a swatch to copy its working value.
+            </p>
+          </div>
+          <fieldset class="group">
+            <legend class="sr">Reading appearance</legend>
+            <label class="choice"
+              ><input
+                type="radio"
+                name="appearance"
+                value="system"
+                checked
+              />System</label
+            ><label class="choice"
+              ><input
+                type="radio"
+                name="appearance"
+                value="light"
+              />Light</label
+            ><label class="choice"
+              ><input type="radio" name="appearance" value="dark" />Dark</label
+            >
+          </fieldset>
+        </div>
+        <div class="swatches">
+          <button type="button" data-token="paper">
+            <i style="background: var(--m-paper)"></i><span>paper</span
+            ><small>#FDFDFC</small></button
+          ><button type="button" data-token="ink">
+            <i style="background: var(--m-ink)"></i><span>ink</span
+            ><small>#1E2427</small></button
+          ><button type="button" data-token="secondary">
+            <i style="background: var(--m-secondary)"></i><span>secondary</span
+            ><small>#536261</small></button
+          ><button type="button" data-token="mist">
+            <i style="background: var(--m-mist)"></i><span>mist</span
+            ><small>#F1F5F3</small></button
+          ><button type="button" data-token="primary">
+            <i style="background: var(--m-primary)"></i><span>primary</span
+            ><small>#21594E</small></button
+          ><button type="button" data-token="lake">
+            <i style="background: var(--m-lake)"></i><span>lake</span
+            ><small>#102E40</small></button
+          ><button type="button" data-token="snow">
+            <i style="background: var(--m-snow)"></i><span>snow</span
+            ><small>#FFFFFF</small></button
+          ><button type="button" data-token="gold">
+            <i style="background: var(--m-gold)"></i><span>gold</span
+            ><small>#FFBF34</small></button
+          ><button type="button" data-token="line">
+            <i style="background: var(--m-line)"></i><span>line</span
+            ><small>#718993</small></button
+          ><button type="button" data-token="focus">
+            <i style="background: var(--m-focus)"></i><span>focus</span
+            ><small>#1751BC</small></button
+          ><button type="button" data-token="caution">
+            <i style="background: var(--m-caution)"></i><span>caution</span
+            ><small>#774000</small></button
+          ><button type="button" data-token="daylight">
+            <i style="background: var(--m-daylight)"></i><span>daylight</span
+            ><small>#FFF2D5</small></button
+          ><button type="button" data-token="danger">
+            <i style="background: var(--m-danger)"></i><span>danger</span
+            ><small>#9F3030</small></button
+          ><button type="button" data-token="success">
+            <i style="background: var(--m-success)"></i><span>success</span
+            ><small>#14624B</small>
+          </button>
+        </div>
+        <p id="copy" role="status" class="detail">
+          These colors are candidates. Gold marks the bill, eye ring and
+          reflected light.
+        </p>
+        <div class="grid scale">
+          <div>
+            <h3>Explore the accent</h3>
+            <p>
+              Change links and active labels across this guide. Focus, success
+              and danger keep their own colors.
+            </p>
+            <br />
+            <fieldset class="group">
+              <legend class="sr">Accent candidates</legend>
+              <label class="choice"
+                ><input
+                  type="radio"
+                  name="accent"
+                  value="pine"
+                  checked
+                />Pine</label
+              ><label class="choice"
+                ><input type="radio" name="accent" value="iris" />Iris</label
+              ><label class="choice"
+                ><input type="radio" name="accent" value="clay" />Clay</label
+              >
+            </fieldset>
+          </div>
+          <div class="panel">
+            <h3 id="accentName">Pine</h3>
+            <p id="ratios"></p>
+            <a class="link" href="foundations.html"
+              >Open light and material study<svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+              >
+                <path d="M5 12h14m-6-6 6 6-6 6" /></svg
+            ></a>
+          </div>
+        </div>
+      </section>
+      <section id="type">
+        <div class="intro">
+          <div>
+            <div class="kicker">03 / 08</div>
+            <h2>Type & rhythm</h2>
+            <p>
+              Newsreader carries greetings and editorial titles. Geist keeps
+              instructions, numbers and evidence readable.
+            </p>
+          </div>
+        </div>
+        <div class="sample">
+          <small>Greeting · Newsreader</small
+          ><span
+            style="
+              font:
+                500 2.5rem/1.05 Newsreader,
+                Georgia,
+                serif;
+              letter-spacing: -0.04em;
+            "
+            >Good evening.</span
+          ><small>40 px · 500 · 1.05</small>
+        </div>
+        <div class="sample">
+          <small>Title · Newsreader</small
+          ><span
+            style="
+              font:
+                500 1.625rem/1.1 Newsreader,
+                Georgia,
+                serif;
+              letter-spacing: -0.03em;
+            "
+            >The return journey</span
+          ><small>26 px · 500 · 1.1</small>
+        </div>
+        <div class="sample">
+          <small>Body · Geist</small
+          ><span
+            style="
+              font:
+                425 1rem/1.5 Geist,
+                system-ui,
+                sans-serif;
+              letter-spacing: -0.012em;
+            "
+            >You can leave 25 minutes later.</span
+          ><small>16 px · 425 · 1.5</small>
+        </div>
+        <div class="sample">
+          <small>Control · Geist</small
+          ><span
+            style="
+              font:
+                560 0.9375rem/1.4 Geist,
+                system-ui,
+                sans-serif;
+              letter-spacing: 0;
+            "
+            >Review changes</span
+          ><small>15 px · 560 · 1.4</small>
+        </div>
+        <div class="sample">
+          <small>Detail · Geist</small
+          ><span
+            style="
+              font:
+                450 0.8125rem/1.4 Geist,
+                system-ui,
+                sans-serif;
+              letter-spacing: 0;
+            "
+            >Private · Version 2</span
+          ><small>13 px · 450 · 1.4</small>
+        </div>
+        <div class="scale pair">
+          <div>
+            <h3>Space on a 4 px grid</h3>
+            <p class="detail">
+              8–12 within a group · 16–20 at edges · 24–32 between groups
+            </p>
+            <div class="ruler">
+              <div><i style="height: 8px"></i><small>4</small></div>
+              <div><i style="height: 16px"></i><small>8</small></div>
+              <div><i style="height: 24px"></i><small>12</small></div>
+              <div><i style="height: 32px"></i><small>16</small></div>
+              <div><i style="height: 40px"></i><small>20</small></div>
+              <div><i style="height: 48px"></i><small>24</small></div>
+              <div><i style="height: 64px"></i><small>32</small></div>
+              <div><i style="height: 88px"></i><small>44</small></div>
+            </div>
+          </div>
+          <div>
+            <h3>Shape & touch</h3>
+            <p class="detail">
+              Allow at least 44 × 44 px for each interactive target.
+            </p>
+            <div class="corners">
+              <div>
+                <i style="border-radius: 14px"></i><small>Field 14</small>
+              </div>
+              <div>
+                <i style="border-radius: 24px"></i><small>Card 24</small>
+              </div>
+              <div>
+                <i style="border-radius: 28px"></i><small>Sheet 28</small>
+              </div>
+              <div><i style="border-radius: 999px"></i><small>Pill</small></div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section id="material">
+        <div class="intro">
+          <div>
+            <div class="kicker">04 / 08</div>
+            <h2>Materials & components</h2>
+            <p>
+              Watch the painting through the middle of each surface.
+              The landscape changes shape while the labels stay still.
+            </p>
+          </div>
+          <fieldset class="finish">
+            <legend class="sr">Glass finish</legend>
+            <label class="choice"
+              ><input type="radio" name="finish" value="refractive" checked />Refractive</label
+            ><label class="choice"
+              ><input type="radio" name="finish" value="frosted" />Frosted</label
+            ><label class="choice"
+              ><input type="radio" name="finish" value="opaque" />Opaque</label
+            >
+          </fieldset>
+        </div>
+        <div class="scene materials">
+          <img alt="" class="scenery morning" src="world/morning.webp" /><img
+            alt=""
+            class="scenery evening"
+            src="world/evening.webp"
+          /><img alt="" class="scenery night" src="world/night.webp" />
+          <div class="glass clear row" data-lens="clear">
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2" />
+            </svg>
+            Clear control
+          </div>
+          <div class="glass" data-lens="clear">
+            <h3>Return train</h3>
+            <div class="material-text">
+              The venue moved closer to the station.
+            </div>
+          </div>
+          <div class="glass frost" data-lens="reading">
+            <h3>Leave at 5:40 pm</h3>
+            <div class="material-text">15 min walk · 20 min at the station</div>
+          </div>
+        </div>
+        <p class="detail" style="margin-top: 12px">
+          Refractive glass magnifies the brushwork and bends it more sharply
+          near the curve. Frosted glass blends the colors evenly. Opaque
+          surfaces hide the painting. Give longer results a quieter background.
+        </p>
+        <div class="optics">
+          <div aria-hidden="true" class="type-sample">
+            A year<br />by the lake
+          </div>
+          <a href="world/visits.html" data-lens="pearl">
+            Explore the four visits
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M5 12h14m-6-6 6 6-6 6" />
+            </svg>
+          </a>
+        </div>
+        <div class="optics-controls">
+          <label
+            >Move the glass<input
+              id="position"
+              type="range"
+              min="30"
+              max="70"
+              value="48"
+          /></label>
+        </div>
+        <p class="detail">
+          Move the link across the lettering. Follow a stroke through the
+          middle of the lens and out the other side. Browsers without
+          displacement support use tint, light and blur.
+        </p>
+        <div class="icons row">
+          <span
+            ><svg aria-hidden="true" viewBox="0 0 24 24">
+              <path
+                d="M3 5q0-2 2-2h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2ZM9 3v18"
+              /></svg
+            >Workspace</span
+          ><span
+            ><svg aria-hidden="true" viewBox="0 0 24 24">
+              <path
+                d="M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 7 0 1 1 16 0"
+              /></svg
+            >Agent</span
+          ><span
+            ><svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M4 12h.4m7.4 0h.4m7.4 0h.4" /></svg
+            >Conversation</span
+          ><span
+            ><svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M4 12h16M12 4v16" /></svg
+            >Add context</span
+          ><span
+            ><svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M6 3h8l5 5v13H6ZM14 3v5h5M9 12h7M9 16h5" /></svg
+            >Evidence</span
+          ><span
+            ><svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M5 5h14v14H5Z" /></svg
+            >Stop</span
+          >
+        </div>
+        <p>
+          Use 20–22 px line icons for tools. The painted portrait switches
+          agents. One workspace holds activity, files, commitments and personal
+          controls.
+        </p>
+      </section>
+      <section id="world">
+        <div class="intro">
+          <div>
+            <div class="kicker">05 / 08</div>
+            <h2>World primitives</h2>
+            <p>
+              A place can grow from permitted work, memory and reflection. A
+              visual change never grants permission.
+            </p>
+          </div>
+        </div>
+        <div class="scene sky">
+          <img
+            alt="Mirla resting above a lake at night"
+            class="scenery"
+            src="world/night.webp"
+          />
+          <svg viewBox="0 0 220 100" aria-hidden="true" class="stars">
+            <path
+              d="M10 52 53 23 90 61 140 41 177 66 209 21"
+              stroke-width="1"
+              opacity=".55"
+            />
+            <circle fill="white" cx="10" cy="52" r="3" />
+            <circle fill="white" cx="53" cy="23" r="2" />
+            <circle fill="white" cx="90" cy="61" r="3" />
+            <circle fill="white" cx="140" cy="41" r="2" />
+            <circle fill="white" cx="177" cy="66" r="3" />
+            <circle fill="white" cx="209" cy="21" r="2" />
+          </svg>
+          <div class="glass" data-lens="clear">
+            <h3 id="skyTitle">A quiet first evening</h3>
+            <p id="skyCopy" role="status">
+              Mirla is here. Nothing needs your attention.
+            </p>
+          </div>
+        </div>
+        <div class="row skyActions">
+          <button type="button" id="evolve" class="primary">
+            Try a stargazing request</button
+          ><span class="detail" id="reason"
+            >Synthetic preview · No memory or task is created.</span
+          >
+        </div>
+        <dl class="primitives">
+          <div>
+            <dt>World</dt>
+            <dd>A private landscape with a stable history.</dd>
+          </div>
+          <div>
+            <dt>Place</dt>
+            <dd>The lake connects to an observatory.</dd>
+          </div>
+          <div>
+            <dt>Entity</dt>
+            <dd>Wayfinder watches the shoreline.</dd>
+          </div>
+          <div>
+            <dt>Object</dt>
+            <dd>A letter opens a private draft.</dd>
+          </div>
+          <div>
+            <dt>Anchor</dt>
+            <dd>A branch supports the bird’s feet.</dd>
+          </div>
+          <div>
+            <dt>Atmosphere</dt>
+            <dd>Dusk brings reflections to the lake.</dd>
+          </div>
+          <div>
+            <dt>Material</dt>
+            <dd>Feathers catch light. Glass diffuses it.</dd>
+          </div>
+          <div>
+            <dt>Relationship</dt>
+            <dd>Wayfinder tends the route map.</dd>
+          </div>
+          <div>
+            <dt>Event</dt>
+            <dd>A route check starts with permission.</dd>
+          </div>
+          <div>
+            <dt>Behavior</dt>
+            <dd>The bird leans in while comparing.</dd>
+          </div>
+          <div>
+            <dt>Trace</dt>
+            <dd>A completed check leaves one leaf.</dd>
+          </div>
+        </dl>
+        <details>
+          <summary>How a scene changes</summary>
+          <p>
+            A first visit starts with Mirla and an open invitation. A request to
+            study the stars might add a constellation. After several
+            observations, Mirla could grow a connected clearing with an
+            observatory.
+          </p>
+          <p>
+            Keep the reason and undo action available. Respect a correction
+            immediately. If permission ends, remove derived details. A quiet
+            hour can change the light without starting a task.
+          </p>
+        </details>
+        <details>
+          <summary>Nine proposed operations</summary>
+          <p>
+            Compose, evolve or restore a world. Design and place a resident.
+            Compose a behavior, adjust the environment, compose an interface or
+            present an artifact.
+          </p>
+          <p>
+            <code>world.compose</code> · <code>world.evolve</code> ·
+            <code>world.restore</code> · <code>entity.design</code> ·
+            <code>entity.place</code> · <code>behavior.compose</code> ·
+            <code>environment.adjust</code> · <code>interface.compose</code> ·
+            <code>artifact.present</code>
+          </p>
+        </details>
+        <div class="row">
+          <a class="link" href="world/visits.html"
+            >Explore a year with Mirla<svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+            >
+              <path d="M5 12h14m-6-6 6 6-6 6" /></svg
+          ></a>
+          <a class="link" href="world/visits.html#observatory"
+            >Enter the observatory<svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M5 12h14m-6-6 6 6-6 6" /></svg
+          ></a>
+          <a class="link" href="world/visits.html#sketchbook"
+            >Open Mirla’s sketchbook<svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M5 12h14m-6-6 6 6-6 6" /></svg
+          ></a>
+          <a class="link" href="2026-12-16-living-world.html#grammar"
+            >Read the world specification<svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+            >
+              <path d="M5 12h14m-6-6 6 6-6 6" /></svg
+          ></a>
+        </div>
+      </section>
+      <section id="work">
+        <div class="intro">
+          <div>
+            <div class="kicker">06 / 08</div>
+            <h2>Work & recovery</h2>
+            <p>
+              Try the same journey in different states. These synthetic examples
+              stay on this page. No checks, charges or calendar changes leave
+              the study.
+            </p>
+          </div>
+        </div>
+        <div class="grid">
+          <div>
+            <label for="state">Example state</label>
+            <select id="state">
+              <option value="0">Quiet</option>
+              <option value="1">Working</option>
+              <option value="2" selected>Consent</option>
+              <option value="3">Limit reached</option>
+              <option value="4">Interrupted</option>
+              <option value="5">Completed</option>
+            </select>
+
+            <div class="row recipient" id="recipient">
+              <span class="avatar"
+                ><span class="bird scout"
+                  ><img alt="" src="world/residents.webp" /></span></span
+              ><strong>Wayfinder</strong><small>Travel specialist</small>
+            </div>
+            <div id="example" class="panel" aria-live="polite"></div>
+            <div class="motion" id="motion">
+              <span class="bird scout"
+                ><img alt="" src="world/residents.webp"
+              /></span>
+              <p id="status"></p>
+            </div>
+          </div>
+          <div>
+            <h3>Voice & evidence</h3>
+            <p>
+              Name the actor, what changed and what remains uncertain. Keep the
+              last saved revision, audience, spend and next safe action visible.
+            </p>
+            <br />
+            <details open>
+              <summary>Generated interfaces</summary>
+              <p>
+                Start with a sentence. Add a route when time matters, a
+                comparison when options differ or an approval when the person
+                must decide. Keep the source and its revision within reach.
+              </p>
+              <p>
+                Compose conversation, information, structure, visualization,
+                decision, action, execution, evidence, artifact and relationship
+                elements. Fall back to readable text and a safe link when a
+                component is unavailable.
+              </p>
+            </details>
+            <details>
+              <summary>Permission & recovery</summary>
+              <p>
+                A draft stays private until delivery is authorized. Pause at an
+                unresolved cost or delivery. Check what happened before offering
+                a retry. Permission to work, take initiative and notify are
+                separate.
+              </p>
+            </details>
+          </div>
+        </div>
+        <div class="timing">
+          <div><b>140 ms</b><small>Feedback</small></div>
+          <div><b>175 ms</b><small>Menu</small></div>
+          <div><b>310 ms</b><small>Pane</small></div>
+          <div><b>600 ms</b><small>Light</small></div>
+        </div>
+        <p>
+          Stop immediately. With reduced motion, keep a still pose and a text
+          status. Support keyboard focus, larger text and opaque materials.
+          Require 4.5∶1 for body text and 3∶1 for large text and essential
+          graphics.
+        </p>
+      </section>
+      <section id="screens">
+        <div class="intro">
+          <div>
+            <div class="kicker">07 / 08</div>
+            <h2>Home & conversation</h2>
+            <p>
+              Keep Home quiet until there is a reason to act. A suggestion opens
+              the relevant conversation. A new specialist can have a private
+              chat after approval.
+            </p>
+          </div>
+        </div>
+        <div class="screen-select">
+          <fieldset class="group">
+            <legend class="sr">Mobile screen</legend>
+            <label class="choice"
+              ><input
+                type="radio"
+                name="screen"
+                value="home"
+                checked
+              />Home</label
+            ><label class="choice"
+              ><input type="radio" name="screen" value="chat" />Chat</label
+            ><label class="choice"
+              ><input type="radio" name="screen" value="review" />Review</label
+            >
+          </fieldset>
+        </div>
+        <figure>
+          <div class="crop">
+            <img
+              class=""
+              width="1200"
+              src="agency.webp"
+              alt="Three mobile screens showing Home, a travel specialist proposal and permission review"
+            />
+          </div>
+          <figcaption>
+            Early composition study · Home, specialist proposal and permission
+            review
+          </figcaption>
+        </figure>
+        <div class="row">
+          <a class="link" href="world/conversation.html#chat-first"
+            >Start in chat<svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M5 12h14m-6-6 6 6-6 6" /></svg></a
+          >
+          <a class="link" href="world/conversation.html#specialist"
+            >Review a specialist<svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M5 12h14m-6-6 6 6-6 6" /></svg></a
+          ><a class="link" href="world/conversation.html#flock"
+            >Try the living world<svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M5 12h14m-6-6 6 6-6 6" /></svg
+          ></a>
+        </div>
+      </section>
+      <section id="workspace">
+        <div class="intro">
+          <div>
+            <div class="kicker">08 / 08</div>
+            <h2>Desktop workspace</h2>
+            <p>
+              Collapse the workspace into a single drawer below 680 px. Keep the
+              recipient, attachments, draft and scroll position with each
+              conversation.
+            </p>
+          </div>
+        </div>
+        <dialog
+          id="workspace-drawer"
+          aria-labelledby="workspace-title"
+        ></dialog>
+        <div class="chat">
+          <aside class="workspace-list">
+            <div class="row between">
+              <h3 id="workspace-title">Workspace</h3>
+              <button
+                type="button"
+                id="workspace-close"
+                class="circle"
+                aria-label="Close workspace"
+              >
+                <svg aria-hidden="true" viewBox="0 0 24 24">
+                  <path d="m6 6 12 12M6 18 18 6" />
+                </svg>
+              </button>
+            </div>
+            <span
+              ><svg aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M2 12h5l3-9 4 18 3-9h5" /></svg
+              >Activity</span
+            ><span
+              ><svg aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M3 4v5h5M3.6 9a9 9 0 1 1 .8 8M12 7v5l3 2" /></svg
+              >History</span
+            ><span
+              ><svg aria-hidden="true" viewBox="0 0 24 24">
+                <path
+                  d="M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2Z"
+                /></svg
+              >Files & sources</span
+            ><span
+              ><svg aria-hidden="true" viewBox="0 0 24 24">
+                <path
+                  d="M13 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M2 21a7 6 0 1 1 14 0M16 4a4 4 0 0 1 0 8M18 15q4 1 4 6"
+                /></svg
+              >Agents</span
+            ><span
+              ><svg aria-hidden="true" viewBox="0 0 24 24">
+                <path
+                  d="M10 4q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9ZM19 2v6m-3-3h6"
+                /></svg
+              >Skills</span
+            ><span
+              ><svg aria-hidden="true" viewBox="0 0 24 24">
+                <path
+                  d="M3 7q0-2 2-2h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2ZM8 3v4m8-4v4M3 10h18M8 14h.1m4 0h.1m4 0h.1M8 17h.1m4 0h.1"
+                /></svg
+              >Commitments</span
+            ><span
+              ><svg aria-hidden="true" viewBox="0 0 24 24">
+                <path
+                  d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2"
+                /></svg
+              >Connections</span
+            ><span
+              ><svg aria-hidden="true" viewBox="0 0 24 24">
+                <path
+                  d="M3 7h4m6 0h8M3 17h8m6 0h4M13 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0M17 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0"
+                /></svg
+              >Settings</span
+            >
+          </aside>
+          <div class="bar row">
+            <button
+              type="button"
+              class="circle"
+              id="workspace-open"
+              aria-label="Open workspace"
+              aria-haspopup="dialog"
+              aria-controls="workspace-drawer"
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <path
+                  d="M3 5q0-2 2-2h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2ZM9 3v18"
+                />
+              </svg>
+            </button>
+            <span class="avatar"
+              ><span class="bird scout"
+                ><img alt="" src="world/residents.webp" /></span></span
+            ><span class="identity"
+              ><strong>Wayfinder</strong><small>Travel specialist</small></span
+            >
+          </div>
+          <div>
+            <div class="bubble"><bdi>When should I leave?</bdi></div>
+            <p>
+              <bdi
+                >You can leave <strong>25 minutes later.</strong> You’ll still
+                have 20 minutes at the station.</bdi
+              >
+            </p>
+            <div class="panel">
+              <h3>Return train</h3>
+              <div class="row between route">
+                <div>
+                  <bdi dir="ltr">5:40 pm</bdi><small>Leave Lake Hall</small>
+                </div>
+                <span class="rail"></span
+                ><svg aria-hidden="true" viewBox="0 0 24 24">
+                  <path
+                    d="M5 15V5q0-2 7-2t7 2v10q0 3-3 3H8q-3 0-3-3ZM5 10h14M12 3v7M8 14h1m6 0h1M8 18l-3 3m11-3 3 3"
+                  /></svg
+                ><span class="rail"></span>
+                <div>
+                  <bdi dir="ltr">6:15 pm</bdi><small>Train departs</small>
+                </div>
+              </div>
+            </div>
+            <details>
+              <summary><bdi>3 sources · Itinerary v2</bdi></summary>
+              <p>
+                Lake Hall venue update · Walking route estimate · Private rail
+                ticket
+              </p>
+            </details>
+            <p class="receipt">
+              <bdi>Saved privately. Your ticket is unchanged.</bdi>
+            </p>
+            <div class="composer">
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M4 12h16M12 4v16" />
+              </svg>
+              Message Wayfinder
+            </div>
+          </div>
+        </div>
+        <a class="link" href="world/conversation.html#conversation"
+          >Open the full workspace<svg aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M5 12h14m-6-6 6 6-6 6" /></svg
+        ></a>
+      </section>
+    </main>
+    <footer>
+      <a class="jump" href="#top">Back to top ↑</a
+      ><a class="link" href="DESIGN.md"
+        >Design tokens<svg aria-hidden="true" viewBox="0 0 24 24">
+          <path d="M5 12h14m-6-6 6 6-6 6" /></svg></a
+      ><a class="link" href="README.md"
+        >Review guide<svg aria-hidden="true" viewBox="0 0 24 24">
+          <path d="M5 12h14m-6-6 6 6-6 6" /></svg
+      ></a>
+    </footer>
+    <script>
+      const colors = [
+        ["paper", "#FDFDFC", "#101C21"],
+        ["ink", "#1E2427", "#F6F8F7"],
+        ["secondary", "#536261", "#B7C7C7"],
+        ["mist", "#F1F5F3", "#203037"],
+        ["primary", "#21594E", "#9DDDD0"],
+        ["lake", "#102E40", "#102E40"],
+        ["snow", "#FFFFFF", "#FFFFFF"],
+        ["gold", "#FFBF34", "#FFBF34"],
+        ["line", "#718993", "#8EA6B0"],
+        ["focus", "#1751BC", "#A4CAFF"],
+        ["caution", "#774000", "#FFDA98"],
+        ["daylight", "#FFF2D5", "#41321C"],
+        ["danger", "#9F3030", "#FFB2A9"],
+        ["success", "#14624B", "#99DFC3"],
+      ];
+      const root = document.documentElement;
+      const $ = (id) => document.getElementById(id);
+      const drawer = $("workspace-drawer");
+      const workspace = document.querySelector(".workspace-list");
+      const chat = workspace.parentElement;
+      const compact = matchMedia("(max-width: 679px)");
+      function placeWorkspace() {
+        if (compact.matches) drawer.append(workspace);
+        else {
+          drawer.close();
+          chat.prepend(workspace);
+        }
+      }
+      compact.addEventListener("change", placeWorkspace);
+      placeWorkspace();
+      $("workspace-open").onclick = () => drawer.showModal();
+      $("workspace-close").onclick = () => drawer.close();
+      const dark = matchMedia("(prefers-color-scheme: dark)");
+      const checked = (name) =>
+        document.querySelector(`input[name="${name}"]:checked`).value;
+      const activeDark = () =>
+        checked("appearance") === "system"
+          ? dark.matches
+          : checked("appearance") === "dark";
+      const accents = {
+        pine: ["#21594E", "#9DDDD0"],
+        iris: ["#514589", "#CCBFFF"],
+        clay: ["#89442E", "#FFBEA2"],
+      };
+      function ratio(a, b) {
+        const luminance = (c) =>
+          c
+            .slice(1)
+            .match(/../g)
+            .reduce((sum, s, i) => {
+              const v = parseInt(s, 16) / 255;
+              return (
+                sum +
+                [0.2126, 0.7152, 0.0722][i] *
+                  (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+              );
+            }, 0.05);
+        const x = luminance(a) / luminance(b);
+        return Math.max(x, 1 / x).toFixed(2);
+      }
+      function refresh() {
+        const night = activeDark(),
+          accent = checked("accent");
+        root.dataset.mode = night ? "dark" : "light";
+        root.dataset.hour = checked("hour");
+        root.dataset.screen = checked("screen");
+        const finish = checked("finish");
+        root.toggleAttribute("data-flat", finish === "frosted");
+        root.toggleAttribute("data-solid", finish === "opaque");
+        $("theme").setAttribute("aria-pressed", String(night));
+        const values = Object.fromEntries(
+          colors.map(([n, l, d]) => [n, night ? d : l]),
+        );
+        values.primary = accents[accent][Number(night)];
+        root.style.setProperty("--m-primary", values.primary);
+        document.querySelectorAll("[data-token]").forEach((btn) => {
+          const name = btn.dataset.token;
+          btn.querySelector("small").textContent = values[name];
+          btn.setAttribute("aria-label", `Copy ${name} ${values[name]}`);
+        });
+        $("accentName").textContent =
+          `${accent[0].toUpperCase() + accent.slice(1)} · ${values.primary}`;
+        $("accentName").style.color = "var(--m-primary)";
+        $("ratios").textContent =
+          "Contrast on paper · Ink " +
+          ratio(values.ink, values.paper) +
+          "∶1 · Accent " +
+          ratio(values.primary, values.paper) +
+          "∶1 · Secondary " +
+          ratio(values.secondary, values.paper) +
+          "∶1";
+        $("copy").textContent =
+          "These colors are candidates. Gold marks the bill, eye ring and reflected light.";
+      }
+      document.querySelectorAll("input[type=radio]").forEach((el) => {
+        el.addEventListener("change", refresh);
+      });
+      dark.addEventListener("change", refresh);
+      $("theme").onclick = () => {
+        document.querySelector(
+          `[name=appearance][value=${activeDark() ? "light" : "dark"}]`,
+        ).checked = true;
+        refresh();
+      };
+      $("position").oninput = () =>
+        document
+          .querySelector(".optics")
+          .style.setProperty("--position", `${$("position").value}%`);
+      const jump = $("jump");
+      document.addEventListener("click", (e) => {
+        if (!jump.contains(e.target) || e.target.closest("nav a"))
+          jump.open = false;
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && jump.open) {
+          jump.open = false;
+          jump.querySelector("summary").focus();
+        }
+      });
+      document.addEventListener("focusin", (e) => {
+        if (!jump.contains(e.target)) jump.open = false;
+      });
+      document.querySelector(".swatches").onclick = async (e) => {
+        const btn = e.target.closest("button");
+        if (!btn) return;
+        const hex = btn.querySelector("small").textContent;
+        try {
+          await navigator.clipboard.writeText(hex);
+          $("copy").textContent = `Copied ${hex}`;
+        } catch {
+          $("copy").textContent = `Copy this value manually · ${hex}`;
+          const range = document.createRange();
+          range.selectNodeContents(btn.querySelector("small"));
+          const selection = getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }
+      };
+      $("evolve").onclick = () => {
+        const active = document
+          .querySelector(".sky")
+          .classList.toggle("evolved");
+        $("skyTitle").textContent = active
+          ? "A constellation above the lake"
+          : "A quiet first evening";
+        $("skyCopy").textContent = active
+          ? "I added a star pattern for your night sky study."
+          : "Mirla is here. Nothing needs your attention.";
+        $("evolve").textContent = active
+          ? "Undo landscape change"
+          : "Try a stargazing request";
+        $("reason").textContent = active
+          ? "Only the scene changes. Your work and permissions stay the same."
+          : "Synthetic preview · No memory or task is created.";
+      };
+      const cases = [
+        [
+          "Waiting for a change",
+          "Nothing needs you now.",
+          "I’ll check the route if the venue changes. No work is running.",
+          ["Start example", 1],
+        ],
+        [
+          "Comparing walking routes",
+          "Checking the route",
+          "Version 2 is saved. Up to $0.40 is reserved under your $1 limit.",
+          ["Stop", 6],
+          ["Simulate interruption", 4],
+        ],
+        [
+          "Waiting for your decision",
+          "Save a private hold?",
+          "Wayfinder would add Friday, 9:00–9:30 am to your calendar. No guests. No cost. This request expires today at 6 pm.",
+          ["Save hold", 7],
+          ["Decline", 8],
+        ],
+        [
+          "Paused at your limit",
+          "Your itinerary is safe.",
+          "I spent $1 of $1. Nothing is reserved. Further checks are paused.",
+          ["Inspect usage", 9],
+        ],
+        [
+          "Checking the charge",
+          "Route check interrupted",
+          "Version 2 is safe. The map service hasn’t confirmed a $0.40 charge. I’ll wait before trying again.",
+          ["Simulate no charge", 10],
+        ],
+        [
+          "Route comparison complete",
+          "Saved privately",
+          "Itinerary v2 · Leave at 5:40 pm for the 6:15 pm train. Your ticket is unchanged.",
+          ["View evidence", 11],
+        ],
+        [
+          "Stopped",
+          "Route check stopped",
+          "Your itinerary is saved. The reservation was released.",
+          ["Resume", 1],
+        ],
+        [
+          "Calendar updated",
+          "Private hold saved",
+          "Friday, 9:00–9:30 am · No guests notified.",
+          ["Remove hold", 12],
+        ],
+        ["Declined", "No hold added", "Your calendar is unchanged."],
+        [
+          "Paused at your limit",
+          "Usage receipt",
+          "Route checks · $1 spent · $0 reserved · $0 unresolved · $0 available.",
+        ],
+        [
+          "Reconciled",
+          "No charge was made.",
+          "The map service confirmed that your full $1 is available.",
+          ["Resume", 1],
+        ],
+        [
+          "Evidence",
+          "Itinerary v2",
+          "Venue update · Route estimate · Rail ticket. Saved privately.",
+        ],
+        [
+          "Removed",
+          "Hold removed",
+          "I removed the private hold for Friday, 9:00–9:30 am.",
+          ["Undo removal", 7],
+        ],
+      ];
+      function show(index, focus = false) {
+        const [status, title, copy, ...actions] = cases[index];
+        for (const id of ["recipient", "motion"]) {
+          $(id).classList.toggle("busy", index === 1);
+          $(id)
+            .querySelector(".bird")
+            .classList.toggle("study", index === 1);
+        }
+
+        $("status").textContent = status;
+        const box = $("example");
+        box.className = `panel${index === 2 ? " approval" : ""}`;
+        const heading = document.createElement("h3"),
+          p = document.createElement("p"),
+          row = document.createElement("div");
+        heading.textContent = title;
+        heading.tabIndex = -1;
+        p.textContent = copy;
+        row.className = "actions";
+        row.style.marginTop = "16px";
+        if (index > 5)
+          actions.push(["Reset example", Number($("state").value)]);
+        for (const [label, next] of actions) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.textContent = label;
+          if (next === 12) btn.className = "remove";
+          else if (!row.children.length) btn.className = "primary";
+          btn.onclick = () => {
+            if (next < 6) $("state").value = String(next);
+            show(next, true);
+          };
+          row.append(btn);
+        }
+        box.replaceChildren(heading, p, row);
+        if (focus) heading.focus({ preventScroll: true });
+      }
+      $("state").onchange = () => show(Number($("state").value));
+      show(Number($("state").value));
+      refresh();
+    </script>
+  </body>
+</html>

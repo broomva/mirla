@@ -71,6 +71,8 @@ approval: {backgroundColor: '{colors.daylight}', textColor: '{colors.caution}', 
 
 ## Overview
 
+Use the [visual catalog](design-system.html) alongside this guide. See the [handoff](README.md#design-handoff) for open decisions and the limits of the simulations.
+
 Mirla lives in a familiar place that changes with the person’s work. Keep one visual language across individually generated geographies. A lakeside branch, a coastal garden and a hillside observatory can all belong to Mirla. The person can go straight to a conversation from any place.
 
 Start with the person’s intent, the active recipient and the verified state. Read the [product contract](../specs/personal-agent.md) for authority and the [world specification](2026-12-16-living-world.html) for composition. Use `@world/conversation.html#garden` for Home, `@world/conversation.html#conversation` for chat and `@2026-12-16-living-world.html#acceptance` for review. The study uses synthetic data. Treat earlier brand explorations as references.
@@ -80,6 +82,50 @@ Start with the person’s intent, the active recipient and the verified state. R
 **First encounter.** Open on a beautiful, sparsely inhabited place. Mirla is already there. Give the person a direct path to talk or ask for work. Learn through the relationship. Leave sample tasks, assumed memories and setup questionnaires out of the first visit.
 
 **Creative autonomy.** Mirla can independently grow places, invent inhabitants and leave traces of shared experience. Require a trigger from authorized work or new relevant evidence. Idle time alone changes no content. Apply eligible changes within current authority, privacy, quality and budget limits. Offer a reason, undo and a way to pause evolution. Worldbuilding grants no new permissions. See `@2026-12-16-living-world.html#experience`.
+
+## Relationship over time
+
+Use [four visits to the lake](world/visits.html) to test continuity. The dates describe one possible history. Design each change around its cause.
+
+- **First encounter.** Offer a conversation without an invented task, an assumed preference or an obligation to personalize.
+- **Returning.** A suggestion should answer a request or reflect a relevant change. Name the source and take the person to the corresponding turn. A quiet return is equally complete.
+- **Familiarity.** Reuse a confirmed detail when it saves the person an explanation. Apply corrections to the relevant event and its dependent answers. Preserve unrelated memories. Never infer a wider permission from repeated use.
+- **Continuity.** Keep the person’s work, the visible landscape and invitations to act independently controllable. Hiding a landmark keeps the journal. Silencing a suggestion leaves the landmark. Neither choice grants permission to send a notification.
+- **Returning after an absence.** Lead with changes that still matter. Let the person resume, catch up or move on without accounting for time away. Avoid streaks, loss of progress or language that makes the person responsible for Mirla’s feelings.
+
+### Adaptive personality
+
+Mirla stays recognizable while growing differently with each person. Keep the white thrush, a warm and candid voice, respect for silence, accurate reporting and easy correction. Let her learn how to begin a conversation, when detail helps, which objects she returns to and how she spends time in a familiar place. Give a habit a context. Someone can enjoy sketching at dusk and still want precise walking distances.
+
+**Capture.** On a relevant event, use the smallest authorized observation that explains the outcome. Preserve its owner, agent, project, source revision, time and audience. Keep the current request, a remembered event, an inference and a direct instruction distinct. A single interaction can be useful without becoming a permanent trait.
+
+**Reflect.** The agent can revisit evidence during permitted work. Compare supporting examples with exceptions. Keep the proposed behavior, its scope, uncertainty, expiry, evidence and reversal together. A new correction takes priority. Silence, elapsed time and missing evidence establish no preference. Repetition alone sets no threshold for learning.
+
+**Express.** Give Mirla room to make a small, reversible change within existing creative permission and budget. The [observatory](world/visits.html#observatory) shows the same bird setting out paints. A separate choice changes the opening question for evening entries. The trail map retains its detail. A habit grants no access and starts no schedule, message or handoff.
+
+**Let go.** Explain an adaptation where it appears. Offer separate ways to put an object away, decline a conversational change, correct a belief and forget its evidence. Suppress rejected proposals on unchanged evidence. Remove unsupported details before the next frame and recheck old scenes on restoration. A separately confirmed preference remains editable from its own record.
+
+### Mirla’s own taste
+
+In [Mirla’s sketchbook](world/visits.html#sketchbook), she keeps the last color of the day. The person drew the sky twice. Mirla invented the blank corner where she puts her swatch. The person can add a second color. Keep those three things separate whenever a shared experience inspires something new.
+
+- **Ritual.** Give Mirla a specific gesture she can return to. A familiar gesture can appear in a prepared illustration even when no work is running. It creates no recurring job.
+- **Place.** Let her return to a favorite view. A reflection in a journal can inspire a painted pier. The pier says nothing about the person’s location or habits.
+- **Company.** A resident can leave a creative trace of work they actually shared. A blue feather recalls Wayfinder’s completed map lookup. Describe the imagined visit separately from the receipt and keep the sketchbook private.
+- **Participation.** Leave room for a response. A second color belongs to that page. Choosing it changes neither the first swatch nor future conversations. Make removal as simple as adding it.
+
+Show the source and the creative choice under **How it began**. Hiding a page preserves its colors. Removing a source retires only the pages that need it. A fresh route can inspire a new visit without reviving an old response.
+
+### Places and work
+
+Try the [observatory](world/visits.html#observatory). A place can be a familiar way back to a project. Give the person an equally direct route through conversation when the landscape is quiet, hidden or unavailable. Keep the same project identity, revision, permissions and unsent edits across both routes.
+
+- **Time and evidence.** A year without a project can still feel like home. Let the light change. Add landmarks only when authorized work gives them meaning. Give each landmark a reason, a way to hide it and a way back.
+- **Composition.** Choose the smallest useful view. An answer can stand alone. Two observations can share a spread. A route needs an origin, a destination, a text equivalent and a source. Keep the same order when the spread stacks. Preserve the speaker and the text of personal observations.
+- **Handoff.** Show the exact information leaving the current context, recipient, task, cost and end condition. Start with the private option in focus. A new source revision retires the prior preview and any unfinished lookup. Never carry approval across the change.
+- **Feedback.** A local save has a visible, announced receipt. Keep routine saves silent. The optional two-note sound in Home preferences is an audition. Never play it on arrival, a timer, a suggested action or an inferred memory. Haptics remain a device study.
+
+See the [six linked studies](README.md#six-linked-studies) for scope, review paths and open decisions.
 
 ## Colors
 
@@ -108,7 +154,15 @@ One task can span conversations. Keep Home, the conversation pane and the worksp
 
 Paint distant terrain with softened contrast, then atmospheric depth, then sharp foreground texture and grounded contact shadows. Place glass above the world. Keep a quiet, nearly opaque reading surface in chat.
 
-Use clear glass for a compact control over calm scenery, diffused glass for the composer and menus, and a frosted surface for a structured result. Start with 15–22 px backdrop blur, a faint upper highlight and a broad soft shadow. Keep one optical surface per group. Avoid metal rims, nested blur and hard bevels. In reduced transparency, increased contrast or unsupported rendering, use the opaque component pairs above.
+**One surface, frameless controls.** Float a single continuous row over the landscape. Set the wordmark, navigation labels and utilities directly on it. Mark the current destination with an underline alone. Keep label weight, spacing and size constant through selection and press. Give each label its own hit area and a visible outline for keyboard focus. Expand the row to reveal closely related settings, keeping the original controls in place. With reduced motion, apply the final state immediately.
+
+**Refractive glass.** Magnify the scene gently across the whole surface. Let the brushwork stay recognizable through the center, with a steeper bend in the outer 16 px or less. Tint the area behind the label more deeply and let more color through the far side. Place a broad reflection above the label and a weaker one on the opposite curve. The change in the scene defines the contour. Leave off borders, inset strokes and box shadows.
+
+**Frosted glass.** Diffuse detail evenly across the surface. Use a quiet, uniform tint. A branch behind the control should dissolve into color. On refractive glass you should be able to follow that branch through the middle. Compare both finishes over the same scene.
+
+**Controls.** Keep text, icons, carets and keyboard focus sharp. Refit the lens when a menu opens or the composer grows. Use a single lens for a grouped menu and independent lenses for standalone controls over artwork. Keep chat text and inline links on stable surfaces.
+
+**Reading contrast.** Use clear tinted glass on the landscape, pearl for a light action and more diffusion behind structured results. Deepen the tint in full sun. Keep sustained reading and consequential decisions on stable surfaces. Test the [movable lens](design-system.html#material) with the brightest and darkest artwork. With no displacement support, use tinted blur. With reduced transparency, increased contrast, forced colors or no backdrop filtering, use solid surfaces.
 
 ## Shapes
 
