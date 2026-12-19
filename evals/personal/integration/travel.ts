@@ -274,7 +274,15 @@ export async function runTravelPeer(
 	trial: PeerTrial = "move",
 ) {
 	assert(
-		["move", "swap", "withdraw", "stale", "restart", "revoke"].includes(trial),
+		[
+			"move",
+			"swap",
+			"withdraw",
+			"stale",
+			"unavailable",
+			"restart",
+			"revoke",
+		].includes(trial),
 	);
 	const secret = crypto.randomUUID();
 	const used = new Set<EveModel>();
@@ -721,9 +729,9 @@ async function exerciseTravel(
 				else assert.equal(await replay, "idle");
 			}
 			await travelProcess(db, root, source, false);
-			if (records?.respondent && before.peerDecision)
+			if (records?.respondent && before.branch)
 				assert.equal(
-					await new Goals(db).claim(peer, before.peerDecision.task, 1, 60000),
+					await new Goals(db).claim(peer, before.branch, 1, 60000),
 					null,
 				);
 			result = await inspectTravel(db, root, branch ? peer : null, inspection);

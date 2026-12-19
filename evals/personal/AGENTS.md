@@ -430,6 +430,8 @@ child to release unused capacity and retains its compute receipt.
 
 Use `move` and `swap` for the two closures. A current confirmation exposes
 `answered` and `artifact` to the planner. Cite `answered` as `completion`.
+In `unavailable` the disclosure is withdrawn after the child claim and before
+exposure. The child operation settles at zero with no model decision.
 In `withdraw` and `stale` the disclosure changes after peer settlement but
 before confirmation. The peer cost remains and the answer cannot support
 a save. In `restart` and `revoke`, yield after seeing the answer. The fresh

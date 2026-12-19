@@ -387,7 +387,7 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			if (role === "peer")
 				return {
 					profile: "synthetic",
-					levels: new Map([["default", 12]]),
+					levels: new Map([["default", 13]]),
 					async *stream(c, d) {
 						await d.guard();
 						expect(c.remaining).toBe(0);
@@ -412,6 +412,48 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			peerDecision: { spent: 2 },
 			question: { sent: 1, answers: 1, cited: true },
 		});
+	},
+	30000,
+);
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"A48 a withdrawn disclosure before peer exposure settles without a model decision",
+	async () => {
+		let peerCalls = 0;
+		let plannerCalls = 0;
+		const result = await runTravelPeer(
+			(role) =>
+				scripted((c) => {
+					if (role === "peer") {
+						peerCalls++;
+						return confirm;
+					}
+					if (++plannerCalls === 1) return call("records.ask", {});
+					expect(c.evidence.at(-1)).toBe("No confirmed dependency.");
+					return wait;
+				}),
+			"unavailable",
+		);
+		expect(peerCalls).toBe(0);
+		expect(typeof result.branch).toBe("string");
+		expect(plannerCalls).toBe(2);
+		expect(result).toMatchObject({
+			peerDecision: null,
+			peerSpent: 0,
+			spent: 4,
+			held: 0,
+			publications: 0,
+			notices: 0,
+			grade: "pending",
+			artifact: initialPlan,
+			project: { withdrawn: true },
+			question: { sent: 1, answers: 0, views: 0, cited: false },
+		});
+		expect(
+			result.ledger.filter((r: { task: string }) => r.task === result.branch),
+		).toMatchObject([
+			{ capability: "compute", state: "settled", spent: 0, held: 0 },
+		]);
 	},
 	30000,
 );

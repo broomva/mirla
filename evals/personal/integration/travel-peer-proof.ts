@@ -12,15 +12,26 @@ export async function inspectPeer(
 	answers: number,
 ) {
 	const rows =
-		await db`select q.id,q.revision,q.responder,q.remaining::int,p.task,p.operation,p.maximum::int,p.revision as exposed
+		await db`select q.id,q.revision,q.responder,q.remaining::int,q.result,p.available::int,p.task,p.operation,p.maximum::int,p.revision as exposed
  from agent_peer_question q left join travel_peer p on p.question=q.id where q.task=${task}`;
 	const [q] = rows;
 	if (!child) {
 		assert.equal(spent + answers, 0);
-		if (q) assert(!q.task && q.maximum > q.remaining);
+		if (q) {
+			assert.equal(q.result, "gap");
+			assert.equal(q.task, null);
+			assert.equal(q.operation, null);
+			assert.equal(q.exposed, null);
+			if (q.maximum !== null) assert(q.maximum > q.available);
+		}
 		return null;
 	}
-	assert(q && q.task === child && q.maximum <= q.remaining);
+	assert(
+		q &&
+			q.task === child &&
+			q.maximum <= q.available &&
+			q.available <= q.remaining,
+	);
 	const effects =
 		await db`select a.agent_id,a.attempts,a.root_id,t.state,t.assignment,t.share::int,f.operation_id,f.evidence::jsonb->'decision' as decision,b.spent::int
  from commitment_task t join agent_task a on a.task=t.id join commitment_effect f on f.task=t.id join billing_usage b using(operation_id)
@@ -35,8 +46,14 @@ export async function inspectPeer(
 	assert.deepEqual(r.assignment.capabilities, ["compute", "initiative"]);
 	assert.equal(r.share, q.maximum);
 	assert.equal(r.operation_id, q.operation);
-	assert.equal(q.exposed, q.revision);
 	assert.equal(r.spent, spent);
+	if (q.exposed === null) {
+		assert.equal(answers, 0);
+		assert.equal(spent, 0);
+		assert.deepEqual(r.decision, { kind: "yield", question: "Unavailable" });
+		return null;
+	}
+	assert.equal(q.exposed, q.revision);
 	if (answers)
 		assert.deepEqual(r.decision, { kind: "answer", text: "confirm" });
 	return {

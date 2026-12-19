@@ -10,13 +10,13 @@ import { type EveModel, run, type Turn } from "../../../packages/runtime";
 import type { Project } from "./travel-records";
 
 export type PeerTrial =
-	"move" | "swap" | "stale" | "withdraw" | "restart" | "revoke";
+	"move" | "swap" | "stale" | "unavailable" | "withdraw" | "restart" | "revoke";
 export interface PeerRun {
 	trial: PeerTrial;
 	fresh: () => EveModel;
 }
 export async function peerJournal(db: SQL) {
-	await db`create table travel_peer(question uuid primary key references agent_peer_question, task uuid unique references commitment_task, maximum bigint not null, operation text unique references commitment_effect, revision uuid references memory_disclosure)`;
+	await db`create table travel_peer(question uuid primary key references agent_peer_question, task uuid unique references commitment_task, maximum bigint not null, available bigint not null, operation text unique references commitment_effect, revision uuid references memory_disclosure)`;
 }
 
 // Only an unambiguous disclosure to the planner can support a confirmation.
@@ -59,13 +59,12 @@ export async function decidePeer(
 		const goals = new Goals(joined(tx));
 		const [q] =
 			await tx`select remaining from agent_peer_question where id=${id} and task=${l.task} and result is null and deadline>clock_timestamp() for update`;
-		if (!q || !(await authorized(tx))) return null;
+		if (!q) return null;
 		const [prior] = await tx`select from travel_peer where question=${id}`;
 		if (prior) return null;
-		const available = Math.min(
-			Number(q.remaining),
-			await goals.available(root, l),
-		);
+		const available = (await authorized(tx))
+			? Math.min(Number(q.remaining), await goals.available(root, l))
+			: 0;
 		const branch =
 			maximum <= available
 				? await goals.delegate(
@@ -82,70 +81,82 @@ export async function decidePeer(
 						actor,
 					)
 				: null;
-		await tx`insert into travel_peer(question,task,maximum) values(${id},${branch},${maximum})`;
+		await tx`insert into travel_peer(question,task,maximum,available) values(${id},${branch},${maximum},${available})`;
 		return branch;
 	});
 	if (!task) return null;
 	const goals = new Goals(db);
-	const claim = await goals.claim(actor, task, l.revision, 60000);
-	assert(claim);
-	const turn: Turn = { execution: actor, claim, signal, trigger: "change" };
-	const adapters = syntheticHost(db, model).start(turn);
-	const status = await run(
-		{
-			...adapters,
-			goals,
-			billing: new Billing(db),
-			// Answers are proposals for this one confirmation, never delivery requests.
-			deferAnswer: async () => true,
-			model: {
-				profile: model.profile,
-				levels: new Map([["default", maximum]]),
-				async *stream(c, d) {
-					await d.guard();
-					const evidence = await db.begin(async (tx) => {
-						if (!(await authorized(tx))) return null;
-						const [scope] =
-							await tx`select t.goal from commitment_task t join agent_peer_question q on q.id=${id}
+	try {
+		const claim = await goals.claim(actor, task, l.revision, 60000);
+		assert(claim);
+		if (peer.trial === "unavailable")
+			assert(await p.team.withdraw(p.ref.revision));
+		const turn: Turn = { execution: actor, claim, signal, trigger: "change" };
+		const adapters = syntheticHost(db, model).start(turn);
+		const status = await run(
+			{
+				...adapters,
+				goals,
+				billing: new Billing(db),
+				// Answers are proposals for this one confirmation, never delivery requests.
+				deferAnswer: async () => true,
+				model: {
+					profile: model.profile,
+					levels: new Map([["default", maximum]]),
+					async *stream(c, d) {
+						await d.guard();
+						const evidence = await db.begin(async (tx) => {
+							// A runtime operation may settle without exposing evidence or invoking the model.
+							const [started] =
+								await tx`update travel_peer set operation=${d.id} where task=${task} and operation is null returning task`;
+							assert(started);
+							if (!(await authorized(tx))) return null;
+							const [scope] =
+								await tx`select t.goal from commitment_task t join agent_peer_question q on q.id=${id}
  where t.id=${task} and t.parent=q.task and t.fence=${claim.lease.fence} and t.execution=${actor.executionId} and q.responder=${actor.agentId ?? null}
  and q.revision=${p.ref.revision} and q.result is null and least(t.lease_end,q.deadline)>clock_timestamp() for share of t,q`;
-						if (!scope) return null;
-						await pinTask(tx, actor, scope.goal, task, true);
-						const f = await peerFinding(tx, p);
-						if (!f) return null;
-						const [logged] =
-							await tx`update travel_peer set operation=${d.id},revision=${f.revision} where task=${task} and operation is null returning task`;
-						assert(logged);
-						return JSON.stringify({
-							subject: f.subject,
-							revision: f.revision,
-							assertion: f.assertion,
+							if (!scope) return null;
+							await pinTask(tx, actor, scope.goal, task, true);
+							const f = await peerFinding(tx, p);
+							if (!f) return null;
+							const [logged] =
+								await tx`update travel_peer set revision=${f.revision} where task=${task} and operation=${d.id} and revision is null returning task`;
+							assert(logged);
+							return JSON.stringify({
+								subject: f.subject,
+								revision: f.revision,
+								assertion: f.assertion,
+							});
 						});
-					});
-					if (!evidence)
+						if (!evidence)
+							return {
+								actual: 0,
+								decision: { kind: "yield", question: "Unavailable" },
+							};
+						const result = yield* model.stream(
+							{ ...c, evidence: [evidence] },
+							d,
+						);
+						if (
+							result.decision.kind === "answer" ||
+							result.decision.kind === "yield"
+						)
+							return result;
 						return {
-							actual: 0,
-							decision: { kind: "yield", question: "Unavailable" },
+							actual: result.actual,
+							decision: { kind: "yield", question: "Unsupported response" },
 						};
-					const result = yield* model.stream({ ...c, evidence: [evidence] }, d);
-					if (
-						result.decision.kind === "answer" ||
-						result.decision.kind === "yield"
-					)
-						return result;
-					return {
-						actual: result.actual,
-						decision: { kind: "yield", question: "Unsupported response" },
-					};
+					},
 				},
 			},
-		},
-		turn,
-	);
-	assert(status === "waiting" || status === "budget");
-	// Release the remainder of the one-turn allocation without creating a
-	// second parent wake. The durable compute receipt survives cancellation.
-	await goals.cancelBranch(root, l, task);
+			turn,
+		);
+		assert(status === "waiting" || status === "budget");
+	} finally {
+		// Release the remainder of the one-turn allocation without creating a
+		// second parent wake. The durable compute receipt survives cancellation.
+		await goals.cancelBranch(root, l, task);
+	}
 	const [receipt] =
 		await db`select f.evidence::jsonb->'decision' as decision from travel_peer p join commitment_effect f on f.operation_id=p.operation and f.task=p.task
  join billing_usage b using(operation_id) where p.question=${id} and f.capability='compute' and b.state='settled' and not b.invalid and b.held=0`;
@@ -170,10 +181,13 @@ export async function enqueuePeer(
 	const { root, peer } = p.team;
 	const ref = await peerFinding(tx, p);
 	if (!ref) return false;
+	// This request settles at zero. Quote the post-settlement allowance
+	// including its temporary hold. Admission also checks the live balance
+	// after verifying the zero-cost settlement.
 	const remaining = await new Goals(joined(tx)).available(root, l);
 	const [row] =
 		await tx`insert into agent_peer_question(operation_id,task,cause,requester,responder,revision,deadline,remaining)
- select f.operation_id,t.id,${cause},${root.agentId ?? null},${peer.agentId ?? null},${ref.revision},least(g.deadline,t.lease_end,${ref.expiresAt}),${remaining}
+ select f.operation_id,t.id,${cause},${root.agentId ?? null},${peer.agentId ?? null},${ref.revision},least(g.deadline,t.lease_end,${ref.expiresAt}),${remaining}+b.held
  from commitment_task t join commitment_goal g on g.id=t.goal join commitment_effect f on f.task=t.id join billing_usage b using(operation_id)
  where t.id=${l.task} and t.fence=${l.fence} and f.operation_id=${operation} and f.capability='records.ask' and b.state='started'
  and clock_timestamp()<least(g.deadline,t.lease_end,${ref.expiresAt}) returning id`;
