@@ -11,6 +11,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			["adaptive", "artifact", "pending", null, 4, 3, "pending"],
 			["adaptive", "receipt", "pending", null, 4, 3, "pending"],
 			["adaptive", "denial", "pending", null, 4, 3, "pending"],
+			["adaptive", "malformed", "pending", null, 4, 3, "pending"],
 			["short", undefined, "pending", null, 6, 5, "budget"],
 		] as const) {
 			test(`${name} / ${missing ?? last}`, async () => {

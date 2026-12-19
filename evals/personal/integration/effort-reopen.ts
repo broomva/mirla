@@ -75,7 +75,14 @@ export async function settledDraft(team: EffortTeam) {
 		cp.evidence[0] !== write.id
 	)
 		return null;
-	const p = JSON.parse(cp.progress);
+	if (typeof cp.progress !== "string") return null;
+	let p: Record<string, unknown> | null;
+	try {
+		p = JSON.parse(cp.progress);
+	} catch {
+		return null;
+	}
+	if (p?.version !== 1 || p.profile !== "synthetic") return null;
 	if (
 		p.task !== task ||
 		p.agentId !== root.agentId ||

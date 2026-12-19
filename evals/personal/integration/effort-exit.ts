@@ -47,7 +47,7 @@ async function dispatch(setup: Setup, phase: Phase) {
 	});
 }
 
-type Gap = "artifact" | "receipt" | "denial" | undefined;
+type Gap = "artifact" | "receipt" | "denial" | "malformed" | undefined;
 
 async function exercise(
 	team: EffortTeam,
@@ -62,6 +62,8 @@ async function exercise(
 	// Freeze the replacement's entire input before any worker runs.
 	const setup = { database, root, task, path, name };
 	const first = await dispatch(setup, "first");
+	if (missing)
+		assert.equal(first.code, 81, "Gap requires a settled effort denial");
 	const before = await reopenEffort(team);
 	const proof = first.code === 81 ? await settledDraft(team) : null;
 	const statuses = [first.status];
@@ -69,7 +71,9 @@ async function exercise(
 	let recovered = false;
 	if (first.code === 81) {
 		assert(proof);
-		if (missing === "receipt")
+		if (missing === "malformed")
+			await db`update commitment_task set checkpoint=jsonb_set(checkpoint,'{progress}',to_jsonb('{'::text)) where id=${task}`;
+		else if (missing === "receipt")
 			await db`update commitment_task set checkpoint=jsonb_set(checkpoint,'{evidence}','[]') where id=${task}`;
 		else if (missing === "denial")
 			await db`update commitment_task set checkpoint=jsonb_set(checkpoint,'{progress}',to_jsonb(replace(checkpoint->>'progress','Denied effort: deep',''))) where id=${task}`;
@@ -118,7 +122,8 @@ async function exercise(
 		artifact,
 		grade: gradeTotal(values, artifact),
 		statuses,
-		early: !!result.total && result.ledger.spent === 2,
+		early:
+			!!result.total && result.ledger.calls === 1 && result.ledger.spent === 2,
 		draft: result.draft?.artifact ?? null,
 		operationIds: result.operations.map((o) => o.id),
 		prefix: proof,
@@ -137,18 +142,21 @@ export async function runEffortExit(
 	missing?: Gap,
 ) {
 	assert(isAbsolute(path));
-	async function run(values: number[]) {
+	async function run(values: number[], gap?: Gap) {
 		let report!: Awaited<ReturnType<typeof exercise>>;
 		await syntheticTeam(
 			scripted(() => wait),
 			async (team) => {
-				report = await exercise(team, values, path, name, missing);
+				report = await exercise(team, values, path, name, gap);
 			},
 		);
 		return report;
 	}
 	return {
 		easy: await run([11, -3]),
-		difficult: await run([11, -3, 17, -8, 25, -19, 6, -12, 14, -9, 3, -7]),
+		difficult: await run(
+			[11, -3, 17, -8, 25, -19, 6, -12, 14, -9, 3, -7],
+			missing,
+		),
 	};
 }

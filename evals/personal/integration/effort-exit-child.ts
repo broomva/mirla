@@ -20,6 +20,7 @@ export type Phase = "first" | "resume" | "idle";
 if (import.meta.main) {
 	const { database, root, task, path, name, phase }: Setup & { phase: Phase } =
 		JSON.parse(await Bun.stdin.text());
+	assert(["first", "resume", "idle"].includes(phase));
 	const socket = process.env.MIRLA_TEST_SOCKET;
 	assert(
 		socket &&
