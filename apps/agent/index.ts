@@ -8,6 +8,7 @@ import type {
 import { digest } from "../../packages/sandbox";
 import { createWorker, type Host } from "../worker";
 import { type Computer, compute } from "./computer";
+import { type AgentQuestion, withQuestion } from "./question";
 import {
 	MAX_RESULT_BYTES,
 	type ReadServices,
@@ -29,10 +30,15 @@ export interface AgentHost
 	start(turn: Parameters<Host["start"]>[0]): Adapters;
 }
 type Services =
-	| (ReadServices & { computer?: Computer; file?: never })
+	| (ReadServices & {
+			computer?: Computer;
+			question?: AgentQuestion;
+			file?: never;
+	  })
 	| {
 			file: Pick<ReadServices["workspace"], "export">;
 			computer?: never;
+			question?: never;
 			workspace?: never;
 			memory?: never;
 			skills?: never;
@@ -197,7 +203,7 @@ export function createAgent(
 	if ("file" in services) {
 		if (
 			typeof services.file?.export !== "function" ||
-			["workspace", "memory", "skills", "computer"].some(
+			["workspace", "memory", "skills", "computer", "question"].some(
 				(key) => key in services,
 			)
 		)
@@ -213,7 +219,15 @@ export function createAgent(
 			leaseMs,
 			start(turn) {
 				const scope = structuredClone(turn.execution);
-				return local(host.start(turn), services, scope);
+				const adapters = host.start(turn);
+				const question = services.question;
+				if (!question) return local(adapters, services, scope);
+				return withQuestion(
+					db,
+					turn,
+					question,
+					local({ ...adapters, reply: undefined }, services, scope),
+				);
 			},
 		},
 		execution,
