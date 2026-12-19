@@ -1311,7 +1311,8 @@ One bright point over the pines.</textarea>
       <p>
         Jump to any date for a sample year with a sky journal. For a quieter
         year, choose “Just looking around” on Day 1. Return to Day 1 and save an
-        observation to try the journal story.
+        observation to try the journal story. Restarting on Day 1 clears the
+        route. A new lookup needs your permission.
       </p>
       <p>
         On Day 7, ask Mirla to keep updates in the journal. Return a year later
@@ -1698,7 +1699,10 @@ One bright point over the pines.</textarea>
           button.textContent = question;
           if (answer === habit.question) button.dataset.opening = "";
           button.onclick = () => {
-            if (effect === "look" || effect === "journal") hasJournal = false;
+            if (effect === "look" || effect === "journal") {
+              hasJournal = false;
+              window.skyJournal.retireRoute();
+            }
             if (effect === "journal") started = true;
             if (effect === "east") window.skyJournal.setBank("east");
             if (typeof effect === "boolean") suggest.checked = effect;

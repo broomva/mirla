@@ -1,5 +1,7 @@
-/* Alternate entry for the same conversation, workspace and world. */
+/* This study always uses the light reading palette. The hour changes only
+   the shoreline. The #world.dusk theme belongs to the separate lake study. */
 #lake.chat-first {
+	color-scheme: light;
 	--shore: url(evening.webp);
 	font-weight: 400;
 	overflow: clip;

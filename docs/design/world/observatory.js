@@ -71,6 +71,18 @@ window.skyJournal = (() => {
 		byId("paths").dataset.phase = phase;
 		window.sketchbook?.sync();
 	}
+	// Replaying the first entry retires the previous lookup, including the
+	// example supplied by the sketchbook link. Keep the history of the action.
+	function retireRoute() {
+		if (phase === "idle") return;
+		clearTimeout(lookup);
+		if (phase === "working") record("Lookup stopped. Access ended.");
+		if (phase === "ready")
+			record("Route removed when you restarted the journal.");
+		phase = "idle";
+		notice.textContent = "";
+		render();
+	}
 	function setBank(value) {
 		if (bank === value) return;
 		const changed = phase !== "idle";
@@ -159,6 +171,7 @@ window.skyJournal = (() => {
 	};
 	return {
 		record,
+		retireRoute,
 		setBank,
 		get routeRevision() {
 			return phase === "ready" ? revision : null;

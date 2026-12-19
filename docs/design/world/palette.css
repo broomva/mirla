@@ -9,6 +9,7 @@
 	--focus-ring: #1751bc;
 }
 
+/* Only the lake in world/index.html opts into this theme. */
 #world.dusk {
 	--paper: #101c21;
 	--ink: #f6f8f7;
