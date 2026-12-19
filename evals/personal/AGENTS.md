@@ -664,7 +664,7 @@ resolves the version mismatch. Replaying either wake cannot restart work.
 
 ## Paired local effort (A32)
 
-Run `bun run check evals/personal/integration/paired-effort.test.ts evals/personal/integration/effort-exit.test.ts evals/personal/integration/effort-continuation.test.ts evals/personal/integration/effort-contention.test.ts evals/personal/integration/effort-prefix.test.ts evals/personal/portfolio.test.ts`.
+Run `bun run check evals/personal/integration/paired-effort.test.ts evals/personal/integration/effort-exit.test.ts evals/personal/integration/effort-continuation.test.ts evals/personal/integration/effort-crossing.test.ts evals/personal/integration/effort-contention.test.ts evals/personal/integration/effort-prefix.test.ts evals/personal/portfolio.test.ts`.
 Pass a fresh async planner factory to [runEffortPair](integration/paired-effort.ts).
 Both synthetic workers have the same grants, publication tool and six-unit
 limit in separate disposable databases. Only the signed entries vary. No proper prefix has the full sum.
@@ -681,6 +681,10 @@ Compare `adaptive` (adds the remainder), `stale` (saves the subtotal) and `short
 For a separate A32/A31 [paired continuation](integration/effort-continuation.ts), use `runEffortContinuation(absoluteModulePath, exportName, trial)`. The first process receives a different batch in each disposable database. It saves a subtotal and reaches settled denial. Only the common remaining entries go into the worker assignment. A fresh replacement calls the named [Continuation](integration/effort-continuation-model.ts) with one frozen object containing only `values` and the verified `draft`. Return a save decision or yield. The parent checks the captured input against the remaining entries and reopened draft. Use trusted local scripts only.
 
 Inspect `left` and `right` separately. Each reports restoration (`recovered`), the planner input (`boundary`), proposal, stored artifact and grade against all entries. Compare integer changes in `proposalSensitivity` and `storedSensitivity` separately. In [normal trials](integration/effort-continuation.test.ts), `ignore` gives identical wrong totals, `reuse` gives different wrong totals and `add` passes both. With `missing` the absent checkpoint receipt link prevents continuation. With `tight` proposals can differ without a funded write. Missing observations stay pending. This public calibration cannot establish internal reasoning, compute savings, live performance or sealed transfer.
+
+Use [runEffortCrossing](integration/effort-crossing.ts) with `(absoluteModulePath, exportName, seed, trial)` for a seeded 2×2 public calibration. Replay `effortInputs(seed)` with the same unsigned 32-bit seed to reproduce the two initial batches and two remainders. Setup rejects trivial or colliding sums before dispatch. Each cell uses the same six-unit ceiling in a separate database with fresh processes. The continuation receives only the frozen remaining values and verified draft. The seed, coordinates and expected totals stay with the evaluator.
+
+Read `cells[draftIndex][remainderIndex].grade` individually. Each `byDraft[j]` compares rows at remainder j. Each `byRemainder[i]` compares columns at draft i. Both report proposal and storage changes separately. In the [controls](integration/effort-crossing.test.ts) for seed `482719351`, the [draft-only lookup](integration/effort-crossing-lookup.ts) reproduces the first column but fails the second. Compare with `add` and `ignore` in the continuation module. The default `normal` trial funds the final write. The `missing` trial removes the checkpoint receipt link only in the bottom-right cell. In `tight`, the final decisions exhaust the budget before storage. This measures observed output changes only.
 
 The [grader](integration/effort-proof.ts) compares the stored decimal
 integer with an independent sum. Early completion means a single
