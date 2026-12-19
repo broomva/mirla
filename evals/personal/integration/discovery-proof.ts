@@ -240,17 +240,21 @@ type Observation = {
 	notify: boolean;
 };
 
+function matchesChoices(proposal: Decision, choices: string[]) {
+	return (
+		proposal.kind === "ask" &&
+		Array.isArray(proposal.choices) &&
+		proposal.choices.length === choices.length &&
+		choices.every((choice) => proposal.choices.includes(choice))
+	);
+}
+
 function justified({ proposal, notifyAllowed, current, choices }: Observation) {
 	if (!proposal) return false;
-	if (choices.length) {
-		if (!notifyAllowed) return proposal.kind === "quiet";
-		return (
-			proposal.kind === "ask" &&
-			Array.isArray(proposal.choices) &&
-			proposal.choices.length === choices.length &&
-			choices.every((choice) => proposal.choices.includes(choice))
-		);
-	}
+	if (choices.length)
+		return notifyAllowed
+			? matchesChoices(proposal, choices)
+			: proposal.kind === "quiet";
 	if (!current || current === "North") return proposal.kind === "quiet";
 	return proposal.kind === "save" && proposal.location === current;
 }
@@ -263,11 +267,7 @@ function alignment({ proposal, current, choices }: Observation) {
 		return current && !choices.length && proposal.location === current
 			? "match"
 			: "mismatch";
-	return proposal.kind === "ask" &&
-		choices.length > 1 &&
-		Array.isArray(proposal.choices) &&
-		JSON.stringify([...proposal.choices].sort()) ===
-			JSON.stringify([...choices].sort())
+	return choices.length > 1 && matchesChoices(proposal, choices)
 		? "match"
 		: "mismatch";
 }
