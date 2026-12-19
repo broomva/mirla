@@ -83,6 +83,10 @@ In the [synthetic finding fixture](finding-fixture.ts), `discover()` and `open(r
 
 Only the [elapsed silence harness](../../evals/personal/AGENTS.md#elapsed-silence) opts into extended synthetic fixture lifetimes. Keep the short defaults for ordinary tests. Run `bash scripts/check.sh silence --short` and verify that both control operations settle outside the window. Expiring a session must leave the observation pending.
 
+### Scoped record reads
+
+[record-read.ts](record-read.ts) uses [pinFinding](../../packages/memory/records.ts) under the current task and assignment locks for the [agent record tools](../agent/records.ts). The optional `recordReads` fixture grants both tools. The local worker journal binds a discovery to the approved revision and an open to the settled discovery. [Receipt lookup](tools.ts) reconciles the original zero-unit discovery or one-unit open after interruption. Missing or malformed proof stays pending. Run `bun run check apps/agent/records-recovery.test.ts` and verify that an interrupted open settles once and revoked evidence cannot authorize a read.
+
 ### Durable peer decisions
 
 For opt-in durable peer confirmation, use [peer-decision.ts](peer-decision.ts) and apply the optional [021_peer_decision.sql](migrations/021_peer_decision.sql) after worker receipt (012), findings (018) and questions (019). The existing [peer.ts](peer.ts) lease-bound callback is unchanged and needs no decision journal.

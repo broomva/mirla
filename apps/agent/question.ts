@@ -8,6 +8,7 @@ import {
 	type PeerWork,
 	settlePeerDecision,
 } from "../worker/peer-decision";
+import { withProjection } from "./projection";
 
 export interface AgentQuestion
 	extends Omit<PeerDecision, "root" | "lease" | "operation"> {
@@ -18,7 +19,7 @@ export interface AgentQuestion
 type Local = ReturnType<Host["start"]>;
 const name = "records.ask";
 const ask = { kind: "call", name, input: "{}" } as const;
-function marker(value: string) {
+export function questionEvidence(value: string) {
 	return /^\{"asked":"([a-f0-9-]{36})"\}$/.exec(value)?.[1];
 }
 
@@ -27,14 +28,23 @@ function marker(value: string) {
 export function withQuestion(
 	db: SQL,
 	turn: Turn,
-	route: AgentQuestion,
+	route: AgentQuestion | undefined,
 	local: Local,
 ): Local {
 	const {
 		execution: root,
 		claim: { lease },
 	} = turn;
-	const { cause, base, revision } = route;
+	const projection = {
+		marker: questionEvidence,
+		unavailable: "No verified peer confirmation",
+		changed: "Peer confirmation unavailable",
+	};
+	// A saved dependency survives removal of the tool and its host policy.
+	if (!route)
+		return withProjection(local, { ...projection, read: async () => null });
+	const active = route;
+	const { cause, base, revision } = active;
 	const peer = structuredClone(route.peer);
 	const deadline = new Date(route.deadline);
 	function request(operation: string): PeerDecision {
@@ -46,8 +56,8 @@ export function withQuestion(
 			cause,
 			base,
 			revision,
-			current: (tx) => route.current(tx),
-			accepts: (f) => route.accepts(f),
+			current: (tx) => active.current(tx),
+			accepts: (f) => active.accepts(f),
 		};
 	}
 	const tools = new Map(local.tools);
@@ -76,74 +86,26 @@ export function withQuestion(
 		signal.throwIfAborted();
 		return finding ? JSON.stringify({ answered: id, ...finding }) : null;
 	}
-	// A model adapter guards immediately before contact. Fail its first guard
-	// through the runtime policy so a withdrawn projection releases the hold.
-	// Only a fresh decision made without a projection can establish independence.
-	// A recovered proposal has no such in-memory proof.
-	let latest: { id: string; value: string | null } | undefined;
-	let presenting = false;
-	return {
-		...local,
-		tools,
-		async finishCall(tool, observation) {
-			const id = tool === name && marker(observation.evidence);
-			if (id)
-				await settlePeerDecision(db, request(id), () =>
-					route.prepare({
-						...turn,
-						execution: structuredClone(root),
-						claim: structuredClone(turn.claim),
-					}),
-				);
-			return local.finishCall?.(tool, observation) ?? null;
-		},
-		async policy(proposal, c, s) {
-			if (proposal.kind === "answer") return "deny";
-			const verdict = await local.policy(proposal, c, s);
-			if (verdict === "deny") return verdict;
-			// Approval checkpoints this proposal. Require the same evidence as execution.
-			// Recovered calls must reopen the exact linked operation and revision.
-			if (proposal.kind !== "model" || presenting) {
-				const id = c.evidence.map(marker).reverse().find(Boolean);
-				if (id) {
-					const prior = latest?.id === id ? latest.value : undefined;
-					if (prior === null) return verdict;
-					const current = await read(id, c, s);
-					if (!current || (prior !== undefined && prior !== current))
-						return "deny";
-				}
-			}
-			return verdict;
-		},
-		model: {
-			profile: local.model.profile,
-			levels: local.model.levels,
-			async *stream(c, d) {
-				const id = c.evidence.map(marker).reverse().find(Boolean);
-				if (!id) return yield* local.model.stream(c, d);
-				const value = await read(id, c, d.signal);
-				const evidence = c.evidence.map((item) =>
-					marker(item) === id
-						? (value ?? "No verified peer confirmation")
-						: item,
-				);
-				latest = { id, value };
-				presenting = true;
-				try {
-					const result = yield* local.model.stream({ ...c, evidence }, d);
-					if (value && (await read(id, c, d.signal)) !== value)
-						return {
-							actual: result.actual,
-							decision: {
-								kind: "yield",
-								question: "Peer confirmation unavailable",
-							},
-						};
-					return result;
-				} finally {
-					presenting = false;
-				}
+	return withProjection(
+		{
+			...local,
+			tools,
+			async finishCall(tool, observation) {
+				const id = tool === name && questionEvidence(observation.evidence);
+				if (id)
+					await settlePeerDecision(db, request(id), () =>
+						route.prepare({
+							...turn,
+							execution: structuredClone(root),
+							claim: structuredClone(turn.claim),
+						}),
+					);
+				return local.finishCall?.(tool, observation) ?? null;
 			},
 		},
-	};
+		{
+			...projection,
+			read,
+		},
+	);
 }

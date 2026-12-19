@@ -28,6 +28,8 @@ export type Trial =
 	| "withdraw"
 	| "expired"
 	| "policy"
+	| "independentRecords"
+	| "removedQuestion"
 	| "fallback"
 	| "fallbackApproval"
 	| "resumeRead"
@@ -89,6 +91,10 @@ export async function runAgentQuestion(fresh: Fresh, trial: Trial = "recover") {
 			if (savedRead || trial === "fallback" || trial === "fallbackApproval") {
 				await db`update commitment_task set assignment=jsonb_set(assignment,'{capabilities}',(assignment->'capabilities')||'["workspace.projects"]'::jsonb) where id=${task}`;
 			}
+			assert(peer.agentId);
+			const author = peer.agentId;
+			const removed = trial === "removedQuestion";
+			const both = trial === "independentRecords";
 			const initial = await publish("venue", "Juniper");
 			const deadline = new Date(Date.now() + 120000);
 			await subscribeFinding(
@@ -178,6 +184,19 @@ export async function runAgentQuestion(fresh: Fresh, trial: Trial = "recover") {
 							const adapters = host.start(turn);
 							return {
 								...adapters,
+								...(removed && replacement
+									? {
+											lookup: async () => ({
+												actual: 1,
+												result: {
+													decision: {
+														kind: "yield" as const,
+														question: "East gate only",
+													},
+												},
+											}),
+										}
+									: {}),
 								reply: {
 									maximum: 1,
 									run: async () => {
@@ -188,7 +207,7 @@ export async function runAgentQuestion(fresh: Fresh, trial: Trial = "recover") {
 								policy: async (p) => {
 									if (p.kind !== "call") return "allow";
 									if (
-										trial === "policy" &&
+										(trial === "policy" || both) &&
 										replacement &&
 										p.name === "records.ask"
 									)
@@ -206,7 +225,15 @@ export async function runAgentQuestion(fresh: Fresh, trial: Trial = "recover") {
 						},
 					},
 					root,
-					trial === "default" ? services : { ...sources, question },
+					trial === "default" || (removed && replacement)
+						? services
+						: {
+								...sources,
+								question,
+								records: both
+									? { ...fact, projectId: team.project, author }
+									: undefined,
+							},
 				);
 				return agent.dispatch(AbortSignal.timeout(15000));
 			}
@@ -263,7 +290,28 @@ export async function runAgentQuestion(fresh: Fresh, trial: Trial = "recover") {
 					await db`update worker_peer_decision set operation=null`;
 				assert(await new Goals(db).wake(root, task, 1, "review/use"));
 			}
-			const { status } = await dispatch(interrupt || savedRead);
+			if (removed) {
+				await db
+					.unsafe(`create function interrupt_response() returns trigger language plpgsql as $$
+ begin
+ if exists(select from agent_peer_question where result is not null) then raise exception 'Interrupted planner settlement'; end if;
+ return new; end $$;
+ create trigger interrupt_response before update of evidence on commitment_effect
+ for each row when (new.capability='compute') execute function interrupt_response();`)
+					.simple();
+				await assert.rejects(dispatch(), /Interrupted planner settlement/);
+				before = await inspect();
+				await db`drop trigger interrupt_response on commitment_effect`;
+				await db`update commitment_task set lease_end=clock_timestamp() where id=${task}`;
+			}
+			if (both) {
+				assert.equal((await dispatch()).status, "waiting");
+				before = await inspect();
+				assert(await new Goals(db).wake(root, task, 1, "records/resume"));
+			}
+			const { status } = await dispatch(
+				interrupt || savedRead || both || removed,
+			);
 			const after = await inspect();
 			if (reviewAgain) {
 				const [stored] =
@@ -288,6 +336,11 @@ export async function runAgentQuestion(fresh: Fresh, trial: Trial = "recover") {
 				peer: peer.agentId,
 			};
 		},
-		{ questions: true, privateNote: secret, localNotice: trial === "answer" },
+		{
+			recordReads: trial === "independentRecords",
+			questions: true,
+			privateNote: secret,
+			localNotice: trial === "answer",
+		},
 	);
 }

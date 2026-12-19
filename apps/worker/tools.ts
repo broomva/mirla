@@ -14,6 +14,7 @@ import {
 import { pin } from "../../packages/commitments/goals/authority";
 import type { Execution } from "../../packages/identity";
 import type { EveTool, Runtime } from "../../packages/runtime";
+import { parseRecordMarker, settledRecord } from "./record-read";
 
 // Events and Goals open their own transactions. Keep their locks until the
 // enclosing admission or receipt commits. The caller holds the goal lock.
@@ -271,8 +272,35 @@ export function withCommitments(
 		tools,
 		async lookup(id, signal) {
 			const [row] =
-				await db`select r.evidence from worker_receipt r join commitment_effect f using(operation_id) where f.task=${lease.task} and operation_id=${id}`;
-			return row
+				await db`select r.evidence, f.capability, f.revision from commitment_effect f left join worker_receipt r using(operation_id) where f.task=${lease.task} and f.operation_id=${id}`;
+			if (
+				row?.capability === "records.discover" ||
+				row?.capability === "records.open"
+			) {
+				// Only the local receipt proves the cost. Exposure requires a separate live check.
+				const record = parseRecordMarker(row.evidence);
+				const open = row.capability === "records.open";
+				if (
+					!record ||
+					open !== !!record.ref.opened ||
+					(record.ref.opened ?? record.ref.discovery) !== id
+				)
+					return null;
+				if (
+					open &&
+					!(await db.begin((tx) =>
+						settledRecord(
+							tx,
+							{ task: lease.task, revision: row.revision },
+							{ discovery: record.ref.discovery },
+							record.revision,
+						),
+					))
+				)
+					return null;
+				return { actual: open ? 1 : 0, result: { evidence: row.evidence } };
+			}
+			return row?.evidence != null
 				? { actual: 0, result: { evidence: row.evidence } }
 				: runtime.lookup(id, signal);
 		},
