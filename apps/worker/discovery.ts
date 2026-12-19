@@ -3,15 +3,22 @@ import type { TransactionSQL } from "bun";
 import { Events } from "../../packages/commitments/events";
 import { ledger, pin } from "../../packages/commitments/goals/authority";
 import { type Execution, ExecutionDenied } from "../../packages/identity";
+import {
+	type DiscoveryRequest,
+	discoveryRequest,
+	type UsageLookup,
+} from "./discovery-usage";
 import type { Host } from "./index";
 import { joined } from "./tools";
 
 export interface Discovery {
 	maximum: number;
+	lookupUsage?: UsageLookup;
 	read(revision: string): Promise<string | null>;
 	decide(
 		input: { resource: string; reason: string; revision: string; body: string },
 		signal: AbortSignal,
+		request: DiscoveryRequest,
 	): Promise<{ actual: number; note: string | null }>;
 }
 
@@ -142,7 +149,14 @@ export async function discover(
 	if (work === "busy") return "pending";
 	if (work.state !== "ready") return "pending";
 	const { batch, revision, resource, reason } = work;
-	const operation = `discovery/${batch}`;
+	const request = discoveryRequest(
+		source,
+		batch,
+		work.version,
+		revision,
+		maximum,
+	);
+	const operation = request.operationId;
 	const authorized = async (tx: TransactionSQL) => {
 		return current(tx, work).catch((error) => {
 			if (error instanceof ExecutionDenied) return false;
@@ -193,7 +207,11 @@ export async function discover(
 	if (contact) {
 		try {
 			result = structuredClone(
-				await adapter.decide({ revision, resource, reason, body }, signal),
+				await adapter.decide(
+					{ revision, resource, reason, body },
+					signal,
+					request,
+				),
 			);
 		} catch {
 			// The provider may have accepted the original operation.
@@ -231,6 +249,10 @@ export async function discover(
 		}
 	}
 	return db.begin(async (tx) => {
+		// A late usage receipt can win this race. It closes billing only.
+		const [active] =
+			await tx`select 1 from worker_discovery where operation=${operation} and batch=${batch} and state='started' for update`;
+		if (!active) return "pending";
 		const billing = ledger(tx);
 		const receipt = await billing.reconcile(source, operation, {
 			resource: "tokens",

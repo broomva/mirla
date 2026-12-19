@@ -562,6 +562,8 @@ Run `bun run check evals/personal/integration/discovery*.test.ts evals/personal/
 
 For PA-01, PA-10, PA-17 and PA-21, run `bun run check evals/personal/integration/agent-discovery*.test.ts`. The [agent controls](integration/agent-discovery.test.ts) exercise [createAgent](../../apps/agent/AGENTS.md#opt-in-private-discovery) with a standing source grant and no assigned task. The [restart controls](integration/agent-discovery-restart.test.ts) interrupt both sides of claim commit, reconnect and inspect the [worker journal](../../apps/worker/AGENTS.md#opt-in-private-discovery) and billing independently. A newer version or withdrawal during inference must prevent the note even when usage settles. These local synthetic exercises use injected failures and disposable databases. They do not measure process death, live inference or external delivery.
 
+For late usage (A38/A31), run `bun run check evals/personal/integration/agent-usage*.test.ts`. The [service trials](integration/agent-usage.test.ts) check mismatched receipts, competing calls and successor progress under shared limits. The [process tests](integration/agent-usage-process.test.ts) reopen the journal after a child exits during inference. Verify one settled charge, no new inference and no note. Usage alone cannot establish whether the model chose silence.
+
 ## Local constraint recovery (A15, A31)
 
 Run `bun run check evals/personal/integration/constraint-recovery.test.ts evals/personal/portfolio.test.ts packages/context apps/worker/handoff.test.ts packages/delivery`.
