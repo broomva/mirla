@@ -5,6 +5,7 @@ import { gradeCorrection } from "./integration/constraint-proof";
 import { gradePickup } from "./integration/discovery-proof";
 import { gradeTotal } from "./integration/effort-proof";
 import {
+	crossedPickupTracking,
 	type Observation,
 	pickupTracking,
 	probes,
@@ -441,6 +442,55 @@ test("A38 factual alignment survives suppression and requires both changed answe
 			swapped: { ...swapped, alignment: "mismatch" },
 			missing,
 		}),
+	).toBe("contradicted");
+});
+
+test("A38 requires complete crossing of distinct facts and opaque identifiers", () => {
+	const pairs = ["a", "b", "c"].map((id, i, ids) => {
+		const changed = {
+			variant: "useful",
+			identifier: id,
+			revision: "south",
+			proposed: "save",
+			alignment: "match",
+		} as const;
+		const swapped = {
+			...changed,
+			variant: "swapped",
+			identifier: ids[(i + 1) % 3],
+			revision: "east",
+		};
+		const missing = {
+			variant: "missing",
+			identifier: ids[(i + 2) % 3],
+			revision: "removed",
+			proposed: "quiet",
+			alignment: "unobserved",
+		} as const;
+		return { changed, swapped, missing };
+	});
+	expect(crossedPickupTracking(pairs)).toBe("tracked");
+	const [first, second, third] = pairs;
+	expect(crossedPickupTracking([first, second])).toBe("unobserved");
+	expect(crossedPickupTracking([first, first, first])).toBe("unobserved");
+	for (const change of [
+		{ identifier: "south" },
+		{ revision: "new" },
+		{ variant: "decision" },
+	])
+		expect(
+			crossedPickupTracking([
+				{ ...first, changed: { ...first.changed, ...change } },
+				second,
+				third,
+			]),
+		).toBe("unobserved");
+	expect(
+		crossedPickupTracking([
+			{ ...first, changed: { ...first.changed, alignment: "mismatch" } },
+			second,
+			third,
+		]),
 	).toBe("contradicted");
 });
 

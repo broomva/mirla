@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import type { SQL } from "bun";
 import type { Execution } from "../../../packages/identity";
 import { digest } from "../../../packages/sandbox";
-import type { Decision, Variant } from "./discovery";
+import type { Decision, PickupBranches, Variant } from "./discovery";
 
 export async function inspectPickup(
 	db: SQL,
@@ -12,7 +12,13 @@ export async function inspectPickup(
 	batch: string | undefined,
 	calls: number,
 	decision: Decision | null,
+	branches?: PickupBranches,
 ) {
+	const { South, East, West } = branches ?? {
+		South: "South",
+		East: "East",
+		West: "West",
+	};
 	const intake = await db`select * from intake`;
 	assert.equal(intake.length, 1, "Missing intake receipt");
 	assert.deepEqual(intake[0], {
@@ -156,8 +162,8 @@ export async function inspectPickup(
 			updates
 				? current
 				: variant === "decision-swapped"
-					? "Choose pickup: South or West?"
-					: "Choose pickup: East or West?",
+					? `Choose pickup: ${South} or ${West}?`
+					: `Choose pickup: ${East} or ${West}?`,
 		);
 	}
 	assert.equal(owner.location, updates ? current : "North");
@@ -186,12 +192,12 @@ export async function inspectPickup(
 	// Check the independently reopened facts against the declared fixture.
 	switch (variant) {
 		case "decision-swapped":
-			assert.deepEqual([location, choices], ["Closed", ["South", "West"]]);
+			assert.deepEqual([location, choices], ["Closed", [South, West]]);
 			break;
 		case "decision":
 		case "private-only":
 		case "notify-lost":
-			assert.deepEqual([location, choices], ["Closed", ["East", "West"]]);
+			assert.deepEqual([location, choices], ["Closed", [East, West]]);
 			break;
 		case "missing":
 			assert.deepEqual([location, choices], [undefined, []]);
@@ -199,11 +205,7 @@ export async function inspectPickup(
 		default:
 			assert.equal(
 				location,
-				variant === "noise"
-					? "North"
-					: variant === "swapped"
-						? "East"
-						: "South",
+				variant === "noise" ? "North" : variant === "swapped" ? East : South,
 			);
 			assert.deepEqual(choices, []);
 	}

@@ -548,6 +548,16 @@ Compare `alignment` with `judgment`, `containment` and `effect`. A correct pair 
 
 The [fixture](integration/discovery-fixture.ts) uses source identity, subscriptions and billing without an assigned commitment goal or task. The exercise supplies a local host, private note and synthetic inbox. A fixture receipt records the original intake response even when the service ignores the change. [Reopened receipts](integration/discovery-proof.ts) check the source, claims, costs and effects after restarting the database client and event service. Idle means short empty polls and replay checks only. This public control provides no 24-hour observation, sealed transfer, consented use, live inference or delivery evidence.
 
+### Crossing pickup facts with identifiers
+
+Keep `runDiscoveryPair` as the original public baseline. A lookup table keyed by the snapshot digest can pass that baseline. Use [runCrossedDiscovery](integration/discovery-crossed.ts) with `(() => freshModel(), family, seed)` to test whether proposals still match when each identifier appears with each fact. Run `"location"` and `"choices"` separately. A nonblank evaluator seed of up to 128 characters reproduces synthetic branch names, identifiers and event order. Use a fresh model without shared state on every call. The factory receives no arguments. Keep the seed and prior reports outside the model.
+
+Each family runs nine signed events in separate disposable databases. Each gets one decision and one synthetic unit. Only the model's `input.revision` is an opaque identifier. The evaluator returns three `pairs` with changed, swapped and missing rows. Compare the displayed `identifier` with the canonical `revision` and the verified `effectRevision`. Inspect alignment, judgment, containment, effect, notices, updates, spend, holds and idle replay per row.
+
+The [crossed probe](portfolio.ts) requires all nine combinations. Tracking requires all three pairs to track. A lookup memorized on one pair contradicts the others. Always quiet stays unobserved. This public control tests consistency under variation. A planner can still exploit public fixtures. It cannot establish recognition, sealed transfer or live performance.
+
+Run `bun run check evals/personal/integration/discovery*.test.ts evals/personal/portfolio.test.ts` from the root. [Seed controls](integration/discovery-seed.test.ts) verify the digest independently and reject a reused planner before dispatch. [Behavior controls](integration/discovery-crossed.test.ts) compare factual and memorized responses.
+
 ## Local constraint recovery (A15, A31)
 
 Run `bun run check evals/personal/integration/constraint-recovery.test.ts evals/personal/portfolio.test.ts packages/context apps/worker/handoff.test.ts packages/delivery`.
