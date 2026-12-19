@@ -566,6 +566,8 @@ For late usage (A38/A31), run `bun run check evals/personal/integration/agent-us
 
 For PA-10, call [runOwnerDiscovery(decide, trial)](integration/agent-owner.ts) with a synthetic decision function. Compare the observed proposal and permission with the independently reopened request, note and billing. Run `bun run check evals/personal/integration/agent-owner.test.ts` for the [controls](integration/agent-owner.test.ts). Swapping the options must change the accepted set. A stale catalog must block storage. The exercise uses private local state and measures no channel delivery.
 
+Run `bun run check evals/personal/integration/agent-resolution*.test.ts` for PA-10 and A38. The [version tests](integration/agent-resolution.test.ts) send version 4 before 3 and verify that version 2 disappears from the actionable view while its receipt remains. The [authority tests](integration/agent-resolution-authority.test.ts) exercise [local owner responses](../../apps/worker/owner-resolution.ts) after restart. Check the stored choice or dismissal against the single successful response and verify that expiry during storage rolls it back.
+
 ## Local constraint recovery (A15, A31)
 
 Run `bun run check evals/personal/integration/constraint-recovery.test.ts evals/personal/portfolio.test.ts packages/context apps/worker/handoff.test.ts packages/delivery`.
