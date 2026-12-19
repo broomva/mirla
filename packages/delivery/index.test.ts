@@ -272,6 +272,9 @@ insert into identity_link(person_id,channel,subject,proof_id) values('owner','ch
 			expect(await (await suggestion(await personWindow())).attempt()).toBe(
 				"accepted",
 			);
+			await db`update delivery_attention set starts_at=now()-interval '5 minutes',
+ ends_at=now()+interval '2 hours' where person_id=${person}`;
+			expect(await (await suggestion(person)).attempt()).toBe("limited");
 			await db`update delivery_attention set starts_at=clock_timestamp() where person_id=${person}`;
 			expect(await (await suggestion(person)).attempt()).toBe("accepted");
 			expect(await (await suggestion(person)).attempt()).toBe("limited");
@@ -296,6 +299,28 @@ insert into identity_link(person_id,channel,subject,proof_id) values('owner','ch
 		await db`delete from delivery_attention where person_id=${person}`;
 		expect(await f.attempt()).toBe("attention_pending");
 		expect((await delivery.retrieve(f.e, result))?.artifact).toBe(artifact);
+		await db`insert into delivery_attention values(${person},now()-interval '1 hour',now()+interval '1 hour',1,true)`;
+		expect(await f.attempt()).toBe("accepted");
+		expect(await f.recover(op.id)).toContain("attention_pending");
+		expect(await f.accepted()).toBe(1);
+	});
+	test("A38 a fixed transaction snapshot cannot establish current history", async () => {
+		const f = await suggestion(await personWindow());
+		const result = await f.save();
+		const op = await f.reserve();
+		const isolated = new SQL({ ...options, max: 1 });
+		try {
+			await isolated`set default_transaction_isolation='repeatable read'`;
+			const receipt = await new Delivery(isolated)
+				.tool(f.e, f.l, result)
+				.run(artifact, op);
+			expect(receipt.deferred).toBe(true);
+		} finally {
+			await isolated.close();
+		}
+		expect(await f.recover(op.id)).toContain("attention_pending");
+		expect(await f.accepted()).toBe(0);
+		expect(await f.attempt()).toBe("accepted");
 	});
 	test("A7 the accepted receipt counts before billing reconciliation and after reclassification", async () => {
 		const person = await personWindow(true, 2);
