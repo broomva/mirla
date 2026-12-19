@@ -10,6 +10,7 @@ export async function inspectQuestion(
 	appointment: string,
 	revision: string | undefined,
 	citation: string | undefined,
+	executed = false,
 ) {
 	const empty = {
 		attempts: 0,
@@ -66,7 +67,7 @@ export async function inspectQuestion(
 		assert.equal(answered[0].operation_id, q.operation_id);
 		assert.equal(answered[0].evidence, answered[0].journal);
 		assert.deepEqual(JSON.parse(answered[0].evidence), {
-			answered: q.operation_id,
+			[executed ? "asked" : "answered"]: q.operation_id,
 		});
 	}
 	const views =
