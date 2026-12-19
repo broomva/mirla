@@ -7,6 +7,7 @@ import { runAgentQuestion } from "./question-replay";
 for (const trial of [
 	"default",
 	"invalid",
+	"malformed",
 	"success",
 	"repeat",
 	"answer",
@@ -40,6 +41,10 @@ for (const trial of [
 					if (planner.length === 2 && trial === "repeat")
 						return call("records.ask", {});
 					if (trial === "default" || c.evidence.length) return wait;
+					if (trial === "malformed")
+						return { kind: "call", name: "records.ask", input: "\u00a0{}" };
+					if (trial === "success")
+						return { kind: "call", name: "records.ask", input: " \r\n{\t}\n" };
 					return call(
 						"records.ask",
 						trial === "invalid" ? { peer: "other" } : {},
@@ -54,7 +59,7 @@ for (const trial of [
 				expect(planner[0]?.assignment.capabilities).toContain("notify");
 				expect(planner[2]?.recent).toContain("Denied: notify");
 			}
-			const asked = trial !== "default" && trial !== "invalid";
+			const asked = !["default", "invalid", "malformed"].includes(trial);
 			const executed = asked && trial !== "budget";
 			const confirmed =
 				executed && !["missing", "withdraw", "expired"].includes(trial);

@@ -219,12 +219,14 @@ export function createAgent(
 			leaseMs,
 			start(turn) {
 				const scope = structuredClone(turn.execution);
-				const adapters = host.start(turn);
 				const question = services.question;
-				if (!question) return local(adapters, services, scope);
+				if (!question) return local(host.start(turn), services, scope);
+				const claim = structuredClone(turn.claim);
+				const bound = { ...turn, execution: scope, claim };
+				const adapters = host.start(turn);
 				return withQuestion(
 					db,
-					turn,
+					bound,
 					question,
 					local({ ...adapters, reply: undefined }, services, scope),
 				);

@@ -36,7 +36,8 @@ export type Trial =
 	| "budget"
 	| "during"
 	| "guard"
-	| "invalid";
+	| "invalid"
+	| "malformed";
 export type Fresh = (role: "planner" | "peer" | "replacement") => EveModel;
 const unavailable = async () => {
 	throw Error("Unexpected service access");
