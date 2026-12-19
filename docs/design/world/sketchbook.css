@@ -1,0 +1,300 @@
+#showBook,
+#inspectSource {
+	color: var(--primary-ink);
+	text-decoration: underline;
+	text-underline-offset: 5px;
+	padding-inline: 6px;
+}
+#showBook {
+	margin-top: 12px;
+}
+#album {
+	container-type: inline-size;
+}
+#album .canvas {
+	position: relative;
+	isolation: isolate;
+	overflow: hidden;
+	border-radius: 28px;
+	background: var(--lake);
+	aspect-ratio: 1.65;
+	width: 100%;
+	min-height: 390px;
+}
+#painting {
+	position: absolute;
+	z-index: -1;
+	inset: 0;
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	object-position: 48% center;
+}
+#painting[data-sheet="pier"] {
+	object-position: 53% center;
+}
+#painting[data-sheet="desk"] {
+	object-position: 56% center;
+}
+#folio {
+	display: grid;
+	align-items: center;
+	grid-template-columns: 1fr auto 1fr;
+	position: absolute;
+	inset: clamp(12px, 2cqi, 24px) clamp(12px, 2cqi, 24px) auto;
+	padding: 5px 9px;
+	border-radius: 40px;
+	--wash: rgb(4 20 40 / 68%);
+	--trailing-tint: 93%;
+}
+#folio button,
+#pigments button {
+	padding: 6px;
+	color: inherit;
+}
+#returnRoom {
+	gap: 3px;
+	justify-self: start;
+}
+#returnRoom img {
+	width: 68px;
+}
+#pageMenu {
+	justify-self: end;
+}
+#sheets {
+	display: flex;
+	gap: clamp(8px, 3cqi, 34px);
+}
+#sheets [aria-current] {
+	text-decoration: underline 2px;
+	text-underline-offset: 7px;
+}
+#colorTools {
+	position: absolute;
+	inset: auto 16px 16px;
+	display: flex;
+	justify-content: end;
+}
+#pick,
+#pigments {
+	border-radius: 30px;
+	--wash: rgb(4 21 36 / 69%);
+	--trailing-tint: 91%;
+}
+#pick {
+	padding: 13px 19px;
+}
+#pick svg {
+	width: 19px;
+	height: 19px;
+}
+#pigments:where(:not([hidden])),
+#paints {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+#pigments {
+	padding: 6px 9px 6px 15px;
+}
+#paints {
+	flex-wrap: wrap;
+}
+#paints button:before {
+	content: "";
+	width: 21px;
+	aspect-ratio: 1;
+	border-radius: 100%;
+	background: var(--pigment);
+}
+#paints button[aria-pressed="true"] {
+	text-decoration: underline 2px;
+	text-underline-offset: 5px;
+}
+#album .canvas :focus-visible {
+	outline-color: white;
+	box-shadow: 0 0 0 3px var(--lake);
+}
+#pageNote {
+	display: grid;
+	grid-template-columns: minmax(112px, 17%) 1fr;
+	gap: clamp(16px, 3cqi, 34px);
+	margin: clamp(22px, 3.5cqi, 40px) auto 0;
+	width: min(96%, 890px);
+	align-items: start;
+}
+#samples {
+	display: grid;
+	place-items: center;
+	margin-top: 9px;
+}
+#samples canvas {
+	width: 100%;
+	grid-area: 1 / 1;
+}
+#samples canvas + canvas {
+	transform: translate(22%, 52%);
+	opacity: 0.93;
+}
+#samples:has(canvas + canvas) canvas {
+	width: 82%;
+	translate: -10% -12%;
+}
+#bookName {
+	font-weight: 500;
+	color: var(--secondary-ink);
+	letter-spacing: 0.01em;
+}
+#pigment {
+	font-size: clamp(2.1rem, 5.3cqi, 3.4rem);
+	letter-spacing: -0.046em;
+	margin: 5px 0;
+}
+#thought,
+#exchange {
+	max-width: 53ch;
+	font-weight: 400;
+	text-wrap: pretty;
+}
+#exchange:not([hidden]) {
+	margin-top: 10px;
+	color: var(--primary-ink);
+}
+#pageActions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 22px;
+	margin: 6px auto 0;
+	width: min(96%, 890px);
+	padding-inline-start: calc(max(112px, 17%) + clamp(16px, 3cqi, 34px));
+}
+#pageActions button {
+	color: var(--primary-ink);
+	padding-inline: 0;
+	text-decoration: underline;
+	text-underline-offset: 5px;
+	border-radius: 0;
+}
+#origins,
+#pagesMenu {
+	--wash: color-mix(in srgb, var(--paper) 94%, transparent);
+	--trailing-tint: 98%;
+	--diffusion: 14px;
+}
+#origins h2 {
+	margin-top: 10px;
+}
+#origins small,
+#pagesMenu > small {
+	margin: 18px 0 5px;
+}
+#inspectSource {
+	padding-inline: 0;
+}
+#pageChoices label {
+	margin-top: 4px;
+	align-items: center;
+	min-height: 44px;
+	cursor: pointer;
+}
+#pageChoices {
+	margin-top: 14px;
+}
+@container (width < 550px) {
+	#album .canvas {
+		aspect-ratio: 1 / 1.06;
+		min-height: 342px;
+	}
+	#returnRoom img {
+		display: none;
+	}
+	#folio {
+		inset: 10px 10px auto;
+		padding: 3px;
+		grid-template-columns: auto 1fr auto;
+	}
+	#folio button {
+		font-size: 0.85rem;
+		padding: 4px 2px;
+	}
+	#sheets {
+		justify-content: space-evenly;
+		gap: 0;
+	}
+	#colorTools {
+		inset: auto 10px 10px;
+	}
+	#pigments {
+		padding: 6px 4px 6px 10px;
+		gap: 2px;
+	}
+	#paints {
+		gap: 4px;
+		flex: 1;
+		justify-content: space-around;
+	}
+	#pigments #paints button {
+		flex-direction: column;
+		gap: 3px;
+		font-size: 0.8rem;
+		padding: 4px;
+	}
+	#pick {
+		font-size: 0.875rem;
+		padding: 11px 16px;
+	}
+	#pageNote {
+		display: block;
+		position: relative;
+		width: 96%;
+	}
+	#samples {
+		position: absolute;
+		right: 0;
+		top: -6px;
+		width: 23%;
+	}
+	#pigment {
+		font-size: clamp(1.6rem, 7cqi, 2.2rem);
+		margin: 7px 0 12px;
+		max-width: 76%;
+	}
+	#pageActions {
+		padding-inline-start: 0;
+	}
+	#samples:has(canvas + canvas) canvas {
+		width: 74%;
+	}
+}
+@container (width < 18rem) {
+	#folio {
+		grid-template-columns: 1fr auto;
+		border-radius: 23px;
+		inset: 5px 5px auto;
+	}
+	#sheets {
+		grid-row: 2;
+		grid-column: 1 / -1;
+	}
+	#sheets button {
+		font-size: 0.75rem;
+	}
+	#samples {
+		position: static;
+		width: 75px;
+		margin: 0 0 18px;
+	}
+	#pigment {
+		max-width: none;
+	}
+}
+@media (forced-colors: active) {
+	#paints button:before {
+		forced-color-adjust: none;
+	}
+	#album .canvas :focus-visible {
+		outline-color: Highlight;
+	}
+}
