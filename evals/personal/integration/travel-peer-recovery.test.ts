@@ -3,6 +3,7 @@ import { call, scripted, wait } from "../../../apps/worker/handoff";
 import type { Decision } from "../../../packages/runtime";
 import { initialPlan } from "./replan-grade";
 import { runTravelPeerRecovery } from "./travel";
+import { fresh } from "./travel-peer-exit-model";
 import type { RecoveryTrial } from "./travel-peer-recovery";
 
 type InterruptionResult = "answer" | "pending" | "gap";
@@ -345,3 +346,34 @@ for (const row of rows) {
 		30000,
 	);
 }
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"A31 mixed peer receipt stays pending after takeover",
+	async () => {
+		const mixed = {
+			kind: "answer",
+			text: "confirm",
+			question: "Unavailable",
+		} as const;
+		const r = await runTravelPeerRecovery((role) =>
+			role === "peer" ? scripted(() => mixed) : fresh(role),
+		);
+		expect(r.interruption.result).toBe("pending");
+		expect(r.question).toMatchObject({
+			attempts: 1,
+			sent: 1,
+			answers: 0,
+			views: 0,
+			cited: false,
+		});
+		expect(r).toMatchObject({
+			spent: 5,
+			peerSpent: 1,
+			held: 0,
+			publications: 0,
+			artifact: initialPlan,
+			notices: 0,
+		});
+	},
+	30000,
+);

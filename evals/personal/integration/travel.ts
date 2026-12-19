@@ -33,6 +33,7 @@ import { travelFeedback } from "./travel-guard";
 import { type PeerRun, type PeerTrial, peerJournal } from "./travel-peer";
 import { exitPair, type ProcessPair } from "./travel-peer-exit";
 import {
+	type ExitTrial,
 	type Interrupted,
 	interruptLease,
 	PeerInterruption,
@@ -165,7 +166,7 @@ interface RecordRun {
 	trial: QuestionTrial;
 	questions?: boolean;
 	respondent?: PeerRun;
-	recovery?: RecoveryTrial;
+	recovery?: ExitTrial;
 	exit?: ExitRun;
 	team?: FindingFixture;
 	secret: string;
@@ -319,11 +320,18 @@ interface ExitRun {
 }
 export async function runTravelPeerExit(
 	path: string,
-	trial: RecoveryTrial = "recover",
+	trial: ExitTrial = "recover",
 	peerUnits?: number,
 ) {
 	assert(
-		["recover", "missing", "withdraw", "expired", "permission"].includes(trial),
+		[
+			"recover",
+			"missing",
+			"withdraw",
+			"expired",
+			"permission",
+			"deadline",
+		].includes(trial),
 	);
 	if (peerUnits !== undefined)
 		assert(Number.isSafeInteger(peerUnits) && peerUnits >= 0);
@@ -345,7 +353,7 @@ export async function runTravelPeerExit(
 async function exercisePeer(
 	fresh: Parameters<typeof runTravelPeer>[0],
 	trial: PeerTrial,
-	recovery?: RecoveryTrial,
+	recovery?: ExitTrial,
 	exit?: ExitRun,
 ) {
 	const secret = crypto.randomUUID();
@@ -578,7 +586,12 @@ async function exerciseTravel(
 						},
 						project: project.team.project,
 						peerUnits: records.exit.peerUnits,
-						durableQuestion: records.recovery !== "expired",
+						requestMs:
+							records.recovery === "expired"
+								? undefined
+								: records.recovery === "deadline"
+									? 4000
+									: 60000,
 						secret: records.secret,
 					},
 				);

@@ -13,7 +13,7 @@ export async function inspectPeer(
 ) {
 	const rows =
 		await db`select q.id,q.revision,q.responder,q.remaining::int,q.result,p.available::int,p.task,p.operation,p.maximum::int,p.revision as exposed
- from agent_peer_question q left join travel_peer p on p.question=q.id where q.task=${task}`;
+ from agent_peer_question q left join worker_peer_decision p on p.question=q.id where q.task=${task}`;
 	const [q] = rows;
 	if (!child) {
 		assert.equal(spent + answers, 0);
