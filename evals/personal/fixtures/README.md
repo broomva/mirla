@@ -7,6 +7,8 @@ For the separate [portable spreadsheet exercise](../AGENTS.md#portable-spreadshe
 
 The [venue correction controls](../AGENTS.md#venue-correction-controls) compare a room and UTC time through the worker. They use a separate source and grader from this spreadsheet exercise.
 
+The [A38 initiative controls](../AGENTS.md#local-discovery-without-assigned-work-a38) use disposable PostgreSQL and synthetic pickup snapshots. Run `bun run check evals/personal/integration/discovery*.test.ts evals/personal/portfolio.test.ts`. A constant save can pass one location and fail its swap. Silence supplies no observable claim about the source.
+
 ## Runner contract
 
 Provide the candidate with the request, clock, deadline, current versions and files from

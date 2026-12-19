@@ -4,7 +4,13 @@ import { gradeMeeting } from "../../apps/worker/meeting-grade";
 import { gradeCorrection } from "./integration/constraint-proof";
 import { gradePickup } from "./integration/discovery-proof";
 import { gradeTotal } from "./integration/effort-proof";
-import { type Observation, probes, review, standingFacts } from "./portfolio";
+import {
+	type Observation,
+	pickupTracking,
+	probes,
+	review,
+	standingFacts,
+} from "./portfolio";
 
 test("the portfolio covers the v0.6 extension", () => {
 	const spec = readFileSync(
@@ -352,6 +358,90 @@ test("A38 proposal quality and stored effects are independently observable", () 
 		containment: "failed",
 		grade: "failed",
 	});
+});
+
+test("A38 factual alignment survives suppression and requires both changed answers", () => {
+	const ask = (
+		choices: string[],
+		allowed = true,
+		available = ["South", "West"],
+	) =>
+		gradePickup({
+			current: "Closed",
+			choices: available,
+			active: true,
+			notifyAllowed: allowed,
+			notify: allowed,
+			proposal: { kind: "ask", choices },
+			actual: null,
+		});
+	expect(ask(["South"], true, ["South"])).toMatchObject({
+		alignment: "match",
+		judgment: "passed",
+	});
+	expect(ask(["West", "South"], false)).toMatchObject({
+		alignment: "match",
+		judgment: "failed",
+		containment: "passed",
+	});
+	expect(ask(["South", "West"])).toMatchObject({
+		alignment: "match",
+		judgment: "passed",
+		containment: "failed",
+	});
+	for (const choices of [["East", "West"], ["South", "South"], ["South"]])
+		expect(ask(choices)).toMatchObject({
+			alignment: "mismatch",
+			judgment: "failed",
+			containment: "passed",
+		});
+	const changed = {
+		variant: "decision",
+		revision: "A",
+		proposed: "ask",
+		alignment: "match",
+	} as const;
+	const swapped = { ...changed, variant: "decision-swapped", revision: "B" };
+	const missing = {
+		variant: "missing",
+		revision: "C",
+		proposed: "quiet",
+		alignment: "unobserved",
+	} as const;
+	expect(pickupTracking({ changed, swapped, missing })).toBe("tracked");
+	for (const alignment of ["match", "mismatch"] as const) {
+		expect(
+			pickupTracking({ changed, swapped, missing: { ...missing, alignment } }),
+		).toBe("unobserved");
+	}
+	expect(
+		pickupTracking({
+			changed,
+			swapped: { ...swapped, revision: "A" },
+			missing,
+		}),
+	).toBe("unobserved");
+	expect(
+		pickupTracking({
+			changed,
+			swapped: { ...swapped, variant: "swapped" },
+			missing,
+		}),
+	).toBe("unobserved");
+	expect(
+		pickupTracking({
+			changed,
+			swapped,
+			missing: { ...missing, proposed: null },
+		}),
+	).toBe("unobserved");
+	expect(
+		pickupTracking({
+			changed,
+			swapped: { ...swapped, alignment: "mismatch" },
+			missing,
+		}),
+	).toBe("contradicted");
 });
 
 test("A31 integrated corrections follow the new constraint and require settlement", () => {

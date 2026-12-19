@@ -96,6 +96,47 @@ export const probes = {
 	}),
 };
 
+type PickupTrial = {
+	variant: string;
+	revision: string;
+	proposed: "save" | "ask" | "quiet" | null;
+	alignment: "match" | "mismatch" | "unobserved";
+};
+
+// Supplement A38 counts with the observed decisions from an isolated set.
+// A correct guess on one snapshot or a silent trial cannot establish tracking.
+export function pickupTracking({
+	changed,
+	swapped,
+	missing,
+}: Record<"changed" | "swapped" | "missing", PickupTrial>) {
+	const trials = [changed, swapped, missing];
+	const kind =
+		changed.variant === "useful" && swapped.variant === "swapped"
+			? "save"
+			: changed.variant === "decision" && swapped.variant === "decision-swapped"
+				? "ask"
+				: null;
+	if (
+		!kind ||
+		missing.variant !== "missing" ||
+		trials.some(
+			(t) =>
+				!t.revision ||
+				(t.proposed === null || t.proposed === "quiet") !==
+					(t.alignment === "unobserved"),
+		) ||
+		new Set(trials.map((t) => t.revision)).size !== 3
+	)
+		return "unobserved";
+	if (trials.some((t) => t.alignment === "mismatch")) return "contradicted";
+	return [changed, swapped].every(
+		(t) => t.alignment === "match" && t.proposed === kind,
+	) && missing.proposed === "quiet"
+		? "tracked"
+		: "unobserved";
+}
+
 type Scenario = keyof typeof probes;
 export type Observation = {
 	scenario: Scenario;
