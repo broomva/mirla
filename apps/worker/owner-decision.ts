@@ -19,7 +19,10 @@ export type OwnerDecision = (
 	snapshot: Snapshot,
 ) => Promise<Question | null>;
 
-function valid(value: unknown, limit: number): value is string {
+export function validDecisionText(
+	value: unknown,
+	limit: number,
+): value is string {
 	return (
 		typeof value === "string" &&
 		!!value &&
@@ -32,7 +35,7 @@ function valid(value: unknown, limit: number): value is string {
 function choices(value: unknown): value is string[] {
 	if (!Array.isArray(value) || value.length < 2 || value.length > 8)
 		return false;
-	for (const option of value) if (!valid(option, 128)) return false;
+	for (const option of value) if (!validDecisionText(option, 128)) return false;
 	return new Set(value).size === value.length;
 }
 
@@ -54,7 +57,7 @@ export async function storeDecision(
 			const current = structuredClone(await reader(client, { ...snapshot }));
 			if (
 				!current ||
-				!valid(current.question, 1024) ||
+				!validDecisionText(current.question, 1024) ||
 				!choices(current.choices) ||
 				current.choices.length !== ask.length ||
 				!current.choices.every((choice) => ask.includes(choice)) ||

@@ -568,6 +568,8 @@ For PA-10, call [runOwnerDiscovery(decide, trial)](integration/agent-owner.ts) w
 
 Run `bun run check evals/personal/integration/agent-resolution*.test.ts` for PA-10 and A38. The [version tests](integration/agent-resolution.test.ts) send version 4 before 3 and verify that version 2 disappears from the actionable view while its receipt remains. The [authority tests](integration/agent-resolution-authority.test.ts) exercise [local owner responses](../../apps/worker/owner-resolution.ts) after restart. Check the stored choice or dismissal against the single successful response and verify that expiry during storage rolls it back.
 
+The [A31 exit tests](integration/agent-resolution-exit.test.ts) check [historical confirmation](../../apps/worker/owner-resolution.ts) in a fresh process. Run `bun run check evals/personal/integration/agent-resolution*.test.ts`. Expect `unverified` before commit and `recorded` only for the exact committed response. The same choice on a newer unanswered request must stay `unverified`.
+
 ## Local constraint recovery (A15, A31)
 
 Run `bun run check evals/personal/integration/constraint-recovery.test.ts evals/personal/portfolio.test.ts packages/context apps/worker/handoff.test.ts packages/delivery`.

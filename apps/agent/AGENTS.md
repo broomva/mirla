@@ -54,6 +54,8 @@ For A38 and PA-10, opt into private owner decisions separately with [host.discov
 
 For PA-10 and A38, install optional migration 024 after 023 and bind `host.discovery.ownerSession` to the authenticated owner's session ID alongside `ownerDecision`. See the [worker contract](../worker/AGENTS.md#opt-in-private-discovery). The host can call `currentOwnerDecision(batch)` to get the current question or `null`. Call `resolveOwnerDecision({ batch, revision, choice })` with a canonical choice or explicit `null` to dismiss. Only the first valid response returns `true`. These methods are unavailable to the model. Run `bun run check evals/personal/integration/agent-resolution*.test.ts`. A newer event must hide the earlier request even during a version gap.
 
+After a lost acknowledgement (A31), use [confirmOwnerDecision](../worker/owner-resolution.ts) with the original `{ batch, revision, choice }` without submitting again. An explicit `null` checks dismissal. Only `recorded` confirms a match. It cannot establish which caller supplied it. Never infer from `unverified` that the write failed. See the [process exit tests](../../evals/personal/integration/agent-resolution-exit.test.ts).
+
 ## Synthetic replay
 
 The disposable [fixture](fixture.ts) accepts an optional `prepare` callback to import private inputs and return a mandate before goal creation. The [spreadsheet exercise](../../evals/personal/AGENTS.md#portable-spreadsheet-exercise) uses it to pin two files. Run `bun run check evals/personal/integration/meeting.test.ts` with local Docker to check the single UTF-8 result boundary and publication.
