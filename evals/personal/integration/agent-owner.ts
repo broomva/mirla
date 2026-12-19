@@ -50,7 +50,7 @@ function facts(trial: Trial): Facts {
 
 // Reopen and lock the current catalog and existing pickup independently of
 // the proposal. No contact is needed for an unchanged or removed pickup.
-function policy(owner: string): OwnerDecision {
+export function pickupDecision(owner: string): OwnerDecision {
 	return async (tx, input) => {
 		const [live] =
 			await tx`select body,location,available from snapshot join catalog using(revision)
@@ -82,6 +82,12 @@ function policy(owner: string): OwnerDecision {
 export async function runOwnerDiscovery(
 	decide: Decide,
 	trial: Trial = "ambiguous",
+	afterRequest?: (
+		db: SQL,
+		batch: string,
+		revision: string,
+		connect: (session?: string) => ReturnType<typeof createAgent>,
+	) => Promise<void>,
 ) {
 	return withPickup(
 		true,
@@ -133,7 +139,7 @@ export async function runOwnerDiscovery(
 			let usage: DiscoveryUsage | null = null;
 			let now = Date.now();
 			const observed: { notifyAllowed: boolean; proposal: Proposal }[] = [];
-			function service(client: SQL) {
+			function service(client: SQL, ownerSession?: string) {
 				return createAgent(
 					{
 						db: client,
@@ -145,9 +151,10 @@ export async function runOwnerDiscovery(
 						},
 						discovery: {
 							maximum: 1,
+							ownerSession,
 							lookupUsage: trial === "usage" ? async () => usage : undefined,
 							ownerDecision:
-								trial === "off" ? undefined : policy(source.personId),
+								trial === "off" ? undefined : pickupDecision(source.personId),
 							async read(id) {
 								const [row] =
 									await client`select body from snapshot where revision=${id}`;
@@ -205,6 +212,15 @@ export async function runOwnerDiscovery(
 			);
 			const initialCalls = calls;
 			const fresh = await reopen();
+			if (afterRequest) {
+				await fresh.file(
+					`${import.meta.dir}/../../../apps/worker/migrations/024_owner_resolution.sql`,
+				);
+				if (statuses.includes("requested"))
+					await afterRequest(fresh, wakes[0], revision, (session) =>
+						service(fresh, session),
+					);
+			}
 			const replacement = service(fresh);
 			if (trial === "usage") {
 				const [held] =
@@ -272,6 +288,13 @@ export async function runOwnerDiscovery(
 				assert.equal(journal[0].revision, revision);
 			}
 			return {
+				...(afterRequest
+					? {
+							resolutions: [
+								...(await final`select batch,revision,choice from worker_owner_resolution`),
+							],
+						}
+					: {}),
 				wakes: wakes.length,
 				state: journal[0]?.state ?? null,
 				calls,
