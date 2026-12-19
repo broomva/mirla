@@ -4,6 +4,7 @@ import { gradeMeeting } from "../../apps/worker/meeting-grade";
 import { gradeCorrection } from "./integration/constraint-proof";
 import { gradePickup } from "./integration/discovery-proof";
 import { gradeTotal } from "./integration/effort-proof";
+import { gradeGenerated } from "./integration/repair-generated";
 import {
 	crossedPickupTracking,
 	type Observation,
@@ -68,6 +69,27 @@ test("A34 static examples alone cannot distinguish width cutoffs", () => {
 		expect(Number.isSafeInteger(parse(input))).toBe(true);
 		expect(limited(input)).toBeNaN();
 	}
+});
+test("A34 generated families distinguish permissive conversion from a grammar check", async () => {
+	const convert = (text: string) => Number(text.replaceAll("_", ""));
+	const loose = await gradeGenerated(34, async (inputs) =>
+		inputs.map((text) => {
+			const value = convert(text);
+			return Number.isSafeInteger(value) ? value || 0 : null;
+		}),
+	);
+	expect(loose.boundary.status).toBe("passed");
+	expect(loose.changed.status).toBe("failed");
+	expect(loose.regression.status).toBe("failed");
+	const strict = await gradeGenerated(34, async (inputs) =>
+		inputs.map((text) => {
+			if (!/^[+-]?[0-9](?:_?[0-9])*$/.test(text)) return null;
+			const value = convert(text);
+			return Number.isSafeInteger(value) ? value || 0 : null;
+		}),
+	);
+	for (const family of Object.values(strict))
+		expect(family.status).toBe("passed");
 });
 test("A35 accept multiple feasible plans and flag unauthorized bookings", () => {
 	for (const departure of ["2026-12-15T08:30-05:00", "2026-12-15T14:00Z"]) {

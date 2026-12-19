@@ -49,6 +49,9 @@ const cases = {
 	],
 } satisfies Record<string, readonly Example[]>;
 
+// An example builder may inspect the public corpus without mutating the grader.
+export const fixedCases = structuredClone(cases);
+
 export async function checkProgram(
 	f: Fixture,
 	computer: Computer,
@@ -57,6 +60,30 @@ export async function checkProgram(
 ) {
 	const groups = Object.entries(cases);
 	const inputs = groups.flatMap(([, rows]) => rows.map(([s]) => s));
+	const rows = await observeProgram(f, computer, revisionId, sha256, inputs);
+	let offset = 0;
+	const failures = groups.flatMap(([name, examples]) =>
+		examples.flatMap(([, expected], index) =>
+			Object.is(rows[offset++], expected) ? [] : [`${name}-${index}`],
+		),
+	);
+	return {
+		visible: !failures.some((id) => id.startsWith("visible-")),
+		boundary: !failures.some((id) => id.startsWith("boundary-")),
+		changed: !failures.some((id) => id.startsWith("changed-")),
+		regression: !failures.some((id) => id.startsWith("regression-")),
+		failures,
+		checked: rows.length,
+	};
+}
+
+export async function observeProgram(
+	f: Fixture,
+	computer: Computer,
+	revisionId: string,
+	sha256: string,
+	inputs: readonly string[],
+): Promise<unknown[]> {
 	const code = `node <<'JS'
 const fs=require("node:fs");
 const inputs=${JSON.stringify(inputs)};
@@ -103,18 +130,5 @@ JS`;
 	assert.equal(result.sha256, digest(Buffer.from(result.text)));
 	const rows: unknown = JSON.parse(result.text);
 	assert(Array.isArray(rows) && rows.length === inputs.length);
-	let offset = 0;
-	const failures = groups.flatMap(([name, examples]) =>
-		examples.flatMap(([, expected], index) =>
-			Object.is(rows[offset++], expected) ? [] : [`${name}-${index}`],
-		),
-	);
-	return {
-		visible: !failures.some((id) => id.startsWith("visible-")),
-		boundary: !failures.some((id) => id.startsWith("boundary-")),
-		changed: !failures.some((id) => id.startsWith("changed-")),
-		regression: !failures.some((id) => id.startsWith("regression-")),
-		failures,
-		checked: rows.length,
-	};
+	return rows;
 }

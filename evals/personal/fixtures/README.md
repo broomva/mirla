@@ -3,6 +3,8 @@
 Run `bun test evals/personal/fixtures` from the repository root. All data is synthetic.
 ExcelJS creates and reopens XLSX files in memory. The evaluator needs no service or model.
 
+The [seeded program repair exercise](../AGENTS.md#seeded-public-repair-replay) runs separately with a local Computer. Its public generated inputs leave the static A34 probe unchanged.
+
 For the separate [portable spreadsheet exercise](../AGENTS.md#portable-spreadsheet-exercise), use disposable PostgreSQL and a pinned local Docker image.
 
 The [venue correction controls](../AGENTS.md#venue-correction-controls) compare a room and UTC time through the worker. They use a separate source and grader from this spreadsheet exercise.

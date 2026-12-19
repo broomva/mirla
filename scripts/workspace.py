@@ -141,8 +141,8 @@ def check_governance(gate, jobs):
                 or not all(isinstance(value, str) and value.strip() for value in values)
                 or not minimum.issubset(values)):
             raise SystemExit(f"Restore {field} as a list containing {sorted(minimum)}.")
-    if gate.get("required_strata") not in (["A", "C"], ["C", "A"]):
-        raise SystemExit("Set required_strata to [A, C] for independent Codex and Vertex Gemini reviews.")
+    if gate.get("required_strata") not in (["B", "C"], ["C", "B"]):
+        raise SystemExit("Set required_strata to [B, C] for two independent Vertex Gemini Neon reviews.")
     pending = list(gate["required_checks"])
     graph = {}
     while pending:
