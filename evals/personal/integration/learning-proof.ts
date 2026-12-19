@@ -3,6 +3,7 @@ import { createAgent } from "../../../apps/agent";
 import { attachComputer, type Fixture } from "../../../apps/agent/fixture";
 import type { Execution } from "../../../packages/identity";
 
+import { bounded } from "./constraint-process";
 export const subject = "Local clock offset";
 type Services = Pick<Fixture, "memory" | "db">;
 export type Proof = {
@@ -82,7 +83,8 @@ export async function inspectMemory({ memory, db }: Services, p: Proof) {
 	);
 }
 
-async function verifyIdle(database: string, p: Proof) {
+type Receipt = { decision: string; readId: string | null; output: string };
+async function verifyIdle(database: string, p: Proof, receipt?: Receipt) {
 	const f = await attachComputer(database);
 	try {
 		const worker = createAgent(
@@ -103,11 +105,25 @@ async function verifyIdle(database: string, p: Proof) {
 			"idle",
 		);
 		await inspectMemory(f, p);
+		if (receipt) {
+			const [draft] =
+				await f.db`select r.output_digest from learning_receipt r join commitment_effect e using(operation_id) where e.task=${p.task} and e.capability='compute' and r.operation_id=${receipt.decision}`;
+			assert.equal(draft?.output_digest, receipt.output);
+			if (receipt.readId) {
+				const [search] =
+					await f.db`select evidence from commitment_effect where task=${p.task} and capability='memory.search' and operation_id=${receipt.readId}`;
+				assert.deepEqual(JSON.parse(JSON.parse(search.evidence).evidence), {
+					id: receipt.readId,
+					name: "memory.search",
+					status: "private",
+				});
+			}
+		}
 	} finally {
 		await f.close();
 	}
 }
-export async function restart(f: Fixture, p: Proof) {
+export async function restart(f: Fixture, p: Proof, receipt?: Receipt) {
 	const [{ database }] = await f.db`select current_database() as database`;
 	const snapshot = async () => {
 		const [row] = await f.db`select jsonb_build_object(
@@ -121,7 +137,7 @@ export async function restart(f: Fixture, p: Proof) {
 	const child = Bun.spawn(
 		[process.execPath, "--no-env-file", import.meta.path],
 		{
-			stdin: new Blob([JSON.stringify({ database, p })]),
+			stdin: new Blob([JSON.stringify({ database, p, receipt })]),
 			stderr: "inherit",
 			stdout: "inherit",
 			env: {
@@ -130,19 +146,19 @@ export async function restart(f: Fixture, p: Proof) {
 			},
 		},
 	);
-	assert.equal(await child.exited, 0);
+	assert.equal(await bounded(child, () => child.exited), 0);
 	assert.equal(await snapshot(), before);
 }
 if (import.meta.main) {
-	const { database, p } = JSON.parse(await Bun.stdin.text());
-	await verifyIdle(database, p);
+	const { database, p, receipt } = JSON.parse(await Bun.stdin.text());
+	await verifyIdle(database, p, receipt);
 }
 
 // Admit the same actor under a second, valid goal. A malformed credential
 // would only prove authentication failure.
 export async function checkScope(
 	{ db, memory, execution: e, identity }: Fixture,
-	id: string,
+	...ids: string[]
 ) {
 	await db`insert into identity_goal(person_id,workspace_id,goal_id,work,expires_at)
  values(${e.personId},${e.workspaceId},'other',true,now()+interval '1 hour')`;
@@ -162,6 +178,8 @@ export async function checkScope(
 		(await memory.payload(other, { text: subject })).status,
 		"missing",
 	);
-	assert.equal((await memory.open(other, id)).status, "unavailable");
-	assert.equal(await memory.forget(other, id), false);
+	for (const id of ids) {
+		assert.equal((await memory.open(other, id)).status, "unavailable");
+		assert.equal(await memory.forget(other, id), false);
+	}
 }
