@@ -311,10 +311,14 @@ insert into identity_link(person_id,channel,subject,proof_id) values('owner','ch
 		const isolated = new SQL({ ...options, max: 1 });
 		try {
 			await isolated`set default_transaction_isolation='repeatable read'`;
-			const receipt = await new Delivery(isolated)
-				.tool(f.e, f.l, result)
-				.run(artifact, op);
-			expect(receipt.deferred).toBe(true);
+			await isolated`set lock_timeout='1s'`;
+			await db.begin(async (tx) => {
+				await tx`update delivery_attention set allowance=2 where person_id=${f.e.personId}`;
+				const receipt = await new Delivery(isolated)
+					.tool(f.e, f.l, result)
+					.run(artifact, op);
+				expect(receipt.deferred).toBe(true);
+			});
 		} finally {
 			await isolated.close();
 		}

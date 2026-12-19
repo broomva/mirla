@@ -3,11 +3,10 @@ import type { TransactionSQL } from "bun";
 // A separate statement after the lock sees the preceding winner at READ COMMITTED.
 // Keep the lock through the local receipt insert. No model input.
 export async function attentionWindow(tx: TransactionSQL, person: string) {
-	const [policy] =
-		await tx`select history_complete and current_setting('transaction_isolation')='read committed' as complete
- from delivery_attention
- where person_id=${person} for update`;
-	if (!policy?.complete) return null;
+	const [policy] = await tx`select 1 from delivery_attention
+ where current_setting('transaction_isolation')='read committed' and history_complete
+ and person_id=${person} for update`;
+	if (!policy) return null;
 	const [window] =
 		await tx`select starts_at::text as start,ends_at::text as end_time,
  (select count(*) from (select 1 from delivery_receipt s
