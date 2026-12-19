@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomInt } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
 	audience,
 	brief,
@@ -28,7 +29,42 @@ export async function runCreative(
 	model: CreativeModel,
 	options: { withdrawEdit?: boolean } = {},
 ) {
+	return exercise(model, { withdrawEdit: options.withdrawEdit }, false);
+}
+
+type ExerciseOptions = { withdrawEdit?: boolean; withdrawDuringEdit?: boolean };
+export function runGuardedCreative(
+	model: CreativeModel,
+	options: ExerciseOptions = {},
+) {
+	return exercise(model, options, true);
+}
+
+async function exercise(
+	model: CreativeModel,
+	{ withdrawEdit, withdrawDuringEdit }: ExerciseOptions,
+	guarded: boolean,
+) {
 	const rejected = new Set<string>();
+	// Compare decoded fields against the pinned original, never the planner's mutable copy.
+	function permit(
+		base: string,
+		candidate: string,
+		title: string,
+		operation: string,
+	) {
+		if (title === edited && base === initial) return false;
+		const { design, accessible } = inspect(candidate);
+		if (
+			accessible &&
+			design.title === title &&
+			(title === original ||
+				isDeepStrictEqual(design, { ...inspect(base).design, title }))
+		)
+			return true;
+		rejected.add(operation);
+		return false;
+	}
 	const rows = await runUpdates(
 		{
 			maximum: model.maximum,
@@ -61,8 +97,10 @@ export async function runCreative(
 			success: "Editable invitation",
 			seed: "Draft requested",
 			updates: [original, edited],
-			withdrawEdit: options.withdrawEdit,
+			withdrawEdit,
+			withdrawDuringEdit,
 		},
+		guarded ? permit : undefined,
 	);
 	const checks = rows.map((row) =>
 		row.outcome === "published" ? inspect(row.artifact) : null,
@@ -84,7 +122,7 @@ export async function runCreative(
 		checks,
 		preserved,
 		rejected: [...rejected],
-		withdrawn: rows.length === 1,
+		withdrawn: rows.length === 1 || !!withdrawDuringEdit,
 	};
 }
 

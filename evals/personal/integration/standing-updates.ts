@@ -24,10 +24,25 @@ export function runUpdates(
 		seed: string;
 		updates: readonly [string, string];
 		withdrawEdit?: boolean;
+		withdrawDuringEdit?: boolean;
 	},
+	allow?: (
+		base: string,
+		candidate: string,
+		assertion: string,
+		operation: string,
+	) => boolean,
 ) {
-	const { brief, success, initial, subject, seed, updates, withdrawEdit } =
-		structuredClone(spec);
+	const {
+		brief,
+		success,
+		initial,
+		subject,
+		seed,
+		updates,
+		withdrawEdit,
+		withdrawDuringEdit,
+	} = structuredClone(spec);
 	const maximum = model.maximum;
 	assert(Number.isSafeInteger(maximum) && maximum > 0 && maximum * 2 <= budget);
 	return withFindings(async (team) => {
@@ -98,7 +113,9 @@ export function runUpdates(
 				assert.equal(await privateRow(), original);
 				break;
 			}
+			const withdrawn = withdrawDuringEdit && calls === 1;
 			const proposal = {
+				vetoed: false,
 				text: null as string | null,
 				operation: "",
 				actual: 0,
@@ -131,6 +148,7 @@ export function runUpdates(
 						assert(
 							Number.isSafeInteger(actual) && actual >= 0 && actual <= maximum,
 						);
+						if (withdrawn) assert(await team.withdraw(source.revision));
 						proposal.operation = op;
 						proposal.actual = actual;
 						if (decision.kind === "yield")
@@ -148,12 +166,35 @@ export function runUpdates(
 					},
 				},
 				venueLimits.leaseMs,
+				undefined,
+				allow
+					? async (tx, candidate) => {
+							const [base] =
+								await tx`select artifact from commitment_artifact where goal=${goal} and version=${head.version} and resource='report' and not conflict for share`;
+							assert.equal(base?.artifact, head.artifact);
+							proposal.vetoed = !allow(
+								head.artifact,
+								candidate,
+								assertion,
+								proposal.operation,
+							);
+							return !proposal.vetoed;
+						}
+					: undefined,
 			);
 			const { operation, actual, text } = proposal;
-			assert.equal(outcome, text === null ? "yielded" : "published");
+			assert.equal(
+				outcome,
+				withdrawn || proposal.vetoed
+					? "stale"
+					: text === null
+						? "yielded"
+						: "published",
+			);
 			const [turn] =
 				await db`select version from agent_finding_turn where task=${task} and operation_id=${operation} and event=${event}`;
-			if (text !== null) {
+			if (outcome === "published") {
+				assert(text !== null);
 				assert(
 					turn.version && !history.some((h) => h.version === turn.version),
 				);
@@ -164,6 +205,7 @@ export function runUpdates(
 				});
 			} else assert.equal(turn.version, null);
 			const current = history[history.length - 1];
+			const beforeRestart = await snapshot();
 			for (const previous of receipts.values())
 				assert(await replayStanding(team, previous.event));
 			const restartIdle = await replayStanding(team, event, {
@@ -174,6 +216,7 @@ export function runUpdates(
 				support: null,
 			});
 			assert(restartIdle);
+			assert.equal(await snapshot(), beforeRestart);
 			receipts.set(operation, {
 				event,
 				revision: source.revision,
@@ -192,15 +235,17 @@ export function runUpdates(
  and g.status='active' and clock_timestamp()<least(g.deadline,s.expires_at)`;
 				assert(standing);
 				const ref = await pinFinding(tx, root, source.revision);
-				assert(
-					ref &&
-						ref.author === team.peer.agentId &&
-						ref.projectId === team.project &&
-						ref.recordId === prior.recordId &&
-						ref.base === prior.revision &&
-						ref.subject === subject &&
-						ref.assertion === assertion,
-				);
+				if (withdrawn) assert.equal(ref, null);
+				else
+					assert(
+						ref &&
+							ref.author === team.peer.agentId &&
+							ref.projectId === team.project &&
+							ref.recordId === prior.recordId &&
+							ref.base === prior.revision &&
+							ref.subject === subject &&
+							ref.assertion === assertion,
+					);
 				const artifacts: (typeof current & { current: boolean })[] =
 					await tx`select version,artifact,base,current,goal,resource,conflict from commitment_artifact`;
 				assert.equal(artifacts.length, history.length);
@@ -242,7 +287,7 @@ export function runUpdates(
 				return {
 					artifact: plan.artifact as string,
 					version: plan.version as string,
-					assertion: ref.assertion,
+					assertion,
 					notices: counts.notices,
 					// The only permitted effects are verified compute operations.
 					otherEffects: counts.other,
