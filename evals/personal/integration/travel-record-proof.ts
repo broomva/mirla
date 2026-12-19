@@ -8,6 +8,7 @@ export async function inspectProject(
 	root: Execution,
 	task: string,
 	expected: string,
+	withAppointment = false,
 ) {
 	const grants =
 		await db`select d.grant_id,d.record_id,d.project_id,d.base,d.author,d.reader,d.current,e.id as publication,d.withdrawn_at is not null as withdrawn,
@@ -20,7 +21,7 @@ export async function inspectProject(
  join workspace_project p on p.project_id=d.project_id and p.agent_id=d.author and p.deleted_at is null
  join workspace_head h on h.project_id=d.project_id and h.revision_id=m.original
  where d.person_id=${root.personId} and d.workspace_id=${root.workspaceId} and d.goal_id=${root.goalId}
- and d.authority=${root.grantRevision} and d.published_at is not null order by d.base nulls first`;
+ and d.authority=${root.grantRevision} and (not ${withAppointment} or m.subject<>'appointment') and d.published_at is not null order by d.base nulls first`;
 	const [grant, successor] = grants;
 	assert(grant);
 	assert.equal(grant.base, null);
