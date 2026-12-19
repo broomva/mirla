@@ -109,7 +109,9 @@ export async function discover(
  select w.batch from worker_discovery w join personal_batch b on b.id=w.batch
  join personal_commitment s on s.id=b.subscription where ${scope(tx)} and w.state='ready'
  and w.agent_id is not distinct from ${source.agentId ?? null} and w.agent_revision is not distinct from ${source.agentRevision ?? null}
- and (s.cursor>w.version or s.state='cancelled' or s.expires_at<=greatest(clock_timestamp(),${now}))
+ and (s.cursor>w.version or exists(select from personal_change n where n.person_id=s.person_id
+ and n.workspace_id=s.workspace_id and n.goal_id=s.goal_id and n.source=s.source
+ and n.grant_revision=s.grant_revision and n.resource=s.resource and n.version>w.version) or s.state='cancelled' or s.expires_at<=greatest(clock_timestamp(),${now}))
  for update of w skip locked)
  update worker_discovery w set state='obsolete' from stale where w.batch=stale.batch`;
 			const [row] = await tx<
@@ -117,11 +119,18 @@ export async function discover(
 			>`select w.*,s.resource,s.reason from worker_discovery w join personal_batch b on b.id=w.batch
  join personal_commitment s on s.id=b.subscription where ${scope(tx)} and w.state in ('ready','started','pending')
  and w.agent_id is not distinct from ${source.agentId ?? null} and w.agent_revision is not distinct from ${source.agentRevision ?? null}
- order by (w.state='ready' and s.state='active' and s.cursor=w.version and s.expires_at>clock_timestamp()) desc,w.checked_at nulls first,w.batch limit 1 for update of w skip locked`;
-			if (row?.state === "ready")
-				await tx`update worker_discovery set checked_at=clock_timestamp() where batch=${row.batch} and state='ready'`;
+ order by (w.state='ready' and s.state='active' and s.cursor=w.version and s.expires_at>clock_timestamp()) desc,w.checked_at nulls first,w.batch limit 1`;
 			signal.throwIfAborted();
 			if (claim && !(await eligible(tx))) throw denied;
+			if (row?.state === "ready") {
+				// Keep contended work visible without waiting on a starter that needs the subscription lock.
+				const [available] =
+					await tx`select batch from worker_discovery where batch=${row.batch} and state='ready' for update skip locked`;
+				if (!available) return "busy" as const;
+				await tx`update worker_discovery set checked_at=clock_timestamp() where batch=${row.batch}`;
+			}
+			signal.throwIfAborted();
+
 			return row;
 		})
 		.catch((error) => {
@@ -130,6 +139,7 @@ export async function discover(
 		});
 	if (work instanceof ExecutionDenied) return "denied";
 	if (!work) return "idle";
+	if (work === "busy") return "pending";
 	if (work.state !== "ready") return "pending";
 	const { batch, revision, resource, reason } = work;
 	const operation = `discovery/${batch}`;
@@ -212,11 +222,14 @@ export async function discover(
 			Buffer.byteLength(note) <= 4096 &&
 			!note.includes("\0") &&
 			!/[\uD800-\uDFFF]/u.test(note));
-	const proof =
-		contact &&
-		!signal.aborted &&
-		(await db.begin(authorized)) &&
-		matches(await adapter.read(revision).catch(() => null), revision);
+	let proof = false;
+	if (contact && !signal.aborted && (await db.begin(authorized))) {
+		try {
+			proof = matches(await adapter.read(revision), revision);
+		} catch {
+			// Failure to refresh cannot erase the known cost of a completed decision.
+		}
+	}
 	return db.begin(async (tx) => {
 		const billing = ledger(tx);
 		const receipt = await billing.reconcile(source, operation, {

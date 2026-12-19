@@ -104,7 +104,12 @@ export function createWorker(
 		throw Error("Invalid worker scope");
 	const { db, clock, key } = host;
 	const targets = structuredClone(host.targets);
-	const discovery = host.discovery;
+	const configured = host.discovery;
+	const discovery = configured && {
+		maximum: configured.maximum,
+		read: configured.read.bind(configured),
+		decide: configured.decide.bind(configured),
+	};
 	if (
 		discovery &&
 		(!source ||

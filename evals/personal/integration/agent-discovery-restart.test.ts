@@ -14,12 +14,14 @@ for (const trial of [
 	"assigned-during",
 	"superseded-ready",
 	"expired-ready",
+	"gap-ready",
 	"rollback",
 	"committed",
 	"withdraw-before",
 	"withdraw-after",
 	"lost-proof",
 	"quiet-lost-proof",
+	"sync-lost-proof",
 	"expired",
 	"newer",
 	"cancelled",
@@ -64,6 +66,15 @@ for (const trial of [
 				let interrupt = true;
 				let time = Date.now();
 				function agent(client: SQL) {
+					async function snapshotBody(revision: string) {
+						if (interrupt) throw Error("After commit");
+						const [snapshot] =
+							await client`select body from snapshot where revision=${revision}`;
+						if (trial === "withdraw-before")
+							await client`update identity_source set active=false`;
+						return snapshot?.body ?? null;
+					}
+
 					return createAgent(
 						{
 							db: client,
@@ -75,13 +86,10 @@ for (const trial of [
 							},
 							discovery: {
 								maximum: 1,
-								async read(revision) {
-									if (interrupt) throw Error("After commit");
-									const [snapshot] =
-										await client`select body from snapshot where revision=${revision}`;
-									if (trial === "withdraw-before")
-										await client`update identity_source set active=false`;
-									return snapshot?.body ?? null;
+								read(revision) {
+									if (trial === "sync-lost-proof" && calls > 0)
+										throw Error("Unavailable reader");
+									return snapshotBody(revision);
 								},
 								async decide(input) {
 									calls++;
@@ -184,14 +192,25 @@ for (const trial of [
 				expect((await replacement.receive(change, sign(change))).wakes).toEqual(
 					[],
 				);
+				if (trial === "committed")
+					await fresh.begin(async (tx) => {
+						await tx`select batch from worker_discovery where batch=${batch} for update`;
+						expect((await replacement.dispatch(signal)).status).toBe("pending");
+						expect(calls).toBe(0);
+					});
 				if (trial.endsWith("-ready")) {
 					if (trial === "expired-ready") time += 200000;
 					else {
 						const nextBody = JSON.stringify({ current: "West" });
-						const next = { ...change, id: digest(nextBody), version: 3 };
+						const next = {
+							...change,
+							id: digest(nextBody),
+							version: trial === "gap-ready" ? 4 : 3,
+						};
 						await fresh`insert into snapshot values(${next.id},${nextBody})`;
 						await replacement.receive(next, sign(next));
-						expect((await replacement.dispatch(signal)).status).toBe("noted");
+						if (trial !== "gap-ready")
+							expect((await replacement.dispatch(signal)).status).toBe("noted");
 					}
 					expect((await replacement.dispatch(signal)).status).toBe("idle");
 					const final = await reopen();
@@ -202,13 +221,14 @@ for (const trial of [
 						note: null,
 						operation: null,
 					});
-					expect(calls).toBe(trial === "expired-ready" ? 0 : 1);
+					expect(calls).toBe(trial === "superseded-ready" ? 1 : 0);
 					return;
 				}
 				const success = trial === "rollback" || trial === "committed";
 				const pending = [
 					"lost-proof",
 					"quiet-lost-proof",
+					"sync-lost-proof",
 					"unknown-usage",
 					"withdraw-before",
 				].includes(trial);
