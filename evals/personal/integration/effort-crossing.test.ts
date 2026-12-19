@@ -24,7 +24,7 @@ test("A32 reproducible crossed inputs avoid trivial totals and prefix shortcuts"
 			.map((n) => (n < 0n ? -n : n));
 		expect(new Set(totals).size).toBe(8);
 		expect(totals.every((n) => n > 1n)).toBeTrue();
-		for (const list of cells) {
+		for (const list of [...batches, ...remainders, ...cells]) {
 			expect(
 				list.every(
 					(x, i) =>

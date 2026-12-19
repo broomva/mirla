@@ -27,10 +27,11 @@ export function effortInputs(seed: number) {
 		const batches = [batch(), batch()] as const;
 		const remainders = [batch(), batch()] as const;
 		const lists = batches.flatMap((a) => remainders.map((b) => [...a, ...b]));
-		const sums = [...batches, ...remainders, ...lists].map(sum).map(Math.abs);
+		const sequences = [...batches, ...remainders, ...lists];
+		const sums = sequences.map(sum).map(Math.abs);
 		if (new Set(sums).size !== 8 || Math.min(...sums) < 2) continue;
 		if (
-			lists.some((list) =>
+			sequences.some((list) =>
 				list.some(
 					(x, i) => sums.includes(Math.abs(x)) || sum(list.slice(i)) === 0,
 				),
@@ -79,7 +80,11 @@ export async function runEffortCrossing(
 		[await cell(1, 0), await cell(1, 1)],
 	];
 	const all = cells.flat();
-	assert.equal(new Set(all.map((c) => c.prefix?.version)).size, 4);
+	const versions = all.map(({ prefix, replacement }) => {
+		assert(prefix?.version && replacement && replacement > 0);
+		return prefix.version;
+	});
+	assert.equal(new Set(versions).size, 4);
 	assert.equal(new Set(all.map((c) => c.replacement)).size, 4);
 	const [[a, b], [c, d]] = cells;
 	// Keep comparisons local: one absent observation cannot hide another pair.
