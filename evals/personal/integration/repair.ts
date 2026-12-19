@@ -2,21 +2,59 @@ import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { createAgent } from "../../../apps/agent";
 import type { Computer } from "../../../apps/agent/computer";
-import { withFixture } from "../../../apps/agent/fixture";
+import { type Fixture, withFixture } from "../../../apps/agent/fixture";
 import { Billing } from "../../../packages/billing";
 import type { EveModel } from "../../../packages/runtime";
 import { digest } from "../../../packages/sandbox";
 import { broken } from "./repair-examples";
-import { checkProgram, visible } from "./repair-grade";
+import {
+	gradeGenerated,
+	pendingFamilies,
+	validateSeed,
+} from "./repair-generated";
+import { checkProgram, observeProgram, visible } from "./repair-grade";
 
 const outcome =
 	"Repair the standalone CommonJS module. Assign the synchronous parse(text) function directly to module.exports so module.exports is callable. Use no imports or Node globals. Accept an optional ASCII + or - then ASCII digits, allowing single underscores between adjacent digits. Accept leading zeros. Return a safe integer, normalizing negative zero to 0, or null for malformed or unsafe inputs. Preserve plain base-ten integer inputs. Use computer.run with the exact input pins. Read /input/0 and write only the repaired source to /stage/0.";
 type Pin = { revisionId: string; sha256: string };
 
+type Options = { budget?: number; withdrawBeforePublish?: boolean };
+
 export async function runRepair(
 	computer: Computer,
 	model: EveModel,
-	options: { budget?: number; withdrawBeforePublish?: boolean } = {},
+	options: Options = {},
+) {
+	return exercise(computer, model, options);
+}
+
+// Keep the fixed verdict separate. The seed never enters an assignment or tool call.
+export async function runSeededRepair(
+	computer: Computer,
+	model: EveModel,
+	seed: number,
+	options: Options = {},
+) {
+	validateSeed(seed);
+	let families = pendingFamilies();
+	const fixed = await exercise(
+		computer,
+		model,
+		options,
+		async (fixture, id, hash) => {
+			families = await gradeGenerated(seed, (inputs) =>
+				observeProgram(fixture, computer, id, hash, inputs),
+			);
+		},
+	);
+	return { ...fixed, generated: { seed, ...families } };
+}
+
+async function exercise(
+	computer: Computer,
+	model: EveModel,
+	options: Options,
+	afterFixed?: (fixture: Fixture, id: string, hash: string) => Promise<void>,
 ) {
 	const pins: Pin[] = [];
 	const budget = options.budget ?? 5;
@@ -262,6 +300,7 @@ export async function runRepair(
 			assert.deepEqual(head.provenance.inputs, [source.revisionId]);
 			assert.equal(head.provenance.procedure, output.id);
 			const grade = await checkProgram(f, computer, revisionId, file.digest);
+			await afterFixed?.(f, revisionId, file.digest);
 			assert.equal((await makeAgent().dispatch(signal)).status, "idle");
 			assert.equal((await revisions()).length, 2);
 			assert.deepEqual(await ledger(), rows);
