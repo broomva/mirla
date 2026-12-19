@@ -49,6 +49,7 @@ export async function withFindings<T>(
 	exercise: (fixture: FindingFixture) => Promise<T>,
 	options: {
 		questions?: boolean;
+		localNotice?: boolean;
 		observation?: boolean;
 		privateNote?: string;
 	} = {},
@@ -81,11 +82,12 @@ export async function withFindings<T>(
 			await db.file(
 				`${import.meta.dir}/../../packages/agents/migrations/019_peer_question.sql`,
 			);
-		const capabilities = JSON.stringify(
-			options.questions
-				? ["publish", "records.read", "records.ask"]
-				: ["publish", "records.read"],
-		);
+		const capabilities = JSON.stringify([
+			"publish",
+			"records.read",
+			...(options.questions ? ["records.ask"] : []),
+			...(options.localNotice ? ["notify"] : []),
+		]);
 		await db`update commitment_task set assignment=jsonb_set(assignment,'{capabilities}',(assignment->'capabilities')||(${capabilities}::text)::jsonb) where id=${task}`;
 		await db`update commitment_goal set mandate=jsonb_set(mandate,'{capabilities}',(mandate->'capabilities')||(${capabilities}::text)::jsonb) where person_id=${root.personId} and workspace_id=${root.workspaceId} and goal_id=${root.goalId}`;
 		await db`update commitment_revision set mandate=jsonb_set(mandate,'{capabilities}',(mandate->'capabilities')||(${capabilities}::text)::jsonb) where goal=(select goal from commitment_task where id=${task}) and revision=1`;
@@ -293,7 +295,12 @@ export async function withFindings<T>(
 			await pool.end();
 		}
 	};
-	await syntheticTeam(dummyModel, setup, options.observation);
+	await syntheticTeam(
+		dummyModel,
+		setup,
+		options.observation,
+		options.localNotice,
+	);
 	return result;
 }
 

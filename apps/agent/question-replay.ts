@@ -1,0 +1,260 @@
+// Disposable service replay. No adapter here handles a real channel or provider.
+import assert from "node:assert/strict";
+import { Goals } from "../../packages/commitments/goals";
+import { pinFinding } from "../../packages/memory/records";
+import type { EveModel } from "../../packages/runtime";
+import { withFindings } from "../worker/finding-fixture";
+import { subscribeFinding } from "../worker/findings";
+import { syntheticHost } from "../worker/handoff";
+import { createAgent } from "./index";
+import { syntheticPeer } from "./peer-fixture";
+import type { AgentQuestion } from "./question";
+
+interface Charge {
+	operation_id: string;
+	task: string;
+	capability: string;
+	spent: number;
+	held: number;
+	state: string;
+	invalid: boolean;
+	evidence: string;
+}
+export type Trial =
+	| "default"
+	| "success"
+	| "recover"
+	| "missing"
+	| "withdraw"
+	| "expired"
+	| "policy"
+	| "fallback"
+	| "resumeRead"
+	| "revokeRead"
+	| "repeat"
+	| "answer"
+	| "budget"
+	| "during"
+	| "guard"
+	| "invalid"
+	| "malformed";
+export type Fresh = (role: "planner" | "peer" | "replacement") => EveModel;
+const unavailable = async () => {
+	throw Error("Unexpected service access");
+};
+const services = {
+	workspace: {
+		export: unavailable,
+		history: unavailable,
+		projects: unavailable,
+	},
+	memory: { payload: unavailable },
+	skills: { discover: unavailable, load: unavailable },
+};
+const secret = "Author private source only";
+export async function runAgentQuestion(fresh: Fresh, trial: Trial = "recover") {
+	return withFindings(
+		async (team) => {
+			const { db, root, task, peer, publish, version } = team;
+			if (trial !== "default")
+				await db.file(
+					`${import.meta.dir}/../worker/migrations/021_peer_decision.sql`,
+				);
+			const savedRead = trial === "resumeRead" || trial === "revokeRead";
+			let reads = 0;
+			const sources = {
+				...services,
+				workspace: {
+					...services.workspace,
+					projects: async () => {
+						reads++;
+						return [];
+					},
+				},
+			};
+			if (savedRead || trial === "fallback") {
+				await db`update commitment_task set assignment=jsonb_set(assignment,'{capabilities}',(assignment->'capabilities')||'["workspace.projects"]'::jsonb) where id=${task}`;
+			}
+			const initial = await publish("venue", "Juniper");
+			const deadline = new Date(Date.now() + 120000);
+			await subscribeFinding(
+				db,
+				root,
+				task,
+				initial.revision,
+				"report",
+				deadline,
+			);
+			const change = await publish("venue", "Cedar", initial);
+			const fact = await publish("entrance", "East gate only");
+			const [{ cause }] =
+				await db`select id as cause from agent_finding_event where revision=${change.revision}`;
+			assert(await new Goals(db).wake(root, task, 1, "verify/change"));
+			const interrupt = [
+				"recover",
+				"missing",
+				"withdraw",
+				"expired",
+				"policy",
+			].includes(trial);
+			const stopped = Error("Interrupted after peer settlement");
+			const attempts: string[] = [];
+			let replies = 0;
+			let prepared = 0;
+			function dispatch(replacement = false) {
+				const role = replacement ? "replacement" : "planner";
+				const planner = fresh(role);
+				const host = syntheticHost(db, {
+					...planner,
+					profile: planner.profile,
+					levels: planner.levels,
+					async *stream(c, d) {
+						assert(!JSON.stringify(c).includes(secret));
+						if (
+							trial === "guard" &&
+							c.evidence.some((e) => e.startsWith('{"answered":'))
+						)
+							assert(await team.withdraw(fact.revision));
+						const result = yield* planner.stream(c, d);
+						if (
+							trial === "during" &&
+							c.evidence.some((e) => e.startsWith('{"answered":'))
+						)
+							assert(await team.withdraw(fact.revision));
+						return result;
+					},
+				});
+				const question: AgentQuestion = {
+					peer,
+					cause,
+					base: version,
+					revision: fact.revision,
+					deadline,
+					current: (tx) => pinFinding(tx, root, change.revision),
+					accepts: (f) =>
+						f.recordId === fact.recordId &&
+						f.subject === "entrance" &&
+						f.assertion === "East gate only",
+					prepare(turn) {
+						prepared++;
+						const model = fresh("peer");
+						return syntheticPeer(
+							team,
+							turn.claim.lease,
+							{
+								profile: model.profile,
+								levels: model.levels,
+								async *stream(c, d) {
+									assert(!JSON.stringify(c).includes(secret));
+									attempts.push(d.id);
+									return yield* model.stream(c, d);
+								},
+							},
+							turn.signal,
+							() => {
+								if (interrupt && !replacement) throw stopped;
+							},
+						);
+					},
+				};
+				const agent = createAgent(
+					{
+						...host,
+						start(turn) {
+							const adapters = host.start(turn);
+							return {
+								...adapters,
+								reply: {
+									maximum: 1,
+									run: async () => {
+										replies++;
+										throw Error("Unexpected reply");
+									},
+								},
+								policy: async (p) =>
+									savedRead &&
+									!replacement &&
+									p.kind === "call" &&
+									p.name === "workspace.projects"
+										? "approval"
+										: trial === "policy" &&
+												replacement &&
+												p.kind === "call" &&
+												p.name === "records.ask"
+											? "deny"
+											: "allow",
+							};
+						},
+					},
+					root,
+					trial === "default" ? services : { ...sources, question },
+				);
+				return agent.dispatch(AbortSignal.timeout(15000));
+			}
+			async function inspect() {
+				const questions =
+					await db`select id,operation_id,requester,responder,revision,result from agent_peer_question`;
+				const ledger = await db<
+					Charge[]
+				>`select f.operation_id,f.task,f.capability,b.spent::int,b.held::int,b.state,b.invalid,f.evidence
+ from commitment_effect f join billing_usage b using(operation_id) order by f.operation_id`;
+				const receipts =
+					await db`select * from worker_receipt order by operation_id`;
+				const [{ count }] =
+					await db`select count(*)::int from delivery_receipt`;
+				const [current] =
+					await db`select version from commitment_artifact where current`;
+				assert.equal(current.version, version);
+				assert.equal(count, 0);
+				assert.equal(replies, 0);
+				const [total] = await db`select count(*)::int as n from billing_usage`;
+				assert.equal(total.n, ledger.length);
+				return { questions, ledger, receipts };
+			}
+			let before: Awaited<ReturnType<typeof inspect>> | undefined;
+			if (interrupt) {
+				await assert.rejects(dispatch(), (error) => error === stopped);
+				before = await inspect();
+				assert.equal(before.questions.length, 1);
+				assert.equal(before.questions[0].result, null);
+				assert.equal(before.receipts.length, 0);
+				assert.equal((await dispatch(true)).status, "idle");
+				if (trial === "withdraw") assert(await team.withdraw(fact.revision));
+				if (trial === "missing")
+					await db`update worker_peer_decision set operation=null`;
+				if (trial === "expired")
+					await db`update agent_peer_question set deadline=clock_timestamp()`;
+				// Forced lease expiry only. The next service has no in-memory result.
+				await db`update commitment_task set lease_end=clock_timestamp() where id=${task}`;
+			}
+			if (savedRead) {
+				assert.equal((await dispatch()).status, "approval");
+				const [stored] =
+					await db`select checkpoint from commitment_task where id=${task}`;
+				assert.equal(
+					JSON.parse(stored.checkpoint.progress).decision.name,
+					"workspace.projects",
+				);
+				if (trial === "revokeRead") assert(await team.withdraw(fact.revision));
+				assert(await new Goals(db).wake(root, task, 1, "review/use"));
+			}
+			const { status } = await dispatch(interrupt || savedRead);
+			const after = await inspect();
+			assert.equal((await dispatch(true)).status, "idle");
+			assert.deepEqual(await inspect(), after);
+			return {
+				...after,
+				reads,
+				before,
+				attempts,
+				prepared,
+				status,
+				task,
+				revision: fact.revision,
+				root: root.agentId,
+				peer: peer.agentId,
+			};
+		},
+		{ questions: true, privateNote: secret, localNotice: trial === "answer" },
+	);
+}
