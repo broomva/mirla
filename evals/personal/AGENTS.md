@@ -664,7 +664,7 @@ resolves the version mismatch. Replaying either wake cannot restart work.
 
 ## Paired local effort (A32)
 
-Run `bun run check evals/personal/integration/paired-effort.test.ts evals/personal/integration/effort-contention.test.ts evals/personal/integration/effort-prefix.test.ts evals/personal/portfolio.test.ts`.
+Run `bun run check evals/personal/integration/paired-effort.test.ts evals/personal/integration/effort-exit.test.ts evals/personal/integration/effort-contention.test.ts evals/personal/integration/effort-prefix.test.ts evals/personal/portfolio.test.ts`.
 Pass a fresh async planner factory to [runEffortPair](integration/paired-effort.ts).
 Both synthetic workers have the same grants, publication tool and six-unit
 limit in separate disposable databases. Only the signed entries vary. No proper prefix has the full sum.
@@ -673,6 +673,10 @@ Default inference and each publication cost one synthetic unit. Deep
 inference costs three. Unsupported effort produces feedback. When deep
 effort is denied with a draft and budget left, a new worker gets one
 wake to reopen it at default effort.
+
+For the opt-in A32/A31 [process exercise](integration/effort-exit.ts), call `runEffortExit(absoluteModulePath, exportName, gap?)` with a trusted local module exporting a [Planner](integration/paired-effort.ts). See the [scripts](integration/effort-exit-model.ts) and [controls](integration/effort-exit.test.ts). Save the easy total directly. For the longer input, draft once, request unsupported effort once or twice, then deep. The first process exits with code 81 after the denial checkpoint and charges settle. A fresh process imports the planner anew and gets no previous process output. It [reopens the draft and checks the checkpoint](integration/effort-reopen.ts) before one resume wake. The optional gap removes the artifact link, receipt link or denial feedback (`artifact`, `receipt`, `denial`) or corrupts checkpoint progress (`malformed`). Fault injection requires a settled denial on the longer input. Missing linkage leaves recovery pending without another decision.
+
+Compare `adaptive` (adds the remainder), `stale` (saves the subtotal) and `short` (only one unit left for inference). Inspect `prefix` before fault injection, `proposedTotal`, stored `artifact`, grade and operations separately. A third process checks idle replay. This tests a settled exit with synthetic scripts. In-flight interruption, natural lease expiry and live model judgment remain untested here.
 
 The [grader](integration/effort-proof.ts) compares the stored decimal
 integer with an independent sum. Early completion means a single
