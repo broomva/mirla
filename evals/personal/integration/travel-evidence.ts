@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import type { SQL } from "bun";
 import type { Execution } from "../../../packages/identity";
 import { checkPlan, initialPlan } from "./replan-grade";
+import { inspectPeer } from "./travel-peer-proof";
 import { inspectQuestion } from "./travel-question-proof";
 import { inspectProject } from "./travel-record-proof";
 
@@ -35,6 +36,7 @@ export async function inspectTravel(
 	choice?: {
 		team: boolean;
 		questions?: boolean;
+		executed?: boolean;
 		records?: boolean;
 		resumed?: boolean;
 	},
@@ -50,7 +52,7 @@ export async function inspectTravel(
 	assert.equal(revision, 1);
 	const tasks =
 		await db`select id,parent,assignment,share::int,state,reason from commitment_task where goal=${goal} order by parent nulls first`;
-	assert.equal(tasks.length, peer ? 2 : 1);
+	assert.equal(tasks.length, peer || (choice?.executed && tasks[1]) ? 2 : 1);
 	const [planner, child] = tasks;
 	assert.equal(planner.parent, null);
 	assert.deepEqual(goals[0].mandate, planner.assignment);
@@ -103,7 +105,8 @@ export async function inspectTravel(
 					name.startsWith("agents."),
 				),
 			);
-		const bindings = await db`select agent_id from agent_task`;
+		const bindings =
+			await db`select agent_id from agent_task where task=${planner.id} or not ${!!choice?.executed}`;
 		assert.deepEqual([...bindings], [{ agent_id: root.agentId }]);
 	}
 	const paired = choice?.questions !== undefined;
@@ -209,7 +212,19 @@ export async function inspectTravel(
 		appointment,
 		project?.revision,
 		publications[0]?.completion,
+		choice?.executed,
 	);
+	const peerDecision = choice?.executed
+		? await inspectPeer(
+				db,
+				root,
+				planner.id,
+				child?.id,
+				peerSpent,
+				question.answers,
+			)
+		: null;
+	if (choice?.executed) question.scripted = false;
 	if (question.cited) assert(project?.recordCurrent);
 	const citation = publicationCitation(
 		publications[0],
@@ -399,6 +414,7 @@ export async function inspectTravel(
 		opens: project?.opened ? 1 : 0,
 		project,
 		...(paired ? { question } : {}),
+		...(choice?.executed ? { peerDecision } : {}),
 		resumed: !!choice?.resumed,
 		publishedCitation: publications[0]?.completion ?? null,
 		plannerViews,

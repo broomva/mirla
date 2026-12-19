@@ -26,11 +26,13 @@ import {
 } from "./travel-choice";
 import { inspectTravel } from "./travel-evidence";
 import { travelFeedback } from "./travel-guard";
+import { type PeerRun, type PeerTrial, peerJournal } from "./travel-peer";
 import {
 	answerCitation,
 	answerModel,
 	askTool,
 	confirmation,
+	finishQuestion,
 	type QuestionTrial,
 	questionBrief,
 	subscribeTrip,
@@ -149,6 +151,7 @@ type RecordRole = "solo" | "records" | "resumed";
 interface RecordRun {
 	trial: QuestionTrial;
 	questions?: boolean;
+	respondent?: PeerRun;
 	team?: FindingFixture;
 	secret: string;
 	resume: () => EveModel;
@@ -266,6 +269,68 @@ export async function runTravelQuestions(
 	};
 }
 
+export async function runTravelPeer(
+	fresh: (role: "planner" | "peer" | "resumed") => EveModel,
+	trial: PeerTrial = "move",
+) {
+	assert(
+		[
+			"move",
+			"swap",
+			"withdraw",
+			"stale",
+			"unavailable",
+			"restart",
+			"revoke",
+		].includes(trial),
+	);
+	const secret = crypto.randomUUID();
+	const used = new Set<EveModel>();
+	function take(role: Parameters<typeof fresh>[0]) {
+		const model = fresh(role);
+		assert(
+			model && !used.has(model),
+			"Supply a fresh model for each actor and restart",
+		);
+		used.add(model);
+		return model;
+	}
+	const result = await withFindings(
+		(team) =>
+			exerciseTravel(
+				true,
+				{ root: take("planner") },
+				"move",
+				"12:00",
+				true,
+				trial === "swap" ? "swap" : "move",
+				{
+					trial:
+						trial === "revoke"
+							? "withdraw"
+							: trial === "restart"
+								? "restart"
+								: "move",
+					team,
+					secret,
+					questions: true,
+					resume: () => take("resumed"),
+					respondent: {
+						trial,
+						fresh: () => isolatedModel(take("peer"), secret),
+					},
+				},
+			),
+		{ questions: true, privateNote: secret },
+	);
+	assert(result.question && result.peerDecision !== undefined);
+	return {
+		...result,
+		question: result.question,
+		peerDecision: result.peerDecision,
+	};
+}
+
 async function exerciseTravel(
 	guarded: boolean,
 	models: { root: EveModel; peer?: EveModel },
@@ -342,6 +407,7 @@ async function exerciseTravel(
 			let replacement: EveModel | undefined;
 			await db`create table travel_revision(operation text primary key, batch uuid, completion text, plan uuid)`;
 			await db`create table travel_observation(operation text,task uuid,report uuid,citation text,primary key(operation,citation))`;
+			if (records?.respondent) await peerJournal(db);
 			const initial =
 				paired && project ? await subscribeTrip(project) : undefined;
 			await travelProcess(db, root, source, true);
@@ -436,6 +502,7 @@ async function exerciseTravel(
 										lease,
 										route,
 										completion,
+										!!records?.respondent,
 									);
 								const viaPeer = !solo && !verified;
 								if (viaPeer) {
@@ -527,8 +594,16 @@ async function exerciseTravel(
 						);
 					}
 					if (route) {
-						tools.set("records.ask", () => askTool(scope, lease, route));
-						model = answerModel(scope, lease, route, model);
+						tools.set("records.ask", () =>
+							askTool(scope, lease, route, records?.respondent),
+						);
+						model = answerModel(
+							scope,
+							lease,
+							route,
+							model,
+							!!records?.respondent,
+						);
 					}
 					if (!solo) model = teamModel(scope, task, model, false);
 					if (solo || transit)
@@ -543,7 +618,24 @@ async function exerciseTravel(
 							text,
 							model,
 						);
-					return { ...runtime, model, identity: authority(db), tools };
+					return {
+						...runtime,
+						model,
+						identity: authority(db),
+						tools,
+						async finishCall(name, observation) {
+							if (route && records?.respondent && name === "records.ask")
+								await finishQuestion(
+									scope,
+									lease,
+									route,
+									records.respondent,
+									observation.evidence,
+									turn.signal,
+								);
+							return null;
+						},
+					};
 				},
 			};
 			const dispatch = async () => {
@@ -610,6 +702,7 @@ async function exerciseTravel(
 			const inspection = trial
 				? {
 						questions: records?.questions,
+						executed: !!records?.respondent,
 						team: !solo,
 						records: !!project,
 						resumed: !!replacement,
@@ -636,6 +729,11 @@ async function exerciseTravel(
 				else assert.equal(await replay, "idle");
 			}
 			await travelProcess(db, root, source, false);
+			if (records?.respondent && before.branch)
+				assert.equal(
+					await new Goals(db).claim(peer, before.branch, 1, 60000),
+					null,
+				);
 			result = await inspectTravel(db, root, branch ? peer : null, inspection);
 			assert.deepEqual(result, before);
 			if (records) assert(!JSON.stringify(result).includes(records.secret));

@@ -7,6 +7,13 @@ import { pin } from "../../../packages/commitments/goals/authority";
 import { ExecutionDenied } from "../../../packages/identity";
 import { pinFinding } from "../../../packages/memory/records";
 import type { EveModel, EveTool } from "../../../packages/runtime";
+import {
+	confirmedPeer,
+	decidePeer,
+	enqueuePeer,
+	type PeerRun,
+	peerFinding,
+} from "./travel-peer";
 import type { Project, RecordTrial } from "./travel-records";
 import { currentReport, type ReportScope } from "./travel-verification";
 
@@ -71,7 +78,12 @@ async function current(tx: TransactionSQL, s: ReportScope, l: Lease, p: Route) {
 	return row ? src : null;
 }
 
-export function askTool(s: ReportScope, l: Lease, p: Route): EveTool {
+export function askTool(
+	s: ReportScope,
+	l: Lease,
+	p: Route,
+	peer?: PeerRun,
+): EveTool {
 	return {
 		maximum: 1,
 		async run(input, d) {
@@ -81,13 +93,21 @@ export function askTool(s: ReportScope, l: Lease, p: Route): EveTool {
 			// A finding turn only confirms the dependency. Publication remains a
 			// separate guarded worker effect, with its own operation and charge.
 			const started = await s.db.begin(async (tx) => {
-				if (!(await current(tx, s, l, p))) return false;
+				if (
+					!(await current(tx, s, l, p)) ||
+					(peer && !(await peerFinding(tx, p)))
+				)
+					return false;
 				const rows =
 					await tx`insert into agent_finding_turn(task,mandate,event,operation_id,fence,base)
  values(${l.task},${l.revision},${p.cause},${d.id},${l.fence},${p.team.version}) on conflict do nothing returning task`;
-				return rows.length > 0;
+				if (!rows.length) return false;
+				if (peer && !(await enqueuePeer(tx, p, l, d.id, p.cause)))
+					throw Error("Question not admitted");
+				return true;
 			});
 			if (!started) return gap;
+			if (peer) return { actual: 0, evidence: JSON.stringify({ asked: d.id }) };
 			const exchange = peerQuestion(
 				s.db,
 				s.root,
@@ -137,6 +157,7 @@ export async function answerCitation(
 	l: Lease,
 	p: Route,
 	id: string,
+	executed = false,
 ) {
 	const [row] =
 		await tx`select from agent_peer_question q join agent_finding_turn t using(operation_id,task)
@@ -144,10 +165,17 @@ export async function answerCitation(
  where q.task=${l.task} and q.operation_id=${id} and q.cause=${p.cause} and t.event=q.cause and t.mandate=${l.revision}
  and t.outcome='yielded' and t.base=${p.team.version} and q.requester=${s.root.agentId ?? null} and q.responder=${p.team.peer.agentId ?? null}
  and q.result='answer' and q.revision=${p.ref.revision} and q.deadline>clock_timestamp()
- and f.capability='records.ask' and f.revision=t.mandate and w.evidence=${JSON.stringify({ answered: id })}
+ and f.capability='records.ask' and f.revision=t.mandate and w.evidence=${JSON.stringify(executed ? { asked: id } : { answered: id })}
  and f.evidence::jsonb->>'evidence'=w.evidence and b.state='settled' and not b.invalid and b.spent=0 for share of q,t,w,f`;
-	if (!row || !(await current(tx, s, l, p))) return null;
-	const ref = await pinFinding(tx, s.root, p.ref.revision);
+	if (
+		!row ||
+		(executed && !(await confirmedPeer(tx, id))) ||
+		!(await current(tx, s, l, p))
+	)
+		return null;
+	const ref = executed
+		? await peerFinding(tx, p)
+		: await pinFinding(tx, s.root, p.ref.revision);
 	return ref &&
 		ref.author === p.team.peer.agentId &&
 		ref.projectId === p.team.project &&
@@ -162,18 +190,31 @@ export function answerModel(
 	l: Lease,
 	p: Route,
 	model: EveModel,
+	executed = false,
 ): EveModel {
 	return {
 		profile: model.profile,
 		levels: model.levels,
 		async *stream(c, d) {
 			const evidence = [...c.evidence];
-			const i = evidence.findIndex((item) => item.startsWith('{"answered":'));
+			const i = evidence.findIndex((item) =>
+				item.startsWith(executed ? '{"asked":' : '{"answered":'),
+			);
 			if (i >= 0) {
 				await d.guard(s.source);
-				const { answered } = JSON.parse(evidence[i]);
+				const answered = JSON.parse(evidence[i])[
+					executed ? "asked" : "answered"
+				];
 				await s.db.begin(async (tx) => {
-					const answer = await answerCitation(tx, s, l, p, answered);
+					if (executed) {
+						const [accepted] =
+							await tx`select from agent_peer_question where operation_id=${answered} and result='answer'`;
+						if (!accepted) {
+							evidence[i] = "No confirmed dependency.";
+							return;
+						}
+					}
+					const answer = await answerCitation(tx, s, l, p, answered, executed);
 					evidence[i] = JSON.stringify({
 						answered,
 						artifact: answer?.artifact ?? null,
@@ -185,4 +226,38 @@ export function answerModel(
 			return yield* model.stream({ ...c, evidence }, d);
 		},
 	};
+}
+
+export async function finishQuestion(
+	s: ReportScope,
+	l: Lease,
+	p: Route,
+	peer: PeerRun,
+	evidence: string,
+	signal: AbortSignal,
+) {
+	if (!evidence.startsWith('{"asked":')) return;
+	const { asked } = JSON.parse(evidence);
+	const [q] =
+		await s.db`select q.id from agent_peer_question q join commitment_effect f using(operation_id,task) join billing_usage b using(operation_id)
+ where q.operation_id=${asked} and q.task=${l.task} and q.cause=${p.cause} and q.revision=${p.ref.revision} and q.result is null
+ and f.capability='records.ask' and f.evidence::jsonb->>'evidence'=${evidence} and b.state='settled' and not b.invalid and b.spent=0`;
+	if (!q) return;
+	const result = await decidePeer(p, l, q.id, peer, signal, (tx) =>
+		current(tx, s, l, p),
+	);
+	await s.db.begin(async (tx) => {
+		const accepted =
+			result === "answer" &&
+			(await current(tx, s, l, p)) &&
+			(await confirmedPeer(tx, asked)) &&
+			(await peerFinding(tx, p))?.assertion === s.transit?.finding;
+		const [row] =
+			await tx`update agent_peer_question set result=case when ${!!accepted} and deadline>clock_timestamp() then 'answer' else 'gap' end where id=${q.id} and result is null returning result`;
+		if (!row) return;
+		const ok = row.result === "answer";
+		await tx`update agent_finding_turn set outcome=${ok ? "yielded" : "stale"} where operation_id=${asked}`;
+		if (ok)
+			await tx`insert into worker_receipt(operation_id,evidence) values(${asked},${evidence})`;
+	});
 }
