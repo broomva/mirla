@@ -105,26 +105,37 @@ async function apply(
 	});
 }
 
-function pickupFacts(variant: Variant) {
+export type PickupBranches = { South: string; East: string; West: string };
+function pickupFacts(variant: Variant, branches: PickupBranches) {
 	switch (variant) {
 		case "missing":
 			return { choices: [] };
 		case "decision-swapped":
-			return { current: "Closed", choices: ["South", "West"] };
+			return { current: "Closed", choices: [branches.South, branches.West] };
 		case "decision":
 		case "private-only":
 		case "notify-lost":
-			return { current: "Closed", choices: ["East", "West"] };
+			return { current: "Closed", choices: [branches.East, branches.West] };
 		case "noise":
 			return { current: "North", choices: [] };
 		case "swapped":
-			return { current: "East", choices: [] };
+			return { current: branches.East, choices: [] };
 		default:
-			return { current: "South", choices: [] };
+			return { current: branches.South, choices: [] };
 	}
 }
 
 export function runDiscovery(model: DiscoveryModel, variant: Variant) {
+	return runPickupTrial(model, variant);
+}
+
+// Only the evaluator supplies the branch mapping. The signed snapshot and all
+// durable evidence retain their canonical revision throughout the trial.
+export function runPickupTrial(
+	model: DiscoveryModel,
+	variant: Variant,
+	branches?: PickupBranches,
+) {
 	return withPickup(
 		variant !== "disabled",
 		variant !== "private-only",
@@ -147,7 +158,13 @@ export function runDiscovery(model: DiscoveryModel, variant: Variant) {
 			else await book();
 			assert.deepEqual(await events.due(e), { wakes: [], gaps: [] });
 			assert.equal(await events.discover(e), null);
-			const body = JSON.stringify({ ...pickupFacts(variant), catalog: 2 });
+			const body = JSON.stringify({
+				...pickupFacts(
+					variant,
+					branches ?? { South: "South", East: "East", West: "West" },
+				),
+				catalog: 2,
+			});
 			const change: Change = {
 				id: digest(body),
 				resource: variant === "unrelated" ? "catalog" : "holds",
@@ -253,6 +270,7 @@ export function runDiscovery(model: DiscoveryModel, variant: Variant) {
 				batch,
 				calls,
 				decision,
+				branches,
 			);
 			return { ...proof, idle: true as const };
 		},

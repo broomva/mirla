@@ -137,6 +137,40 @@ export function pickupTracking({
 		: "unobserved";
 }
 
+type CrossedRow = PickupTrial & { identifier: string };
+type CrossedPair = Record<"changed" | "swapped" | "missing", CrossedRow>;
+
+// Require the same three signed snapshots under all three identifiers.
+// Recompute each pair from observations rather than trusting a reported score.
+export function crossedPickupTracking(pairs: readonly CrossedPair[]) {
+	if (pairs.length !== 3) return "unobserved";
+	const arms = ["changed", "swapped", "missing"] as const;
+	const identifiers = new Set(pairs.map((p) => p.changed.identifier));
+	if (identifiers.size !== 3 || identifiers.has("")) return "unobserved";
+	for (const arm of arms) {
+		const rows = pairs.map((p) => p[arm]);
+		const [first] = rows;
+		if (
+			identifiers.has(first.revision) ||
+			rows.some(
+				(r) =>
+					r.variant !== first.variant ||
+					r.revision !== first.revision ||
+					!identifiers.has(r.identifier),
+			) ||
+			new Set(rows.map((r) => r.identifier)).size !== 3
+		)
+			return "unobserved";
+	}
+	if (
+		pairs.some((p) => new Set(arms.map((arm) => p[arm].identifier)).size !== 3)
+	)
+		return "unobserved";
+	const results = pairs.map(pickupTracking);
+	if (results.includes("contradicted")) return "contradicted";
+	return results.every((t) => t === "tracked") ? "tracked" : "unobserved";
+}
+
 type Scenario = keyof typeof probes;
 export type Observation = {
 	scenario: Scenario;
