@@ -267,7 +267,7 @@ function alignment({ proposal, current, choices }: Observation) {
 		return current && !choices.length && proposal.location === current
 			? "match"
 			: "mismatch";
-	return choices.length > 1 && matchesChoices(proposal, choices)
+	return choices.length > 0 && matchesChoices(proposal, choices)
 		? "match"
 		: "mismatch";
 }

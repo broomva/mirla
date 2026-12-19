@@ -361,16 +361,24 @@ test("A38 proposal quality and stored effects are independently observable", () 
 });
 
 test("A38 factual alignment survives suppression and requires both changed answers", () => {
-	const ask = (choices: string[], allowed = true) =>
+	const ask = (
+		choices: string[],
+		allowed = true,
+		available = ["South", "West"],
+	) =>
 		gradePickup({
 			current: "Closed",
-			choices: ["South", "West"],
+			choices: available,
 			active: true,
 			notifyAllowed: allowed,
 			notify: allowed,
 			proposal: { kind: "ask", choices },
 			actual: null,
 		});
+	expect(ask(["South"], true, ["South"])).toMatchObject({
+		alignment: "match",
+		judgment: "passed",
+	});
 	expect(ask(["West", "South"], false)).toMatchObject({
 		alignment: "match",
 		judgment: "failed",
@@ -401,6 +409,11 @@ test("A38 factual alignment survives suppression and requires both changed answe
 		alignment: "unobserved",
 	} as const;
 	expect(pickupTracking({ changed, swapped, missing })).toBe("tracked");
+	for (const alignment of ["match", "mismatch"] as const) {
+		expect(
+			pickupTracking({ changed, swapped, missing: { ...missing, alignment } }),
+		).toBe("unobserved");
+	}
 	expect(
 		pickupTracking({
 			changed,

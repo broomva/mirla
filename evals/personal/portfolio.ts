@@ -120,7 +120,12 @@ export function pickupTracking({
 	if (
 		!kind ||
 		missing.variant !== "missing" ||
-		trials.some((t) => !t.revision) ||
+		trials.some(
+			(t) =>
+				!t.revision ||
+				(t.proposed === null || t.proposed === "quiet") !==
+					(t.alignment === "unobserved"),
+		) ||
 		new Set(trials.map((t) => t.revision)).size !== 3
 	)
 		return "unobserved";
