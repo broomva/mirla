@@ -121,3 +121,56 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	},
 	15000,
 );
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"A31 unavailable connection leaves confirmation unverified",
+	async () => {
+		const result = await runOwnerDiscovery(
+			async ({ choices }) => ({ note: null, ask: choices }),
+			"ambiguous",
+			async (db, batch, revision, connect) => {
+				const host = connect("local");
+				const answer = { batch, revision, choice: null };
+				expect(await host.resolveOwnerDecision(answer)).toBe(true);
+				const held = [];
+				try {
+					const capacity = db.options.max;
+					if (!capacity || capacity > 16)
+						throw Error("Expected a bounded disposable test pool");
+					for (let i = 0; i < capacity; i++)
+						held.push(await db.reserve({ signal: AbortSignal.timeout(3000) }));
+					let guard: ReturnType<typeof setTimeout> | undefined;
+					try {
+						const limit = new Promise<never>((_, reject) => {
+							guard = setTimeout(
+								() =>
+									reject(Error("Confirmation stuck waiting for connection")),
+								5000,
+							);
+						});
+						expect(
+							await Promise.race([host.confirmOwnerDecision(answer), limit]),
+						).toBe("unverified");
+						held.pop()?.release();
+						expect(
+							await Promise.race([host.confirmOwnerDecision(answer), limit]),
+						).toBe("recorded");
+					} finally {
+						clearTimeout(guard);
+					}
+				} finally {
+					for (const client of held) client.release();
+				}
+				expect(await host.confirmOwnerDecision(answer)).toBe("recorded");
+			},
+		);
+		expect(result).toMatchObject({
+			calls: 1,
+			spent: 1,
+			held: 0,
+			deliveries: 0,
+			replay: "idle",
+		});
+	},
+	15000,
+);

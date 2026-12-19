@@ -163,7 +163,9 @@ export function ownerDecisions(
 		)
 			return false;
 		const { scope, eligible } = discoveryScope(direct, source, clock);
-		return db.begin(async (tx) => {
+		// A statement timeout cannot bound the wait for a pooled connection.
+		using client = await db.reserve({ signal: AbortSignal.timeout(1500) });
+		return await client.begin(async (tx) => {
 			await tx`set local statement_timeout='1500ms'`;
 			const expiry = await ownerExpiry(tx, session, direct);
 			// Pin both executions before comparing the proposed response.
