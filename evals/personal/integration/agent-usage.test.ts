@@ -71,9 +71,15 @@ for (const mode of [
 				const calls: string[] = [];
 				let saved: DiscoveryUsage | undefined;
 				let proof: DiscoveryUsage | null = null;
+				let unavailable = false;
 				let lookups = 0,
 					reads = 0;
-				const host = (client: SQL, maximum = 1, enabled = true) =>
+				const host = (
+					client: SQL,
+					maximum = 1,
+					enabled = true,
+					bound = source,
+				) =>
 					createAgent(
 						{
 							db: client,
@@ -88,6 +94,7 @@ for (const mode of [
 								lookupUsage: enabled
 									? async () => {
 											lookups++;
+											if (unavailable) throw Error("Lookup unavailable");
 											return proof;
 										}
 									: undefined,
@@ -121,7 +128,7 @@ for (const mode of [
 								},
 							},
 						},
-						source,
+						bound,
 					);
 				expect((await host(db, 2).dispatch(signal)).status).toBe("pending");
 				expect(calls).toEqual(["East"]);
@@ -162,12 +169,24 @@ for (const mode of [
 					expect(lookups).toBe(0);
 					expect(await agent.reconcileDiscovery(id)).toBe("pending");
 					if (mode === "exact") {
+						const prior = lookups;
+						expect(
+							await host(fresh, 1, true, {
+								...source,
+								sourceId: "another",
+							}).reconcileDiscovery(id),
+						).toBe("pending");
+						expect(lookups).toBe(prior);
+						unavailable = true;
+						expect(await agent.reconcileDiscovery(id)).toBe("pending");
+						unavailable = false;
 						for (const edit of [
 							{ actual: -1 },
 							{ actual: 3 },
 							{ actual: 0.5 },
 							{ actual: Number.NaN },
 							{ maximum: 1 },
+							{ resource: "other" as "tokens" },
 							{ batch: crypto.randomUUID() },
 							{ operationId: `${id}-other` },
 							{ version: 3 },

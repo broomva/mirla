@@ -42,6 +42,7 @@ export type DiscoveryRequest = ReturnType<typeof discoveryRequest>;
 export type DiscoveryUsage = DiscoveryRequest & { actual: number };
 export type UsageLookup = (
 	operationId: string,
+	signal: AbortSignal,
 ) => Promise<DiscoveryUsage | null>;
 
 // Prove the historical binding even after the current cursor or grant changes.
@@ -101,7 +102,15 @@ export async function reconcileDiscovery(
 		return "pending";
 	let actual: number;
 	try {
-		const proof = structuredClone(await lookup(id));
+		// One local receipt read, outside database locks. A stalled adapter
+		// cannot delay the caller indefinitely or settle from a late result.
+		const timeout = AbortSignal.timeout(5000);
+		const expired = new Promise<null>((resolve) =>
+			timeout.addEventListener("abort", () => resolve(null), { once: true }),
+		);
+		const proof = structuredClone(
+			await Promise.race([lookup(id, timeout), expired]),
+		);
 		if (
 			!proof ||
 			!Number.isSafeInteger(proof.actual) ||
@@ -134,7 +143,10 @@ export async function reconcileDiscovery(
 		});
 		if (receipt?.state !== "settled" || receipt.spent !== actual)
 			throw Error("Missing usage settlement");
-		await tx`update worker_discovery set state='pending' where operation=${id}`;
+		const [updated] =
+			await tx`update worker_discovery set state='pending' where operation=${id} and state='started' returning batch`;
+		if (updated?.batch !== before.request.batch)
+			throw Error("Missing discovery journal");
 		return "settled";
 	});
 }

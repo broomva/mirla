@@ -48,6 +48,8 @@ For A38, pass [host.discovery](../worker/discovery.ts) to [createAgent](index.ts
 
 Follow the [worker setup and recovery contract](../worker/AGENTS.md#opt-in-private-discovery). Run `bun run check evals/personal/integration/agent-discovery*.test.ts` from the root. An unknown model outcome must keep its reservation and must never trigger a second decision.
 
+To settle late usage (A38/A31), supply a trusted local `host.discovery.lookupUsage` and call `await agent.reconcileDiscovery(operationId)` when a receipt arrives. The [worker contract](../worker/AGENTS.md#opt-in-private-discovery) uses the original grant and migration 022. A `settled` response accounts for tokens only. Run `bun run check evals/personal/integration/agent-usage*.test.ts` from the root. A wrong source revision must preserve the hold.
+
 ## Synthetic replay
 
 The disposable [fixture](fixture.ts) accepts an optional `prepare` callback to import private inputs and return a mandate before goal creation. The [spreadsheet exercise](../../evals/personal/AGENTS.md#portable-spreadsheet-exercise) uses it to pin two files. Run `bun run check evals/personal/integration/meeting.test.ts` with local Docker to check the single UTF-8 result boundary and publication.
