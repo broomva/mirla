@@ -196,8 +196,11 @@
 }
 @media (max-width: 389px) {
 	.chat-first #identity {
-		font-size: 0;
+		font-size: 14px;
 		gap: 3px;
+	}
+	.chat-first #identity .mascot {
+		width: 32px;
 	}
 	.chat-first #identity svg {
 		margin-left: 0;
