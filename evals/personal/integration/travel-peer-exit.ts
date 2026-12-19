@@ -4,8 +4,9 @@ import { SQL } from "bun";
 import { createWorker } from "../../../apps/worker";
 import { withFindingReader } from "../../../apps/worker/finding-fixture";
 import { syntheticHost } from "../../../apps/worker/handoff";
+import type { EveModel } from "../../../packages/runtime";
 import { bounded } from "./constraint-process";
-import type { runTravelPeer, TravelSettings } from "./travel";
+import type { TravelSettings } from "./travel";
 import { isolatedModel } from "./travel-choice";
 import { interruptLease, type RecoveryTrial } from "./travel-peer-recovery";
 import type { confirmation } from "./travel-questions";
@@ -20,6 +21,7 @@ interface Setup {
 	route: Omit<Awaited<ReturnType<typeof confirmation>>, "team">;
 	project: string;
 	durableQuestion: boolean;
+	peerUnits?: number;
 	secret: string;
 }
 export interface ProcessPair {
@@ -27,6 +29,7 @@ export interface ProcessPair {
 	replacement: number;
 	expiry: "natural";
 	exitCode: 73;
+	status: "waiting" | "budget";
 }
 const exitCode = 73;
 export async function exitPair(
@@ -59,19 +62,25 @@ export async function exitPair(
 				new Response(child.stdout).text(),
 			]);
 			assert.equal(code, original ? exitCode : 0);
-			assert.equal(output, original ? "" : "waiting\n");
-			return child.pid;
+			if (original) assert.equal(output, "");
+			else
+				assert(
+					output === "waiting\n" || output === "budget\n",
+					"Unexpected replacement status",
+				);
+			return { pid: child.pid, output };
 		});
 	}
-	const original = await dispatch(true);
+	const { pid: original } = await dispatch(true);
 	// Another worker must be idle while the original lease is still live.
 	await travelProcess(db, root, setup.scope.source, false);
 	const interrupted = await interruptLease(project, trial, "natural");
-	const replacement = await dispatch(false);
+	const { pid: replacement, output } = await dispatch(false);
 	assert.notEqual(original, replacement);
 	const processes: ProcessPair = {
 		original,
 		replacement,
+		status: output === "budget\n" ? "budget" : "waiting",
 		expiry: "natural",
 		exitCode,
 	};
@@ -98,8 +107,10 @@ if (import.meta.main) {
 		const { root, source } = scope;
 		const { peer, task, version } = settings;
 		const { travelHost } = await import("./travel");
-		const fresh: Parameters<typeof runTravelPeer>[0] = (await import(path))
-			.fresh;
+		const fresh: (
+			role: "planner" | "peer" | "resumed",
+			peerUnits?: number,
+		) => EveModel = (await import(path)).fresh;
 		await withFindingReader(
 			database,
 			{ db, root, peer, task, version, project },
@@ -120,7 +131,7 @@ if (import.meta.main) {
 							durableQuestion: config.durableQuestion,
 							fresh: () => {
 								assert(original, "Replacement must never invoke the peer");
-								const respondent = fresh("peer");
+								const respondent = fresh("peer", config.peerUnits);
 								assert.notEqual(respondent, model);
 								return isolatedModel(respondent, secret);
 							},
@@ -133,7 +144,7 @@ if (import.meta.main) {
 					new AbortController().signal,
 				);
 				assert(!original, "Original worker missed exit point");
-				assert.equal(result.status, "waiting");
+				assert(result.status === "waiting" || result.status === "budget");
 				console.log(result.status);
 			},
 		);

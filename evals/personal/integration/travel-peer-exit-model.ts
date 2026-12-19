@@ -19,11 +19,11 @@ function publish(u: typeof appointment, completion: string, raw: string) {
 	});
 }
 
-export function fresh(role: Role): EveModel {
+export function fresh(role: Role, peerUnits?: number): EveModel {
 	assert(role === "planner" || role === "peer" || role === "resumed");
 	let step = 0;
 	let citation: string | undefined;
-	return scripted((c) => {
+	const model = scripted((c) => {
 		step++;
 		if (role === "peer") {
 			assert.equal(step, 1);
@@ -67,4 +67,15 @@ export function fresh(role: Role): EveModel {
 		assert.equal(rec.artifact, null);
 		return wait;
 	});
+
+	if (role !== "peer" || peerUnits === undefined) return model;
+	assert(peerUnits <= 13);
+	return {
+		...model,
+		levels: new Map([["default", 13]]),
+		async *stream(c, d) {
+			const result = yield* model.stream(c, d);
+			return { ...result, actual: peerUnits };
+		},
+	};
 }

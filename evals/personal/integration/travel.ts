@@ -313,17 +313,21 @@ export async function runTravelPeerRecovery(
 	return { ...result, interruption: result.interruption };
 }
 interface ExitRun {
+	peerUnits?: number;
 	path: string;
 	processes?: ProcessPair;
 }
 export async function runTravelPeerExit(
 	path: string,
 	trial: RecoveryTrial = "recover",
+	peerUnits?: number,
 ) {
 	assert(
 		["recover", "missing", "withdraw", "expired", "permission"].includes(trial),
 	);
-	const exit: ExitRun = { path };
+	if (peerUnits !== undefined)
+		assert(Number.isSafeInteger(peerUnits) && peerUnits >= 0);
+	const exit: ExitRun = { path, peerUnits };
 	const result = await exercisePeer(
 		() => scripted(() => assert.fail("Parent cannot run inference")),
 		"move",
@@ -331,6 +335,7 @@ export async function runTravelPeerExit(
 		exit,
 	);
 	assert(result.interruption && exit.processes);
+	assert.equal(result.stopReason, exit.processes.status);
 	return {
 		...result,
 		interruption: result.interruption,
@@ -572,6 +577,7 @@ async function exerciseTravel(
 							trial: route.trial,
 						},
 						project: project.team.project,
+						peerUnits: records.exit.peerUnits,
 						durableQuestion: records.recovery !== "expired",
 						secret: records.secret,
 					},

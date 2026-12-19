@@ -499,6 +499,13 @@ block confirmation without saving. Inspect `processes`, `interruption`,
 [travel-peer-exit.test.ts](integration/travel-peer-exit.test.ts). Local
 synthetic recovery only.
 
+The replacement may report `waiting` or `budget`. Check `processes.status`
+against the reopened task’s `stopReason`. With the example module, an optional
+third argument to `runTravelPeerExit` supplies the peer's actual synthetic
+cost against a maximum of 13. At 10 the planner finishes normally. At 11
+the save commits before the budget stop. At 12 the planner sees the answer
+but cannot save. At 13 confirmation settles without planner exposure.
+
 ## Local editable invitation (A36)
 
 Run `bun run check evals/personal/integration/creative*.test.ts evals/personal/integration/replan*.test.ts evals/personal/portfolio.test.ts` from the root. Fast checks skip the disposable PostgreSQL worker cases.

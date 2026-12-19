@@ -89,16 +89,25 @@ export async function interruptLease(
 			1,
 		);
 	if (expiry === "natural") {
-		const [live] =
-			await db`select ceil(extract(epoch from lease_end-clock_timestamp())*1000)::int as ms from commitment_task where id=${task} and fence=${receipt.original}`;
-		assert(live && live.ms > 0 && live.ms <= 5000);
-		await Bun.sleep(live.ms + 20);
-		const [ready] = await db`select q.deadline>clock_timestamp() as current
+		// Permit one early timer wake. Eligibility always comes from PostgreSQL.
+		const remaining = async () => {
+			const [state] = await db`select q.deadline>clock_timestamp() as current,
+ ceil(extract(epoch from t.lease_end-clock_timestamp())*1000)::int as ms
  from commitment_task t join agent_peer_question q on q.task=t.id
  where t.id=${task} and t.fence=${receipt.original} and q.id=${receipt.question}
- and t.lease_end::text=${row.lease_end} and q.deadline::text=${row.deadline} and t.lease_end<=clock_timestamp()`;
-		assert(ready);
-		assert.equal(ready.current, trial !== "expired");
+ and t.lease_end::text=${row.lease_end} and q.deadline::text=${row.deadline}`;
+			assert(state);
+			return state;
+		};
+		let state = await remaining();
+		assert(state.ms > 0 && state.ms <= 5000);
+		for (let i = 0; i < 2 && state.ms > 0; i++) {
+			assert(state.ms <= 5000);
+			await Bun.sleep(state.ms + 20);
+			state = await remaining();
+		}
+		assert(state.ms <= 0);
+		assert.equal(state.current, trial !== "expired");
 		return receipt;
 	}
 	// Force eligibility, not a wall-clock wait or a process kill.

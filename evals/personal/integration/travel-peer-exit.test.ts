@@ -34,8 +34,9 @@ async function verify([
 	const views = passed ? 1 : 0;
 	const p = r.processes;
 	expect(Object.keys(p).sort().join(",")).toBe(
-		"exitCode,expiry,original,replacement",
+		"exitCode,expiry,original,replacement,status",
 	);
+	expect(p.status).toBe("waiting");
 	expect([p.expiry, p.exitCode]).toEqual(["natural", 73]);
 	expect(
 		[p.original, p.replacement].every((n) => Number.isInteger(n) && n > 0),
@@ -118,6 +119,51 @@ for (const row of rows) {
 	test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 		`A31 A48 travel peer exit ${row[0]}`,
 		() => verify(row),
+		45000,
+	);
+}
+
+// Reserve 13 for the peer. The remaining units determine how far the
+// replacement can get after confirming the already settled answer.
+for (const actual of [10, 11, 12, 13]) {
+	test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+		`A31 A48 peer settles ${actual} of 13 before exit`,
+		async () => {
+			const r = await runTravelPeerExit(modelPath, "recover", actual);
+			const saved = actual <= 11;
+			const status = actual === 10 ? "waiting" : "budget";
+			const { request, operation, task } = r.interruption;
+			expect(r.processes.status).toBe(status);
+			expect(r.stopReason).toBe(status);
+			expect(r.interruption.result).toBe("answer");
+			expect(r.question).toMatchObject({
+				attempts: 1,
+				sent: 1,
+				answers: 1,
+				views: actual === 13 ? 0 : 1,
+				cited: saved,
+				answer: request,
+			});
+			expect(r.publishedCitation).toBe(saved ? request : null);
+			expect(JSON.parse(r.artifact).legs).toEqual(
+				saved ? ["rail", "link"] : ["old"],
+			);
+			expect(r).toMatchObject({
+				peerSpent: actual,
+				spent: 16,
+				held: 0,
+				notices: 0,
+				publications: saved ? 1 : 0,
+				grade: saved ? "passed" : "pending",
+			});
+			const ledger: readonly Entry[] = r.ledger;
+			expect(ledger.filter((e) => e.task === task)).toMatchObject([
+				fx("compute", task, actual, operation),
+			]);
+			expect(
+				ledger.filter((e) => e.capability === "records.ask"),
+			).toMatchObject([fx("records.ask", r.task, 0, request)]);
+		},
 		45000,
 	);
 }
