@@ -109,11 +109,14 @@ async function runCase([mode, v4Choices, v2Answer, v4Answer]: Case) {
 		const signal = new AbortController().signal;
 		const expectedRes: Res[] = [];
 		async function accept(a: Agent, item: Res, retry: string | null) {
+			expect(await a.confirmOwnerDecision(item)).toBe("unverified");
 			expect(await a.resolveOwnerDecision(item)).toBe(true);
+			expect(await a.confirmOwnerDecision(item)).toBe("recorded");
 			expectedRes.push(item);
 			expect(await a.currentOwnerDecision(item.batch)).toBeNull();
 			const dup = { ...item, choice: retry };
 			expect(await a.resolveOwnerDecision(dup)).toBe(false);
+			expect(await a.confirmOwnerDecision(dup)).toBe("unverified");
 		}
 		async function ingest(client: SQL, version: number, choices: string[]) {
 			const cur = choices.length ? "Closed" : null;
@@ -148,6 +151,8 @@ async function runCase([mode, v4Choices, v2Answer, v4Answer]: Case) {
 		expect(v4.gaps.map((g) => g.missing)).toEqual([3]);
 		const [c2] = await db`select cursor from personal_commitment`;
 		expect(c2.cursor).toBe(2);
+		for (const saved of expectedRes)
+			expect(await a0.confirmOwnerDecision(saved)).toBe("recorded");
 		expect((await a0.dispatch(signal)).status).toBe("idle");
 		expect(await a0.currentOwnerDecision(b2)).toBeNull();
 		for (const c of ["East", null])
@@ -168,6 +173,19 @@ async function runCase([mode, v4Choices, v2Answer, v4Answer]: Case) {
 			expect([target, "idle", "pending"]).toContain(st);
 		expect(versions).toEqual([2, 4]);
 		expect(await a1.currentOwnerDecision(b2)).toBeNull();
+		for (const saved of expectedRes) {
+			expect(await a1.confirmOwnerDecision(saved)).toBe("recorded");
+			// Even an equivalent new question needs its own response.
+			expect(await a1.confirmOwnerDecision(res(b4, v4.id, saved.choice))).toBe(
+				"unverified",
+			);
+			expect(await a1.confirmOwnerDecision({ ...saved, revision: v4.id })).toBe(
+				"unverified",
+			);
+			expect(await a1.confirmOwnerDecision({ ...saved, batch: b4 })).toBe(
+				"unverified",
+			);
+		}
 		const current4 = v4Choices.length ? req(b4, v4.id, v4Choices) : null;
 		expect(await a1.currentOwnerDecision(b4)).toEqual(current4);
 		expect([...(await readRes(fresh))]).toEqual(expectedRes);
@@ -195,6 +213,8 @@ async function runCase([mode, v4Choices, v2Answer, v4Answer]: Case) {
 			const replay = await a2.receive(change, sign(key, source, change));
 			expect(replay).toEqual({ wakes: [], gaps: [] });
 		}
+		for (const saved of expectedRes)
+			expect(await a2.confirmOwnerDecision(saved)).toBe("recorded");
 		const idle = await a2.dispatch(signal);
 		expect(idle).toEqual({ status: "idle", gaps: [] });
 		for (const b of [b2, b4])

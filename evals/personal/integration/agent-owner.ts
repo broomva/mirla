@@ -87,6 +87,8 @@ export async function runOwnerDiscovery(
 		batch: string,
 		revision: string,
 		connect: (session?: string) => ReturnType<typeof createAgent>,
+		direct: Execution,
+		source: Execution,
 	) => Promise<void>,
 ) {
 	return withPickup(
@@ -217,8 +219,13 @@ export async function runOwnerDiscovery(
 					`${import.meta.dir}/../../../apps/worker/migrations/024_owner_resolution.sql`,
 				);
 				if (statuses.includes("requested"))
-					await afterRequest(fresh, wakes[0], revision, (session) =>
-						service(fresh, session),
+					await afterRequest(
+						fresh,
+						wakes[0],
+						revision,
+						(session) => service(fresh, session),
+						direct,
+						source,
 					);
 			}
 			const replacement = service(fresh);
