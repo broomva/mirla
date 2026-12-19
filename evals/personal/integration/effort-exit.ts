@@ -3,12 +3,21 @@ import { isAbsolute } from "node:path";
 import { scripted, syntheticTeam, wait } from "../../../apps/worker/handoff";
 import { Goals } from "../../../packages/commitments/goals";
 import { bounded } from "./constraint-process";
+import type { ContinuationInput } from "./effort-continuation-model";
 import type { Phase, Setup } from "./effort-exit-child";
 import { gradeTotal } from "./effort-proof";
 import { reopenEffort, settledDraft } from "./effort-reopen";
 import { type EffortTeam, setupEffort } from "./paired-effort";
 
-async function dispatch(setup: Setup, phase: Phase) {
+async function dispatch(
+	setup: Setup,
+	phase: Phase,
+): Promise<{
+	pid: number;
+	code: number;
+	status: string;
+	view?: ContinuationInput;
+}> {
 	const child = Bun.spawn(
 		[
 			process.execPath,
@@ -40,6 +49,11 @@ async function dispatch(setup: Setup, phase: Phase) {
 			};
 		}
 		assert.equal(code, 0);
+		if (setup.continuation && phase === "resume") {
+			const { status, view } = JSON.parse(output);
+			assert(["complete", "budget", "waiting"].includes(status));
+			return { pid: child.pid, code, status, view };
+		}
 		const status = output.trim();
 		if (phase === "idle") assert.equal(status, "");
 		else assert(["complete", "budget", "waiting"].includes(status));
@@ -49,23 +63,30 @@ async function dispatch(setup: Setup, phase: Phase) {
 
 type Gap = "artifact" | "receipt" | "denial" | "malformed" | undefined;
 
-async function exercise(
+export async function exerciseEffort(
 	team: EffortTeam,
 	values: number[],
 	path: string,
 	name: string,
 	missing: Gap,
+	batch?: Setup["batch"],
 ) {
 	const { db, root, task } = team;
 	await setupEffort(team, values);
 	const [{ database }] = await db`select current_database() as database`;
 	// Freeze the replacement's entire input before any worker runs.
-	const setup = { database, root, task, path, name };
-	const first = await dispatch(setup, "first");
+	const setup = { database, root, task, path, name, continuation: !!batch };
+	const first = await dispatch({ ...setup, batch }, "first");
+	if (batch) assert.equal(first.code, 81);
 	if (missing)
 		assert.equal(first.code, 81, "Gap requires a settled effort denial");
 	const before = await reopenEffort(team);
 	const proof = first.code === 81 ? await settledDraft(team) : null;
+	if (batch) {
+		assert(proof && gradeTotal(batch.entries, proof.text) === "passed");
+		assert.equal(proof.spent, batch.tight ? 5 : 4);
+	}
+	let boundary: ContinuationInput | null = null;
 	const statuses = [first.status];
 	let replacement: number | null = null;
 	let recovered = false;
@@ -85,6 +106,11 @@ async function exercise(
 		statuses.push(next.status);
 		assert.equal(next.code, missing ? 83 : 0);
 		recovered = next.code === 0;
+		if (batch && recovered) {
+			assert(next.view);
+			assert.deepEqual(next.view, { values, draft: proof.text });
+			boundary = next.view;
+		}
 		const [events] =
 			await db`select count(*)::int as n from commitment_event where task=${task} and event_id='resume'`;
 		assert.equal(events.n, Number(recovered));
@@ -120,7 +146,8 @@ async function exercise(
 	return {
 		...result.ledger,
 		artifact,
-		grade: gradeTotal(values, artifact),
+		grade: gradeTotal(batch ? [...batch.entries, ...values] : values, artifact),
+		...(batch ? { boundary } : {}),
 		statuses,
 		early:
 			!!result.total && result.ledger.calls === 1 && result.ledger.spent === 2,
@@ -143,11 +170,11 @@ export async function runEffortExit(
 ) {
 	assert(isAbsolute(path));
 	async function run(values: number[], gap?: Gap) {
-		let report!: Awaited<ReturnType<typeof exercise>>;
+		let report!: Awaited<ReturnType<typeof exerciseEffort>>;
 		await syntheticTeam(
 			scripted(() => wait),
 			async (team) => {
-				report = await exercise(team, values, path, name, gap);
+				report = await exerciseEffort(team, values, path, name, gap);
 			},
 		);
 		return report;
