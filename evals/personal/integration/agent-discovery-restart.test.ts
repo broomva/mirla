@@ -11,11 +11,15 @@ import { withPickup } from "./discovery-fixture";
 
 for (const trial of [
 	"assigned",
+	"assigned-during",
+	"superseded-ready",
+	"expired-ready",
 	"rollback",
 	"committed",
 	"withdraw-before",
 	"withdraw-after",
 	"lost-proof",
+	"quiet-lost-proof",
 	"expired",
 	"newer",
 	"cancelled",
@@ -81,12 +85,18 @@ for (const trial of [
 								},
 								async decide(input) {
 									calls++;
+									if (
+										trial === "superseded-ready" &&
+										JSON.parse(input.body).current === "West" &&
+										input.revision === digest(input.body)
+									)
+										return { actual: 1, note: "West" };
 									if (input.body !== body || input.revision !== change.id)
 										throw Error("Wrong source");
 									if (trial === "withdraw-after")
 										await client`update identity_source set active=false`;
 									if (trial === "expired") time += 200000;
-									if (trial === "lost-proof")
+									if (trial.endsWith("lost-proof"))
 										await client`delete from snapshot`;
 									if (trial === "cancelled")
 										await new Billing(client).cancel(e);
@@ -100,7 +110,7 @@ for (const trial of [
 									}
 									return {
 										actual: trial === "unknown-usage" ? Number.NaN : 1,
-										note: "East",
+										note: trial === "quiet-lost-proof" ? null : "East",
 									};
 								},
 							},
@@ -121,6 +131,18 @@ for (const trial of [
 					wakes: [batch],
 				} = await a.receive(change, sign(change));
 				expect((await a.dispatch(signal, "request")).status).toBe("idle");
+				if (trial === "assigned-during") {
+					await db`create function assign() returns trigger language plpgsql as $$ begin
+ insert into commitment_goal(person_id,workspace_id,goal_id,mandate,deadline,resource,ceiling)
+ select person_id,workspace_id,goal_id,'{}',now()+interval '1 minute','tokens',1 from identity_authority;
+ return new; end $$`;
+					await db`create trigger assign after insert on worker_discovery for each row execute function assign()`;
+					expect((await a.dispatch(signal)).status).toBe("denied");
+					expect(await db`select * from worker_discovery`).toHaveLength(0);
+					expect((await events.discover(e))?.batch).toBe(batch);
+					expect(calls).toBe(0);
+					return;
+				}
 				if (trial === "assigned") {
 					await new Goals(db).create(
 						direct,
@@ -162,22 +184,49 @@ for (const trial of [
 				expect((await replacement.receive(change, sign(change))).wakes).toEqual(
 					[],
 				);
+				if (trial.endsWith("-ready")) {
+					if (trial === "expired-ready") time += 200000;
+					else {
+						const nextBody = JSON.stringify({ current: "West" });
+						const next = { ...change, id: digest(nextBody), version: 3 };
+						await fresh`insert into snapshot values(${next.id},${nextBody})`;
+						await replacement.receive(next, sign(next));
+						expect((await replacement.dispatch(signal)).status).toBe("noted");
+					}
+					expect((await replacement.dispatch(signal)).status).toBe("idle");
+					const final = await reopen();
+					const [stale] =
+						await final`select state,note,operation from worker_discovery where batch=${batch}`;
+					expect(stale).toEqual({
+						state: "obsolete",
+						note: null,
+						operation: null,
+					});
+					expect(calls).toBe(trial === "expired-ready" ? 0 : 1);
+					return;
+				}
 				const success = trial === "rollback" || trial === "committed";
 				const pending = [
 					"lost-proof",
+					"quiet-lost-proof",
 					"unknown-usage",
 					"withdraw-before",
 				].includes(trial);
 				expect((await replacement.dispatch(signal)).status).toBe(
 					success ? "noted" : pending ? "pending" : "withheld",
 				);
-				if (success || trial === "unknown-usage" || trial === "lost-proof")
+				if (
+					success ||
+					trial === "unknown-usage" ||
+					trial.endsWith("lost-proof")
+				)
 					expect((await agent(fresh).dispatch(signal)).status).toBe(
 						success ? "idle" : "pending",
 					);
 				const final = await reopen();
 				const [proof] =
 					await final`select w.revision,w.note,w.state,r.state as billing,r.spent from worker_discovery w left join billing_receipts r on r.operation_id=w.operation where w.batch=${batch}`;
+				if (trial.endsWith("lost-proof")) expect(proof.state).toBe("pending");
 				expect(proof.revision).toBe(change.id);
 				expect(proof.note).toBe(success ? "East" : null);
 				const before = trial === "withdraw-before";

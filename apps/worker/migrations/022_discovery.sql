@@ -7,8 +7,8 @@ create table worker_discovery (
     revision text not null,
     version integer not null,
     operation text unique references billing_receipts(operation_id),
-    state text not null default 'ready' check (state in ('ready','started','done','withheld','pending')),
+    state text not null default 'ready' check (state in ('ready','obsolete','started','done','withheld','pending')),
     note text,
-    check ((state = 'ready') = (operation is null)),
+    check ((state in ('ready','obsolete')) = (operation is null)),
     check (note is null or (state = 'done' and octet_length(note) between 1 and 4096))
 );

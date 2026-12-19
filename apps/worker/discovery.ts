@@ -50,10 +50,27 @@ export async function discover(
 	) => tx`s.person_id=${source.personId} and s.workspace_id=${source.workspaceId}
  and s.goal_id=${source.goalId} and s.source=${source.sourceId} and s.grant_revision=${source.grantRevision}
  and s.kind='discovery'`;
-	async function current(tx: TransactionSQL, w: Work) {
+	async function eligible(tx: TransactionSQL, expiry = Infinity) {
 		const a = await pin(tx, direct, true);
 		const b = await pin(tx, source);
-		if (!a.initiative || !b.initiative) return false;
+		const [row] =
+			await tx`select clock_timestamp() as now,exists(select from commitment_goal
+ where person_id=${direct.personId} and workspace_id=${direct.workspaceId} and goal_id=${direct.goalId} and status='active') as assigned`;
+		return (
+			a.initiative &&
+			b.initiative &&
+			!row.assigned &&
+			Math.max(row.now.getTime(), Date.now(), clock().getTime()) <
+				Math.min(
+					expiry,
+					a.mandateExpiresAt.getTime(),
+					b.mandateExpiresAt.getTime(),
+					a.sessionExpiresAt?.getTime() ?? Infinity,
+					b.sessionExpiresAt?.getTime() ?? Infinity,
+				)
+		);
+	}
+	async function current(tx: TransactionSQL, w: Work) {
 		// Take the intake lock before opening the proof snapshot. Even a gapped
 		// change can invalidate the old snapshot without advancing the cursor.
 		await tx`select s.id from personal_commitment s join personal_batch b on b.subscription=s.id
@@ -67,50 +84,62 @@ export async function discover(
  and s.resource=${w.resource} and c.event_id=${w.revision} and c.version=${w.version}
  and not exists(select from personal_change n where n.person_id=s.person_id and n.workspace_id=s.workspace_id
  and n.goal_id=s.goal_id and n.source=s.source and n.grant_revision=s.grant_revision and n.resource=s.resource and n.version>c.version)
- and not exists(select from commitment_goal g where g.person_id=s.person_id and g.workspace_id=s.workspace_id and g.goal_id=s.goal_id and g.status='active')
  for share of b,ev,c`;
 		if (!proof) return false;
-		const [time] = await tx`select clock_timestamp() as now`;
-		return (
-			Math.max(time.now.getTime(), Date.now(), clock().getTime()) <
-			Math.min(
-				proof.expires_at.getTime(),
-				a.mandateExpiresAt.getTime(),
-				b.mandateExpiresAt.getTime(),
-				a.sessionExpiresAt?.getTime() ?? Infinity,
-				b.sessionExpiresAt?.getTime() ?? Infinity,
-			)
-		);
+		return eligible(tx, proof.expires_at.getTime());
 	}
-	const work = await db.begin(async (tx) => {
-		signal.throwIfAborted();
-		await pin(tx, direct, true);
-		const events = new Events(joined(tx), key, clock);
-		const claim = await events.discover(source);
-		if (claim) {
-			const { changes } = await events.evidence(source, claim.batch);
-			const latest = changes.at(-1);
-			if (!latest || latest.version !== claim.cursor)
-				throw Error("Missing discovery evidence");
-			await tx`insert into worker_discovery(batch,revision,version,agent_id,agent_revision)
+	const denied = new ExecutionDenied();
+	const work = await db
+		.begin(async (tx) => {
+			signal.throwIfAborted();
+			if (!(await eligible(tx))) return;
+			const events = new Events(joined(tx), key, clock);
+			const claim = await events.discover(source);
+			if (claim) {
+				const { changes } = await events.evidence(source, claim.batch);
+				const latest = changes.at(-1);
+				if (!latest || latest.version !== claim.cursor)
+					throw Error("Missing discovery evidence");
+				await tx`insert into worker_discovery(batch,revision,version,agent_id,agent_revision)
  values(${claim.batch},${latest.id},${latest.version},${source.agentId ?? null},${source.agentRevision ?? null})`;
-		}
-		const [row] = await tx<
-			Work[]
-		>`select w.*,s.resource,s.reason from worker_discovery w join personal_batch b on b.id=w.batch
+			}
+			// Retire only provably obsolete, unstarted work. Never drop uncertain starts.
+			const now = new Date(Math.max(Date.now(), clock().getTime()));
+			await tx`with stale as (
+ select w.batch from worker_discovery w join personal_batch b on b.id=w.batch
+ join personal_commitment s on s.id=b.subscription where ${scope(tx)} and w.state='ready'
+ and w.agent_id is not distinct from ${source.agentId ?? null} and w.agent_revision is not distinct from ${source.agentRevision ?? null}
+ and (s.cursor>w.version or s.state='cancelled' or s.expires_at<=greatest(clock_timestamp(),${now}))
+ for update of w skip locked)
+ update worker_discovery w set state='obsolete' from stale where w.batch=stale.batch`;
+			const [row] = await tx<
+				Work[]
+			>`select w.*,s.resource,s.reason from worker_discovery w join personal_batch b on b.id=w.batch
  join personal_commitment s on s.id=b.subscription where ${scope(tx)} and w.state in ('ready','started','pending')
  and w.agent_id is not distinct from ${source.agentId ?? null} and w.agent_revision is not distinct from ${source.agentRevision ?? null}
  order by (w.state='ready' and s.state='active' and s.cursor=w.version and s.expires_at>clock_timestamp()) desc,w.checked_at nulls first,w.batch limit 1 for update of w skip locked`;
-		if (row?.state === "ready")
-			await tx`update worker_discovery set checked_at=clock_timestamp() where batch=${row.batch} and state='ready'`;
-		signal.throwIfAborted();
-		return row;
-	});
+			if (row?.state === "ready")
+				await tx`update worker_discovery set checked_at=clock_timestamp() where batch=${row.batch} and state='ready'`;
+			signal.throwIfAborted();
+			if (claim && !(await eligible(tx))) throw denied;
+			return row;
+		})
+		.catch((error) => {
+			if (error instanceof ExecutionDenied) return denied;
+			throw error;
+		});
+	if (work instanceof ExecutionDenied) return "denied";
 	if (!work) return "idle";
 	if (work.state !== "ready") return "pending";
 	const { batch, revision, resource, reason } = work;
 	const operation = `discovery/${batch}`;
-	if (!(await db.begin((tx) => current(tx, work)))) return "pending";
+	const authorized = async (tx: TransactionSQL) => {
+		return current(tx, work).catch((error) => {
+			if (error instanceof ExecutionDenied) return false;
+			throw error;
+		});
+	};
+	if (!(await db.begin(authorized))) return "pending";
 	signal.throwIfAborted();
 	const body = await adapter.read(revision);
 	if (!matches(body, revision)) return "pending";
@@ -143,16 +172,11 @@ export async function discover(
 		});
 	if (started === "budget") return "budget";
 	if (!started) return "pending";
-	async function authorized(tx: TransactionSQL) {
-		return current(tx, work).catch((error) => {
-			if (error instanceof ExecutionDenied) return false;
-			throw error;
-		});
-	}
 	const contact =
 		(await db.begin(async (tx) => {
 			const [receipt] =
-				await tx`select 1 from billing_receipts where operation_id=${operation} and state='started' and not invalid for share`;
+				await tx`select 1 from billing_receipts where operation_id=${operation} and state='started' and not invalid
+ and not exists(select from billing_cancellations where person_id=${source.personId} and workspace_id=${source.workspaceId} and goal_id=${source.goalId}) for share`;
 			return !!receipt && (await authorized(tx));
 		})) && !signal.aborted;
 	let result: Awaited<ReturnType<Discovery["decide"]>> | undefined;
@@ -189,11 +213,10 @@ export async function discover(
 			!note.includes("\0") &&
 			!/[\uD800-\uDFFF]/u.test(note));
 	const proof =
-		note === null ||
-		(contact &&
-			!signal.aborted &&
-			(await db.begin(authorized)) &&
-			matches(await adapter.read(revision).catch(() => null), revision));
+		contact &&
+		!signal.aborted &&
+		(await db.begin(authorized)) &&
+		matches(await adapter.read(revision).catch(() => null), revision);
 	return db.begin(async (tx) => {
 		const billing = ledger(tx);
 		const receipt = await billing.reconcile(source, operation, {
