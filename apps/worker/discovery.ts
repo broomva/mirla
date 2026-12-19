@@ -63,7 +63,11 @@ export async function discover(
 	) => tx`s.person_id=${source.personId} and s.workspace_id=${source.workspaceId}
  and s.goal_id=${source.goalId} and s.source=${source.sourceId} and s.grant_revision=${source.grantRevision}
  and s.kind='discovery'`;
-	async function eligible(tx: TransactionSQL, expiry = Infinity) {
+	async function eligible(
+		tx: TransactionSQL,
+		expiry = Infinity,
+		requireNotify = false,
+	) {
 		const a = await pin(tx, direct, true);
 		const b = await pin(tx, source);
 		const [row] =
@@ -72,6 +76,7 @@ export async function discover(
 		return (
 			a.initiative &&
 			b.initiative &&
+			(!requireNotify || (a.notify && b.notify)) &&
 			!row.assigned &&
 			Math.max(row.now.getTime(), Date.now(), clock().getTime()) <
 				Math.min(
@@ -83,7 +88,7 @@ export async function discover(
 				)
 		);
 	}
-	async function current(tx: TransactionSQL, w: Work) {
+	async function current(tx: TransactionSQL, w: Work, requireNotify = false) {
 		// Take the intake lock before opening the proof snapshot. Even a gapped
 		// change can invalidate the old snapshot without advancing the cursor.
 		await tx`select s.id from personal_commitment s join personal_batch b on b.subscription=s.id
@@ -99,7 +104,7 @@ export async function discover(
  and n.goal_id=s.goal_id and n.source=s.source and n.grant_revision=s.grant_revision and n.resource=s.resource and n.version>c.version)
  for share of b,ev,c`;
 		if (!proof) return false;
-		return eligible(tx, proof.expires_at.getTime());
+		return eligible(tx, proof.expires_at.getTime(), requireNotify);
 	}
 	const denied = new ExecutionDenied();
 	const work = await db
@@ -163,8 +168,8 @@ export async function discover(
 		maximum,
 	);
 	const operation = request.operationId;
-	const authorized = async (tx: TransactionSQL) => {
-		return current(tx, work).catch((error) => {
+	const authorized = async (tx: TransactionSQL, requireNotify = false) => {
+		return current(tx, work, requireNotify).catch((error) => {
 			if (error instanceof ExecutionDenied) return false;
 			throw error;
 		});
@@ -202,17 +207,15 @@ export async function discover(
 		});
 	if (started === "budget") return "budget";
 	if (!started) return "pending";
-	async function canNotify(tx: TransactionSQL) {
-		return (
-			(await pin(tx, direct, true)).notify && (await pin(tx, source)).notify
-		);
-	}
 	const permission = await db.begin(async (tx) => {
 		const [receipt] =
 			await tx`select 1 from billing_receipts where operation_id=${operation} and state='started' and not invalid
  and not exists(select from billing_cancellations where person_id=${source.personId} and workspace_id=${source.workspaceId} and goal_id=${source.goalId}) for share`;
-		if (!receipt || !(await authorized(tx))) return null;
-		return { notifyAllowed: !!adapter.ownerDecision && (await canNotify(tx)) };
+		if (!receipt) return null;
+		const notifyAllowed =
+			!!adapter.ownerDecision && (await authorized(tx, true));
+		if (!notifyAllowed && !(await authorized(tx))) return null;
+		return { notifyAllowed };
 	});
 	const contact = permission !== null && !signal.aborted;
 	const snapshot = { revision, resource, reason, body };
@@ -281,11 +284,9 @@ export async function discover(
 
 		let outcome =
 			!allowed || signal.aborted ? "withheld" : !proof ? "pending" : "done";
-		if (outcome === "done" && result && Object.hasOwn(result, "ask")) {
+		if (outcome === "done" && result && result.ask !== undefined) {
 			const canAsk = async (client: TransactionSQL) =>
-				(await authorized(client)) &&
-				(await canNotify(client)) &&
-				!signal.aborted;
+				(await authorized(client, true)) && !signal.aborted;
 			outcome =
 				adapter.ownerDecision &&
 				permission?.notifyAllowed &&
@@ -293,7 +294,7 @@ export async function discover(
 				Object.keys(result).every((key) =>
 					["actual", "note", "ask"].includes(key),
 				) &&
-				(await canNotify(tx))
+				(await authorized(tx, true))
 					? await storeDecision(
 							tx,
 							adapter.ownerDecision,

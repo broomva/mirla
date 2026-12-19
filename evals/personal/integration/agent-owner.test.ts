@@ -60,6 +60,21 @@ const denied = { replay: "denied" };
 const longChoice = "W".repeat(129);
 
 const cases: readonly Row[] = [
+	[
+		"optional ask omitted by value",
+		"useful",
+		async () => ({ note: moved, ask: undefined }),
+		[obs("East")],
+		"noted",
+		{ note: moved },
+	],
+	[
+		"missing note field",
+		"ambiguous",
+		async () => ({ ask: ew }) as Proposal,
+		[closed],
+		"withheld",
+	],
 	["ambiguous", undefined, adaptive, [closed], "requested", reqEw],
 	["concurrent", "concurrent", adaptive, [closed], "requested", reqEw],
 	["swapped", "swapped", adaptive, [swapped], "requested", { choices: sw }],
