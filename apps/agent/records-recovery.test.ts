@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { call, scripted, wait } from "../worker/handoff";
 import { createAgent } from "./index";
+import { runAgentQuestion } from "./question-replay";
 import { runAgentRecords } from "./records-replay";
 
 for (const trial of [
@@ -117,3 +118,88 @@ test("record tools cannot accompany an isolated file service", () => {
 		),
 	).toThrow("Expected an isolated file reader");
 });
+
+for (const kind of ["yield", "answer", "call", "effort"] as const) {
+	test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+		`withhold projected text in saved ${kind} decisions`,
+		async () => {
+			let attempted = false;
+			const r = await runAgentRecords(() =>
+				scripted((c) => {
+					if (!c.evidence.length) return call("records.discover", {});
+					const e = JSON.parse(c.evidence.at(-1) ?? "{}");
+					if (!e.opened)
+						return call("records.open", { discovery: e.discovery });
+					if (attempted) return wait;
+					attempted = true;
+					expect(e.assertion).toBe("East gate only");
+					if (kind === "call")
+						return call("workspace.projects", { copy: e.assertion });
+					if (kind === "yield") return { kind, question: e.assertion };
+					if (kind === "answer") return { kind, text: e.assertion };
+					return { kind, level: e.assertion };
+				}),
+			);
+			expect(attempted).toBe(true);
+			expect(r.status).toBe("waiting");
+			expect(r.reads).toBe(0);
+			expect(JSON.stringify(r)).not.toContain("East gate only");
+		},
+		20000,
+	);
+}
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"denied peer confirmation leaves a separately approved record readable after restart",
+	async () => {
+		const views: string[][] = [];
+		const r = await runAgentQuestion(
+			(role) =>
+				scripted((c) => {
+					if (role === "peer") return { kind: "answer", text: "confirm" };
+					views.push(c.evidence);
+					if (role === "replacement") return wait;
+					if (!c.evidence.length) return call("records.ask", {});
+					if (c.evidence.length === 1) return call("records.discover", {});
+					if (c.evidence.length === 2)
+						return call("records.open", {
+							discovery: JSON.parse(c.evidence[1]).discovery,
+						});
+					return wait;
+				}),
+			"independentRecords",
+		);
+		expect(r.attempts).toHaveLength(1);
+		expect(r.questions).toHaveLength(1);
+		expect(views).toHaveLength(5);
+		expect(JSON.parse(views[3][0]).assertion).toBe("East gate only");
+		expect(JSON.parse(views[3][2]).assertion).toBe("East gate only");
+		expect(views[4]).toEqual([
+			"No verified peer confirmation",
+			"Earlier shared finding",
+			views[3][2],
+		]);
+		expect(
+			r.ledger.filter((b) => b.capability === "records.open"),
+		).toHaveLength(1);
+		expect(r.ledger.length).toBe((r.before?.ledger.length ?? 0) + 1);
+		expect(r.ledger.every((b) => b.held === 0)).toBe(true);
+	},
+	20000,
+);
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"discovery cannot specify a reader",
+	async () => {
+		let calls = 0;
+		const r = await runAgentRecords(() =>
+			scripted((c) => {
+				if (!calls++) return call("records.discover", { reader: "another" });
+				expect(c.evidence).toEqual(["No verified shared finding"]);
+				return wait;
+			}),
+		);
+		expect(calls).toBe(2);
+		expect(r.receipts).toHaveLength(0);
+	},
+	20000,
+);

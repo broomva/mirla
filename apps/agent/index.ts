@@ -237,7 +237,9 @@ export function createAgent(
 				const runtime = question
 					? withQuestion(db, bound, question, base)
 					: base;
-				return hasRecords ? withRecords(db, bound, records, runtime) : runtime;
+				return hasRecords
+					? withRecords(db, bound, records, runtime, base.policy)
+					: runtime;
 			},
 		},
 		execution,

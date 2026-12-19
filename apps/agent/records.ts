@@ -28,6 +28,7 @@ export function withRecords(
 	turn: Turn,
 	scope: AgentRecords | undefined,
 	local: ReturnType<Host["start"]>,
+	hostPolicy: ReturnType<Host["start"]>["policy"],
 ) {
 	const tools = new Map(local.tools);
 	if (scope)
@@ -52,6 +53,8 @@ export function withRecords(
 				},
 			}));
 		}
+	// Read authorization comes from the host. The stacked peer guard still
+	// checks dependent proposals, but a peer gap cannot revoke direct access.
 	async function permitted(
 		name: string,
 		input: string,
@@ -60,7 +63,7 @@ export function withRecords(
 	) {
 		return (
 			c.capabilities.includes(name) &&
-			(await local.policy(
+			(await hostPolicy(
 				{ kind: "call", name, input },
 				structuredClone(c),
 				s,
@@ -91,6 +94,37 @@ export function withRecords(
 		},
 		{
 			marker: recordEvidence,
+			// Model decisions are journaled before policy runs, including denied replies.
+			// After exposure, rebuild only choices with no free-form data channel.
+			journal(decision, marker) {
+				if (decision.kind === "answer")
+					return { kind: "answer", text: "Delivery disabled" };
+				if (decision.kind === "call") {
+					const { name, input } = decision;
+					if (name === open) {
+						const discovery = parseRecordMarker(marker)?.ref.discovery;
+						return {
+							kind: "call",
+							name: open,
+							input:
+								discovery && handle(input) === discovery
+									? JSON.stringify({ discovery })
+									: "{}",
+						};
+					}
+					if (
+						tools.has(name) &&
+						/^[ \t\r\n]*\{[ \t\r\n]*\}[ \t\r\n]*$/.test(input)
+					)
+						return { kind: "call", name, input: "{}" };
+				}
+				if (
+					decision.kind === "effort" &&
+					local.model.levels.has(decision.level)
+				)
+					return { kind: "effort", level: decision.level };
+				return { kind: "yield", question: "Await further evidence" };
+			},
 			unavailable,
 			changed: "Shared finding unavailable",
 			redact: (item) =>

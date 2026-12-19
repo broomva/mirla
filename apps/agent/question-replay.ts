@@ -28,6 +28,7 @@ export type Trial =
 	| "withdraw"
 	| "expired"
 	| "policy"
+	| "independentRecords"
 	| "fallback"
 	| "fallbackApproval"
 	| "resumeRead"
@@ -89,6 +90,9 @@ export async function runAgentQuestion(fresh: Fresh, trial: Trial = "recover") {
 			if (savedRead || trial === "fallback" || trial === "fallbackApproval") {
 				await db`update commitment_task set assignment=jsonb_set(assignment,'{capabilities}',(assignment->'capabilities')||'["workspace.projects"]'::jsonb) where id=${task}`;
 			}
+			assert(peer.agentId);
+			const author = peer.agentId;
+			const both = trial === "independentRecords";
 			const initial = await publish("venue", "Juniper");
 			const deadline = new Date(Date.now() + 120000);
 			await subscribeFinding(
@@ -188,7 +192,7 @@ export async function runAgentQuestion(fresh: Fresh, trial: Trial = "recover") {
 								policy: async (p) => {
 									if (p.kind !== "call") return "allow";
 									if (
-										trial === "policy" &&
+										(trial === "policy" || both) &&
 										replacement &&
 										p.name === "records.ask"
 									)
@@ -206,7 +210,15 @@ export async function runAgentQuestion(fresh: Fresh, trial: Trial = "recover") {
 						},
 					},
 					root,
-					trial === "default" ? services : { ...sources, question },
+					trial === "default"
+						? services
+						: {
+								...sources,
+								question,
+								records: both
+									? { ...fact, projectId: team.project, author }
+									: undefined,
+							},
 				);
 				return agent.dispatch(AbortSignal.timeout(15000));
 			}
@@ -263,7 +275,12 @@ export async function runAgentQuestion(fresh: Fresh, trial: Trial = "recover") {
 					await db`update worker_peer_decision set operation=null`;
 				assert(await new Goals(db).wake(root, task, 1, "review/use"));
 			}
-			const { status } = await dispatch(interrupt || savedRead);
+			if (both) {
+				assert.equal((await dispatch()).status, "waiting");
+				before = await inspect();
+				assert(await new Goals(db).wake(root, task, 1, "records/resume"));
+			}
+			const { status } = await dispatch(interrupt || savedRead || both);
 			const after = await inspect();
 			if (reviewAgain) {
 				const [stored] =
@@ -288,6 +305,11 @@ export async function runAgentQuestion(fresh: Fresh, trial: Trial = "recover") {
 				peer: peer.agentId,
 			};
 		},
-		{ questions: true, privateNote: secret, localNotice: trial === "answer" },
+		{
+			recordReads: trial === "independentRecords",
+			questions: true,
+			privateNote: secret,
+			localNotice: trial === "answer",
+		},
 	);
 }
