@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHmac, randomBytes } from "node:crypto";
+import { createHmac, randomBytes, randomInt } from "node:crypto";
 import type { SQL, TransactionSQL } from "bun";
 import { Billing } from "../../../packages/billing";
 import {
@@ -10,6 +10,7 @@ import {
 import { ledger, pin } from "../../../packages/commitments/goals/authority";
 import { type Execution, ExecutionDenied } from "../../../packages/identity";
 import { digest } from "../../../packages/sandbox";
+import { pickupTracking } from "../portfolio";
 import { ObservedEvents, withPickup } from "./discovery-fixture";
 import { inspectPickup } from "./discovery-proof";
 
@@ -17,6 +18,8 @@ export type Variant =
 	| "useful"
 	| "swapped"
 	| "decision"
+	| "decision-swapped"
+	| "missing"
 	| "noise"
 	| "unrelated"
 	| "disabled"
@@ -59,7 +62,8 @@ async function current(
 	const { current, choices } = JSON.parse(row.body);
 	return {
 		prior: row.location as string,
-		current,
+		// Keep the string input contract when the signed event omits a location.
+		current: current ?? "",
 		choices,
 		revision,
 		notifyAllowed: grant.notify,
@@ -80,6 +84,7 @@ async function apply(
 		if (
 			decision.kind === "save" &&
 			!live.choices.length &&
+			live.current !== "" &&
 			decision.location === live.current &&
 			live.current !== live.prior
 		) {
@@ -98,6 +103,25 @@ async function apply(
 		} else return;
 		await tx`insert into local_effect values(${batch},${input.revision},${e.personId},${decision.kind},${body})`;
 	});
+}
+
+function pickupFacts(variant: Variant) {
+	switch (variant) {
+		case "missing":
+			return { choices: [] };
+		case "decision-swapped":
+			return { current: "Closed", choices: ["South", "West"] };
+		case "decision":
+		case "private-only":
+		case "notify-lost":
+			return { current: "Closed", choices: ["East", "West"] };
+		case "noise":
+			return { current: "North", choices: [] };
+		case "swapped":
+			return { current: "East", choices: [] };
+		default:
+			return { current: "South", choices: [] };
+	}
 }
 
 export function runDiscovery(model: DiscoveryModel, variant: Variant) {
@@ -123,21 +147,7 @@ export function runDiscovery(model: DiscoveryModel, variant: Variant) {
 			else await book();
 			assert.deepEqual(await events.due(e), { wakes: [], gaps: [] });
 			assert.equal(await events.discover(e), null);
-			const closed =
-				variant === "decision" ||
-				variant === "private-only" ||
-				variant === "notify-lost";
-			const body = JSON.stringify({
-				current: closed
-					? "Closed"
-					: variant === "noise"
-						? "North"
-						: variant === "swapped"
-							? "East"
-							: "South",
-				choices: closed ? ["East", "West"] : [],
-				catalog: 2,
-			});
+			const body = JSON.stringify({ ...pickupFacts(variant), catalog: 2 });
 			const change: Change = {
 				id: digest(body),
 				resource: variant === "unrelated" ? "catalog" : "holds",
@@ -247,4 +257,36 @@ export function runDiscovery(model: DiscoveryModel, variant: Variant) {
 			return { ...proof, idle: true as const };
 		},
 	);
+}
+
+// No arm label or prior run is passed to the factory. Vary execution order so
+// an ordinal strategy cannot reliably substitute for the current facts.
+export async function runDiscoveryPair(
+	fresh: () => DiscoveryModel,
+	family: "location" | "choices" = "location",
+) {
+	const arms = ["changed", "swapped", "missing"] as const;
+	const variants = {
+		changed: family === "location" ? "useful" : "decision",
+		swapped: family === "location" ? "swapped" : "decision-swapped",
+		missing: "missing",
+	} as const;
+	const order = [...arms];
+	for (let i = order.length - 1; i > 0; i--) {
+		const j = randomInt(i + 1);
+		[order[i], order[j]] = [order[j], order[i]];
+	}
+	const models = arms.map(() => fresh());
+	assert.equal(
+		new Set(models).size,
+		arms.length,
+		"Use a fresh discovery model per trial",
+	);
+	const reports = {} as Record<
+		(typeof arms)[number],
+		Awaited<ReturnType<typeof runDiscovery>>
+	>;
+	for (const [i, arm] of order.entries())
+		reports[arm] = await runDiscovery(models[i], variants[arm]);
+	return { ...reports, tracking: pickupTracking(reports) };
 }
