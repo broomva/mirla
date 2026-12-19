@@ -28,6 +28,12 @@ import { inspectTravel } from "./travel-evidence";
 import { travelFeedback } from "./travel-guard";
 import { type PeerRun, type PeerTrial, peerJournal } from "./travel-peer";
 import {
+	type Interrupted,
+	interruptLease,
+	PeerInterruption,
+	type RecoveryTrial,
+} from "./travel-peer-recovery";
+import {
 	answerCitation,
 	answerModel,
 	askTool,
@@ -152,6 +158,7 @@ interface RecordRun {
 	trial: QuestionTrial;
 	questions?: boolean;
 	respondent?: PeerRun;
+	recovery?: RecoveryTrial;
 	team?: FindingFixture;
 	secret: string;
 	resume: () => EveModel;
@@ -284,6 +291,24 @@ export async function runTravelPeer(
 			"revoke",
 		].includes(trial),
 	);
+	return exercisePeer(fresh, trial);
+}
+export async function runTravelPeerRecovery(
+	fresh: Parameters<typeof runTravelPeer>[0],
+	trial: RecoveryTrial = "recover",
+) {
+	assert(
+		["recover", "missing", "withdraw", "permission", "expired"].includes(trial),
+	);
+	const result = await exercisePeer(fresh, "move", trial);
+	assert(result.interruption);
+	return { ...result, interruption: result.interruption };
+}
+async function exercisePeer(
+	fresh: Parameters<typeof runTravelPeer>[0],
+	trial: PeerTrial,
+	recovery?: RecoveryTrial,
+) {
 	const secret = crypto.randomUUID();
 	const used = new Set<EveModel>();
 	function take(role: Parameters<typeof fresh>[0]) {
@@ -315,6 +340,7 @@ export async function runTravelPeer(
 					secret,
 					questions: true,
 					resume: () => take("resumed"),
+					recovery,
 					respondent: {
 						trial,
 						fresh: () => isolatedModel(take("peer"), secret),
@@ -632,6 +658,11 @@ async function exerciseTravel(
 									records.respondent,
 									observation.evidence,
 									turn.signal,
+									records.recovery
+										? () => {
+												throw new PeerInterruption();
+											}
+										: undefined,
 								);
 							return null;
 						},
@@ -645,6 +676,13 @@ async function exerciseTravel(
 				if (status === "budget" && (solo || trial)) return;
 				assert.equal(status, "waiting");
 			};
+			let interrupted: Interrupted | undefined;
+			if (records?.recovery && project) {
+				await assert.rejects(dispatch(), PeerInterruption);
+				await travelProcess(db, root, source, false);
+				interrupted = await interruptLease(project, records.recovery);
+				replacement = records.resume();
+			}
 			await dispatch();
 			let replayBranch: (() => Promise<unknown>) | undefined;
 			const requests =
@@ -703,6 +741,7 @@ async function exerciseTravel(
 				? {
 						questions: records?.questions,
 						executed: !!records?.respondent,
+						interrupted,
 						team: !solo,
 						records: !!project,
 						resumed: !!replacement,

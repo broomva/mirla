@@ -45,6 +45,11 @@ export async function inspectPeer(
 	assert.deepEqual(r.assignment.inputs, {});
 	assert.deepEqual(r.assignment.capabilities, ["compute", "initiative"]);
 	assert.equal(r.share, q.maximum);
+	if (q.result === null && q.operation === null) {
+		assert.equal(answers, 0);
+		assert.equal(r.spent, spent);
+		return null;
+	}
 	assert.equal(r.operation_id, q.operation);
 	assert.equal(r.spent, spent);
 	if (q.exposed === null) {

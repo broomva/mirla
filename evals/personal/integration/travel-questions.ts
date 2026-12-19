@@ -235,20 +235,57 @@ export async function finishQuestion(
 	peer: PeerRun,
 	evidence: string,
 	signal: AbortSignal,
+	interrupt?: () => never,
 ) {
 	if (!evidence.startsWith('{"asked":')) return;
 	const { asked } = JSON.parse(evidence);
 	const [q] =
-		await s.db`select q.id from agent_peer_question q join commitment_effect f using(operation_id,task) join billing_usage b using(operation_id)
+		await s.db`select q.id,t.fence=${l.fence} as original from agent_peer_question q join agent_finding_turn t using(operation_id,task) join commitment_effect f using(operation_id,task) join billing_usage b using(operation_id)
  where q.operation_id=${asked} and q.task=${l.task} and q.cause=${p.cause} and q.revision=${p.ref.revision} and q.result is null
+ and t.event=q.cause and t.mandate=${l.revision} and f.revision=t.mandate and t.base=${p.team.version} and t.outcome is null
+ and q.requester=${s.root.agentId ?? null} and q.responder=${p.team.peer.agentId ?? null}
  and f.capability='records.ask' and f.evidence::jsonb->>'evidence'=${evidence} and b.state='settled' and not b.invalid and b.spent=0`;
 	if (!q) return;
-	const result = await decidePeer(p, l, q.id, peer, signal, (tx) =>
-		current(tx, s, l, p),
-	);
+	// A replacement replays the settled request through finishCall. Only the
+	// original fence can spend on the peer, even when a receipt is missing.
+	let proposed = false;
+	if (q.original) {
+		proposed =
+			(await decidePeer(p, l, q.id, peer, signal, (tx) =>
+				current(tx, s, l, p),
+			)) === "answer";
+		interrupt?.();
+	}
 	await s.db.begin(async (tx) => {
+		// Follow the worker's goal-before-task lock order during takeover.
+		await tx`select from commitment_goal where id=(select goal from commitment_task where id=${l.task}) for update`;
+		const [live] =
+			await tx`select from commitment_task t join agent_peer_question q on q.task=t.id
+ where t.id=${l.task} and t.fence=${l.fence} and t.revision=${l.revision} and t.execution=${s.root.executionId}
+ and t.lease_end>clock_timestamp() and q.id=${q.id} and q.operation_id=${asked} and q.revision=${p.ref.revision}
+ and q.cause=${p.cause} and q.result is null for update of t,q`;
+		if (!live) return;
+		if (!q.original) {
+			const [proof] =
+				await tx`select f.evidence::jsonb->'decision' as decision from travel_peer j
+ join commitment_task child on child.id=j.task and child.parent=${l.task} and child.revision=${l.revision} and child.state='cancelled'
+ join agent_task a on a.task=j.task and a.receiver=${p.team.peer.executionId} and a.sender=${s.root.executionId}
+ join commitment_effect f on f.operation_id=j.operation and f.task=j.task and f.revision=child.revision and f.capability='compute'
+ join billing_usage b using(operation_id)
+ where j.question=${q.id} and j.revision=${p.ref.revision} and b.state='settled' and b.held=0 and not b.invalid for share of j,child,a,f`;
+			const decision = proof?.decision;
+			if (
+				!decision ||
+				!(
+					(decision.kind === "answer" && typeof decision.text === "string") ||
+					(decision.kind === "yield" && typeof decision.question === "string")
+				)
+			)
+				return;
+			proposed = decision.kind === "answer" && decision.text === "confirm";
+		}
 		const accepted =
-			result === "answer" &&
+			proposed &&
 			(await current(tx, s, l, p)) &&
 			(await confirmedPeer(tx, asked)) &&
 			(await peerFinding(tx, p))?.assertion === s.transit?.finding;

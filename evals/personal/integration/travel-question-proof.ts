@@ -11,6 +11,7 @@ export async function inspectQuestion(
 	revision: string | undefined,
 	citation: string | undefined,
 	executed = false,
+	pending = false,
 ) {
 	const empty = {
 		attempts: 0,
@@ -61,8 +62,11 @@ export async function inspectQuestion(
 			(a: { operation_id: string }) => a.operation_id === q.operation_id,
 		),
 	);
-	assert.equal(turns[0].outcome, answered.length ? "yielded" : "stale");
-	if (!answered.length) assert.equal(q.result, "gap");
+	assert.equal(
+		turns[0].outcome,
+		answered.length ? "yielded" : pending ? null : "stale",
+	);
+	if (!answered.length) assert.equal(q.result, pending ? null : "gap");
 	else {
 		assert.equal(answered[0].operation_id, q.operation_id);
 		assert.equal(answered[0].evidence, answered[0].journal);
