@@ -10,7 +10,7 @@ export class PeerInterruption extends Error {}
 // worker's decision, operation ID or completion frame.
 async function snapshot(db: SQL) {
 	const rows =
-		await db`select q.id as question,q.operation_id as request,q.result,p.task,f.operation_id as operation,b.spent::int,f.evidence,
+		await db`select t.lease_end::text as lease_end,q.deadline::text as deadline,q.id as question,q.operation_id as request,q.result,p.task,f.operation_id as operation,b.spent::int,f.evidence,
  p.operation as linked,p.revision as exposed,q.revision,a.agent_id as actor,t.fence,t.lease_end>clock_timestamp() as live,
  t.checkpoint->>'progress' as progress,x.fence as original,
  exists(select from worker_receipt w where w.operation_id=q.operation_id) as received
@@ -93,8 +93,10 @@ export async function interruptLease(
 			await db`select ceil(extract(epoch from lease_end-clock_timestamp())*1000)::int as ms from commitment_task where id=${task} and fence=${receipt.original}`;
 		assert(live && live.ms > 0 && live.ms <= 5000);
 		await Bun.sleep(live.ms + 20);
-		const [ready] =
-			await db`select q.deadline>clock_timestamp() as current from commitment_task t join agent_peer_question q on q.task=t.id where t.id=${task} and t.fence=${receipt.original} and t.lease_end<=clock_timestamp()`;
+		const [ready] = await db`select q.deadline>clock_timestamp() as current
+ from commitment_task t join agent_peer_question q on q.task=t.id
+ where t.id=${task} and t.fence=${receipt.original} and q.id=${receipt.question}
+ and t.lease_end::text=${row.lease_end} and q.deadline::text=${row.deadline} and t.lease_end<=clock_timestamp()`;
 		assert(ready);
 		assert.equal(ready.current, trial !== "expired");
 		return receipt;
