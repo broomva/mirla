@@ -9,9 +9,11 @@ import {
 } from "../../packages/commitments/goals/authority";
 import { type Execution, matchesFileSource } from "../../packages/identity";
 import { type Runtime, run, type Turn } from "../../packages/runtime";
+import { type Discovery, discover } from "./discovery";
 import { joined, withCommitments } from "./tools";
 
 export interface Host {
+	discovery?: Discovery;
 	targets?: readonly Execution[];
 	db: SQL;
 	clock(): Date;
@@ -102,6 +104,14 @@ export function createWorker(
 		throw Error("Invalid worker scope");
 	const { db, clock, key } = host;
 	const targets = structuredClone(host.targets);
+	const discovery = host.discovery;
+	if (
+		discovery &&
+		(!source ||
+			!Number.isSafeInteger(discovery.maximum) ||
+			discovery.maximum < 1)
+	)
+		throw Error("Invalid discovery configuration");
 	if (targets && !direct.agentId) throw Error("Missing agent assignment");
 	const events = new Events(db, key, clock);
 	return {
@@ -153,7 +163,7 @@ export function createWorker(
 						if (!(now < credentialLimit)) throw new CredentialExpired();
 					}
 					await checkDeadline();
-					if (!goal) return { status: "idle", gaps: [] };
+					if (!goal) return { status: "idle", gaps: [], unassigned: true };
 					async function admit() {
 						const client = joined(tx);
 						const sweep = new Events(client, key, clock);
@@ -204,6 +214,19 @@ export function createWorker(
 					if (error !== elapsed) throw error;
 					return { status: "reassess", gaps: [], claim: undefined };
 				});
+			if ("unassigned" in admission) {
+				const status =
+					discovery && source && mode === "wake"
+						? await discover(
+								{ db, key, clock },
+								direct,
+								source,
+								discovery,
+								signal,
+							)
+						: "idle";
+				return { status, gaps: admission.gaps };
+			}
 			if (!("claim" in admission) || !admission.claim) return admission;
 			const { claim, gaps } = admission;
 			const turn: Turn = {

@@ -1,0 +1,172 @@
+import { expect, test } from "bun:test";
+import { createHmac, randomBytes } from "node:crypto";
+import type { SQL } from "bun";
+import { createAgent } from "../../../apps/agent";
+import { Billing } from "../../../packages/billing";
+import { Events, envelope } from "../../../packages/commitments/events";
+import type { Execution } from "../../../packages/identity";
+import { digest } from "../../../packages/sandbox";
+import { withPickup } from "./discovery-fixture";
+
+for (const trial of [
+	"rollback",
+	"committed",
+	"withdraw-before",
+	"withdraw-after",
+	"lost-proof",
+	"expired",
+	"newer",
+	"cancelled",
+	"unknown-usage",
+]) {
+	test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+		`A38 no assignment restart / ${trial}`,
+		async () =>
+			withPickup(true, false, 1, async (db, e, reopen) => {
+				await db.file(
+					`${import.meta.dir}/../../../apps/worker/migrations/022_discovery.sql`,
+				);
+				const key = randomBytes(32);
+				const [direct] = await db<
+					Execution[]
+				>`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id)
+ select person_id,workspace_id,goal_id,revision,'local' from identity_authority
+ returning execution_id as "executionId",person_id as "personId",workspace_id as "workspaceId",goal_id as "goalId",grant_revision as "grantRevision",source_id as "sourceId"`;
+				const events = new Events(db, () => key);
+				await events.book(e, {
+					kind: "discovery",
+					key: "pickup",
+					resource: "holds",
+					revision: null,
+					cursor: 1,
+					expiresAt: new Date(Date.now() + 180000),
+					reason: "Keep pickup private.",
+				});
+				const body = JSON.stringify({ current: "East" });
+				const change = {
+					id: digest(body),
+					resource: "holds",
+					version: 2,
+					occurredAt: new Date(),
+					parent: null,
+				};
+				const sign = (c: typeof change) =>
+					createHmac("sha256", key).update(envelope(e, c)).digest();
+				await db`insert into snapshot values(${change.id},${body})`;
+				const signal = new AbortController().signal;
+				let calls = 0;
+				let interrupt = true;
+				let time = Date.now();
+				function agent(client: SQL) {
+					return createAgent(
+						{
+							db: client,
+							clock: () => new Date(time),
+							key: () => key,
+							leaseMs: 5000,
+							start() {
+								throw Error("Unexpected task");
+							},
+							discovery: {
+								maximum: 1,
+								async read(revision) {
+									if (interrupt) throw Error("After commit");
+									const [snapshot] =
+										await client`select body from snapshot where revision=${revision}`;
+									if (trial === "withdraw-before")
+										await client`update identity_source set active=false`;
+									return snapshot?.body ?? null;
+								},
+								async decide(input) {
+									calls++;
+									if (input.body !== body || input.revision !== change.id)
+										throw Error("Wrong source");
+									if (trial === "withdraw-after")
+										await client`update identity_source set active=false`;
+									if (trial === "expired") time += 200000;
+									if (trial === "lost-proof")
+										await client`delete from snapshot`;
+									if (trial === "cancelled")
+										await new Billing(client).cancel(e);
+									if (trial === "newer") {
+										const next = { ...change, id: digest("West"), version: 3 };
+										await new Events(client, () => key).ingest(
+											e,
+											next,
+											sign(next),
+										);
+									}
+									return {
+										actual: trial === "unknown-usage" ? Number.NaN : 1,
+										note: "East",
+									};
+								},
+							},
+						},
+						direct,
+						{
+							file: {
+								async export() {
+									throw Error("Unexpected file");
+								},
+							},
+						},
+						e,
+					);
+				}
+				const a = agent(db);
+				const {
+					wakes: [batch],
+				} = await a.receive(change, sign(change));
+				if (trial === "rollback") {
+					await db`create function interrupt() returns trigger language plpgsql as $$ begin raise exception 'Before commit'; end $$`;
+					await db`create trigger interrupt after insert on worker_discovery for each row execute function interrupt()`;
+				}
+				await expect(a.dispatch(signal)).rejects.toThrow(
+					trial === "rollback" ? "Before commit" : "After commit",
+				);
+				const fresh = await reopen();
+				const [row] =
+					await fresh`select claimed,state from personal_batch left join worker_discovery on batch=id where id=${batch}`;
+				expect(row.claimed).toBe(trial !== "rollback");
+				expect(row.state).toBe(trial === "rollback" ? null : "ready");
+				expect(await fresh`select * from billing_receipts`).toHaveLength(0);
+				if (trial === "rollback")
+					await fresh`drop trigger interrupt on worker_discovery`;
+				interrupt = false;
+				const replacement = agent(fresh);
+				expect((await replacement.receive(change, sign(change))).wakes).toEqual(
+					[],
+				);
+				const success = trial === "rollback" || trial === "committed";
+				const pending = [
+					"lost-proof",
+					"unknown-usage",
+					"withdraw-before",
+				].includes(trial);
+				expect((await replacement.dispatch(signal)).status).toBe(
+					success ? "noted" : pending ? "pending" : "withheld",
+				);
+				if (success || trial === "unknown-usage" || trial === "lost-proof")
+					expect((await agent(fresh).dispatch(signal)).status).toBe(
+						success ? "idle" : "pending",
+					);
+				const final = await reopen();
+				const [proof] =
+					await final`select w.revision,w.note,w.state,r.state as billing,r.spent from worker_discovery w left join billing_receipts r on r.operation_id=w.operation where w.batch=${batch}`;
+				expect(proof.revision).toBe(change.id);
+				expect(proof.note).toBe(success ? "East" : null);
+				const before = trial === "withdraw-before";
+				expect(calls).toBe(before ? 0 : 1);
+				expect(proof.billing).toBe(
+					before ? null : trial === "unknown-usage" ? "pending" : "settled",
+				);
+				expect(Number(proof.spent)).toBe(
+					before || trial === "unknown-usage" ? 0 : 1,
+				);
+				expect(await final`select * from commitment_task`).toHaveLength(0);
+				expect(await final`select * from local_effect`).toHaveLength(0);
+			}),
+		15000,
+	);
+}
