@@ -10,6 +10,7 @@ import {
 import { type Execution, matchesFileSource } from "../../packages/identity";
 import { type Runtime, run, type Turn } from "../../packages/runtime";
 import { type Discovery, discover } from "./discovery";
+import { reconcileDiscovery } from "./discovery-usage";
 import { joined, withCommitments } from "./tools";
 
 export interface Host {
@@ -107,6 +108,7 @@ export function createWorker(
 	const configured = host.discovery;
 	const discovery = configured && {
 		maximum: configured.maximum,
+		lookupUsage: configured.lookupUsage?.bind(configured),
 		read: configured.read.bind(configured),
 		decide: configured.decide.bind(configured),
 	};
@@ -120,6 +122,10 @@ export function createWorker(
 	if (targets && !direct.agentId) throw Error("Missing agent assignment");
 	const events = new Events(db, key, clock);
 	return {
+		async reconcileDiscovery(operationId: string) {
+			if (!discovery?.lookupUsage || !source) return "disabled";
+			return reconcileDiscovery(db, source, operationId, discovery.lookupUsage);
+		},
 		async receive(change: Change, signature: Uint8Array) {
 			if (!source) throw Error("No authenticated source");
 			return events.ingest(source, change, signature);
