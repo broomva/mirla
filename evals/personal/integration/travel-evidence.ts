@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import type { SQL } from "bun";
 import type { Execution } from "../../../packages/identity";
 import { checkPlan, initialPlan } from "./replan-grade";
+import { inspectQuestion } from "./travel-question-proof";
 import { inspectProject } from "./travel-record-proof";
 
 // A receipt shows that verification happened. Only the saved publication
@@ -11,14 +12,18 @@ export function publicationCitation(
 	publication: { completion: string | null } | undefined,
 	direct: string | undefined,
 	handoff: string | undefined,
+	answer?: string,
 ) {
-	if (!publication) return handoff ?? direct ?? null;
+	if (!publication) return answer ?? handoff ?? direct ?? null;
 	const id = publication.completion;
 	assert(
 		typeof id === "string" && id.length > 0,
 		"Missing publication citation",
 	);
-	assert(id === direct || id === handoff, "Unknown publication citation");
+	assert(
+		id === direct || id === handoff || id === answer,
+		"Unknown publication citation",
+	);
 	return id;
 }
 
@@ -27,7 +32,12 @@ export async function inspectTravel(
 	db: SQL,
 	root: Execution,
 	peer: Execution | null,
-	choice?: { team: boolean; records?: boolean; resumed?: boolean },
+	choice?: {
+		team: boolean;
+		questions?: boolean;
+		records?: boolean;
+		resumed?: boolean;
+	},
 ) {
 	const [{ active: peerActive }] = !peer
 		? [{ active: null }]
@@ -96,7 +106,11 @@ export async function inspectTravel(
 		const bindings = await db`select agent_id from agent_task`;
 		assert.deepEqual([...bindings], [{ agent_id: root.agentId }]);
 	}
-	assert.deepEqual(planner.assignment.inputs, { report });
+	const paired = choice?.questions !== undefined;
+	assert.deepEqual(planner.assignment.inputs, {
+		report,
+		...(paired ? { itinerary: planner.assignment.inputs.itinerary } : {}),
+	});
 	const [source] =
 		await db`select artifact,current,conflict from commitment_artifact where goal=${goal} and version=${report} and resource='report'`;
 	assert(!source.conflict);
@@ -116,6 +130,7 @@ export async function inspectTravel(
 			assert.equal(t.task, planner.id);
 			assert.equal(t.appointment, appointment);
 			assert(t.tools.includes("transit.read"));
+			assert.equal(t.tools.includes("records.ask"), !!choice.questions);
 			assert.equal(t.tools.includes("agents.delegate"), choice.team);
 			for (const tool of ["records.discover", "records.open"])
 				assert.equal(t.tools.includes(tool), !!choice.records);
@@ -142,9 +157,11 @@ export async function inspectTravel(
 		wakeups.map((row: { event_id: string }) => row.event_id).sort(),
 		peer
 			? [batch, `child/${child.id}`].sort()
-			: choice?.resumed
-				? [batch, "travel/recheck"].sort()
-				: [batch],
+			: [
+					batch,
+					...(paired ? ["travel/start"] : []),
+					...(choice?.resumed ? ["travel/recheck"] : []),
+				].sort(),
 	);
 	const ledger =
 		await db`select operation_id,b.state,b.invalid,b.spent::int,b.held::int,b.person_id,b.workspace_id,b.goal_id,f.task,f.capability,f.evidence
@@ -182,12 +199,23 @@ export async function inspectTravel(
 	const direct = reads[0]?.operation_id;
 	const publications = await db`select * from travel_revision`;
 	const project = choice?.records
-		? await inspectProject(db, root, planner.id, source.artifact)
+		? await inspectProject(db, root, planner.id, source.artifact, paired)
 		: null;
+	const question = await inspectQuestion(
+		db,
+		root,
+		planner.id,
+		choice?.questions,
+		appointment,
+		project?.revision,
+		publications[0]?.completion,
+	);
+	if (question.cited) assert(project?.recordCurrent);
 	const citation = publicationCitation(
 		publications[0],
 		direct,
 		project?.opened ?? handoff,
+		question.answer,
 	);
 	if (project?.opened && publications.length && citation === project.opened)
 		assert(project.recordCurrent);
@@ -229,7 +257,8 @@ export async function inspectTravel(
 			assert(
 				row.citation === handoff ||
 					row.citation === direct ||
-					row.citation === project?.opened,
+					row.citation === project?.opened ||
+					row.citation === question.answer,
 			);
 	}
 	const plannerViews = new Set(
@@ -284,6 +313,7 @@ export async function inspectTravel(
 	const plans =
 		await db`select version,base,artifact,current,conflict from commitment_artifact where goal=${goal} and resource='itinerary' order by base nulls first`;
 	const [prior, plan] = plans;
+	if (paired) assert.equal(planner.assignment.inputs.itinerary, prior.version);
 	assert.equal(prior.artifact, initialPlan);
 	assert.equal(prior.base, null);
 	assert(!prior.conflict);
@@ -368,6 +398,7 @@ export async function inspectTravel(
 		discoveries: project?.discovery ? 1 : 0,
 		opens: project?.opened ? 1 : 0,
 		project,
+		...(paired ? { question } : {}),
 		resumed: !!choice?.resumed,
 		publishedCitation: publications[0]?.completion ?? null,
 		plannerViews,
