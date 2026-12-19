@@ -445,6 +445,30 @@ no peer decision. The [examples](integration/travel-peer.test.ts) exercise
 local deterministic execution and immediate replay. Live model judgment,
 team gains and elapsed silence remain unverified.
 
+### Interrupted peer confirmation recovery (A31, A48)
+
+Run `bun run check evals/personal/integration/travel-peer-recovery.test.ts` with
+disposable PostgreSQL. Call [runTravelPeerRecovery](integration/travel.ts)
+with a fresh deterministic model factory for `planner`, `peer` and `resumed`.
+Have the planner call `records.ask` with `{}`. After peer settlement and child
+closure, [finishQuestion](integration/travel-questions.ts) throws a forced
+exception before confirmation. A separate process must stay idle while the
+original lease is live.
+
+[interruptLease](integration/travel-peer-recovery.ts) checks the pending
+checkpoint and original receipts, applies the trial intervention and forces
+lease expiry. A fresh worker and model in the harness recover the planner
+from that checkpoint. Process death and natural expiry remain untested.
+
+In `recover`, a confirmed answer can support one save. In `missing`, removing
+the operation link leaves `interruption.result` pending and keeps the original
+charge. In `withdraw`, `permission` and `expired`, the disclosure, transit
+permission or question deadline blocks confirmation. Yielding on a gap must
+preserve the prior itinerary. A separate authorized read can support its own
+citation. Compare `interruption`, `peerDecision`, `question`, `ledger` and
+`publishedCitation` in the [examples](integration/travel-peer-recovery.test.ts).
+These checks cover local synthetic recovery and immediate replay only.
+
 ## Local editable invitation (A36)
 
 Run `bun run check evals/personal/integration/creative*.test.ts evals/personal/integration/replan*.test.ts evals/personal/portfolio.test.ts` from the root. Fast checks skip the disposable PostgreSQL worker cases.

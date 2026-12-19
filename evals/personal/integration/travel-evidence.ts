@@ -4,6 +4,7 @@ import type { SQL } from "bun";
 import type { Execution } from "../../../packages/identity";
 import { checkPlan, initialPlan } from "./replan-grade";
 import { inspectPeer } from "./travel-peer-proof";
+import { type Interrupted, inspectInterruption } from "./travel-peer-recovery";
 import { inspectQuestion } from "./travel-question-proof";
 import { inspectProject } from "./travel-record-proof";
 
@@ -37,6 +38,7 @@ export async function inspectTravel(
 		team: boolean;
 		questions?: boolean;
 		executed?: boolean;
+		interrupted?: Interrupted;
 		records?: boolean;
 		resumed?: boolean;
 	},
@@ -163,7 +165,7 @@ export async function inspectTravel(
 			: [
 					batch,
 					...(paired ? ["travel/start"] : []),
-					...(choice?.resumed ? ["travel/recheck"] : []),
+					...(choice?.resumed && !choice.interrupted ? ["travel/recheck"] : []),
 				].sort(),
 	);
 	const ledger =
@@ -204,6 +206,9 @@ export async function inspectTravel(
 	const project = choice?.records
 		? await inspectProject(db, root, planner.id, source.artifact, paired)
 		: null;
+	const interruption = choice?.interrupted
+		? await inspectInterruption(db, choice.interrupted)
+		: undefined;
 	const question = await inspectQuestion(
 		db,
 		root,
@@ -213,6 +218,7 @@ export async function inspectTravel(
 		project?.revision,
 		publications[0]?.completion,
 		choice?.executed,
+		interruption?.result === "pending",
 	);
 	const peerDecision = choice?.executed
 		? await inspectPeer(
@@ -415,6 +421,7 @@ export async function inspectTravel(
 		project,
 		...(paired ? { question } : {}),
 		...(choice?.executed ? { peerDecision } : {}),
+		...(interruption ? { interruption } : {}),
 		resumed: !!choice?.resumed,
 		publishedCitation: publications[0]?.completion ?? null,
 		plannerViews,

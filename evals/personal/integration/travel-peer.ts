@@ -197,10 +197,10 @@ export async function enqueuePeer(
 export async function confirmedPeer(tx: TransactionSQL, id: string) {
 	const [proof] =
 		await tx`select from travel_peer p join agent_peer_question q on p.question=q.id
- join commitment_effect f on f.operation_id=p.operation and f.task=p.task join billing_usage b on b.operation_id=f.operation_id
+ join commitment_effect f on f.operation_id=p.operation and f.task=p.task join billing_receipts b on b.operation_id=f.operation_id
  join agent_task a on a.task=p.task and a.agent_id=q.responder and a.root_id=q.requester
  join commitment_task t on t.id=p.task and t.parent=q.task
  where q.operation_id=${id} and p.revision=q.revision and f.capability='compute' and f.revision=t.revision
- and b.state='settled' and b.held=0 and not b.invalid and f.evidence::jsonb->'decision'='{"kind":"answer","text":"confirm"}'::jsonb for share of p,q,f,a,t`;
+ and b.state='settled' and not b.invalid and f.evidence::jsonb->'decision'='{"kind":"answer","text":"confirm"}'::jsonb for share of p,q,f,a,t,b`;
 	return !!proof;
 }
