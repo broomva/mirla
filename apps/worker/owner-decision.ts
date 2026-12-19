@@ -7,7 +7,7 @@ export interface Snapshot {
 	body: string;
 }
 
-interface Question {
+export interface Question {
 	question: string;
 	choices: string[];
 }
@@ -49,6 +49,10 @@ export async function storeDecision(
 	batch: string,
 	owner: string,
 	authorized: (client: TransactionSQL) => Promise<boolean>,
+	allowRequest?: (
+		client: TransactionSQL,
+		question: Question,
+	) => Promise<boolean>,
 ) {
 	if (!choices(ask)) return "withheld";
 	const denied = Error("Owner decision withheld");
@@ -61,7 +65,8 @@ export async function storeDecision(
 				!choices(current.choices) ||
 				current.choices.length !== ask.length ||
 				!current.choices.every((choice) => ask.includes(choice)) ||
-				!(await authorized(client))
+				!(await authorized(client)) ||
+				(allowRequest && !(await allowRequest(client, current)))
 			)
 				throw denied;
 			const [saved] =

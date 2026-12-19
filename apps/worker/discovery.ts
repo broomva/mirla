@@ -14,12 +14,14 @@ import {
 	type Snapshot,
 	storeDecision,
 } from "./owner-decision";
+import { type OwnerContext, repeatGuard } from "./owner-repeat";
 import { joined } from "./tools";
 
 export interface Discovery {
 	maximum: number;
 	lookupUsage?: UsageLookup;
 	ownerDecision?: OwnerDecision;
+	ownerContext?: OwnerContext;
 	ownerSession?: string;
 	read(revision: string): Promise<string | null>;
 	decide(
@@ -313,6 +315,18 @@ export async function discover(
 							batch,
 							source.personId,
 							canAsk,
+							adapter.ownerContext
+								? repeatGuard(
+										adapter.ownerContext,
+										adapter.ownerDecision,
+										source,
+										batch,
+										work.version,
+										snapshot,
+										matches,
+										canAsk,
+									)
+								: undefined,
 						)
 					: "withheld";
 		} else if (outcome === "done" && !valid) outcome = "pending";

@@ -570,6 +570,8 @@ Run `bun run check evals/personal/integration/agent-resolution*.test.ts` for PA-
 
 The [A31 exit tests](integration/agent-resolution-exit.test.ts) check [historical confirmation](../../apps/worker/owner-resolution.ts) in a fresh process. Run `bun run check evals/personal/integration/agent-resolution*.test.ts`. Expect `unverified` before commit and `recorded` only for the exact committed response. The same choice on a newer unanswered request must stay `unverified`.
 
+For PA-10 and A38, run `bun run check evals/personal/integration/agent-repeat*.test.ts`. The [repeat harness](integration/agent-repeat.ts) exercises optional [`discovery.ownerContext(tx, { resource, reason, revision })`](../../apps/worker/owner-repeat.ts) with `ownerDecision` and migrations 022–024, locking immutable verified facts into a bounded key covering material context including item and deadline without inference. Verify that an exact answered or dismissed repeat within at most 8 preceding contiguous signed snapshots is withheld with no new question, no carryover, no answer exposed and no delivery, while gaps, missing proof, removal, changed facts, missing history alone or older acknowledgements outside the window do not suppress a valid private question.
+
 ## Local constraint recovery (A15, A31)
 
 Run `bun run check evals/personal/integration/constraint-recovery.test.ts evals/personal/portfolio.test.ts packages/context apps/worker/handoff.test.ts packages/delivery`.
