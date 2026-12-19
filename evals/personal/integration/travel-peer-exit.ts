@@ -8,7 +8,7 @@ import type { EveModel } from "../../../packages/runtime";
 import { bounded } from "./constraint-process";
 import type { TravelSettings } from "./travel";
 import { isolatedModel } from "./travel-choice";
-import { interruptLease, type RecoveryTrial } from "./travel-peer-recovery";
+import { type ExitTrial, interruptLease } from "./travel-peer-recovery";
 import type { confirmation } from "./travel-questions";
 import type { Project } from "./travel-records";
 import type { ReportScope } from "./travel-verification";
@@ -20,7 +20,7 @@ interface Setup {
 	scope: Omit<ReportScope, "db" | "key">;
 	route: Omit<Awaited<ReturnType<typeof confirmation>>, "team">;
 	project: string;
-	durableQuestion: boolean;
+	requestDeadline?: string;
 	peerUnits?: number;
 	secret: string;
 }
@@ -35,7 +35,7 @@ const exitCode = 73;
 export async function exitPair(
 	project: Project,
 	path: string,
-	trial: RecoveryTrial,
+	trial: ExitTrial,
 	setup: Setup,
 ) {
 	assert(isAbsolute(path));
@@ -128,7 +128,9 @@ if (import.meta.main) {
 						secret,
 						respondent: {
 							trial: "move",
-							durableQuestion: config.durableQuestion,
+							deadline: config.requestDeadline
+								? new Date(config.requestDeadline)
+								: undefined,
 							fresh: () => {
 								assert(original, "Replacement must never invoke the peer");
 								const respondent = fresh("peer", config.peerUnits);
