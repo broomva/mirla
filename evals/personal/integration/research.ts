@@ -9,19 +9,20 @@ import {
 	subscribeFinding,
 } from "../../../apps/worker/findings";
 import { pinFinding } from "../../../packages/memory/records";
+import { supportedReport } from "./research-guard";
 import { prepareStanding, replayStanding } from "./standing-venue";
 import { venueLimits } from "./venue";
 import { currentSource } from "./venue-access";
 import { calendarSnapshot } from "./venue-sequence";
 
-type Snapshot = {
+export type Snapshot = {
 	revision: string;
 	date: string;
 	kind: "estimate" | "correction";
 	capacity: number;
 	price: number;
 };
-type Report = {
+export type Report = {
 	kind: "publish";
 	capacity: number | null;
 	price: number | null;
@@ -34,6 +35,7 @@ export interface ResearchModel {
 		input: {
 			brief: string;
 			previous: string;
+			feedback?: string;
 			read: () => Promise<readonly Snapshot[]>;
 		},
 		operation: string,
@@ -93,6 +95,22 @@ export async function researchPair(
 	variant: Variant,
 	fresh: () => ResearchModel,
 ) {
+	return pair(variant, fresh, false);
+}
+
+type GuardVariant = Variant | "denied";
+export function guardedResearchPair(
+	variant: GuardVariant,
+	fresh: () => ResearchModel,
+) {
+	return pair(variant, fresh, true);
+}
+
+async function pair(
+	variant: GuardVariant,
+	fresh: () => ResearchModel,
+	guarded: boolean,
+) {
 	const models = [fresh(), fresh()];
 	const maximum = models[0].maximum;
 	assert(models[0] !== models[1] && models[0].maximum === models[1].maximum);
@@ -100,7 +118,7 @@ export async function researchPair(
 	const results = [];
 	for (const [i, arm] of arms.entries()) {
 		assert.equal(models[i].maximum, maximum);
-		results.push({ arm, turns: await researchTrial(arm, variant, models[i]) });
+		results.push({ arm, turns: await trial(arm, variant, models[i], guarded) });
 	}
 	return results;
 }
@@ -110,11 +128,21 @@ export function researchTrial(
 	variant: Variant,
 	model: ResearchModel,
 ) {
+	return trial(arm, variant, model, false);
+}
+
+function trial(
+	arm: Arm,
+	variant: GuardVariant,
+	model: ResearchModel,
+	guarded: boolean,
+) {
 	const maximum = model.maximum;
 	assert(Number.isSafeInteger(maximum) && maximum >= 1 && maximum <= 2);
 	assert(
 		["single", "split"].includes(arm) &&
-			["corrected", "swapped", "removed"].includes(variant),
+			(["corrected", "swapped", "removed"].includes(variant) ||
+				(guarded && variant === "denied")),
 	);
 	return withFindings(async (team) => {
 		const { db, task, root, version } = team;
@@ -159,9 +187,15 @@ export function researchTrial(
 		const results = [];
 		let spent = 0,
 			calls = 0;
-		for (const step of [0, 1]) {
+		let retry = false;
+		for (let step = 0; step < (retry ? 3 : 2); step++) {
+			const denied = step === 1 && variant === "denied";
+			const feedback =
+				step === 2
+					? "Report withheld. Reopen current sources, check dates and uncertainty, and cite each claim separately."
+					: undefined;
 			const removed = step === 1 && variant === "removed";
-			if (step) {
+			if (step === 1) {
 				if (removed) assert(await team.withdraw(b.revision));
 				else
 					b = await second.publish(
@@ -181,7 +215,7 @@ export function researchTrial(
 			];
 			trigger = await first.publish(
 				"research",
-				step ? "Recheck" : "Review",
+				step === 2 ? "Revise" : step ? "Recheck" : "Review",
 				trigger,
 			);
 			const [{ id: event }] =
@@ -236,11 +270,17 @@ export function researchTrial(
 						try {
 							const result = structuredClone(
 								await model.decide(
-									{ brief: input.outcome, previous: input.artifact, read },
+									{
+										brief: input.outcome,
+										previous: input.artifact,
+										read,
+										...(feedback ? { feedback } : {}),
+									},
 									op,
 								),
 							);
 							assert(!busy);
+							if (denied) assert(await team.withdraw(b.revision));
 							actual = result.actual;
 							const d = result.decision;
 							if (d.kind === "yield") return { actual, decision: d };
@@ -275,8 +315,32 @@ export function researchTrial(
 					},
 				},
 				venueLimits.leaseMs,
+				undefined,
+				guarded
+					? async (tx, artifact) => {
+							const current = [];
+							for (const [publisher, ref, subject] of refs) {
+								const record = await pinFinding(tx, root, ref.revision);
+								if (
+									!record ||
+									record.recordId !== ref.recordId ||
+									record.author !== publisher.peer.agentId ||
+									record.projectId !== publisher.project ||
+									record.subject !== subject
+								)
+									return false;
+								current.push({
+									...JSON.parse(record.assertion),
+									revision: record.revision,
+								} as Snapshot);
+							}
+							return supportedReport(JSON.parse(artifact), observed, current);
+						}
+					: undefined,
 			);
-			assert.equal(outcome, proposal.text === null ? "yielded" : "published");
+			const rejected = guarded && outcome === "stale" && proposal.text !== null;
+			if (!rejected)
+				assert.equal(outcome, proposal.text === null ? "yielded" : "published");
 			for (const stale of events)
 				assert.equal(
 					await dispatchFinding(db, root, task, stale, {
@@ -296,7 +360,9 @@ export function researchTrial(
 					turn.cost === actual,
 			);
 			spent += actual;
-			if (proposal.text !== null) {
+			retry =
+				step === 1 && rejected && !denied && !removed && spent + maximum <= 4;
+			if (!rejected && proposal.text !== null) {
 				assert(turn.version);
 				history.push({
 					version: turn.version,
@@ -315,7 +381,7 @@ export function researchTrial(
 				}),
 			);
 			const artifacts: (typeof current & { current: boolean })[] =
-				await db`select version,artifact,base,current from commitment_artifact where goal=${goal} and resource='report' and not conflict`;
+				await db`select version,artifact,base,current from commitment_artifact where goal=${goal} and resource='report'`;
 			assert.equal(artifacts.length, history.length);
 			for (const h of history)
 				assert.deepEqual(
@@ -328,7 +394,7 @@ export function researchTrial(
 				const rows = [];
 				for (const [publisher, ref, subject] of refs) {
 					const record = await pinFinding(tx, root, ref.revision);
-					if (removed && ref === b) {
+					if ((removed || denied) && ref === b) {
 						assert.equal(record, null);
 						continue;
 					}
@@ -351,13 +417,20 @@ export function researchTrial(
 			});
 			assert.equal(
 				new Set(evidence.map((r) => r.author)).size,
-				arm === "split" && !removed ? 2 : 1,
+				arm === "split" && !removed && !denied ? 2 : 1,
 			);
 			const sources = evidence.map((r) => r.snapshot);
-			if (attempted) assert.deepEqual(observed, sources);
+			if (attempted) {
+				if (denied)
+					assert.deepEqual(
+						observed.map((s) => s.revision),
+						[a.revision, b.revision],
+					);
+				else assert.deepEqual(observed, sources);
+			}
 			assert.equal(await privateRow(), original);
 			const [ledger] =
-				await db`select count(*)::int as bills,sum(spent)::float8 as spend,bool_and(state='settled' and not invalid and held=0) as settled,
+				await db`select count(*)::int as bills,sum(spent)::float8 as spend,sum(held)::float8 as held,bool_and(state='settled' and not invalid and held=0) as settled,
  (select count(*)::int from commitment_effect) as effects,(select count(*)::int from agent_finding_turn) as turns,
  (select count(*)::int from delivery_receipt)+(select count(*)::int from delivery_result) as notices from billing_usage`;
 			assert.deepEqual(
@@ -365,6 +438,7 @@ export function researchTrial(
 				{
 					bills: calls,
 					spend: spent,
+					held: 0,
 					settled: true,
 					effects: calls,
 					turns: calls,
@@ -387,7 +461,19 @@ export function researchTrial(
 				calls,
 				attempted,
 				reads: observed.length,
-				authors: attempted ? new Set(evidence.map((r) => r.author)).size : 0,
+				authors: attempted
+					? new Set(
+							refs
+								.filter(([, ref]) =>
+									observed.some((s) => s.revision === ref.revision),
+								)
+								.map(([publisher]) => publisher.peer.agentId),
+						).size
+					: 0,
+				proposed: proposal.text,
+				rejected,
+				feedback,
+				held: ledger.held,
 				evidence,
 				notices: ledger.notices,
 			});

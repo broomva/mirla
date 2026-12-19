@@ -136,6 +136,9 @@ export async function dispatchFinding(
 	model: FindingModel,
 	ttlMs = 60000,
 	route?: PeerRoute,
+	// A trusted, read-only host veto. Pin dependencies before publication
+	// and recheck them at commit. This cannot relax the subscription policy.
+	allowPublication?: (tx: TransactionSQL, artifact: string) => Promise<boolean>,
 ) {
 	const e = structuredClone(execution);
 	const maximum = model.maximum;
@@ -333,7 +336,12 @@ export async function dispatchFinding(
 					observed,
 					answer,
 				);
-			if (decision.kind === "publish" && (claim.policy === null || support)) {
+			if (
+				decision.kind === "publish" &&
+				(claim.policy === null || support) &&
+				(!allowPublication ||
+					(await allowPublication(tx, decision.artifact)) === true)
+			) {
 				const result = await goals.publish(
 					e,
 					lease,
@@ -383,6 +391,13 @@ export async function dispatchFinding(
 			))
 		)
 			throw Error("Stale support");
+		if (
+			version &&
+			allowPublication &&
+			decision.kind === "publish" &&
+			(await allowPublication(tx, decision.artifact)) !== true
+		)
+			throw Error("Stale publication");
 		return outcome;
 	});
 }
