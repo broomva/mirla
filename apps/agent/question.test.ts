@@ -139,3 +139,44 @@ test("isolated file reader rejects a mixed question service", () => {
 		"Expected an isolated file reader",
 	);
 });
+
+for (const trial of ["fallback", "resumeRead", "revokeRead"] as const) {
+	test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+		`independent or checkpointed read ${trial}`,
+		async () => {
+			const seen: Context[] = [];
+			const result = await runAgentQuestion(
+				(role) =>
+					scripted((c) => {
+						if (role === "peer")
+							return {
+								kind: "answer",
+								text: trial === "fallback" ? "decline" : "confirm",
+							};
+						seen.push(c);
+						if (seen.length === 1) return call("records.ask", {});
+						if (seen.length === 2) return call("workspace.projects", {});
+						return wait;
+					}),
+				trial,
+			);
+			expect(result.status).toBe("waiting");
+			expect(result.attempts).toHaveLength(1);
+			expect(JSON.stringify(seen[1]?.evidence)).toContain(
+				trial === "fallback"
+					? "No verified peer confirmation"
+					: "East gate only",
+			);
+			const allowed = trial !== "revokeRead";
+			expect(result.reads).toBe(allowed ? 2 : 0);
+			expect(
+				result.ledger.filter((b) => b.capability === "workspace.projects"),
+			).toHaveLength(Number(allowed));
+			expect(result.ledger.reduce((n, b) => n + b.spent, 0)).toBe(
+				allowed ? 5 : 4,
+			);
+			expect(result.ledger.every((b) => b.held === 0)).toBe(true);
+		},
+		20000,
+	);
+}

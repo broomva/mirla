@@ -28,6 +28,9 @@ export type Trial =
 	| "withdraw"
 	| "expired"
 	| "policy"
+	| "fallback"
+	| "resumeRead"
+	| "revokeRead"
 	| "repeat"
 	| "answer"
 	| "budget"
@@ -56,6 +59,21 @@ export async function runAgentQuestion(fresh: Fresh, trial: Trial = "recover") {
 				await db.file(
 					`${import.meta.dir}/../worker/migrations/021_peer_decision.sql`,
 				);
+			const savedRead = trial === "resumeRead" || trial === "revokeRead";
+			let reads = 0;
+			const sources = {
+				...services,
+				workspace: {
+					...services.workspace,
+					projects: async () => {
+						reads++;
+						return [];
+					},
+				},
+			};
+			if (savedRead || trial === "fallback") {
+				await db`update commitment_task set assignment=jsonb_set(assignment,'{capabilities}',(assignment->'capabilities')||'["workspace.projects"]'::jsonb) where id=${task}`;
+			}
 			const initial = await publish("venue", "Juniper");
 			const deadline = new Date(Date.now() + 120000);
 			await subscribeFinding(
@@ -153,17 +171,22 @@ export async function runAgentQuestion(fresh: Fresh, trial: Trial = "recover") {
 									},
 								},
 								policy: async (p) =>
-									trial === "policy" &&
-									replacement &&
+									savedRead &&
+									!replacement &&
 									p.kind === "call" &&
-									p.name === "records.ask"
-										? "deny"
-										: "allow",
+									p.name === "workspace.projects"
+										? "approval"
+										: trial === "policy" &&
+												replacement &&
+												p.kind === "call" &&
+												p.name === "records.ask"
+											? "deny"
+											: "allow",
 							};
 						},
 					},
 					root,
-					trial === "default" ? services : { ...services, question },
+					trial === "default" ? services : { ...sources, question },
 				);
 				return agent.dispatch(AbortSignal.timeout(15000));
 			}
@@ -203,12 +226,24 @@ export async function runAgentQuestion(fresh: Fresh, trial: Trial = "recover") {
 				// Forced lease expiry only. The next service has no in-memory result.
 				await db`update commitment_task set lease_end=clock_timestamp() where id=${task}`;
 			}
-			const { status } = await dispatch(interrupt);
+			if (savedRead) {
+				assert.equal((await dispatch()).status, "approval");
+				const [stored] =
+					await db`select checkpoint from commitment_task where id=${task}`;
+				assert.equal(
+					JSON.parse(stored.checkpoint.progress).decision.name,
+					"workspace.projects",
+				);
+				if (trial === "revokeRead") assert(await team.withdraw(fact.revision));
+				assert(await new Goals(db).wake(root, task, 1, "review/use"));
+			}
+			const { status } = await dispatch(interrupt || savedRead);
 			const after = await inspect();
 			assert.equal((await dispatch(true)).status, "idle");
 			assert.deepEqual(await inspect(), after);
 			return {
 				...after,
+				reads,
 				before,
 				attempts,
 				prepared,

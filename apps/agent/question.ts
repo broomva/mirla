@@ -78,6 +78,9 @@ export function withQuestion(
 	}
 	// A model adapter guards immediately before contact. Fail its first guard
 	// through the runtime policy so a withdrawn projection releases the hold.
+	// Only a fresh decision made without a projection can establish independence.
+	// A recovered proposal has no such in-memory proof.
+	let independent = false;
 	let exposed: { id: string; value: string } | undefined;
 	return {
 		...local,
@@ -86,14 +89,14 @@ export function withQuestion(
 			const id = tool === name && marker(observation.evidence);
 			if (id)
 				await settlePeerDecision(db, request(id), () => route.prepare(turn));
-			return null;
+			return local.finishCall?.(tool, observation) ?? null;
 		},
 		async policy(proposal, c, s) {
 			if (proposal.kind === "answer") return "deny";
 			const allowed = await local.policy(proposal, c, s);
 			if (allowed !== "allow") return allowed;
 			// A checkpointed tool proposal can outlive the inference that made it.
-			if (proposal.kind === "call" && proposal.name !== name) {
+			if (proposal.kind !== "model" && !independent) {
 				const id = c.evidence.map(marker).reverse().find(Boolean);
 				if (id && !(await read(id, c))) return "deny";
 			}
@@ -113,6 +116,7 @@ export function withQuestion(
 						? (value ?? "No verified peer confirmation")
 						: item,
 				);
+				independent = value === null;
 				if (value) exposed = { id, value };
 				try {
 					const result = yield* local.model.stream({ ...c, evidence }, d);
