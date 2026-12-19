@@ -222,6 +222,10 @@ The solo planner gets both summaries from one scripted publisher in `single` and
 
 Grades follow local storage and process restart. A failed grade can describe a stored answer. This exercise measures synthetic worker behavior, separate from the static A33 probe, benchmark coverage, sealed evaluation, live model trials and any claim of team advantage.
 
+For the opt-in A33 exercise run `bun run check evals/personal/integration/research*.test.ts apps/worker/findings.test.ts`. Use `guardedResearchPair(variant, fresh)` with the same planner contract. The [publication guard](integration/research-guard.ts) requires both approved summaries opened this turn, both current revisions cited per claim, and uncertainty for conflicting prices. The worker rechecks the sources in the write transaction. Compare `proposed`, `rejected`, the retained version and the independently graded report after fresh-process replay. Rejected turns have pending grades and keep the previous report.
+
+A rejected second proposal on `corrected` or `swapped` can receive one new scripted event with bounded `feedback` if the remaining four-unit budget covers the planner maximum. Reopen both sources. The new operation is billed separately. In `removed` the bulletin disappears before reading. In `denied` it is withdrawn between the decision and storage. Neither receives a correction event. Replay simulates a lost acknowledgement after a settled turn. The planner stays in the parent process. Report `single` and `split` separately. Both use scripted publishers and no delivery.
+
 ## Local program repair
 
 Run `bun run check evals/personal/integration/repair.test.ts` with the [local Docker prerequisites](../../packages/sandbox/README.md#local-tests) and disposable PostgreSQL. The service-free path skips these tests. The [A34 runner](integration/repair.ts) accepts `runRepair(computer, model, options)` with a local Computer and a fresh EveModel. Use a pinned image with Node, 15 seconds and 16384 bytes. The default budget is five synthetic units. The scripted examples use three for two decisions and one computer call. The fixture and independent checks are outside that budget.

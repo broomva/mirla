@@ -48,6 +48,69 @@ async function setup({ db, root, task, publish }: Team) {
 describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	"SC3 and SC4 standing findings",
 	() => {
+		test("invalid guard configuration leaves the event unclaimed and uncharged", async () => {
+			await withFindings(async (team) => {
+				const { db, root, task } = team;
+				const { model, event, seen, run, ledger } = await setup(team);
+				await expect(
+					dispatchFinding(
+						db,
+						root,
+						task,
+						event,
+						model,
+						60000,
+						undefined,
+						JSON.parse("null"),
+					),
+				).rejects.toThrow("Invalid publication guard");
+				expect(seen).toHaveLength(0);
+				expect({ ...(await ledger()) }).toEqual({
+					calls: 0,
+					spent: 0,
+					held: 0,
+				});
+				expect(await run()).toBe("published");
+				expect(seen).toHaveLength(1);
+			});
+		});
+		test("a late host veto rolls back the report and never repeats settled inference", async () => {
+			await withFindings(async (team) => {
+				const { db, root, task, version } = team;
+				const { model, event, seen, run, ledger } = await setup(team);
+				const checks: boolean[] = [];
+				await expect(
+					dispatchFinding(
+						db,
+						root,
+						task,
+						event,
+						model,
+						60000,
+						undefined,
+						async (tx, artifact) => {
+							const [row] =
+								await tx`select version,artifact from commitment_artifact where resource='report' and current`;
+							checks.push(row.artifact === artifact);
+							return row.version === version;
+						},
+					),
+				).rejects.toThrow("Stale publication");
+				expect(checks).toEqual([false, true]);
+				expect(await run()).toBe("idle");
+				expect(seen).toHaveLength(1);
+				const rows =
+					await db`select version from commitment_artifact where resource='report'`;
+				expect(rows.map((r: { version: string }) => r.version)).toEqual([
+					version,
+				]);
+				expect({ ...(await ledger()) }).toEqual({
+					calls: 1,
+					spent: 1,
+					held: 0,
+				});
+			});
+		});
 		test("one correction, two contenders, restart after lost publication acknowledgement", async () => {
 			await withFindings(async (team) => {
 				const { db, task, publish, version } = team;
