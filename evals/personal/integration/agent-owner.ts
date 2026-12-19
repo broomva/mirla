@@ -4,6 +4,7 @@ import type { SQL } from "bun";
 import { createAgent } from "../../../apps/agent";
 import type { DiscoveryUsage } from "../../../apps/worker/discovery-usage";
 import type { OwnerDecision } from "../../../apps/worker/owner-decision";
+import { Billing } from "../../../packages/billing";
 import { Events, envelope } from "../../../packages/commitments/events";
 import { type Execution, ExecutionDenied } from "../../../packages/identity";
 import { digest } from "../../../packages/sandbox";
@@ -77,6 +78,35 @@ export function pickupDecision(owner: string): OwnerDecision {
 			choices,
 		};
 	};
+}
+
+export async function preparePickup(
+	db: SQL,
+	source: Execution,
+	key: Uint8Array,
+	limit = 2,
+) {
+	const dir = `${import.meta.dir}/../../../apps/worker/migrations`;
+	for (const f of [
+		"022_discovery",
+		"023_owner_decision",
+		"024_owner_resolution",
+	])
+		await db.file(`${dir}/${f}.sql`);
+	await new Billing(db).setLimit("workspace", "space", "tokens", limit);
+	await db`create table catalog(revision text primary key, available jsonb not null)`;
+	const [direct]: Execution[] =
+		await db`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id) select person_id,workspace_id,goal_id,revision,'local' from identity_authority returning execution_id as "executionId",person_id as "personId",workspace_id as "workspaceId",goal_id as "goalId",grant_revision as "grantRevision",source_id as "sourceId"`;
+	await new Events(db, () => key).book(source, {
+		kind: "discovery",
+		key: "pickup",
+		resource: "holds",
+		revision: null,
+		cursor: 1,
+		expiresAt: new Date(Date.now() + 180_000),
+		reason: "Maintain my library hold.",
+	});
+	return direct;
 }
 
 export async function runOwnerDiscovery(

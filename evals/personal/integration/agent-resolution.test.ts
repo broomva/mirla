@@ -2,18 +2,17 @@ import { expect, test } from "bun:test";
 import { createHmac, randomBytes } from "node:crypto";
 import type { SQL } from "bun";
 import { createAgent } from "../../../apps/agent";
-import { Billing } from "../../../packages/billing";
+
 import type { Change } from "../../../packages/commitments/events";
-import { Events, envelope } from "../../../packages/commitments/events";
+import { envelope } from "../../../packages/commitments/events";
 import type { Execution } from "../../../packages/identity";
 import { digest } from "../../../packages/sandbox";
-import { pickupDecision } from "./agent-owner";
+import { pickupDecision, preparePickup } from "./agent-owner";
 import { withPickup } from "./discovery-fixture";
 
 const Q = "The North branch closed. Where should the hold move?";
 const EW = ["East", "West"];
 const NO_FILE = { file: { export: () => Promise.reject(Error("no read")) } };
-const MIGS = ["022_discovery", "023_owner_decision", "024_owner_resolution"];
 
 type Facts = { current: string | null; choices: string[]; version: number };
 type Res = { batch: string; revision: string; choice: string | null };
@@ -48,29 +47,10 @@ const sign = (k: Uint8Array, e: Execution, c: Change) =>
 const readRes = (db: SQL) =>
 	db`select r.batch,r.revision,r.choice from worker_owner_resolution r left join worker_discovery w using(batch) order by w.version nulls last,r.batch`;
 
-async function prepare(db: SQL, source: Execution, key: Uint8Array) {
-	const dir = `${import.meta.dir}/../../../apps/worker/migrations`;
-	for (const f of MIGS) await db.file(`${dir}/${f}.sql`);
-	await new Billing(db).setLimit("workspace", "space", "tokens", 2);
-	await db`create table catalog(revision text primary key, available jsonb not null)`;
-	const [direct]: Execution[] =
-		await db`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id) select person_id,workspace_id,goal_id,revision,'local' from identity_authority returning execution_id as "executionId",person_id as "personId",workspace_id as "workspaceId",goal_id as "goalId",grant_revision as "grantRevision",source_id as "sourceId"`;
-	await new Events(db, () => key).book(source, {
-		kind: "discovery",
-		key: "pickup",
-		resource: "holds",
-		revision: null,
-		cursor: 1,
-		expiresAt: new Date(Date.now() + 180_000),
-		reason: "Maintain my library hold.",
-	});
-	return direct;
-}
-
 async function runCase([mode, v4Choices, v2Answer, v4Answer]: Case) {
 	await withPickup(true, true, 2, async (db, source, reopen) => {
 		const key = randomBytes(32);
-		const direct = await prepare(db, source, key);
+		const direct = await preparePickup(db, source, key);
 		let calls = 0;
 		const versions: number[] = [];
 		const service = (client: SQL) =>

@@ -111,6 +111,7 @@ export function createWorker(
 		maximum: configured.maximum,
 		ownerSession: configured.ownerSession,
 		ownerDecision: configured.ownerDecision?.bind(configured),
+		ownerContext: configured.ownerContext?.bind(configured),
 		lookupUsage: configured.lookupUsage?.bind(configured),
 		read: configured.read.bind(configured),
 		decide: configured.decide.bind(configured),
