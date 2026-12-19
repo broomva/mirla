@@ -228,9 +228,9 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	},
 );
 
-for (const failure of ["withdraw", "expire"] as const) {
+for (const failure of ["withdraw", "expire", "busy"] as const) {
 	test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
-		`withhold before peer allocation on ${failure}`,
+		`peer allocation guard: ${failure}`,
 		async () => {
 			await withFindings(
 				async (team) => {
@@ -251,7 +251,18 @@ for (const failure of ["withdraw", "expire"] as const) {
 						}),
 						task,
 					);
-					if (failure === "withdraw")
+					if (failure === "busy") {
+						await db.begin(async (tx) => {
+							await tx`select pg_advisory_xact_lock(hashtextextended(${team.peer.agentId},0))`;
+							await settlePeerDecision(db, decision, () => {
+								throw Error("Unexpected allocation while busy");
+							});
+						});
+						const [row] =
+							await db`select result from agent_peer_question where operation_id=${operation}`;
+						expect(row.result).toBeNull();
+					}
+					if (failure !== "expire")
 						expect(await team.withdraw(constraint.revision)).toBe(true);
 					else
 						await db`update agent_peer_question set deadline=clock_timestamp() where operation_id=${operation}`;

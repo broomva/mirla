@@ -68,7 +68,7 @@ async function peerDependency(tx: TransactionSQL, r: PeerDecision) {
 	}
 	const [lock] =
 		await tx`select pg_try_advisory_xact_lock(hashtextextended(${peer.agentId},0)) as acquired`;
-	if (!lock.acquired) return null;
+	if (!lock.acquired) return "busy" as const;
 	const dependency = await pinFinding(tx, root, revision);
 	if (
 		!dependency ||
@@ -98,7 +98,7 @@ export async function admitPeerDecision(
 	if (deadline && !Number.isFinite(deadline.getTime())) return false;
 	if (!(await claim(tx, r))) return false;
 	const scope = await peerDependency(tx, r);
-	if (!scope) return false;
+	if (!scope || scope === "busy") return false;
 	const remaining = await new Goals(joined(tx)).available(root, l);
 	const [row] = await tx`with eligible as (
  select t.id,least(coalesce(${deadline ?? null}::timestamptz,t.lease_end),g.deadline,${scope.source.expiresAt},${scope.dependency.expiresAt},e.expires_at,s.expires_at) as until_at,b.held,t.lease_end
@@ -215,7 +215,7 @@ async function expose(
 		throw error;
 	}
 	const scope = await peerDependency(tx, r);
-	if (!scope) return null;
+	if (!scope || scope === "busy") return null;
 	const { subject, revision, assertion } = scope.dependency;
 	const [exposed] =
 		await tx`update worker_peer_decision j set revision=${revision}
@@ -238,10 +238,11 @@ export async function settlePeerDecision(
 			q.result ||
 			q.outcome ||
 			q.maximum !== null ||
-			!q.timely ||
-			!(await peerDependency(tx, r))
+			!q.timely
 		)
 			return null;
+		const scope = await peerDependency(tx, r);
+		if (!scope || scope === "busy") return null;
 		const work = prepare();
 		const { maximum, outcome } = work;
 		if (!Number.isSafeInteger(maximum) || maximum <= 0)
@@ -300,6 +301,8 @@ export async function settlePeerDecision(
 		const proposed = q.task ? await decision(tx, r, q.id) : false;
 		if (proposed === null) return;
 		const scope = proposed && q.timely && (await peerDependency(tx, r));
+		// Contention is temporary. Leave the original question open for reconciliation.
+		if (scope === "busy") return;
 		const [row] =
 			await tx`update agent_peer_question q set result=case when ${!!scope} and q.deadline>clock_timestamp() then 'answer' else 'gap' end
  from commitment_task t join commitment_goal g on g.id=t.goal
@@ -323,7 +326,7 @@ export async function confirmedPeer(tx: TransactionSQL, r: PeerDecision) {
 	)
 		return null;
 	const scope = await peerDependency(tx, r);
-	if (!scope) return null;
+	if (!scope || scope === "busy") return null;
 	const [row] =
 		await tx`select from worker_receipt w join agent_peer_question q using(operation_id) join commitment_task t on t.id=q.task
  where w.operation_id=${r.operation} and w.evidence=${asked(r)} and t.fence=${r.lease.fence} and least(t.lease_end,q.deadline)>clock_timestamp() for share of w`;
