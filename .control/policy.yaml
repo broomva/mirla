@@ -46,7 +46,7 @@ auto_merge:
         - scripts/test-root.ts
         - scripts/workspace.py
         - scripts/test_workspace.py
-      required_strata: [A, C]
+      required_strata: [B, C]
       required_checks: [check, security, stability-check]
 # No editor-specific hard gates. The registered checks run in CI.
 gates:

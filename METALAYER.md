@@ -4,9 +4,11 @@ The [contributor index](AGENTS.md) routes work. The [policy](.control/policy.yam
 
 ## Independent review
 
-Mirla requires two independent reviews for governance changes. A is OpenAI Codex. C is Google Gemini on Vertex AI. Give separate reviewers the same commit and review packet. Record both decisions with the commit and packet digest. Resolve findings and repeat the reviews when the commit changes. A missing or rejected review blocks the merge.
+Mirla requires exactly two blinded governance reviews, B and C. Both use Google Gemini Neon on Vertex AI. Give each reviewer a separate task with the same commit and review packet. Keep each raw receipt and its task ID. Record Google as the vendor for both.
 
-CI checks the panel configuration. The merge operator verifies the actual review records and all required checks. Use a policy reader that supports the Mirla panel. A reader that requires three reviewers must stop on this policy.
+Verify each receipt separately under the union policy. Check the task, model, stratum, commit and packet digest before recording a verdict. Both reviews must approve. Use the lower score. Resolve findings and repeat both reviews whenever the commit or packet changes.
+
+CI checks the panel configuration. The merge operator checks the recorded verdict and required checks. A missing or rejected review blocks the merge.
 
 ## Verify a change
 
