@@ -472,27 +472,36 @@ These checks cover local synthetic recovery and immediate replay only.
 
 ### Peer confirmation process-exit recovery (A31, A48)
 
-Run `bun run check evals/personal/integration/travel-peer-exit.test.ts` with
-disposable PostgreSQL. Call
+Run `bun run check evals/personal/integration/travel-peer-exit.test.ts apps/worker/peer.test.ts`
+with disposable PostgreSQL. Call
 `runTravelPeerExit(absoluteTrustedLocalModelPath, trial)` in
 [integration/travel.ts](integration/travel.ts) with `recover`, `missing`,
-`withdraw`, `permission` or `expired`. Pass an absolute path to a trusted local deterministic module
-exporting a named `fresh(role)` factory, as in
-[travel-peer-exit-model.ts](integration/travel-peer-exit-model.ts).
+`withdraw`, `permission`, `expired` or `deadline`. Pass an absolute path to a
+trusted local deterministic module exporting a named `fresh(role)` factory, as
+in [travel-peer-exit-model.ts](integration/travel-peer-exit-model.ts).
 
+This exercise uses the worker [peer-decision.ts](../../apps/worker/peer-decision.ts)
+admission and confirmation path with optional migration
+[021_peer_decision.sql](../../apps/worker/migrations/021_peer_decision.sql).
 After peer settlement and child closure, the worker exits with a real
 `process.exit(73)` before confirmation. A separate worker checks for idle
 while the five-second lease is live. After natural expiry, another process
 reopens the durable assignment and recovers the checkpoint. Duplicate replay
 must leave receipts unchanged.
 
-At admission this exercise bounds the question by 60 seconds, the goal and
-the finding. The original lease still gates admission and peer exposure.
-The `expired` control keeps the earlier lease-bound question deadline and
-must yield a gap. In `permission`, removing transit access blocks the answer.
+At admission the worker bounds the question by an optional original request
+deadline (60 seconds in the other process cases), the goal and the finding;
+retries never reset it, and the original lease still gates admission and peer
+exposure. In `deadline`, an earlier original request deadline expires before
+the five-second lease (`interruption.deadline` earlier than
+`interruption.leaseEnd`) and yields a gap with five units spent. The `expired`
+control retains the lease-bound deadline (`interruption.deadline` equal to
+`interruption.leaseEnd`) and also yields a gap. Other process cases keep
+`interruption.deadline` later than `interruption.leaseEnd`. In `permission`,
+removing transit access blocks the answer.
 
 In `recover`, confirmation supports one save. In failure cases, `missing`
-drops the operation link so `interruption.result` stays pending with the
+drops the operation link so `interruption.result` stays `pending` with the
 original charge and prior itinerary, and `withdraw` revokes the disclosure to
 block confirmation without saving. Inspect `processes`, `interruption`,
 `peerDecision`, `question`, `ledger` and `publishedCitation` in

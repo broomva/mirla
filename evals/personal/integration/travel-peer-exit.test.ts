@@ -21,7 +21,23 @@ const rows = [
 	["withdraw", false, 1, 5, "gap"],
 	["permission", false, 1, 5, "gap"],
 	["expired", false, 1, 5, "gap"],
+	["deadline", false, 1, 5, "gap"],
 ] as const;
+const iso =
+	/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+function checkDeadline(
+	trial: (typeof rows)[number][0],
+	deadline: string,
+	leaseEnd: string,
+) {
+	expect(iso.test(deadline) && iso.test(leaseEnd)).toBe(true);
+	const deadlineMs = Date.parse(deadline);
+	const leaseEndMs = Date.parse(leaseEnd);
+	expect(Number.isFinite(deadlineMs) && Number.isFinite(leaseEndMs)).toBe(true);
+	expect(Math.sign(deadlineMs - leaseEndMs)).toBe(
+		trial === "deadline" ? -1 : trial === "expired" ? 0 : 1,
+	);
+}
 
 async function verify([
 	trial,
@@ -43,10 +59,12 @@ async function verify([
 	).toBe(true);
 	expect(new Set([process.pid, p.original, p.replacement]).size).toBe(3);
 
-	const { question, request, operation, task } = r.interruption;
+	const { question, request, operation, task, deadline, leaseEnd } =
+		r.interruption;
 	expect([question, request, operation, task].every((s) => s.length > 0)).toBe(
 		true,
 	);
+	checkDeadline(trial, deadline, leaseEnd);
 	expect(r.branch).toBe(task);
 	expect([r.held, r.notices, r.discoveries, r.opens, r.directReads]).toEqual([
 		0, 0, 0, 0, 0,
@@ -132,7 +150,8 @@ for (const actual of [10, 11, 12, 13]) {
 			const r = await runTravelPeerExit(modelPath, "recover", actual);
 			const saved = actual <= 11;
 			const status = actual === 10 ? "waiting" : "budget";
-			const { request, operation, task } = r.interruption;
+			const { request, operation, task, deadline, leaseEnd } = r.interruption;
+			checkDeadline("recover", deadline, leaseEnd);
 			expect(r.processes.status).toBe(status);
 			expect(r.stopReason).toBe(status);
 			expect(r.interruption.result).toBe("answer");
