@@ -52,7 +52,10 @@ if (import.meta.main) {
 			assert.equal(idle.ops.length, 0);
 		} else {
 			const proof = phase === "resume" ? await settledDraft(team) : null;
-			if (phase === "resume" && !proof) process.exit(83);
+			if (phase === "resume" && !proof) {
+				await db.close();
+				process.exit(83);
+			}
 			const plan: Planner = (await import(path))[name];
 			assert.equal(typeof plan, "function");
 			const session = effortSession(team, async (input) => {

@@ -7,7 +7,7 @@ import type { EffortTeam } from "./paired-effort";
 // Only default calls are expected in this denied-deep exercise.
 export async function reopenEffort({ db, root, task }: EffortTeam) {
 	const effects =
-		await db`select operation_id as id,capability,evidence from commitment_effect order by operation_id`;
+		await db`select operation_id as id,capability,evidence from commitment_effect where task=${task} order by operation_id`;
 	const versions =
 		await db`select a.version,a.resource,a.artifact from commitment_artifact a join commitment_task t using(goal) where t.id=${task} and a.current and not a.conflict and a.base is null`;
 	const operations: Operation[] = [];
@@ -32,6 +32,7 @@ export async function reopenEffort({ db, root, task }: EffortTeam) {
 			operations.push({ id, resource: saved.resource, text: saved.artifact });
 		}
 	}
+	// The separate whole-database audit also rejects orphan or foreign charges.
 	const ledger = await verifySpend(db, root, task, operations);
 	const state = await new Goals(db).inspect(root);
 	assert.equal(state.remaining, 6 - ledger.spent);

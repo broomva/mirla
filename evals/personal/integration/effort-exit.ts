@@ -102,6 +102,7 @@ async function exercise(
 			await db`select jsonb_build_object(
  'usage',(select jsonb_agg(b order by operation_id) from billing_usage b),
  'effects',(select jsonb_agg(e order by operation_id) from commitment_effect e),
+ 'events',(select jsonb_agg(v order by task,revision,event_id) from commitment_event v),
  'tasks',(select jsonb_agg(t order by id) from commitment_task t),
  'artifacts',(select jsonb_agg(a order by version) from commitment_artifact a))::text as state`
 		)[0].state;
