@@ -11,7 +11,7 @@ import type { Execution } from "../../../packages/identity";
 import type { EveModel, EveTool } from "../../../packages/runtime";
 import { approvedTransit, type Transit } from "./travel-choice";
 
-interface ReportScope {
+export interface ReportScope {
 	transit?: Transit;
 	db: SQL;
 	root: Execution;
@@ -24,14 +24,19 @@ interface ReportScope {
 
 // Pin the root and the authenticated watch under the same goal lock used by
 // publication. Neither the execution nor the report selector comes from a model.
-async function current(tx: TransactionSQL, s: ReportScope, l: Lease) {
+export async function currentReport(
+	tx: TransactionSQL,
+	s: ReportScope,
+	l: Lease,
+	method = s.transit ? "transit.read" : "calendar.read",
+) {
 	const [task] =
 		await tx`select g.id from commitment_goal g join commitment_task t on t.goal=g.id
  join commitment_event w on w.task=t.id and w.revision=g.revision and w.event_id=${s.batch}
  where t.id=${l.task} and t.parent is null and t.execution=${s.root.executionId}
  and g.revision=${l.revision} and t.fence=${l.fence} and g.status='active'
  and (w.observed_by=t.fence or (${!!s.transit} and w.processed))
- and t.assignment->'inputs'->>'report'=${s.report} and t.assignment->'capabilities' ? ${s.transit ? "transit.read" : "calendar.read"}
+ and t.assignment->'inputs'->>'report'=${s.report} and t.assignment->'capabilities' ? ${method}
  and least(t.lease_end,g.deadline)>clock_timestamp() for update of g`;
 	if (!task) return null;
 	await pinTask(tx, s.root, task.id, l.task, true);
@@ -69,7 +74,7 @@ export function readReport(s: ReportScope, l: Lease): EveTool {
 					evidence: "Read the assigned report without selectors.",
 				};
 			return s.db.begin(async (tx) => {
-				const artifact = await current(tx, s, l);
+				const artifact = await currentReport(tx, s, l);
 				if (!artifact) return { actual: 0, evidence: "Report unavailable" };
 				const evidence = JSON.stringify({
 					read: d.id,
@@ -105,7 +110,7 @@ export async function directCitation(
 		JSON.stringify({ read: id, version: s.report, batch: s.batch })
 	)
 		return null;
-	const artifact = await current(tx, s, l);
+	const artifact = await currentReport(tx, s, l);
 	return artifact ? { id, artifact, version: s.report } : null;
 }
 

@@ -343,6 +343,37 @@ This exercise covers one scoped handoff or a direct read of the same
 approved projection. It does not measure general shared-record discovery,
 model judgment, team gains or elapsed silence.
 
+### Optional project findings for travel (A35, A48)
+
+Run `bun run check evals/personal/integration/travel*.test.ts apps/worker/findings.test.ts packages/memory` with disposable PostgreSQL.
+Call [runTravelRecords](integration/travel.ts) with a factory supplying a
+fresh Eve model for each of `solo`, `records` and, when needed, `resumed`.
+The same approved closure, signed noon change, itinerary, timetable and
+16-unit limit apply to both planners. Either can wait or call `transit.read`.
+Only the records arm enables the [project tools](integration/travel-records.ts).
+Existing travel runners keep them disabled.
+
+Call `records.discover` with `{}` for a subject, opaque reference and
+`discovery` ID. The host filters the discovery response before the planner
+sees it. Pass only that ID in `{"discovery":"…"}` to `records.open`. Cite
+`opened` as the publication's `completion`. Each tool reserves one unit.
+Discovery settles at zero and a successful open costs one. The journal
+stores references. Only a current opened revision supplies `artifact` to
+the model. A discovery ID alone must leave the prior itinerary intact.
+
+Use `move` and `swap` for the two closures. In `restart`, `withdraw` and
+`supersede`, yield after viewing the opened record. An explicit wake
+starts a new worker and model after the optional grant change. The old
+citation works only in the unchanged control. The solo arm keeps its
+direct grant. These interventions affect only the project record.
+Without a qualifying pause the restart remains untested.
+
+Inspect `turns`, `discoveries`, `opens`, `exposures`, `publishedCitation`,
+`project`, `resumed`, the reopened plan and the ledger separately.
+[Examples](integration/travel-records.test.ts) cover one approved finding
+per trial. Immediate duplicate replay cannot establish elapsed silence,
+live model judgment or team benefit.
+
 ## Local editable invitation (A36)
 
 Run `bun run check evals/personal/integration/creative*.test.ts evals/personal/integration/replan*.test.ts evals/personal/portfolio.test.ts` from the root. Fast checks skip the disposable PostgreSQL worker cases.
