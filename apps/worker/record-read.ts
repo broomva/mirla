@@ -43,6 +43,20 @@ export function parseRecordMarker(value: string) {
 	}
 }
 
+export async function settledRecord(
+	tx: TransactionSQL,
+	l: { task: string; revision: number },
+	handle: RecordRead,
+	revision: string,
+) {
+	const [proof] =
+		await tx`select from worker_receipt w join commitment_effect f using(operation_id) join billing_receipts b using(operation_id)
+ where f.task=${l.task} and f.revision=${l.revision} and f.operation_id=${handle.opened ?? handle.discovery}
+ and f.capability=${handle.opened ? "records.open" : "records.discover"}
+ and w.evidence=${recordMarker(handle, revision)} and f.evidence::jsonb->>'evidence'=w.evidence
+ and b.state='settled' and not b.invalid and b.spent=${handle.opened ? 1 : 0} for share of w,f,b`;
+	return !!proof;
+}
 export async function recordRead(
 	tx: TransactionSQL,
 	turn: Turn,
@@ -69,18 +83,17 @@ export async function recordRead(
 	const grant = await pinTask(tx, e, goal.id, l.task, true);
 	if (turn.trigger !== "request" && !grant.initiative) return null;
 
-	async function settled(handle: RecordRead) {
-		const [proof] =
-			await tx`select from worker_receipt w join commitment_effect f using(operation_id) join billing_receipts b using(operation_id)
- where f.task=${l.task} and f.revision=${l.revision} and f.operation_id=${handle.opened ?? handle.discovery}
- and f.capability=${handle.opened ? "records.open" : "records.discover"}
- and w.evidence=${recordMarker(handle, scope.revision)} and f.evidence::jsonb->>'evidence'=w.evidence
- and b.state='settled' and not b.invalid and b.spent=${handle.opened ? 1 : 0} for share of w,f,b`;
-		return !!proof;
-	}
-	if ((!write || ref.opened) && !(await settled({ discovery: ref.discovery })))
+	if (
+		(!write || ref.opened) &&
+		!(await settledRecord(tx, l, { discovery: ref.discovery }, scope.revision))
+	)
 		return null;
-	if (!write && ref.opened && !(await settled(ref))) return null;
+	if (
+		!write &&
+		ref.opened &&
+		!(await settledRecord(tx, l, ref, scope.revision))
+	)
+		return null;
 	const finding = await pinFinding(tx, e, scope.revision);
 	if (
 		!finding ||

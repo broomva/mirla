@@ -7,6 +7,7 @@ for (const trial of [
 	"lost",
 	"lostMissing",
 	"lostCorrupt",
+	"lostMismatch",
 	"afterOpen",
 	"denyOpen",
 	"approval",
@@ -52,7 +53,7 @@ for (const trial of [
 					}),
 				trial,
 			);
-			const pending = trial === "lostMissing" || trial === "lostCorrupt";
+			const pending = trial.startsWith("lost") && trial !== "lost";
 			expect(r.status).toBe(
 				pending
 					? "uncertain"

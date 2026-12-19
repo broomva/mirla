@@ -21,6 +21,7 @@ type Trial =
 	| "lost"
 	| "lostMissing"
 	| "lostCorrupt"
+	| "lostMismatch"
 	| "removedApproval"
 	| "guard"
 	| "reply"
@@ -188,7 +189,8 @@ export async function runAgentRecords(fresh: Fresh, trial: Trial = "success") {
 			if (
 				trial === "lost" ||
 				trial === "lostMissing" ||
-				trial === "lostCorrupt"
+				trial === "lostCorrupt" ||
+				trial === "lostMismatch"
 			) {
 				// Abort settlement after the read receipt commits. The replacement must
 				// reconcile that exact operation even when its result is no longer usable.
@@ -202,6 +204,8 @@ export async function runAgentRecords(fresh: Fresh, trial: Trial = "success") {
 				before = await inspect();
 				assert.equal((await dispatch(true)).status, "idle");
 				await db`drop trigger interrupt_read on commitment_effect`;
+				if (trial === "lostMismatch")
+					await db`update worker_receipt set evidence=replace(evidence, (evidence::jsonb->>'discovery'), gen_random_uuid()::text) where operation_id in (select operation_id from commitment_effect where capability='records.open')`;
 				if (trial === "lostCorrupt")
 					await db`update worker_receipt set evidence='{}' where operation_id in (select operation_id from commitment_effect where capability='records.open')`;
 				if (trial === "lostMissing")
