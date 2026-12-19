@@ -8,6 +8,7 @@ import {
 	matchesFileSource,
 } from "../identity";
 import type { EveTool, Proof } from "../runtime";
+import { attentionWindow } from "./attention";
 
 export interface Review {
 	revision: string;
@@ -47,7 +48,9 @@ function proof(
 		actual: 0,
 		result: {
 			evidence: JSON.stringify({ operation: id, outcome }),
-			...(outcome === "stale" ? { deferred: true as const } : {}),
+			...(outcome === "stale" || outcome === "attention_pending"
+				? { deferred: true as const }
+				: {}),
 		},
 	};
 }
@@ -186,7 +189,7 @@ export class Delivery {
  for update of b`;
 					if (!op) throw Error("Operation unavailable");
 					const [p] =
-						await tx`select p.link,p.channel,to_jsonb(p)->>'reply_execution' as reply,
+						await tx`select p.link,p.channel,to_jsonb(p)->>'optional_suggestion' as optional,to_jsonb(p)->>'reply_execution' as reply,
  to_jsonb(p)->>'reply_fence' as reply_fence,to_jsonb(p)->>'proactive_agent' as proactive
  from delivery_policy p
  where p.goal=${g.id} for update`;
@@ -203,6 +206,12 @@ export class Delivery {
 								(roster.primary_id === e.agentId ||
 									p?.proactive === e.agentId));
 					d.signal.throwIfAborted();
+					const optional =
+						p?.optional === "true" && p.reply == null && p.reply_fence == null;
+					const attention = optional
+						? await attentionWindow(tx, e.personId)
+						: null;
+					d.signal.throwIfAborted();
 					const window = d.commitWindow?.();
 					const now = new Date(Math.max(Date.now(), window?.now ?? -Infinity));
 					const cutoff = new Date(
@@ -217,8 +226,9 @@ export class Delivery {
 					);
 					const [row] =
 						await tx`with instant as materialized (select clock_timestamp() as at_time)
- insert into delivery_receipt(operation_id,result,goal,evidence,link,channel,outcome)
- select ${id},r.id,g.id,r.evidence,p.link,p.channel,
+ insert into delivery_receipt(operation_id,result,goal,evidence,link,channel,recorded_at,outcome
+ ${optional ? tx`,suggestion_person` : tx``})
+ select ${id},r.id,g.id,r.evidence,p.link,p.channel,at_time,
  case when ${files === null} or g.status<>'active' or g.revision<>r.goal_revision or p.revision is distinct from r.policy
  or greatest(at_time,${now}::timestamptz)>=least(g.deadline,t.lease_end,p.fresh_until,${cutoff}::timestamptz)
  or exists(select from commitment_task child where child.parent=t.id and child.revision=g.revision and child.state in ('ready','waiting'))
@@ -229,7 +239,11 @@ export class Delivery {
  when at_time<p.opens_at or at_time>=p.closes_at then 'window'
  when delivery_quiet(p.zone,p.quiet_start,p.quiet_end,at_time) then 'quiet'
  when exists(select from delivery_receipt where goal=g.id and evidence=r.evidence and outcome='accepted') then 'duplicate'
+ when ${optional} and (${!attention} or at_time<${attention?.start ?? null}::timestamptz
+ or at_time>=${attention?.end_time ?? null}::timestamptz) then 'attention_pending'
+ when ${attention?.full ?? false} then 'limited'
  else ${simulate === "reject" ? "rejected" : "accepted"} end
+ ${optional ? tx`,${e.personId}` : tx``}
  from delivery_result r join commitment_goal g on g.id=r.goal join commitment_task t on t.goal=g.id
  left join delivery_policy p on p.goal=g.id cross join instant
  where r.id=${result} and t.id=${l.task} returning outcome`;
