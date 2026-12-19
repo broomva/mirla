@@ -141,6 +141,8 @@ export async function dispatchFinding(
 	allowPublication?: (tx: TransactionSQL, artifact: string) => Promise<boolean>,
 ) {
 	const e = structuredClone(execution);
+	if (allowPublication !== undefined && typeof allowPublication !== "function")
+		throw Error("Invalid publication guard");
 	const maximum = model.maximum;
 	const claim = await db.begin(async (tx) => {
 		const match = await eligible(tx, e, task, event);

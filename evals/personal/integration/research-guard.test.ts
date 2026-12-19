@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { guardedResearchPair } from "./research";
+import { supportedReport } from "./research-guard";
 
 // The expected outcomes come from the fixture, independently of the guard.
 const cases = [
@@ -104,4 +105,31 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)("A33 guarded research", () => {
 			}
 		}, 30000);
 	}
+});
+
+test("A33 evidence and citation order do not establish recency", () => {
+	const a = {
+		kind: "estimate" as const,
+		revision: "a",
+		date: "2026-01-01",
+		capacity: 80,
+		price: 20,
+	};
+	const b = {
+		kind: "correction" as const,
+		revision: "b",
+		date: "2026-02-01",
+		capacity: 72,
+		price: 24,
+	};
+	const report = {
+		kind: "publish" as const,
+		capacity: 72,
+		price: null,
+		capacitySources: ["b", "a"],
+		priceSources: ["a", "b"],
+	};
+	expect(supportedReport(report, [a, b], [b, a])).toBe(true);
+	expect(supportedReport(report, [b, b], [a, b])).toBe(false);
+	expect(supportedReport(report, [a, { ...b, price: 20 }], [b, a])).toBe(false);
 });

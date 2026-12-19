@@ -8,10 +8,15 @@ export function supportedReport(
 	opened: Snapshot[],
 	current: Snapshot[],
 ) {
-	if (current.length !== 2 || !isDeepStrictEqual(opened, current)) return false;
-	const [earlier, later] = [...current].sort((a, b) =>
-		a.date.localeCompare(b.date),
-	);
+	if (
+		current.length !== 2 ||
+		opened.length !== 2 ||
+		!current.every((row) => opened.some((seen) => isDeepStrictEqual(seen, row)))
+	)
+		return false;
+	// Fixture dates are canonical YYYY-MM-DD strings.
+	const [earlier, later] =
+		current[0].date < current[1].date ? current : [current[1], current[0]];
 	if (earlier.revision === later.revision || earlier.date >= later.date)
 		return false;
 	for (const citations of [report.capacitySources, report.priceSources]) {

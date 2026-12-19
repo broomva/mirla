@@ -48,6 +48,32 @@ async function setup({ db, root, task, publish }: Team) {
 describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	"SC3 and SC4 standing findings",
 	() => {
+		test("invalid guard configuration leaves the event unclaimed and uncharged", async () => {
+			await withFindings(async (team) => {
+				const { db, root, task } = team;
+				const { model, event, seen, run, ledger } = await setup(team);
+				await expect(
+					dispatchFinding(
+						db,
+						root,
+						task,
+						event,
+						model,
+						60000,
+						undefined,
+						JSON.parse("null"),
+					),
+				).rejects.toThrow("Invalid publication guard");
+				expect(seen).toHaveLength(0);
+				expect({ ...(await ledger()) }).toEqual({
+					calls: 0,
+					spent: 0,
+					held: 0,
+				});
+				expect(await run()).toBe("published");
+				expect(seen).toHaveLength(1);
+			});
+		});
 		test("a late host veto rolls back the report and never repeats settled inference", async () => {
 			await withFindings(async (team) => {
 				const { db, root, task, version } = team;
