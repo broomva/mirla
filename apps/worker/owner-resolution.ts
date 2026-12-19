@@ -166,7 +166,8 @@ export function ownerDecisions(
 		return db.begin(async (tx) => {
 			await tx`set local statement_timeout='1500ms'`;
 			const expiry = await ownerExpiry(tx, session, direct);
-			if (expiry === null) return false;
+			// Pin both executions before comparing the proposed response.
+			if (expiry === null || !(await eligible(tx, expiry, true))) return false;
 			const [proof] = await tx`select s.expires_at
  from worker_owner_resolution a
  join worker_owner_decision q on q.batch=a.batch and q.revision=a.revision
@@ -186,6 +187,7 @@ export function ownerDecisions(
  for share nowait`;
 			return (
 				!!proof &&
+				(await ownerExpiry(tx, session, direct)) !== null &&
 				(await eligible(tx, Math.min(expiry, proof.expires_at.getTime()), true))
 			);
 		});
