@@ -99,20 +99,21 @@ export function withQuestion(
 		},
 		async policy(proposal, c, s) {
 			if (proposal.kind === "answer") return "deny";
-			const allowed = await local.policy(proposal, c, s);
-			if (allowed !== "allow") return allowed;
+			const verdict = await local.policy(proposal, c, s);
+			if (verdict === "deny") return verdict;
+			// Approval checkpoints this proposal. Require the same evidence as execution.
 			// Recovered calls must reopen the exact linked operation and revision.
 			if (proposal.kind !== "model" || presenting) {
 				const id = c.evidence.map(marker).reverse().find(Boolean);
 				if (id) {
 					const prior = latest?.id === id ? latest.value : undefined;
-					if (prior === null) return "allow";
+					if (prior === null) return verdict;
 					const current = await read(id, c, s);
 					if (!current || (prior !== undefined && prior !== current))
 						return "deny";
 				}
 			}
-			return "allow";
+			return verdict;
 		},
 		model: {
 			profile: local.model.profile,

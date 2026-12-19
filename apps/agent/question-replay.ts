@@ -29,8 +29,14 @@ export type Trial =
 	| "expired"
 	| "policy"
 	| "fallback"
+	| "fallbackApproval"
 	| "resumeRead"
 	| "revokeRead"
+	| "approveRead"
+	| "withdrawnApproval"
+	| "expiredApproval"
+	| "missingApproval"
+	| "deniedRead"
 	| "repeat"
 	| "answer"
 	| "budget"
@@ -60,7 +66,15 @@ export async function runAgentQuestion(fresh: Fresh, trial: Trial = "recover") {
 				await db.file(
 					`${import.meta.dir}/../worker/migrations/021_peer_decision.sql`,
 				);
-			const savedRead = trial === "resumeRead" || trial === "revokeRead";
+			const reviewAgain = [
+				"approveRead",
+				"withdrawnApproval",
+				"expiredApproval",
+				"missingApproval",
+				"deniedRead",
+			].includes(trial);
+			const savedRead =
+				reviewAgain || trial === "resumeRead" || trial === "revokeRead";
 			let reads = 0;
 			const sources = {
 				...services,
@@ -72,7 +86,7 @@ export async function runAgentQuestion(fresh: Fresh, trial: Trial = "recover") {
 					},
 				},
 			};
-			if (savedRead || trial === "fallback") {
+			if (savedRead || trial === "fallback" || trial === "fallbackApproval") {
 				await db`update commitment_task set assignment=jsonb_set(assignment,'{capabilities}',(assignment->'capabilities')||'["workspace.projects"]'::jsonb) where id=${task}`;
 			}
 			const initial = await publish("venue", "Juniper");
@@ -171,18 +185,23 @@ export async function runAgentQuestion(fresh: Fresh, trial: Trial = "recover") {
 										throw Error("Unexpected reply");
 									},
 								},
-								policy: async (p) =>
-									savedRead &&
-									!replacement &&
-									p.kind === "call" &&
-									p.name === "workspace.projects"
-										? "approval"
-										: trial === "policy" &&
-												replacement &&
-												p.kind === "call" &&
-												p.name === "records.ask"
-											? "deny"
-											: "allow",
+								policy: async (p) => {
+									if (p.kind !== "call") return "allow";
+									if (
+										trial === "policy" &&
+										replacement &&
+										p.name === "records.ask"
+									)
+										return "deny";
+									if (
+										(savedRead || trial === "fallbackApproval") &&
+										p.name === "workspace.projects"
+									) {
+										if (replacement && trial === "deniedRead") return "deny";
+										if (!replacement || reviewAgain) return "approval";
+									}
+									return "allow";
+								},
 							};
 						},
 					},
@@ -235,11 +254,25 @@ export async function runAgentQuestion(fresh: Fresh, trial: Trial = "recover") {
 					JSON.parse(stored.checkpoint.progress).decision.name,
 					"workspace.projects",
 				);
-				if (trial === "revokeRead") assert(await team.withdraw(fact.revision));
+				if (reviewAgain) before = await inspect();
+				if (trial === "revokeRead" || trial === "withdrawnApproval")
+					assert(await team.withdraw(fact.revision));
+				if (trial === "expiredApproval")
+					await db`update agent_peer_question set deadline=clock_timestamp()`;
+				if (trial === "missingApproval")
+					await db`update worker_peer_decision set operation=null`;
 				assert(await new Goals(db).wake(root, task, 1, "review/use"));
 			}
 			const { status } = await dispatch(interrupt || savedRead);
 			const after = await inspect();
+			if (reviewAgain) {
+				const [stored] =
+					await db`select checkpoint from commitment_task where id=${task}`;
+				const progress = JSON.parse(stored.checkpoint.progress);
+				if (trial === "approveRead")
+					assert.equal(progress.decision?.name, "workspace.projects");
+				else assert.equal(progress.decision, undefined);
+			}
 			assert.equal((await dispatch(true)).status, "idle");
 			assert.deepEqual(await inspect(), after);
 			return {
