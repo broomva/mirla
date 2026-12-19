@@ -13,6 +13,7 @@ export type PeerTrial =
 	"move" | "swap" | "stale" | "unavailable" | "withdraw" | "restart" | "revoke";
 export interface PeerRun {
 	trial: PeerTrial;
+	durableQuestion?: boolean;
 	fresh: () => EveModel;
 }
 export async function peerJournal(db: SQL) {
@@ -177,17 +178,20 @@ export async function enqueuePeer(
 	l: Lease,
 	operation: string,
 	cause: string,
+	durableQuestion = false,
 ) {
 	const { root, peer } = p.team;
 	const ref = await peerFinding(tx, p);
 	if (!ref) return false;
+	// The process exercise gives an already admitted question a deadline independent
+	// of the claim. Admission and peer exposure still require the original live lease.
 	// This request settles at zero. Quote the post-settlement allowance
 	// including its temporary hold. Admission also checks the live balance
 	// after verifying the zero-cost settlement.
 	const remaining = await new Goals(joined(tx)).available(root, l);
 	const [row] =
 		await tx`insert into agent_peer_question(operation_id,task,cause,requester,responder,revision,deadline,remaining)
- select f.operation_id,t.id,${cause},${root.agentId ?? null},${peer.agentId ?? null},${ref.revision},least(g.deadline,t.lease_end,${ref.expiresAt}),${remaining}+b.held
+ select f.operation_id,t.id,${cause},${root.agentId ?? null},${peer.agentId ?? null},${ref.revision},least(g.deadline,case when ${durableQuestion} then clock_timestamp()+interval '60 seconds' else t.lease_end end,${ref.expiresAt}),${remaining}+b.held
  from commitment_task t join commitment_goal g on g.id=t.goal join commitment_effect f on f.task=t.id join billing_usage b using(operation_id)
  where t.id=${l.task} and t.fence=${l.fence} and f.operation_id=${operation} and f.capability='records.ask' and b.state='started'
  and clock_timestamp()<least(g.deadline,t.lease_end,${ref.expiresAt}) returning id`;

@@ -5,7 +5,11 @@ import {
 	type FindingFixture,
 	withFindings,
 } from "../../../apps/worker/finding-fixture";
-import { syntheticHost, syntheticTeam } from "../../../apps/worker/handoff";
+import {
+	scripted,
+	syntheticHost,
+	syntheticTeam,
+} from "../../../apps/worker/handoff";
 import type { JourneyActor } from "../../../apps/worker/journey";
 import { joined } from "../../../apps/worker/tools";
 import { inbox } from "../../../packages/agents/handoffs";
@@ -27,6 +31,7 @@ import {
 import { inspectTravel } from "./travel-evidence";
 import { travelFeedback } from "./travel-guard";
 import { type PeerRun, type PeerTrial, peerJournal } from "./travel-peer";
+import { exitPair, type ProcessPair } from "./travel-peer-exit";
 import {
 	type Interrupted,
 	interruptLease,
@@ -43,6 +48,7 @@ import {
 	questionBrief,
 	subscribeTrip,
 } from "./travel-questions";
+import type { Project } from "./travel-records";
 import {
 	projectCitation,
 	projectModel,
@@ -52,6 +58,7 @@ import {
 	resumeEvent,
 	shareTransit,
 } from "./travel-records";
+import type { ReportScope } from "./travel-verification";
 import {
 	directCitation,
 	directModel,
@@ -159,6 +166,7 @@ interface RecordRun {
 	questions?: boolean;
 	respondent?: PeerRun;
 	recovery?: RecoveryTrial;
+	exit?: ExitRun;
 	team?: FindingFixture;
 	secret: string;
 	resume: () => EveModel;
@@ -304,10 +312,41 @@ export async function runTravelPeerRecovery(
 	assert(result.interruption);
 	return { ...result, interruption: result.interruption };
 }
+interface ExitRun {
+	peerUnits?: number;
+	path: string;
+	processes?: ProcessPair;
+}
+export async function runTravelPeerExit(
+	path: string,
+	trial: RecoveryTrial = "recover",
+	peerUnits?: number,
+) {
+	assert(
+		["recover", "missing", "withdraw", "expired", "permission"].includes(trial),
+	);
+	if (peerUnits !== undefined)
+		assert(Number.isSafeInteger(peerUnits) && peerUnits >= 0);
+	const exit: ExitRun = { path, peerUnits };
+	const result = await exercisePeer(
+		() => scripted(() => assert.fail("Parent cannot run inference")),
+		"move",
+		trial,
+		exit,
+	);
+	assert(result.interruption && exit.processes);
+	assert.equal(result.stopReason, exit.processes.status);
+	return {
+		...result,
+		interruption: result.interruption,
+		processes: exit.processes,
+	};
+}
 async function exercisePeer(
 	fresh: Parameters<typeof runTravelPeer>[0],
 	trial: PeerTrial,
 	recovery?: RecoveryTrial,
+	exit?: ExitRun,
 ) {
 	const secret = crypto.randomUUID();
 	const used = new Set<EveModel>();
@@ -341,6 +380,7 @@ async function exercisePeer(
 					questions: true,
 					resume: () => take("resumed"),
 					recovery,
+					exit,
 					respondent: {
 						trial,
 						fresh: () => isolatedModel(take("peer"), secret),
@@ -488,189 +528,20 @@ async function exerciseTravel(
 				transit,
 			};
 			let interrupted: Interrupted | undefined;
-			const host: Host = {
-				...base,
-				start(turn) {
-					const runtime = base.start(turn);
-					const lease = turn.claim.lease;
-					if (interrupted) assert.notEqual(lease.fence, interrupted.original);
-					const publish: EveTool = {
-						maximum: 1,
-						async run(input, d) {
-							await d.guard(source);
-							const parsed = publication(input);
-							if (!parsed)
-								return {
-									actual: 0,
-									evidence: "Expected a completion ID and itinerary object",
-								};
-							const { completion, plan } = parsed;
-							return db.begin(async (tx) => {
-								const client = joined(tx);
-								let verified: {
-									id: string;
-									version: string;
-									artifact: string;
-								} | null = null;
-								if (solo || transit) {
-									verified = await directCitation(tx, scope, lease, completion);
-								}
-								if (project && !verified)
-									verified = await projectCitation(
-										tx,
-										scope,
-										lease,
-										project,
-										completion,
-									);
-								if (route && !verified)
-									verified = await answerCitation(
-										tx,
-										scope,
-										lease,
-										route,
-										completion,
-										!!records?.respondent,
-									);
-								const viaPeer = !solo && !verified;
-								if (viaPeer) {
-									const [reply] = await inbox(client, root, lease);
-									if (
-										reply?.kind === "work.completed" &&
-										!reply.gap &&
-										reply.sender === peer.agentId
-									)
-										verified = reply;
-								}
-								if (
-									!verified ||
-									verified.id !== completion ||
-									verified.version !== report ||
-									verified.artifact !== (transit?.finding ?? text)
-								)
-									return {
-										actual: 0,
-										evidence: "Missing current verification",
-									};
-								const evidence = await new Events(client, base.key).evidence(
-									source,
-									batch,
-								);
-								assert.deepEqual([...evidence.changes], [change]);
-								const previous =
-									await tx`select artifact from commitment_artifact where goal=${goal} and resource='itinerary' and version=${version} and current and not conflict`;
-								if (previous[0]?.artifact !== prior.artifact)
-									return { actual: 0, evidence: "Itinerary changed" };
-								if (guarded) {
-									// Keep the verifier's grant pinned through the itinerary commit.
-									if (viaPeer) await pin(tx, peer, true);
-									if (transit) {
-										const seen =
-											await tx`select 1 from travel_observation where task=${task} and citation=${completion} and report=${report}`;
-										if (
-											!seen.length ||
-											!(await available(tx, transit, plan.legs))
-										)
-											return {
-												actual: 0,
-												evidence: "Check current transit availability.",
-											};
-									}
-									const feedback = travelFeedback(
-										input,
-										plan,
-										JSON.parse(transit ? text : verified.artifact),
-										JSON.parse(previous[0].artifact),
-									);
-									if (feedback) return { actual: 0, evidence: feedback };
-								}
-								const artifact = JSON.stringify(plan);
-								const saved = await new Goals(client).publish(
-									root,
-									lease,
-									"itinerary",
-									version,
-									artifact,
-								);
-								assert(!saved.conflict);
-								await tx`insert into travel_revision values(${d.id},${batch},${verified.id},${saved.version})`;
-								return {
-									actual: 1,
-									artifact: saved.version,
-									evidence: saved.version,
-								};
-							});
-						},
-					};
-					const tools = new Map<string, () => EveTool>([
-						["publish", () => publish],
-					]);
-					if (solo || transit)
-						tools.set(transit ? "transit.read" : "calendar.read", () =>
-							readReport(scope, lease),
-						);
-					let model = replacement ?? runtime.model;
-					if (transit) model = isolatedModel(model, transit.secret);
-					if (project && records) {
-						for (const name of ["records.discover", "records.open"] as const)
-							tools.set(name, () => projectTool(scope, lease, project, name));
-						model = projectModel(
-							scope,
-							lease,
-							project,
-							isolatedModel(model, records.secret),
-						);
-					}
-					if (route) {
-						tools.set("records.ask", () =>
-							askTool(scope, lease, route, records?.respondent),
-						);
-						model = answerModel(
-							scope,
-							lease,
-							route,
-							model,
-							!!records?.respondent,
-						);
-					}
-					if (!solo) model = teamModel(scope, task, model, false);
-					if (solo || transit)
-						model = directModel(scope, lease, model, variant === "stale");
-					if (transit)
-						model = appointmentModel(
-							db,
-							source,
-							base.key,
-							batch,
-							change,
-							text,
-							model,
-						);
-					return {
-						...runtime,
-						model,
-						identity: authority(db),
-						tools,
-						async finishCall(name, observation) {
-							if (route && records?.respondent && name === "records.ask")
-								await finishQuestion(
-									scope,
-									lease,
-									route,
-									records.respondent,
-									observation.evidence,
-									turn.signal,
-									records.recovery && !interrupted
-										? () => {
-												throw new PeerInterruption();
-											}
-										: undefined,
-								);
-							return null;
-						},
-					};
-				},
-			};
+			const host = travelHost(
+				base,
+				scope,
+				{ task, peer, version, goal, text, prior, guarded, solo, variant },
+				project,
+				route,
+				records,
+				() => ({ replacement, interrupted }),
+				records?.recovery
+					? () => {
+							throw new PeerInterruption();
+						}
+					: undefined,
+			);
 			const dispatch = async () => {
 				const { status } = await createWorker(host, root, source).dispatch(
 					signal,
@@ -678,13 +549,50 @@ async function exerciseTravel(
 				if (status === "budget" && (solo || trial)) return;
 				assert.equal(status, "waiting");
 			};
-			if (records?.recovery && project) {
-				await assert.rejects(dispatch(), PeerInterruption);
-				await travelProcess(db, root, source, false);
-				interrupted = await interruptLease(project, records.recovery);
-				replacement = records.resume();
+			if (records?.exit) {
+				assert(records.recovery && project && route && transit);
+				const { ref, change: updated, appointment: approved, cause } = route;
+				const pair = await exitPair(
+					project,
+					records.exit.path,
+					records.recovery,
+					{
+						settings: {
+							task,
+							peer,
+							version,
+							goal,
+							text,
+							prior,
+							guarded,
+							solo,
+							variant,
+						},
+						scope: { root, source, transit, batch, report, change },
+						route: {
+							ref,
+							change: updated,
+							appointment: approved,
+							cause,
+							trial: route.trial,
+						},
+						project: project.team.project,
+						peerUnits: records.exit.peerUnits,
+						durableQuestion: records.recovery !== "expired",
+						secret: records.secret,
+					},
+				);
+				interrupted = pair.interrupted;
+				records.exit.processes = pair.processes;
+			} else {
+				if (records?.recovery && project) {
+					await assert.rejects(dispatch(), PeerInterruption);
+					await travelProcess(db, root, source, false);
+					interrupted = await interruptLease(project, records.recovery);
+					replacement = records.resume();
+				}
+				await dispatch();
 			}
-			await dispatch();
 			let replayBranch: (() => Promise<unknown>) | undefined;
 			const requests =
 				await db`select branch from agent_event where cause is null`;
@@ -745,7 +653,7 @@ async function exerciseTravel(
 						interrupted,
 						team: !solo,
 						records: !!project,
-						resumed: !!replacement,
+						resumed: !!replacement || !!records?.exit,
 					}
 				: undefined;
 			const before = await inspectTravel(
@@ -781,4 +689,204 @@ async function exerciseTravel(
 	);
 	assert(result);
 	return result;
+}
+
+export interface TravelSettings {
+	task: string;
+	peer: FindingFixture["peer"];
+	version: string;
+	goal: string;
+	text: string;
+	prior: { artifact: string };
+	guarded: boolean;
+	solo: boolean;
+	variant: Variant;
+}
+export function travelHost(
+	base: Host,
+	scope: ReportScope,
+	settings: TravelSettings,
+	project?: Project,
+	route?: Awaited<ReturnType<typeof confirmation>>,
+	records?: Pick<RecordRun, "secret" | "respondent">,
+	state: () => {
+		replacement?: EveModel;
+		interrupted?: Interrupted;
+	} = () => ({}),
+	interrupt?: () => never,
+): Host {
+	const { task, peer, version, goal, text, prior, guarded, solo, variant } =
+		settings;
+	const { db, root, source, transit, batch, report, change } = scope;
+	return {
+		...base,
+		start(turn) {
+			const runtime = base.start(turn);
+			const { replacement, interrupted } = state();
+			const lease = turn.claim.lease;
+			if (interrupted) assert.notEqual(lease.fence, interrupted.original);
+			const publish: EveTool = {
+				maximum: 1,
+				async run(input, d) {
+					await d.guard(source);
+					const parsed = publication(input);
+					if (!parsed)
+						return {
+							actual: 0,
+							evidence: "Expected a completion ID and itinerary object",
+						};
+					const { completion, plan } = parsed;
+					return db.begin(async (tx) => {
+						const client = joined(tx);
+						let verified: {
+							id: string;
+							version: string;
+							artifact: string;
+						} | null = null;
+						if (solo || transit) {
+							verified = await directCitation(tx, scope, lease, completion);
+						}
+						if (project && !verified)
+							verified = await projectCitation(
+								tx,
+								scope,
+								lease,
+								project,
+								completion,
+							);
+						if (route && !verified)
+							verified = await answerCitation(
+								tx,
+								scope,
+								lease,
+								route,
+								completion,
+								!!records?.respondent,
+							);
+						const viaPeer = !solo && !verified;
+						if (viaPeer) {
+							const [reply] = await inbox(client, root, lease);
+							if (
+								reply?.kind === "work.completed" &&
+								!reply.gap &&
+								reply.sender === peer.agentId
+							)
+								verified = reply;
+						}
+						if (
+							!verified ||
+							verified.id !== completion ||
+							verified.version !== report ||
+							verified.artifact !== (transit?.finding ?? text)
+						)
+							return {
+								actual: 0,
+								evidence: "Missing current verification",
+							};
+						const evidence = await new Events(client, base.key).evidence(
+							source,
+							batch,
+						);
+						assert.deepEqual([...evidence.changes], [change]);
+						const previous =
+							await tx`select artifact from commitment_artifact where goal=${goal} and resource='itinerary' and version=${version} and current and not conflict`;
+						if (previous[0]?.artifact !== prior.artifact)
+							return { actual: 0, evidence: "Itinerary changed" };
+						if (guarded) {
+							// Keep the verifier's grant pinned through the itinerary commit.
+							if (viaPeer) await pin(tx, peer, true);
+							if (transit) {
+								const seen =
+									await tx`select 1 from travel_observation where task=${task} and citation=${completion} and report=${report}`;
+								if (!seen.length || !(await available(tx, transit, plan.legs)))
+									return {
+										actual: 0,
+										evidence: "Check current transit availability.",
+									};
+							}
+							const feedback = travelFeedback(
+								input,
+								plan,
+								JSON.parse(transit ? text : verified.artifact),
+								JSON.parse(previous[0].artifact),
+							);
+							if (feedback) return { actual: 0, evidence: feedback };
+						}
+						const artifact = JSON.stringify(plan);
+						const saved = await new Goals(client).publish(
+							root,
+							lease,
+							"itinerary",
+							version,
+							artifact,
+						);
+						assert(!saved.conflict);
+						await tx`insert into travel_revision values(${d.id},${batch},${verified.id},${saved.version})`;
+						return {
+							actual: 1,
+							artifact: saved.version,
+							evidence: saved.version,
+						};
+					});
+				},
+			};
+			const tools = new Map<string, () => EveTool>([
+				["publish", () => publish],
+			]);
+			if (solo || transit)
+				tools.set(transit ? "transit.read" : "calendar.read", () =>
+					readReport(scope, lease),
+				);
+			let model = replacement ?? runtime.model;
+			if (transit) model = isolatedModel(model, transit.secret);
+			if (project && records) {
+				for (const name of ["records.discover", "records.open"] as const)
+					tools.set(name, () => projectTool(scope, lease, project, name));
+				model = projectModel(
+					scope,
+					lease,
+					project,
+					isolatedModel(model, records.secret),
+				);
+			}
+			if (route) {
+				tools.set("records.ask", () =>
+					askTool(scope, lease, route, records?.respondent),
+				);
+				model = answerModel(scope, lease, route, model, !!records?.respondent);
+			}
+			if (!solo) model = teamModel(scope, task, model, false);
+			if (solo || transit)
+				model = directModel(scope, lease, model, variant === "stale");
+			if (transit)
+				model = appointmentModel(
+					db,
+					source,
+					base.key,
+					batch,
+					change,
+					text,
+					model,
+				);
+			return {
+				...runtime,
+				model,
+				identity: authority(db),
+				tools,
+				async finishCall(name, observation) {
+					if (route && records?.respondent && name === "records.ask")
+						await finishQuestion(
+							scope,
+							lease,
+							route,
+							records.respondent,
+							observation.evidence,
+							turn.signal,
+							!interrupted ? interrupt : undefined,
+						);
+					return null;
+				},
+			};
+		},
+	};
 }

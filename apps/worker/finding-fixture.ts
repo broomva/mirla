@@ -99,24 +99,7 @@ export async function withFindings<T>(
 		});
 		try {
 			const headers = new Headers();
-			const auth = {
-				api: {
-					async getSession() {
-						return {
-							user: { id: root.personId, emailVerified: true },
-							session: { id: "session" },
-						};
-					},
-				},
-			} as unknown as Parameters<typeof createIdentity>[1];
-			const identity = createIdentity(pool, auth, {
-				async message() {
-					return null;
-				},
-				async link() {
-					return null;
-				},
-			});
+			const identity = fixtureIdentity(pool, root);
 			const workspace = createWorkspace(pool, identity, async ({ content }) =>
 				content.length ? ["Nonempty"] : null,
 			);
@@ -312,4 +295,60 @@ export async function withFindings<T>(
 	};
 	await syntheticTeam(dummyModel, setup, options.observation);
 	return result;
+}
+
+function fixtureIdentity(pool: Pool, root: Execution) {
+	const auth = {
+		api: {
+			async getSession() {
+				return {
+					user: { id: root.personId, emailVerified: true },
+					session: { id: "session" },
+				};
+			},
+		},
+	} as unknown as Parameters<typeof createIdentity>[1];
+	const identity = createIdentity(pool, auth, {
+		async message() {
+			return null;
+		},
+		async link() {
+			return null;
+		},
+	});
+
+	return identity;
+}
+
+// Reopen only the read adapters of a disposable assignment. No setup or grants.
+export async function withFindingReader<T>(
+	database: string,
+	fixture: Pick<
+		FindingFixture,
+		"db" | "root" | "peer" | "task" | "version" | "project"
+	>,
+	run: (team: FindingFixture) => Promise<T>,
+) {
+	const { root, project } = fixture;
+	const host = process.env.MIRLA_TEST_SOCKET;
+	if (!host?.startsWith("/tmp/mirla.") || !/^team_[a-f0-9]{32}$/.test(database))
+		throw Error("Expected disposable team database");
+	const pool = new Pool({ database, host, user: "synthetic", port: 5432 });
+	const unavailable = (): never => {
+		throw Error("Fixture administration unavailable in worker");
+	};
+	try {
+		const records = createRecords(pool, fixtureIdentity(pool, root));
+		return await run({
+			...fixture,
+			discover: () => records.discover(root, project),
+			open: (ref) => records.open(root, ref),
+			split: unavailable,
+			publish: unavailable,
+			withdraw: unavailable,
+			verifyIsolation: unavailable,
+		});
+	} finally {
+		await pool.end();
+	}
 }

@@ -458,7 +458,8 @@ original lease is live.
 [interruptLease](integration/travel-peer-recovery.ts) checks the pending
 checkpoint and original receipts, applies the trial intervention and forces
 lease expiry. A fresh worker and model in the harness recover the planner
-from that checkpoint. Process death and natural expiry remain untested.
+from that checkpoint. Process death and natural expiry remain untested in this
+exercise.
 
 In `recover`, a confirmed answer can support one save. In `missing`, removing
 the operation link leaves `interruption.result` pending and keeps the original
@@ -468,6 +469,42 @@ preserve the prior itinerary. A separate authorized read can support its own
 citation. Compare `interruption`, `peerDecision`, `question`, `ledger` and
 `publishedCitation` in the [examples](integration/travel-peer-recovery.test.ts).
 These checks cover local synthetic recovery and immediate replay only.
+
+### Peer confirmation process-exit recovery (A31, A48)
+
+Run `bun run check evals/personal/integration/travel-peer-exit.test.ts` with
+disposable PostgreSQL. Call
+`runTravelPeerExit(absoluteTrustedLocalModelPath, trial)` in
+[integration/travel.ts](integration/travel.ts) with `recover`, `missing`,
+`withdraw`, `permission` or `expired`. Pass an absolute path to a trusted local deterministic module
+exporting a named `fresh(role)` factory, as in
+[travel-peer-exit-model.ts](integration/travel-peer-exit-model.ts).
+
+After peer settlement and child closure, the worker exits with a real
+`process.exit(73)` before confirmation. A separate worker checks for idle
+while the five-second lease is live. After natural expiry, another process
+reopens the durable assignment and recovers the checkpoint. Duplicate replay
+must leave receipts unchanged.
+
+At admission this exercise bounds the question by 60 seconds, the goal and
+the finding. The original lease still gates admission and peer exposure.
+The `expired` control keeps the earlier lease-bound question deadline and
+must yield a gap. In `permission`, removing transit access blocks the answer.
+
+In `recover`, confirmation supports one save. In failure cases, `missing`
+drops the operation link so `interruption.result` stays pending with the
+original charge and prior itinerary, and `withdraw` revokes the disclosure to
+block confirmation without saving. Inspect `processes`, `interruption`,
+`peerDecision`, `question`, `ledger` and `publishedCitation` in
+[travel-peer-exit.test.ts](integration/travel-peer-exit.test.ts). Local
+synthetic recovery only.
+
+The replacement may report `waiting` or `budget`. Check `processes.status`
+against the reopened task’s `stopReason`. With the example module, an optional
+third argument to `runTravelPeerExit` supplies the peer's actual synthetic
+cost against a maximum of 13. At 10 the planner finishes normally. At 11
+the save commits before the budget stop. At 12 the planner sees the answer
+but cannot save. At 13 confirmation settles without planner exposure.
 
 ## Local editable invitation (A36)
 
