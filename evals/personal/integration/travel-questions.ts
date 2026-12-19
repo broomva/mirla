@@ -102,7 +102,10 @@ export function askTool(
 					await tx`insert into agent_finding_turn(task,mandate,event,operation_id,fence,base)
  values(${l.task},${l.revision},${p.cause},${d.id},${l.fence},${p.team.version}) on conflict do nothing returning task`;
 				if (!rows.length) return false;
-				if (peer && !(await enqueuePeer(tx, p, l, d.id, p.cause)))
+				if (
+					peer &&
+					!(await enqueuePeer(tx, p, l, d.id, p.cause, peer.durableQuestion))
+				)
 					throw Error("Question not admitted");
 				return true;
 			});
