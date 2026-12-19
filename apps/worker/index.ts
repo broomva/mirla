@@ -108,6 +108,7 @@ export function createWorker(
 	const configured = host.discovery;
 	const discovery = configured && {
 		maximum: configured.maximum,
+		ownerDecision: configured.ownerDecision?.bind(configured),
 		lookupUsage: configured.lookupUsage?.bind(configured),
 		read: configured.read.bind(configured),
 		decide: configured.decide.bind(configured),
