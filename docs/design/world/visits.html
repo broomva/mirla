@@ -1,0 +1,1783 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>A year with Mirla · Relationship study</title>
+    <link rel="stylesheet" href="palette.css" />
+    <style>
+      @font-face {
+        font-family: Newsreader;
+        src: url(newsreader.woff2);
+        font-weight: 200 800;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: Geist;
+        src: url(geist.woff2);
+        font-weight: 100 900;
+        font-display: swap;
+      }
+      :root {
+        color-scheme: light dark;
+        --edge: clamp(14px, 3vw, 44px);
+        --lake: #102e40;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --paper: #101c21;
+          --ink: #f6f8f7;
+          --mist: #203037;
+          --secondary-ink: #b7c7c7;
+          --line: #8ea6b0;
+          --primary-ink: #9dddd0;
+          --focus-ring: #a4caff;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body [hidden] {
+        display: none;
+      }
+      body {
+        background: var(--paper);
+        color: var(--ink);
+        font:
+          1rem/1.5 Geist,
+          system-ui,
+          sans-serif;
+        margin: auto;
+        max-width: 1550px;
+        overflow-wrap: anywhere;
+        padding: 0 var(--edge) 32px;
+      }
+      button,
+      a,
+      .choice {
+        color: inherit;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        min-height: 44px;
+        min-width: 44px;
+        border: 0;
+        border-radius: 100px;
+        cursor: pointer;
+        text-decoration: none;
+        background: none;
+        font:
+          500 0.9375rem/1.35 Geist,
+          system-ui,
+          sans-serif;
+        padding: 10px 16px;
+        text-align: start;
+        transition: transform 140ms ease-out;
+      }
+      button:where(:not([data-lens])):active {
+        transform: scale(0.97);
+      }
+      :focus-visible {
+        outline: 3px solid var(--focus-ring);
+        outline-offset: 3px;
+        box-shadow: 0 0 0 3px var(--paper);
+      }
+      svg {
+        width: 21px;
+        height: 21px;
+        flex: none;
+        stroke: currentColor;
+        stroke-width: 1.65;
+        fill: none;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      h1,
+      h2,
+      h3 {
+        font:
+          500 2rem/1.12 Newsreader,
+          Georgia,
+          serif;
+        letter-spacing: -0.03em;
+        text-wrap: balance;
+      }
+      .sr {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
+      header,
+      .bar,
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      main {
+        position: relative;
+      }
+      header {
+        position: absolute;
+        z-index: 2;
+        inset: clamp(12px, 1.7vw, 26px) clamp(12px, 2vw, 32px) auto;
+        display: grid;
+        grid-template-columns: 1fr auto 1fr;
+        gap: 12px;
+        border-radius: 38px;
+        padding: 7px 18px;
+      }
+      header > a {
+        justify-self: start;
+        padding: 0 6px;
+      }
+      .brand {
+        width: clamp(64px, 6.4vw, 88px);
+      }
+      .tools {
+        display: flex;
+        gap: 4px;
+        justify-self: end;
+      }
+      .tools button {
+        padding: 0;
+        background: none;
+      }
+      fieldset {
+        position: relative;
+        border: 0;
+        margin: 0;
+        padding: 0;
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        min-width: 0;
+        font-variant-numeric: tabular-nums;
+      }
+      .choice {
+        position: relative;
+        padding: 8px clamp(12px, 2vw, 32px);
+        font-weight: 530;
+        border-radius: 0;
+        -webkit-tap-highlight-color: transparent;
+      }
+      fieldset:after {
+        content: "";
+        pointer-events: none;
+        position: absolute;
+        bottom: 2px;
+        left: 12.5%;
+        width: 25%;
+        height: 2px;
+        border-radius: 2px;
+        background: currentColor;
+        transform: translateX(calc(-50% + var(--page, 0) * 100%)) scaleX(0.46);
+        transition: transform 310ms cubic-bezier(0.2, 0.8, 0.2, 1);
+      }
+      main:has(#home[hidden]) header {
+        position: relative;
+        inset: auto;
+        margin-bottom: 12px;
+      }
+      main:has(#home[hidden]) #preferences {
+        display: none;
+      }
+      header :focus-visible {
+        outline-color: white;
+        box-shadow: 0 0 0 3px #102e40;
+      }
+      .choice:has(:focus-visible) {
+        outline: 2px solid currentColor;
+        outline-offset: -2px;
+      }
+      .stage {
+        --inset: clamp(24px, 4.3vw, 68px);
+        position: relative;
+        isolation: isolate;
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        min-height: clamp(540px, 51vw, 786px);
+        border-radius: 28px;
+      }
+      #home {
+        justify-content: end;
+        background: var(--lake);
+        color: white;
+      }
+      .paint {
+        position: absolute;
+        z-index: -2;
+        inset: 0;
+      }
+      .paint img {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        object-position: 58% 43%;
+        opacity: 0;
+        transition: opacity 600ms ease;
+      }
+      .paint img.current {
+        opacity: 1;
+      }
+      #home:before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        z-index: -1;
+        background:
+          linear-gradient(151deg, #061927a6, transparent 28%),
+          linear-gradient(180deg, transparent 66%, #03182855);
+      }
+      .bar {
+        padding: calc(var(--inset) * 0.53) calc(var(--inset) * 0.68);
+      }
+      .round {
+        padding: 0;
+        width: 46px;
+        height: 46px;
+        flex: none;
+        background: var(--mist);
+      }
+      #home :focus-visible {
+        outline-color: white;
+        box-shadow: 0 0 0 3px #102e40;
+      }
+      .welcome {
+        position: relative;
+        padding: 0 var(--inset) var(--inset);
+        margin-top: 140px;
+      }
+      .welcome:before {
+        content: "";
+        position: absolute;
+        inset: -146px 0 0;
+        z-index: -1;
+        background: linear-gradient(
+          transparent,
+          #031827ce 146px,
+          #031827d0 66%,
+          #03182710 81%
+        );
+        mask-image: linear-gradient(90deg, #000 35%, transparent 88%);
+      }
+      #greeting {
+        font-size: clamp(2.25rem, 4.6vw, 3.125rem);
+        letter-spacing: -0.04em;
+      }
+      #subtitle {
+        font-size: 1.0625rem;
+        margin-top: 5px;
+        text-wrap: balance;
+        max-width: min(36ch, 48%);
+      }
+      .actions {
+        display: flex;
+        gap: 12px;
+        flex-wrap: wrap;
+        align-items: center;
+        margin-top: 24px;
+      }
+      #talk {
+        min-height: 52px;
+        padding: 14px 22px;
+        font-weight: 600;
+      }
+      #invitation {
+        --diffusion: 2px;
+        border-radius: 25px;
+        gap: 14px;
+        max-width: 100%;
+        padding: 13px 18px;
+      }
+      #invitation span {
+        flex: 1;
+      }
+      small {
+        display: block;
+        font-weight: 400;
+        font-size: 0.875rem;
+        line-height: 1.45;
+        color: var(--secondary-ink);
+      }
+      #invitation small {
+        color: white;
+      }
+      #invitation strong {
+        display: block;
+        font-size: 1rem;
+        font-weight: 550;
+      }
+      .caption {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.7fr) auto;
+        gap: clamp(16px, 3vw, 48px);
+        align-items: start;
+        padding: 32px 4px 0;
+      }
+      .number {
+        color: var(--primary-ink);
+        font:
+          500 1.35rem/1.35 Newsreader,
+          Georgia,
+          serif;
+        font-style: italic;
+        border-block-end: 1px solid var(--line);
+        font-variant-numeric: tabular-nums;
+      }
+      .caption h2 {
+        font-size: clamp(1.625rem, 2.4vw, 2.125rem);
+      }
+      .caption p {
+        max-width: 59ch;
+        color: var(--secondary-ink);
+        text-wrap: pretty;
+      }
+      #next {
+        color: var(--primary-ink);
+        padding-inline: 4px;
+      }
+      dialog {
+        color: var(--ink);
+        border-radius: 28px;
+        width: min(480px, 94%);
+        padding: clamp(18px, 4vw, 32px);
+        max-height: 90dvh;
+        overscroll-behavior: contain;
+      }
+      dialog::backdrop {
+        background: #04182955;
+      }
+      dialog :where(h2) {
+        font-size: 1.875rem;
+      }
+      dialog :where(p),
+      dialog label {
+        display: block;
+        margin-block-start: 20px;
+      }
+      dialog label {
+        display: flex;
+        gap: 12px;
+        align-items: start;
+        min-height: 44px;
+        cursor: pointer;
+      }
+      input[type="checkbox"] {
+        width: 21px;
+        height: 21px;
+        accent-color: var(--primary-ink);
+        margin: 2px 0 0;
+        flex: none;
+      }
+      dialog :where(small) {
+        margin-top: 4px;
+        color: color-mix(in srgb, var(--secondary-ink) 70%, var(--ink));
+      }
+      dialog .round {
+        background: none;
+      }
+      dialog a {
+        padding-inline: 0;
+        margin-top: 12px;
+        color: var(--primary-ink);
+        text-decoration: underline;
+        text-underline-offset: 4px;
+      }
+      #chat {
+        overflow: visible;
+        background: var(--mist);
+        padding-bottom: 26px;
+      }
+      #chat .bar {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        border-radius: 28px;
+        padding: 14px 20px;
+      }
+      #chat .bar span {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        font-weight: 600;
+      }
+      .portrait {
+        border-radius: 50%;
+        width: 40px;
+        height: 40px;
+        background: var(--lake) url(evening.webp) 80% 33% / 580% auto;
+      }
+      #chat .bar .round {
+        background: none;
+      }
+      #chat article {
+        width: min(660px, 100%);
+        margin: auto;
+        padding: 32px 20px 20px;
+      }
+      .sent {
+        background: var(--ink);
+        color: var(--paper);
+        padding: 12px 18px;
+        border-radius: 24px;
+        width: fit-content;
+        max-width: 88%;
+        margin-inline-start: auto;
+        margin-bottom: 24px;
+      }
+      .entry {
+        background: var(--paper);
+        border-radius: 24px;
+        margin-block: 20px;
+        overflow: hidden;
+      }
+      .entry img {
+        display: block;
+        width: 100%;
+        height: clamp(100px, 14vw, 170px);
+        object-fit: cover;
+        object-position: 50% 37%;
+      }
+      .entry div {
+        padding: 22px;
+      }
+      .entry h3 {
+        font-size: 1.625rem;
+        margin-bottom: 8px;
+      }
+      #reply {
+        color: var(--primary-ink);
+      }
+      #reply p {
+        margin-block: 20px;
+      }
+      #record {
+        white-space: pre-line;
+      }
+      #note {
+        display: block;
+        width: 100%;
+        margin-block: 12px;
+        min-height: 6em;
+        padding: 14px;
+        resize: vertical;
+        font: inherit;
+        color: var(--ink);
+        background: var(--paper);
+        border: 1px solid var(--line);
+        border-radius: 16px;
+      }
+
+      #receipt {
+        color: var(--primary-ink);
+        margin-top: 10px;
+      }
+      #editor {
+        margin-block-end: 20px;
+      }
+
+      #options {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-top: 12px;
+      }
+
+      @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+        header :is(a, button):hover {
+          opacity: 0.85;
+        }
+
+        #next:hover {
+          text-decoration: underline;
+          text-underline-offset: 5px;
+        }
+        .round:hover,
+        #talk:hover,
+        #invitation:hover,
+        #options button:hover {
+          transform: translateY(-2px);
+        }
+      }
+      @media (max-width: 980px) {
+        .caption {
+          grid-template-columns: auto 1fr auto;
+          gap: 10px 20px;
+        }
+        .caption p {
+          grid-column: 2;
+        }
+        #next {
+          grid-area: 1/3;
+        }
+        .welcome:before {
+          mask-image: linear-gradient(90deg, #000 58%, transparent);
+        }
+      }
+      @media (max-width: 800px) {
+        header {
+          gap: 5px;
+          padding: 5px 11px;
+          grid-template-columns: auto 1fr auto;
+        }
+        fieldset {
+          max-width: 410px;
+          width: 100%;
+          justify-self: center;
+        }
+        .choice {
+          padding-inline: 3px;
+        }
+        .tools {
+          gap: 0;
+        }
+      }
+      @media (max-width: 670px) {
+        body {
+          --edge: 12px;
+        }
+        header {
+          inset: 10px 10px auto;
+          padding: 4px 8px;
+          gap: 2px;
+        }
+        .choice {
+          font-size: 0.875rem;
+          padding: 8px 1px;
+        }
+        .brand {
+          width: 56px;
+        }
+        .tools button {
+          width: 44px;
+        }
+        .stage {
+          min-height: 0;
+          --inset: 22px;
+          border-radius: 24px;
+        }
+        #home {
+          min-height: clamp(490px, 123vw, 640px);
+        }
+        .paint {
+          height: 100%;
+        }
+        .paint img {
+          object-position: 78% 50%;
+        }
+        .paint:has(.current.detail):before {
+          content: "";
+          position: absolute;
+          inset: auto 0 0;
+          height: min(31vw, 170px);
+          background: var(--shore) right bottom / 305% auto no-repeat;
+          mask-image: linear-gradient(transparent, #000 62%);
+        }
+        .paint img.detail {
+          object-position: 57% 50%;
+          height: min(100vw, 495px);
+          mask-image: linear-gradient(#000 77%, transparent);
+        }
+        .bar {
+          padding: 19px;
+        }
+        .welcome {
+          margin-top: min(78vw, 336px);
+        }
+        .welcome:before {
+          mask-image: none;
+          inset: -95px 0 0;
+          background: linear-gradient(
+            transparent,
+            #041b2bc7 95px,
+            #041b2bcb 59%,
+            #041b2b18 82%
+          );
+        }
+        #subtitle {
+          max-width: 100%;
+        }
+        .actions {
+          margin-top: 18px;
+          flex-direction: column;
+          align-items: stretch;
+        }
+        #invitation {
+          border-radius: 22px;
+        }
+        #chat article {
+          padding: 22px 16px 0;
+        }
+        .caption {
+          grid-template-columns: auto 1fr auto;
+          padding-top: 22px;
+          gap: 10px 12px;
+        }
+        .caption p {
+          grid-column: 1/-1;
+        }
+        #next span {
+          display: none;
+        }
+      }
+      @media (min-width: 526px) {
+        #mobileNotes {
+          display: none;
+        }
+      }
+      @media (max-width: 525px) {
+        header {
+          grid-template-columns: auto 1fr auto;
+        }
+        .choice {
+          font-size: 0.8rem;
+        }
+        header > a {
+          padding: 0 3px;
+        }
+        .brand {
+          width: 48px;
+        }
+        .tools #notes {
+          display: none;
+        }
+        main:has(#home[hidden]) .tools #notes {
+          display: inline-flex;
+        }
+      }
+      main {
+        container-type: inline-size;
+      }
+      @container (width < 20rem) {
+        header {
+          inset-inline: 6px;
+          gap: 0;
+          padding-inline: 4px;
+        }
+        header > a {
+          width: 44px;
+          overflow: hidden;
+        }
+        .brand {
+          width: 44px;
+        }
+        .choice {
+          font-size: 0.75rem;
+        }
+      }
+      @container (width < 17rem) {
+        header {
+          grid-template-columns: 1fr auto;
+          border-radius: 24px;
+        }
+        fieldset {
+          grid-row: 2;
+          grid-column: 1/-1;
+        }
+
+        #greeting {
+          font-size: min(2.25rem, 16cqi);
+        }
+        .caption h2 {
+          grid-row: 2;
+          grid-column: 1/-1;
+        }
+        #chat .bar span {
+          gap: 0;
+        }
+        .portrait {
+          display: none;
+        }
+        #invitation {
+          padding: 14px;
+          gap: 8px;
+        }
+        #invitation svg:first-child {
+          display: none;
+        }
+        .entry h3 {
+          font-size: min(1.625rem, 13cqi);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        fieldset:after {
+          transition: none;
+        }
+        #home *,
+        body button,
+        body .choice,
+        #options button:hover {
+          transition: none;
+          transform: none;
+        }
+      }
+      @media (forced-colors: active) {
+        fieldset:after {
+          forced-color-adjust: none;
+          background: CanvasText;
+        }
+        .choice:has(:focus-visible) {
+          outline: 3px dashed CanvasText;
+          outline-offset: 2px;
+        }
+        button,
+        .round {
+          border: 1px solid ButtonText;
+        }
+        .welcome,
+        .bar {
+          background: Canvas;
+          color: CanvasText;
+        }
+      }
+    </style>
+    <link rel="stylesheet" href="glass.css" />
+    <link rel="stylesheet" href="observatory.css" />
+    <link rel="stylesheet" href="reflection.css" />
+    <link rel="stylesheet" href="sketchbook.css" />
+    <script defer src="glass.js"></script>
+    <script defer src="observatory.js"></script>
+    <script defer src="sketchbook.js"></script>
+  </head>
+  <body>
+    <svg class="sr" aria-hidden="true">
+      <symbol id="back" viewBox="0 0 24 24"><path d="m14 6-6 6 6 6" /></symbol>
+      <symbol id="arrow" viewBox="0 0 24 24">
+        <path d="M4 12h16m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="close" viewBox="0 0 24 24">
+        <path d="m6 6 12 12M18 6 6 18" />
+      </symbol>
+      <symbol id="info" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 11v5m0-9v.5" />
+      </symbol>
+      <symbol id="tune" viewBox="0 0 24 24">
+        <path d="M3 7h4m4 0h10M3 17h10m4 0h4" />
+        <circle cx="9" cy="7" r="2.4" />
+        <circle cx="15" cy="17" r="2.4" />
+      </symbol>
+    </svg>
+    <main class="arriving">
+      <h1 class="sr">A year with Mirla</h1>
+      <header data-lens="clear">
+        <a
+          href="../design-system.html#world"
+          aria-label="Mirla design system"
+          title="Mirla design system"
+          ><img class="brand" src="../wordmark.svg" alt="Mirla"
+        /></a>
+        <fieldset>
+          <legend class="sr">Visit</legend>
+          <label class="choice"
+            ><input class="sr" type="radio" name="visit" value="0" checked />Day
+            1</label
+          >
+          <label class="choice"
+            ><input class="sr" type="radio" name="visit" value="1" />Day
+            7</label
+          >
+          <label class="choice"
+            ><input class="sr" type="radio" name="visit" value="2" />Day
+            30</label
+          >
+          <label class="choice"
+            ><input class="sr" type="radio" name="visit" value="3" />Year
+            1</label
+          >
+        </fieldset>
+        <div class="tools">
+          <button
+            type="button"
+            id="notes"
+            aria-label="Study notes"
+            title="Study notes"
+            aria-haspopup="dialog"
+          >
+            <svg aria-hidden="true"><use href="#info" /></svg>
+          </button>
+          <button
+            type="button"
+            id="preferences"
+            aria-label="Home preferences"
+            title="Home preferences"
+            aria-haspopup="dialog"
+          >
+            <svg aria-hidden="true"><use href="#tune" /></svg>
+          </button>
+        </div>
+      </header>
+      <section id="home" class="stage" aria-labelledby="greeting">
+        <div class="paint">
+          <img
+            src="morning.webp"
+            alt="A white thrush on a branch above a sunlit lake."
+            class="current"
+          />
+          <img
+            src="evening.webp"
+            alt="Mirla looks out across the water at dusk."
+          />
+          <img src="night.webp" alt="Mirla sleeps above the lake." />
+          <img
+            src="telescope.webp"
+            alt="A brass telescope stands beside the lake. Mirla sleeps on her branch."
+            class="detail"
+          />
+          <img
+            src="observatory.webp"
+            alt="Across the lake from Mirla, an observatory glows among the trees."
+            class="detail"
+          />
+          <img
+            src="dome.webp"
+            alt="Inside the observatory, Mirla perches on the journal beside a brass telescope."
+            class="detail interior"
+          />
+          <img
+            src="sketch.webp"
+            alt="Mirla holds a brush beside an open watercolor sketchbook in the observatory."
+            class="detail interior"
+          />
+        </div>
+        <div class="welcome">
+          <h2 id="greeting">Hello, I’m Mirla.</h2>
+          <p id="subtitle"></p>
+          <div class="actions">
+            <button
+              type="button"
+              id="openBook"
+              data-lens="clear"
+              hidden
+              aria-haspopup="dialog"
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <path
+                  d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14"
+                /></svg
+              >Sky journal<svg aria-hidden="true"><use href="#arrow" /></svg>
+            </button>
+            <button type="button" id="invitation" data-lens="clear">
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <path
+                  d="M10 3a9 9 0 1 0 11 11A9 9 0 0 1 10 3Z M17 2v6m-3-3h6"
+                /></svg
+              ><span
+                ><strong id="hint"></strong
+                ><small>From your sky journal</small></span
+              ><svg aria-hidden="true"><use href="#arrow" /></svg>
+            </button>
+            <button type="button" id="talk" data-lens="pearl">
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M4 17a9.5 8.5 0 1 1 5 3l-6 1z" /></svg
+              >Talk to Mirla
+            </button>
+            <button type="button" id="door" data-lens="clear" hidden>
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <path
+                  d="M3 20h18M6 20v-7h12v7M4 13a8 8 0 0 1 12-7l-5 5M20 13H4M10 20v-4h4v4M14 9l6-5m-1-1 2 2"
+                />
+              </svg>
+              <span id="destination">Enter observatory</span>
+            </button>
+          </div>
+        </div>
+      </section>
+      <section
+        id="chat"
+        class="stage"
+        hidden
+        aria-label="Conversation with Mirla"
+      >
+        <div class="bar" data-lens="reading">
+          <button
+            type="button"
+            class="round"
+            id="leave"
+            aria-label="Back to Home"
+          >
+            <svg aria-hidden="true"><use href="#back" /></svg>
+          </button>
+          <span><i class="portrait"></i>Mirla</span>
+          <button
+            type="button"
+            class="round"
+            aria-haspopup="dialog"
+            aria-label="Home preferences"
+            id="chatPrefs"
+          >
+            <svg aria-hidden="true"><use href="#tune" /></svg>
+          </button>
+        </div>
+        <article>
+          <p class="sent" id="sent"></p>
+          <p id="answer"></p>
+          <div class="entry" id="entry">
+            <img id="entryArt" src="night.webp" alt="" />
+            <div>
+              <h3 id="journal">Sky journal</h3>
+              <p id="record"></p>
+              <button id="inspect" type="button" hidden aria-haspopup="dialog">
+                Open sky journal<svg aria-hidden="true">
+                  <use href="#arrow" />
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div id="reply" role="status"></div>
+          <form id="editor" hidden>
+            <label for="note">First entry</label>
+            <small id="lifetime"
+              >Try an example. It stays on this page until you reload.</small
+            >
+            <textarea
+              id="note"
+              maxlength="240"
+              required
+              aria-describedby="lifetime"
+              autocomplete="off"
+              spellcheck="false"
+            >
+One bright point over the pines.</textarea>
+            <button type="submit" id="save" data-lens="ink">Save entry</button>
+            <p role="status" id="receipt"></p>
+          </form>
+          <small id="prompt">Try a reply</small>
+          <div id="options"></div>
+          <button type="button" id="done">
+            Back to Home<svg aria-hidden="true"><use href="#arrow" /></svg>
+          </button>
+        </article>
+      </section>
+      <button type="button" id="showBook" hidden>
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          <path
+            d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14M5 9l4 1m-4 3 3 1m7-5 4-1"
+          />
+        </svg>
+        Mirla’s sketchbook <svg aria-hidden="true"><use href="#arrow" /></svg>
+      </button>
+      <section id="habit" hidden aria-labelledby="habitTitle">
+        <div>
+          <h2 id="habitTitle">The observatory</h2>
+          <p id="habitDetail"></p>
+        </div>
+        <div class="habit-actions">
+          <button id="explainHabit" type="button" aria-haspopup="dialog">
+            Why this change?<svg aria-hidden="true"><use href="#arrow" /></svg>
+          </button>
+          <button id="undoHabit" type="button">Put paints away</button>
+        </div>
+        <span class="sr" role="status" id="habitStatus"></span>
+      </section>
+      <div class="caption" aria-live="polite" aria-atomic="true">
+        <span class="number" id="number"></span>
+        <h2 id="title">The first hello</h2>
+        <p id="why"></p>
+        <button type="button" id="next">
+          <span id="nextLabel"></span
+          ><svg aria-hidden="true"><use href="#arrow" /></svg>
+        </button>
+      </div>
+    </main>
+    <main id="album" hidden aria-labelledby="bookName">
+      <div class="canvas">
+        <img id="painting" alt="" />
+        <nav id="folio" data-lens="clear" aria-label="Sketchbook">
+          <button
+            type="button"
+            id="returnRoom"
+            aria-label="Back to the observatory"
+            title="Back to the observatory"
+          >
+            <svg aria-hidden="true"><use href="#back" /></svg
+            ><img src="../wordmark.svg" alt="" />
+          </button>
+          <div id="sheets"></div>
+          <button
+            type="button"
+            id="pageMenu"
+            aria-label="Sketchbook preferences"
+            aria-haspopup="dialog"
+            title="Sketchbook preferences"
+          >
+            <svg aria-hidden="true"><use href="#tune" /></svg>
+          </button>
+        </nav>
+        <div id="colorTools">
+          <button
+            id="pick"
+            data-lens="clear"
+            type="button"
+            aria-expanded="false"
+            aria-controls="pigments"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <path
+                d="M14 6l3-3a2.8 2.8 0 0 1 4 4l-3 3m-6-5 7 7M13 7 4 16l-1 5 5-1 9-9M8 13h7"
+              />
+            </svg>
+            <span>Add your color</span>
+          </button>
+          <div id="pigments" data-lens="clear" hidden>
+            <div id="paints"></div>
+            <button id="cancelColor" aria-label="Close colors" type="button">
+              <svg aria-hidden="true"><use href="#close" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+      <section id="pageNote" aria-live="polite" aria-atomic="true">
+        <div id="samples" aria-hidden="true"></div>
+        <div class="writing">
+          <small id="bookName">Mirla’s sketchbook</small>
+          <h1 id="pigment">Mirla’s sketchbook</h1>
+          <p id="thought"></p>
+          <p id="exchange" hidden></p>
+        </div>
+      </section>
+      <div id="pageActions">
+        <button id="story" type="button" aria-haspopup="dialog">
+          How it began <svg aria-hidden="true"><use href="#arrow" /></svg>
+        </button>
+        <button id="unpick" type="button" hidden>Remove my color</button>
+      </div>
+    </main>
+    <dialog id="origins" data-lens="reading" aria-labelledby="originTitle">
+      <div class="row">
+        <small>Mirla’s sketchbook</small
+        ><button class="round" type="button" aria-label="Close page history">
+          <svg aria-hidden="true"><use href="#close" /></svg>
+        </button>
+      </div>
+      <h2 id="originTitle">How it began</h2>
+      <p id="originNote"></p>
+      <p id="fiction"></p>
+      <small>Private illustration · No work running</small>
+      <button id="inspectSource" type="button"></button>
+    </dialog>
+    <dialog id="pagesMenu" data-lens="reading" aria-labelledby="pagesTitle">
+      <div class="row">
+        <h2 id="pagesTitle">Sketchbook pages</h2>
+        <button class="round" type="button" aria-label="Close preferences">
+          <svg aria-hidden="true"><use href="#close" /></svg>
+        </button>
+      </div>
+      <p>
+        Choose which pages to show. Hiding a page keeps its colors and leaves
+        your journal alone.
+      </p>
+      <div id="pageChoices"></div>
+      <p role="status" id="pageChange"></p>
+      <small
+        >This local study uses sample memories. Your colors stay here until
+        you remove them, their source disappears or you reload.</small
+      >
+    </dialog>
+
+    <dialog
+      id="reflection"
+      data-lens="reading"
+      aria-labelledby="reflectionTitle"
+    >
+      <div class="row">
+        <small>Private · Sky journal</small>
+        <button class="round" type="button" aria-label="Close reflection">
+          <svg aria-hidden="true"><use href="#close" /></svg>
+        </button>
+      </div>
+      <h2 id="reflectionTitle">What I noticed</h2>
+      <div id="sources">
+        <p id="finding"></p>
+        <details>
+          <summary>See the three observations</summary>
+          <ol id="observations"></ol>
+          <small
+            >A tentative pattern for evening journal entries. It expires on June
+            30 in this example. Only the journal observations support the
+            sketching pattern.</small
+          >
+        </details>
+        <p id="exception">
+          You asked for distances on your walk. I’ll keep those details in route
+          answers.
+        </p>
+      </div>
+      <div class="decision" id="roomDecision">
+        <h3>The observatory</h3>
+        <p id="roomState"></p>
+        <button type="button" id="roomChoice"></button>
+      </div>
+      <div class="decision" id="voiceDecision">
+        <h3>Our conversation</h3>
+        <p id="voiceSample"></p>
+        <div class="habit-actions">
+          <button type="button" id="usePrompt"></button>
+          <button type="button" id="dismissPrompt">
+            Keep the usual question
+          </button>
+        </div>
+      </div>
+      <p role="status" id="feedback"></p>
+      <details id="memoryControls">
+        <summary>Correct or forget</summary>
+        <p>
+          These controls affect this example. Your actual journal pages stay
+          intact.
+        </p>
+        <button id="correctHabit" type="button">
+          Those sketches were a one-off
+        </button>
+        <button id="forgetHabit" type="button">
+          Forget the sketch observations
+        </button>
+      </details>
+    </dialog>
+    <dialog id="desk" aria-labelledby="deskTitle" data-lens="reading">
+      <div class="row">
+        <div>
+          <small>Personal workspace</small>
+          <h2 id="deskTitle">Sky journal</h2>
+        </div>
+        <button
+          class="round"
+          type="button"
+          aria-label="Close journal"
+          id="shut"
+        >
+          <svg aria-hidden="true"><use href="#close" /></svg>
+        </button>
+      </div>
+      <nav aria-label="Sky journal">
+        <button type="button" data-page="pages" aria-current="page">
+          Entries
+        </button>
+        <button type="button" data-page="paths">Trail map</button>
+        <button type="button" data-page="history">Activity</button>
+      </nav>
+      <section id="pages" aria-label="Selected entries">
+        <div class="spread">
+          <figure>
+            <img src="morning.webp" alt="" />
+            <figcaption>
+              <small>First entry</small>
+              <p id="firstPage"></p>
+            </figcaption>
+          </figure>
+          <figure>
+            <img src="observatory.webp" alt="" />
+            <figcaption>
+              <small>One year later</small>
+              <p id="lastPage"></p>
+            </figcaption>
+          </figure>
+        </div>
+        <button id="moonPage" class="entry-link" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M10 3a9 9 0 1 0 11 11A9 9 0 0 1 10 3Z M17 2v6m-3-3h6" />
+          </svg>
+          <span>Find the crescent viewpoint<small id="pageBank"></small></span>
+          <svg aria-hidden="true"><use href="#arrow" /></svg>
+        </button>
+      </section>
+      <section id="paths" aria-labelledby="walk" hidden>
+        <h3 id="walk">Back to the pines</h3>
+        <p id="evidence"></p>
+        <button class="quiet" id="correct" type="button"></button>
+        <div class="trail" id="map" hidden>
+          <svg viewBox="0 0 440 150" aria-hidden="true">
+            <defs>
+              <pattern
+                id="trees"
+                width="26"
+                height="32"
+                patternUnits="userSpaceOnUse"
+              >
+                <path
+                  d="M6 8l4-6 4 6m-9 3 5-6 5 6M10 11v4M19 26l3-5 3 5m-3 0v3"
+                  stroke="#548169"
+                  opacity=".36"
+                  stroke-width="1.1"
+                />
+              </pattern>
+              <path
+                id="track"
+                d="M223 129C253 109 264 136 289 115S333 112 339 83 365 78 384 37"
+              />
+            </defs>
+            <path fill="#e0e8d6" stroke="none" d="M0 0h440v150H0z" />
+            <path fill="url(#trees)" stroke="none" d="M0 0h440v150H0z" />
+            <path
+              fill="#9dcad1"
+              stroke="#75aab3"
+              d="M92-4Q65 16 95 45T165 82Q186 87 194 97T238 95Q256 76 288 79T330 41Q322 32 349-5Z"
+            />
+            <path
+              d="M38 1Q44 39 71 66T129 95 196 151M365 2Q341 24 341 45T277 97 231 152"
+              stroke="#718966"
+              opacity=".4"
+            />
+            <g id="marked">
+              <use href="#track" stroke="white" stroke-width="7" />
+              <use
+                href="#track"
+                stroke="#10514c"
+                stroke-width="3.5"
+                stroke-dasharray="4 6"
+              />
+              <circle
+                cx="223"
+                cy="129"
+                r="6"
+                fill="white"
+                stroke="#10514c"
+                stroke-width="3"
+              />
+              <circle
+                cx="384"
+                cy="37"
+                r="9"
+                fill="#10514c"
+                stroke="white"
+                stroke-width="3"
+              />
+            </g>
+            <text
+              x="220"
+              y="51"
+              text-anchor="middle"
+              font-size="18"
+              fill="#274f55"
+              stroke="none"
+              font-family="Newsreader"
+              font-style="italic"
+            >
+              Lake Mirra
+            </text>
+          </svg>
+          <strong id="pathName"></strong
+          ><small>Illustrative map · From the south gate</small>
+        </div>
+        <div class="walker">
+          <span class="tiny" aria-hidden="true"></span>
+          <div><strong>Wayfinder</strong><small>Travel specialist</small></div>
+        </div>
+        <p id="scope"></p>
+        <div id="choices">
+          <button type="button" id="decline">Keep private</button>
+          <button type="button" id="proceed" data-lens="ink"></button>
+        </div>
+      </section>
+      <section id="history" aria-label="Journal activity" hidden>
+        <small id="revision"></small>
+        <ol id="events"></ol>
+      </section>
+      <small role="status" id="notice"></small>
+      <small class="simulation">Local study · No live actions</small>
+    </dialog>
+    <dialog data-lens="reading" id="about" aria-labelledby="study">
+      <div class="row">
+        <h2 id="study">A year with Mirla</h2>
+        <button type="button" class="round" aria-label="Close study notes">
+          <svg aria-hidden="true"><use href="#close" /></svg>
+        </button>
+      </div>
+      <label for="replay">Observatory example</label>
+      <select id="replay">
+        <option value="earlier">June 4 · First sketch</option>
+        <option value="saved" selected>June 12 · Second sketch</option>
+        <option value="limited">June 12 · No creative budget</option>
+        <option value="expired">July 1 · Pattern expired</option>
+      </select>
+      <small
+        >Compare the same private room under different conditions. Your
+        corrections and choices carry across examples.</small
+      >
+      <p>
+        Jump to any date for a sample year with a sky journal. For a quieter
+        year, choose “Just looking around” on Day 1. Return to Day 1 and save an
+        observation to try the journal story. Restarting on Day 1 clears the
+        route. A new lookup needs your permission.
+      </p>
+      <p>
+        On Day 7, ask Mirla to keep updates in the journal. Return a year later
+        to see what she leaves off Home. Use Home preferences to change your
+        mind.
+      </p>
+      <p>
+        On Year 1, enter the observatory. Choose “Why this change?” to inspect a
+        private reflection. Try changing the room and the way Mirla starts
+        journal entries separately. Open the journal. Try changing the bank
+        while Wayfinder checks the map. Open Mirla’s sketchbook to see which
+        colors she keeps. A completed route can inspire a page with Wayfinder.
+      </p>
+      <p>
+        All replies are scripted. Your choices stay on this page until you
+        reload. No account, generation, scheduling or delivery is involved.
+      </p>
+      <a href="../2026-12-16-living-world.html#journey"
+        >Read the design rationale</a
+      >
+    </dialog>
+    <dialog data-lens="reading" id="settings" aria-labelledby="personal">
+      <div class="row">
+        <h2 id="personal">Home preferences</h2>
+        <button type="button" class="round" aria-label="Close preferences">
+          <svg aria-hidden="true"><use href="#close" /></svg>
+        </button>
+      </div>
+      <p id="reason"></p>
+      <label
+        ><input id="bend" type="checkbox" checked /><span
+          >Refract the landscape<small
+            >Turn off refraction for an even, frosted finish.</small
+          ></span
+        ></label
+      ><button type="button" id="mobileNotes">Study notes</button>
+      <label
+        ><input type="checkbox" id="landscape" checked /><span
+          >Show work details on Home<small
+            >Turn this off to hide personal landmarks and suggestions. Your work
+            stays in chat.</small
+          ></span
+        ></label
+      >
+      <label
+        ><input type="checkbox" id="suggest" checked /><span
+          >Show suggestions on Home<small
+            >Only when work details are visible. This never sends a
+            notification.</small
+          ></span
+        ></label
+      >
+      <button type="button" id="landmark" hidden>Hide observatory</button>
+      <button type="button" id="listen">Preview journal sound</button>
+      <small>Only this preview plays sound. Saves stay silent.</small>
+      <p id="result" role="status"></p>
+    </dialog>
+    <script src="reflection.js"></script>
+    <script>
+      const lastNote = "The whole ridge reflected in the water.";
+      const visits = [
+        {
+          name: "Day 1",
+          title: "The first hello",
+          greeting: "Hello, I’m Mirla.",
+          sub: "What would you like to do together?",
+          why: "Mirla is here before she knows anything about you. The first conversation starts with whatever you bring.",
+          reason:
+            "You can choose whether your work shapes the lake. Nothing has been added yet.",
+          answer: "What’s on your mind?",
+          options: [
+            [
+              "I want to keep a sky journal.",
+              "What did you see last night? I can keep your observations together here.",
+              "journal",
+            ],
+            [
+              "Just looking around.",
+              "Of course. We can talk whenever you like.",
+              "look",
+            ],
+          ],
+        },
+        {
+          name: "Day 7",
+          title: "A reason to speak",
+          greeting: "Good evening.",
+          hint: "A clear hour after sunset",
+          why: "You let Mirla use your sky journal on Home. Tonight’s forecast matches a request you made, so she offers one suggestion.",
+          reason:
+            "You asked to see clear evenings here. Tonight’s forecast fits.",
+          sent: "Let me know here when I can see the sky before nine.",
+          answer:
+            "The clouds should clear around 8 tonight. You’ve got about an hour before they roll back in.",
+          journal: "Tonight by the lake",
+          record:
+            "8–9 pm · Clear skies expected. Look for a gap in the clouds above the lake.",
+          options: [
+            [
+              "Keep updates in my journal.",
+              "I’ll leave updates in your journal. You can still see the places it inspires on Home.",
+              false,
+            ],
+            [
+              "Show clear evenings on Home.",
+              "I’ll suggest clear evenings on Home when journal details are visible.",
+              true,
+            ],
+          ],
+        },
+        {
+          name: "Day 30",
+          title: "A quiet night",
+          greeting: "Good night.",
+          sub: "Nothing needs your attention.",
+          why: "After six evenings with the journal, a telescope appears by the water. The sky is cloudy where you are. Mirla leaves the forecast in your journal.",
+          reason:
+            "Six entries mention looking through a telescope. That’s why there’s one by the water.",
+          sent: "Did I miss anything tonight?",
+          answer:
+            "Cloud cover lasted all evening. I added a line to the journal and left your plans alone.",
+          journal: "Observation 06",
+          record: () =>
+            `Overcast until midnight. Last clear view · Three nights ago, from the ${bank} bank.`,
+          options: [
+            [
+              "That was the east bank.",
+              "I corrected the last clear view to the east bank. Your older entries are unchanged.",
+              "east",
+            ],
+            [
+              "Show the last clear view.",
+              "Three nights ago you wrote, “A thin crescent just above the pines.”",
+            ],
+          ],
+        },
+        {
+          name: "Year 1",
+          title: "A familiar place",
+          greeting: "Welcome back.",
+          hint: "Your first sky, a year later",
+          why: "The observatory grew from a year of entries. You asked to compare tonight with your first walk, so Mirla brings the two notes together.",
+          reason:
+            "The observatory grew from four seasons of observations. Hiding it keeps your entries and the journal in chat.",
+          sent: "Show me tonight’s note alongside my first entry.",
+          answer: "Here are the two entries, a year apart.",
+          journal: "Two nights by the lake",
+          record: () =>
+            `First entry · “${firstNote}”\n\nThis evening · “${lastNote}”`,
+          options: [
+            [
+              "Where did I watch the crescent?",
+              () => `You saw it from the ${bank} bank in your first month.`,
+            ],
+            [
+              "Keep updates in my journal.",
+              "I’ll leave future updates in your journal. The observatory can stay.",
+              false,
+            ],
+          ],
+        },
+      ];
+      const byId = (id) => document.getElementById(id);
+      const habit = window.createReflection(byId, () => {
+        // Invalidation must remove the old pixels before the next paint.
+        landscape.onchange();
+        if (!byId("chat").hidden) transcript();
+      });
+      const photos = Array.from(document.querySelectorAll(".paint img"));
+      const landscape = byId("landscape"),
+        suggest = byId("suggest");
+      let index = 0,
+        origin = byId("talk"),
+        bank = "west";
+      const replies = visits.map(() => []);
+      const note = byId("note");
+      let firstNote = note.defaultValue;
+      // Jumping straight to a date opens a sample history. Choosing to look
+      // around or leaving the first entry unsaved gives a second, quiet path.
+      let hasJournal = true;
+      let started = false;
+      function currentVisit() {
+        if (hasJournal || index === 0) return visits[index];
+        return {
+          title: ["", "A quiet return", "The lake at night", "A year later"][
+            index
+          ],
+          greeting: index === 2 ? "Good night." : "Good evening.",
+          why: "Only the light has changed. There are no saved observations to draw on. To try the other story, save an entry in Day 1.",
+          reason:
+            "No project has shaped the lake. You can still talk to Mirla.",
+          answer: "What’s on your mind?",
+          options: [],
+        };
+      }
+      let inside = false;
+      let showDome = true;
+      note.oninput = () => {
+        note.setCustomValidity(
+          note.value.trim() ? "" : "Write an observation before saving.",
+        );
+        byId("receipt").textContent = "";
+      };
+      byId("editor").onsubmit = (event) => {
+        event.preventDefault();
+        hasJournal = true;
+        firstNote = note.value.trim();
+        window.skyJournal.record("You saved the first entry.");
+        byId("receipt").textContent =
+          "Saved for this study. Open Year 1 in chat to read it again.";
+      };
+      function draw() {
+        const v = currentVisit();
+        const privateHome = !landscape.checked;
+        document.querySelector("main").dataset.hour = [
+          "morning",
+          "evening",
+          "night",
+          "evening",
+        ][index];
+        const invite = Boolean(v.hint) && !privateHome && suggest.checked;
+        const canEnter = hasJournal && !privateHome && index === 3 && showDome;
+        if (!canEnter) inside = false;
+        byId("home").classList.toggle("inside", inside);
+        byId("door").hidden = !canEnter;
+        byId("leave").setAttribute(
+          "aria-label",
+          inside ? "Back to observatory" : "Back to Home",
+        );
+        byId("done").firstChild.textContent = inside
+          ? "Back to observatory"
+          : "Back to Home";
+        byId("destination").textContent = inside
+          ? "Back to lake"
+          : "Enter observatory";
+        byId("landmark").hidden = !hasJournal || privateHome || index !== 3;
+        byId("landmark").textContent = showDome
+          ? "Hide observatory"
+          : "Restore observatory";
+        byId("openBook").hidden = !inside;
+        const inRoom = inside && byId("chat").hidden;
+        const sketch = habit.display(inRoom);
+        const scene = inside
+          ? sketch
+            ? 6
+            : 5
+          : canEnter
+            ? 4
+            : (privateHome || !hasJournal ? [0, 1, 2, 1] : [0, 1, 3, 1])[index];
+        document
+          .querySelector(".paint")
+          .style.setProperty(
+            "--shore",
+            scene >= 3 ? `url("${photos[scene].src}")` : "none",
+          );
+        photos.forEach((photo, i) => {
+          photo.classList.toggle("current", i === scene);
+          photo.setAttribute("aria-hidden", String(i !== scene));
+        });
+        byId("greeting").textContent = inside ? "The observatory" : v.greeting;
+        byId("greeting").classList.toggle("sr", inRoom);
+        document.querySelector(".caption").hidden = inRoom;
+        byId("habit").hidden = !inRoom;
+        byId("showBook").hidden = !inRoom;
+        window.sketchbook?.sync();
+        byId("subtitle").textContent = v.sub || "";
+        byId("subtitle").hidden = !v.sub;
+        byId("invitation").hidden = !invite || inside;
+        byId("hint").textContent = invite ? v.hint : "";
+        byId("number").textContent = `0${index + 1}`;
+        byId("title").textContent = inside ? "Under the dome" : v.title;
+        byId("why").textContent = !hasJournal
+          ? v.why
+          : privateHome && index > 0
+            ? "Home shows only the lake and the time of day. Open the conversation to see what Mirla kept in the journal."
+            : index === 3 && !showDome
+              ? "The observatory is hidden. Open the journal through chat or restore the building in Home preferences."
+              : inside
+                ? "The view has changed. Your notes are the same ones you can open in chat. Try finding the path back to the crescent viewpoint."
+                : v.hint && !suggest.checked
+                  ? "You asked Mirla to keep updates in the journal. Home stays quiet. Your landscape can still change with your work."
+                  : v.why;
+        byId("reason").textContent = !hasJournal
+          ? v.reason
+          : privateHome && index > 0
+            ? "Your journal is private in chat. You can bring its details back to Home here."
+            : index === 3 && !showDome
+              ? "The observatory is hidden. Restoring it leaves your journal and suggestions as they are."
+              : v.reason;
+        byId("nextLabel").textContent =
+          visits[(index + 1) % visits.length].name;
+        byId("next").setAttribute(
+          "aria-label",
+          `Go to ${visits[(index + 1) % visits.length].name}`,
+        );
+        if (!byId("chat").hidden && index === 3) {
+          byId("entryArt").src = canEnter ? "dome.webp" : "night.webp";
+        }
+        byId("result").textContent = privateHome
+          ? "Work details are hidden."
+          : suggest.checked
+            ? "Suggestions are on."
+            : "Suggestions are off.";
+      }
+      function visit(i) {
+        if (i !== index) inside = false;
+        index = i;
+        document.querySelector("fieldset").style.setProperty("--page", i);
+        document.querySelectorAll("[name=visit]")[i].checked = true;
+        byId("chat").hidden = true;
+        byId("home").hidden = false;
+        draw();
+      }
+      document.querySelector("fieldset").onchange = (e) =>
+        visit(Number(e.target.value));
+      byId("next").onclick = () => {
+        visit((index + 1) % visits.length);
+        document
+          .querySelector("[name=visit]:checked")
+          .focus({ preventScroll: true });
+        window.scrollTo(0, 0);
+      };
+      function transcript() {
+        const v = currentVisit();
+        byId("editor").hidden = index !== 0 || !started;
+        byId("sent").hidden = !v.sent;
+        byId("sent").textContent = v.sent || "";
+        byId("answer").textContent = v.answer;
+        byId("entry").hidden = !v.journal;
+        byId("entryArt").src =
+          index === 3 && showDome && landscape.checked
+            ? "dome.webp"
+            : "night.webp";
+        byId("inspect").hidden = !hasJournal || index !== 3;
+        byId("journal").textContent = v.journal || "";
+        byId("record").textContent =
+          typeof v.record === "function" ? v.record() : v.record || "";
+        byId("reply").replaceChildren();
+        if (!hasJournal && index !== 0) return;
+        for (const pair of replies[index]) {
+          const question = document.createElement("p"),
+            response = document.createElement("p");
+          question.className = "sent";
+          question.textContent = pair[0];
+          response.textContent =
+            typeof pair[1] === "function" ? pair[1]() : pair[1];
+          byId("reply").append(question, response);
+        }
+      }
+      function availableReplies() {
+        const buttons = Array.from(byId("options").children);
+        for (const button of buttons) {
+          const lastReply = replies[index].findLast(
+            ([question]) => question === button.textContent,
+          );
+          button.hidden =
+            (index === 0 && started) ||
+            Boolean(
+              lastReply &&
+              (!button.hasAttribute("data-opening") ||
+                lastReply[1] === habit.question()),
+            );
+        }
+        const next = buttons.find((button) => !button.hidden);
+        byId("prompt").hidden = !next;
+        byId("done").hidden = Boolean(next);
+        return next;
+      }
+      function enter(e) {
+        origin = e.currentTarget;
+        byId("chat").hidden = false;
+        byId("home").hidden = true;
+        draw();
+        transcript();
+        byId("options").replaceChildren();
+        const options = currentVisit().options.slice();
+        if (index === 3 && hasJournal)
+          options.unshift(["Help me start tonight’s entry.", habit.question]);
+        for (const [question, answer, effect] of options) {
+          if (effect === "east" && bank === "east") continue;
+          const button = document.createElement("button");
+          button.type = "button";
+          button.dataset.lens = "reading";
+          button.textContent = question;
+          if (answer === habit.question) button.dataset.opening = "";
+          button.onclick = () => {
+            if (effect === "look" || effect === "journal") {
+              hasJournal = false;
+              window.skyJournal.retireRoute();
+            }
+            if (effect === "journal") started = true;
+            if (effect === "east") window.skyJournal.setBank("east");
+            if (typeof effect === "boolean") suggest.checked = effect;
+            const response =
+              answer === habit.question
+                ? answer()
+                : effect === false && !landscape.checked
+                  ? "I’ll keep updates in the journal. Home stays private."
+                  : answer;
+            replies[index].push([question, response]);
+            draw();
+            transcript();
+            const next = availableReplies();
+            if (effect === "look") {
+              byId("prompt").hidden = true;
+              byId("options").replaceChildren();
+              byId("done").hidden = false;
+              byId("done").focus();
+              return;
+            }
+            (effect === "journal" ? note : next || byId("done")).focus();
+          };
+          byId("options").append(button);
+        }
+        availableReplies();
+        byId("leave").focus();
+      }
+      byId("talk").onclick = enter;
+      byId("invitation").onclick = enter;
+      byId("done").onclick = byId("leave").onclick = () => {
+        visit(index);
+        (origin.hidden ? byId("talk") : origin).focus();
+      };
+      byId("notes").onclick = () => byId("about").showModal();
+      byId("preferences").onclick = byId("chatPrefs").onclick = () =>
+        byId("settings").showModal();
+      for (const dialog of document.querySelectorAll("dialog"))
+        dialog.querySelector("button").onclick = () => dialog.close();
+      landscape.onchange = () => {
+        for (const photo of photos) photo.style.transition = "none";
+        draw();
+        void byId("home").offsetWidth;
+        for (const photo of photos) photo.style.removeProperty("transition");
+      };
+      suggest.onchange = draw;
+      byId("bend").onchange = () =>
+        document.documentElement.toggleAttribute(
+          "data-flat",
+          !byId("bend").checked,
+        );
+      byId("mobileNotes").onclick = () => {
+        byId("settings").close();
+        byId("about").showModal();
+      };
+      byId("door").onclick = () => {
+        inside = !inside;
+        draw();
+        if (inside) byId("openBook").focus({ preventScroll: true });
+      };
+      byId("landmark").onclick = () => {
+        showDome = !showDome;
+        landscape.onchange();
+      };
+      const sampleBook = location.hash === "#sketchbook";
+      const startInside = sampleBook || location.hash === "#observatory";
+      visit(startInside ? 3 : 0);
+      if (startInside) {
+        inside = true;
+        draw();
+      }
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() =>
+          document.querySelector("main").classList.remove("arriving"),
+        ),
+      );
+    </script>
+  </body>
+</html>
