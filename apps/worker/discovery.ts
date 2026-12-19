@@ -20,6 +20,7 @@ export interface Discovery {
 	maximum: number;
 	lookupUsage?: UsageLookup;
 	ownerDecision?: OwnerDecision;
+	ownerSession?: string;
 	read(revision: string): Promise<string | null>;
 	decide(
 		input: Snapshot & { notifyAllowed?: boolean },
@@ -28,7 +29,7 @@ export interface Discovery {
 	): Promise<{ actual: number; note: string | null; ask?: string[] }>;
 }
 
-type Work = {
+export type Work = {
 	batch: string;
 	revision: string;
 	version: number;
@@ -38,7 +39,7 @@ type Work = {
 };
 type Service = Pick<Host, "db" | "clock" | "key">;
 
-function matches(body: unknown, revision: string): body is string {
+export function matches(body: unknown, revision: string): body is string {
 	return (
 		typeof body === "string" &&
 		Buffer.byteLength(body) <= 32768 &&
@@ -47,17 +48,11 @@ function matches(body: unknown, revision: string): body is string {
 	);
 }
 
-// Only the latest signed snapshot is eligible. The journal binds the original
-// batch and cursor even if another version arrives while the adapter is running.
-export async function discover(
-	host: Service,
+export function discoveryScope(
 	direct: Execution,
 	source: Execution,
-	adapter: Discovery,
-	signal: AbortSignal,
+	clock: Host["clock"],
 ) {
-	const { db, clock, key } = host;
-	const maximum = adapter.maximum;
 	const scope = (
 		tx: TransactionSQL,
 	) => tx`s.person_id=${source.personId} and s.workspace_id=${source.workspaceId}
@@ -106,6 +101,21 @@ export async function discover(
 		if (!proof) return false;
 		return eligible(tx, proof.expires_at.getTime(), requireNotify);
 	}
+	return { scope, eligible, current };
+}
+
+// Only the latest signed snapshot is eligible. The journal binds the original
+// batch and cursor even if another version arrives while the adapter is running.
+export async function discover(
+	host: Service,
+	direct: Execution,
+	source: Execution,
+	adapter: Discovery,
+	signal: AbortSignal,
+) {
+	const { db, clock, key } = host;
+	const maximum = adapter.maximum;
+	const { scope, eligible, current } = discoveryScope(direct, source, clock);
 	const denied = new ExecutionDenied();
 	const work = await db
 		.begin(async (tx) => {
