@@ -4,6 +4,11 @@ import { SQL } from "bun";
 import { scripted, syntheticHost, wait } from "../../../apps/worker/handoff";
 import { Goals } from "../../../packages/commitments/goals";
 import type { Execution } from "../../../packages/identity";
+import {
+	type Continuation,
+	type ContinuationInput,
+	startBatch,
+} from "./effort-continuation-model";
 import { verifySpend } from "./effort-proof";
 import { settledDraft } from "./effort-reopen";
 import { effortSession, type Planner } from "./paired-effort";
@@ -14,13 +19,24 @@ export type Setup = {
 	task: string;
 	path: string;
 	name: string;
+	continuation?: boolean;
+	batch?: { entries: number[]; tight: boolean };
 };
 export type Phase = "first" | "resume" | "idle";
 
 if (import.meta.main) {
-	const { database, root, task, path, name, phase }: Setup & { phase: Phase } =
-		JSON.parse(await Bun.stdin.text());
+	const {
+		database,
+		root,
+		task,
+		path,
+		name,
+		phase,
+		continuation,
+		batch,
+	}: Setup & { phase: Phase } = JSON.parse(await Bun.stdin.text());
 	assert(["first", "resume", "idle"].includes(phase));
+	assert.equal(!!batch, !!continuation && phase === "first");
 	const socket = process.env.MIRLA_TEST_SOCKET;
 	assert(
 		socket &&
@@ -57,7 +73,22 @@ if (import.meta.main) {
 				await db.close();
 				process.exit(83);
 			}
-			const plan: Planner = (await import(path))[name];
+			let view: ContinuationInput | null = null;
+			let plan: Planner;
+			if (batch) plan = startBatch(batch.entries, batch.tight);
+			else if (continuation) {
+				const decide: Continuation = (await import(path))[name];
+				plan = async ({ values, draft }) => {
+					assert(view === null && draft !== null && proof);
+					view = Object.freeze({ values: Object.freeze([...values]), draft });
+					const decision = await decide(view);
+					assert(
+						decision.kind === "yield" ||
+							(decision.kind === "save" && typeof decision.text === "string"),
+					);
+					return decision;
+				};
+			} else plan = (await import(path))[name];
 			assert.equal(typeof plan, "function");
 			const session = effortSession(team, async (input) => {
 				if (proof) {
@@ -82,7 +113,10 @@ if (import.meta.main) {
 			}
 			if (proof) assert(session.recovered);
 			assert(["complete", "budget", "waiting"].includes(status));
-			console.log(status);
+			if (continuation) {
+				assert(view && proof);
+				console.log(JSON.stringify({ status, view }));
+			} else console.log(status);
 		}
 	} finally {
 		await db.close();
