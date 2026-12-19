@@ -1,4 +1,4 @@
-import type { Context, Decision } from "../../packages/runtime";
+import type { Context } from "../../packages/runtime";
 import type { Host } from "../worker";
 
 type Local = ReturnType<Host["start"]>;
@@ -9,13 +9,11 @@ export function withProjection(
 	local: Local,
 	{
 		marker,
-		journal,
 		read,
 		unavailable,
 		changed,
 		redact,
 	}: {
-		journal?(decision: Decision, marker: string): Decision;
 		marker(value: string): string | undefined;
 		read(id: string, c: Context, signal: AbortSignal): Promise<string | null>;
 		unavailable: string;
@@ -72,11 +70,6 @@ export function withProjection(
 								kind: "yield",
 								question: changed,
 							},
-						};
-					if (value && journal)
-						return {
-							actual: result.actual,
-							decision: journal(result.decision, id),
 						};
 					return result;
 				} finally {

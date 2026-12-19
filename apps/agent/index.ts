@@ -17,7 +17,12 @@ import {
 	verifyRevision,
 	workspaceReader,
 } from "./reads";
-import { type AgentRecords, recordEvidence, withRecords } from "./records";
+import {
+	type AgentRecords,
+	recordEvidence,
+	withFindingJournal,
+	withRecords,
+} from "./records";
 
 type Adapters = Pick<
 	Runtime,
@@ -237,9 +242,12 @@ export function createAgent(
 				const runtime = question
 					? withQuestion(db, bound, question, base)
 					: base;
-				return hasRecords
-					? withRecords(db, bound, records, runtime, base.policy)
-					: runtime;
+				return withFindingJournal(
+					claim.checkpoint?.evidence ?? [],
+					hasRecords
+						? withRecords(db, bound, records, runtime, base.policy)
+						: runtime,
+				);
 			},
 		},
 		execution,

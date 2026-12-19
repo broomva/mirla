@@ -203,3 +203,82 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	},
 	20000,
 );
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"withhold copied text retained by the model after withdrawal",
+	async () => {
+		let prior = "";
+		let withheld = false;
+		const r = await runAgentRecords(
+			() =>
+				scripted((c) => {
+					if (!c.evidence.length) return call("records.discover", {});
+					if (prior) {
+						expect(c.evidence).toContain("No verified shared finding");
+						withheld = true;
+						return { kind: "yield", question: prior };
+					}
+					const e = JSON.parse(c.evidence.at(-1) ?? "{}");
+					if (!e.opened)
+						return call("records.open", { discovery: e.discovery });
+					prior = e.assertion;
+					return call("workspace.projects", {});
+				}),
+			"retained",
+		);
+		expect(prior).toBe("East gate only");
+		expect(withheld).toBe(true);
+		expect(r.reads).toBe(1);
+		expect(JSON.stringify(r)).not.toContain(prior);
+	},
+	20000,
+);
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"withhold peer-only confirmation text in saved decisions",
+	async () => {
+		let seen = false;
+		const r = await runAgentQuestion(
+			(role) =>
+				scripted((c) => {
+					if (role === "peer") return { kind: "answer", text: "confirm" };
+					if (!c.evidence.length) return call("records.ask", {});
+					const { assertion } = JSON.parse(c.evidence[0]);
+					seen = assertion === "East gate only";
+					return { kind: "yield", question: assertion };
+				}),
+			"success",
+		);
+		expect(seen).toBe(true);
+		expect(r.attempts).toHaveLength(1);
+		expect(JSON.stringify(r.ledger)).not.toContain("East gate only");
+	},
+	20000,
+);
+
+for (const trial of ["modelProof", "unsafeProof"] as const) {
+	test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+		`check recovered record-dependent decision: ${trial}`,
+		async () => {
+			const r = await runAgentRecords(
+				() =>
+					scripted((c) => {
+						if (!c.evidence.length) return call("records.discover", {});
+						const e = JSON.parse(c.evidence.at(-1) ?? "{}");
+						if (!e.opened)
+							return call("records.open", { discovery: e.discovery });
+						return wait;
+					}),
+				trial,
+			);
+			const unsafe = trial === "unsafeProof";
+			expect(r.status).toBe(unsafe ? "uncertain" : "waiting");
+			expect(r.ledger).toHaveLength(5);
+			expect(r.ledger.reduce((sum, b) => sum + b.held, 0)).toBe(Number(unsafe));
+			expect(r.ledger.reduce((sum, b) => sum + (b.spent ?? 0), 0)).toBe(
+				unsafe ? 3 : 4,
+			);
+		},
+		20000,
+	);
+}

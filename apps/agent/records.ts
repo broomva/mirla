@@ -1,5 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import type { SQL } from "bun";
-import type { Context, Turn } from "../../packages/runtime";
+import type { Context, Decision, Turn } from "../../packages/runtime";
 import type { Host } from "../worker";
 import {
 	type AgentRecords,
@@ -8,6 +9,7 @@ import {
 	recordRead,
 } from "../worker/record-read";
 import { withProjection } from "./projection";
+import { questionEvidence } from "./question";
 
 export type { AgentRecords };
 
@@ -94,37 +96,6 @@ export function withRecords(
 		},
 		{
 			marker: recordEvidence,
-			// Model decisions are journaled before policy runs, including denied replies.
-			// After exposure, rebuild only choices with no free-form data channel.
-			journal(decision, marker) {
-				if (decision.kind === "answer")
-					return { kind: "answer", text: "Delivery disabled" };
-				if (decision.kind === "call") {
-					const { name, input } = decision;
-					if (name === open) {
-						const discovery = parseRecordMarker(marker)?.ref.discovery;
-						return {
-							kind: "call",
-							name: open,
-							input:
-								discovery && handle(input) === discovery
-									? JSON.stringify({ discovery })
-									: "{}",
-						};
-					}
-					if (
-						tools.has(name) &&
-						/^[ \t\r\n]*\{[ \t\r\n]*\}[ \t\r\n]*$/.test(input)
-					)
-						return { kind: "call", name, input: "{}" };
-				}
-				if (
-					decision.kind === "effort" &&
-					local.model.levels.has(decision.level)
-				)
-					return { kind: "effort", level: decision.level };
-				return { kind: "yield", question: "Await further evidence" };
-			},
 			unavailable,
 			changed: "Shared finding unavailable",
 			redact: (item) =>
@@ -154,4 +125,92 @@ export function withRecords(
 			},
 		},
 	);
+}
+
+// Model decisions are journaled before policy runs, including denied replies.
+// After exposure, rebuild only choices with no free-form data channel.
+function boundedDecision(
+	local: ReturnType<Host["start"]>,
+	decision: Decision,
+	discovery?: string,
+): Decision {
+	if (decision.kind === "answer")
+		return { kind: "answer", text: "Delivery disabled" };
+	if (decision.kind === "call") {
+		const { name, input } = decision;
+		if (name === open) {
+			return {
+				kind: "call",
+				name: open,
+				input:
+					discovery && handle(input) === discovery
+						? JSON.stringify({ discovery })
+						: "{}",
+			};
+		}
+		if (
+			local.tools.has(name) &&
+			/^[ \t\r\n]*\{[ \t\r\n]*\}[ \t\r\n]*$/.test(input)
+		)
+			return { kind: "call", name, input: "{}" };
+	}
+	if (decision.kind === "effort" && local.model.levels.has(decision.level))
+		return { kind: "effort", level: decision.level };
+	if (
+		decision.kind === "yield" &&
+		(decision.question === "Shared finding unavailable" ||
+			decision.question === "Peer confirmation unavailable")
+	)
+		return { kind: "yield", question: decision.question };
+	return { kind: "yield", question: "Await evidence" };
+}
+
+// Apply once outside both adapters, using the original unprojected context.
+// A model may retain earlier text even when a later read is unavailable.
+export function withFindingJournal(
+	checkpoint: readonly string[],
+	local: ReturnType<Host["start"]>,
+): ReturnType<Host["start"]> {
+	return {
+		...local,
+		async lookup(id, signal) {
+			const proof = await local.lookup(id, signal);
+			const marker = checkpoint.find(recordEvidence);
+			if (!proof || (!marker && !checkpoint.some(questionEvidence)))
+				return proof;
+			// A replacement may only reconcile a decision already safe to journal.
+			// Never rewrite an unverified adapter receipt to manufacture settlement.
+			const { result } = proof;
+			if ("failure" in result) return null;
+			if ("decision" in result) {
+				const discovery = marker
+					? parseRecordMarker(marker)?.ref.discovery
+					: undefined;
+				if (
+					!isDeepStrictEqual(result, {
+						decision: boundedDecision(local, result.decision, discovery),
+					})
+				)
+					return null;
+			}
+			return proof;
+		},
+		model: {
+			profile: local.model.profile,
+			levels: local.model.levels,
+			async *stream(c, d) {
+				const marker = c.evidence.find(recordEvidence);
+				if (!marker && !c.evidence.some(questionEvidence))
+					return yield* local.model.stream(c, d);
+				const discovery = marker
+					? parseRecordMarker(marker)?.ref.discovery
+					: undefined;
+				const { actual, decision } = yield* local.model.stream(c, d);
+				return {
+					actual,
+					decision: boundedDecision(local, decision, discovery),
+				};
+			},
+		},
+	};
 }

@@ -19,7 +19,7 @@ export interface AgentQuestion
 type Local = ReturnType<Host["start"]>;
 const name = "records.ask";
 const ask = { kind: "call", name, input: "{}" } as const;
-function marker(value: string) {
+export function questionEvidence(value: string) {
 	return /^\{"asked":"([a-f0-9-]{36})"\}$/.exec(value)?.[1];
 }
 
@@ -82,7 +82,7 @@ export function withQuestion(
 			...local,
 			tools,
 			async finishCall(tool, observation) {
-				const id = tool === name && marker(observation.evidence);
+				const id = tool === name && questionEvidence(observation.evidence);
 				if (id)
 					await settlePeerDecision(db, request(id), () =>
 						route.prepare({
@@ -95,7 +95,7 @@ export function withQuestion(
 			},
 		},
 		{
-			marker,
+			marker: questionEvidence,
 			read,
 			unavailable: "No verified peer confirmation",
 			changed: "Peer confirmation unavailable",

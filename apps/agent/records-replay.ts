@@ -31,6 +31,9 @@ type Trial =
 	| "withdrawApproval"
 	| "supersedeApproval"
 	| "during"
+	| "retained"
+	| "unsafeProof"
+	| "modelProof"
 	| "denyOpen"
 	| "afterOpen";
 type Fresh = (role: "planner" | "replacement") => EveModel;
@@ -79,6 +82,7 @@ export async function runAgentRecords(fresh: Fresh, trial: Trial = "success") {
 				"withdrawApproval",
 				"supersedeApproval",
 			].includes(trial);
+			const recoveredModel = trial === "unsafeProof" || trial === "modelProof";
 			let reads = 0,
 				replies = 0;
 			function dispatch(replacement = false) {
@@ -108,6 +112,22 @@ export async function runAgentRecords(fresh: Fresh, trial: Trial = "success") {
 						start(turn) {
 							return {
 								...host.start(turn),
+								...(recoveredModel
+									? {
+											lookup: async () => ({
+												actual: 1,
+												result: {
+													decision: {
+														kind: "yield" as const,
+														question:
+															trial === "unsafeProof"
+																? assertion
+																: "Await evidence",
+													},
+												},
+											}),
+										}
+									: {}),
 								reply: {
 									maximum: 1,
 									run: async () => {
@@ -143,6 +163,8 @@ export async function runAgentRecords(fresh: Fresh, trial: Trial = "success") {
 						workspace: {
 							projects: async () => {
 								reads++;
+								if (trial === "retained" && reads === 1)
+									assert(await team.withdraw(ref.revision));
 								return [];
 							},
 							history: unavailable,
@@ -187,6 +209,7 @@ export async function runAgentRecords(fresh: Fresh, trial: Trial = "success") {
 			}
 			let before: Awaited<ReturnType<typeof inspect>> | undefined;
 			if (
+				recoveredModel ||
 				trial === "lost" ||
 				trial === "lostMissing" ||
 				trial === "lostCorrupt" ||
@@ -196,9 +219,11 @@ export async function runAgentRecords(fresh: Fresh, trial: Trial = "success") {
 				// reconcile that exact operation even when its result is no longer usable.
 				await db
 					.unsafe(`create function interrupt_read() returns trigger language plpgsql as $$
- begin raise exception 'Interrupted read settlement'; end $$;
+ begin
+ if new.capability='compute' and not exists(select from commitment_effect where capability='records.open' and evidence is not null) then return new; end if;
+ raise exception 'Interrupted read settlement'; end $$;
  create trigger interrupt_read before update of evidence on commitment_effect
- for each row when (new.capability='records.open') execute function interrupt_read();`)
+ for each row when (new.capability='${recoveredModel ? "compute" : "records.open"}') execute function interrupt_read();`)
 					.simple();
 				await assert.rejects(dispatch(), /Interrupted read settlement/);
 				before = await inspect();
