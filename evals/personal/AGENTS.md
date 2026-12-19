@@ -374,6 +374,42 @@ Inspect `turns`, `discoveries`, `opens`, `exposures`, `publishedCitation`,
 per trial. Immediate duplicate replay cannot establish elapsed silence,
 live model judgment or team benefit.
 
+### Optional peer confirmation for travel (A35, A48, SC5–6)
+
+Run `bun run check evals/personal/integration/travel-questions.test.ts` with
+disposable PostgreSQL. Call [runTravelQuestions](integration/travel.ts) with a
+factory supplying a fresh Eve model for `records`, `questions` and, when
+needed, `recordsResume` and `questionsResume`, plus a trial (`move`, `swap`,
+`restart`, `withdraw`, `supersede`, `decline`, `silence` or `conflict`). Both
+arms run in randomized order on separate databases with the same appointment
+subscription, project discovery/open tools, `transit.read`, itinerary,
+timetable and 16-unit ceiling. Only the `questions` arm enables `records.ask`
+through the [confirmation route](integration/travel-questions.ts).
+
+Call `records.ask` with `{}` only. The host resolves the author's separate
+transit dependency from the subscribed appointment event. The tool reserves
+one synthetic unit and settles at zero. The local response is scripted and
+uses no peer inference. A confirmed answer records one `agent_peer_question` and returns
+`{"answered":"…"}`. Only a current answer supplies `artifact` to the next
+model context and can be cited as publication `completion`.
+
+Non-empty input or a repeat ask returns a gap without creating an answer
+citation. `decline`, `silence` and `conflict` also return a gap, mark the
+finding turn `stale` and leave no answer citation. In `restart`, `withdraw`
+and `supersede`, yielding after viewing an opened record or answer triggers
+an explicit wake with a fresh worker. Citing a withdrawn or superseded
+`answered` ID fails publication and leaves the prior itinerary unchanged with
+a pending grade. Holding one route across `move` and `swap` fails guarded
+publication in one trial.
+
+Inspect `question` (`attempts`, `sent`, `answers`, `answer`, `views`, `cited`,
+`scripted`) from the [question proof](integration/travel-question-proof.ts)
+alongside `turns`, `discoveries`, `opens`, `exposures`, `publishedCitation`,
+`project`, `resumed`, the reopened plan and the ledger separately per arm.
+[Examples](integration/travel-questions.test.ts) cover one scripted local
+confirmation per trial. This cannot establish peer inference, live model
+behavior, team advantage, elapsed silence or broader claims.
+
 ## Local editable invitation (A36)
 
 Run `bun run check evals/personal/integration/creative*.test.ts evals/personal/integration/replan*.test.ts evals/personal/portfolio.test.ts` from the root. Fast checks skip the disposable PostgreSQL worker cases.
