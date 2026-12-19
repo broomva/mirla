@@ -8,7 +8,7 @@ import type {
 import { digest } from "../../packages/sandbox";
 import { createWorker, type Host } from "../worker";
 import { type Computer, compute } from "./computer";
-import { type AgentQuestion, withQuestion } from "./question";
+import { type AgentQuestion, questionEvidence, withQuestion } from "./question";
 import {
 	MAX_RESULT_BYTES,
 	type ReadServices,
@@ -233,13 +233,15 @@ export function createAgent(
 				const question = services.question;
 				const hasRecords =
 					records || turn.claim.checkpoint?.evidence.some(recordEvidence);
-				if (!question && !hasRecords)
+				const hasQuestion =
+					question || turn.claim.checkpoint?.evidence.some(questionEvidence);
+				if (!hasQuestion && !hasRecords)
 					return local(host.start(turn), services, scope);
 				const claim = structuredClone(turn.claim);
 				const bound = { ...turn, execution: scope, claim };
 				const adapters = host.start(turn);
 				const base = local({ ...adapters, reply: undefined }, services, scope);
-				const runtime = question
+				const runtime = hasQuestion
 					? withQuestion(db, bound, question, base)
 					: base;
 				return withFindingJournal(

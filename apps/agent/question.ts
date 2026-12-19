@@ -28,14 +28,23 @@ export function questionEvidence(value: string) {
 export function withQuestion(
 	db: SQL,
 	turn: Turn,
-	route: AgentQuestion,
+	route: AgentQuestion | undefined,
 	local: Local,
 ): Local {
 	const {
 		execution: root,
 		claim: { lease },
 	} = turn;
-	const { cause, base, revision } = route;
+	const projection = {
+		marker: questionEvidence,
+		unavailable: "No verified peer confirmation",
+		changed: "Peer confirmation unavailable",
+	};
+	// A saved dependency survives removal of the tool and its host policy.
+	if (!route)
+		return withProjection(local, { ...projection, read: async () => null });
+	const active = route;
+	const { cause, base, revision } = active;
 	const peer = structuredClone(route.peer);
 	const deadline = new Date(route.deadline);
 	function request(operation: string): PeerDecision {
@@ -47,8 +56,8 @@ export function withQuestion(
 			cause,
 			base,
 			revision,
-			current: (tx) => route.current(tx),
-			accepts: (f) => route.accepts(f),
+			current: (tx) => active.current(tx),
+			accepts: (f) => active.accepts(f),
 		};
 	}
 	const tools = new Map(local.tools);
@@ -95,10 +104,8 @@ export function withQuestion(
 			},
 		},
 		{
-			marker: questionEvidence,
+			...projection,
 			read,
-			unavailable: "No verified peer confirmation",
-			changed: "Peer confirmation unavailable",
 		},
 	);
 }

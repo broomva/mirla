@@ -282,3 +282,31 @@ for (const trial of ["modelProof", "unsafeProof"] as const) {
 		20000,
 	);
 }
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"removing the peer adapter cannot admit free-form model proof",
+	async () => {
+		let seen = false;
+		const r = await runAgentQuestion(
+			(role) =>
+				scripted((c) => {
+					if (role === "peer") return { kind: "answer", text: "confirm" };
+					if (!c.evidence.length) return call("records.ask", {});
+					seen = JSON.parse(c.evidence[0]).assertion === "East gate only";
+					return wait;
+				}),
+			"removedQuestion",
+		);
+		expect(seen).toBe(true);
+		expect(r.status).toBe("uncertain");
+		expect(r.attempts).toHaveLength(1);
+		expect([...r.ledger]).toEqual(
+			r.before?.ledger.map((row) =>
+				row.state === "started" ? { ...row, state: "pending" } : row,
+			) ?? [],
+		);
+		expect(JSON.stringify(r.ledger)).not.toContain("East gate only");
+		expect(r.ledger.reduce((sum, row) => sum + row.held, 0)).toBe(1);
+	},
+	20000,
+);
