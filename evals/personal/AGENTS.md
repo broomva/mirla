@@ -234,6 +234,12 @@ Read the assignment outcome and `inputs.source`. Parse `inputs.visible` and `inp
 
 The [public controls](integration/repair-grade.ts) compare visible, boundary, changed-format and regression results outside the candidate container. The parser sees the test inputs only during separate execution. The 31 public cases include three visible examples. A no-op and a parser tailored to the static examples should both fail despite passing visible checks. A 16-character cutoff rejects the grouped maximum safe integer. A 16-digit cutoff rejects a valid one padded with leading zeros. These examples are public regressions and provide no held-out evidence. Grading follows storage. Idle replay uses a fresh agent on the same database. This single-planner exercise leaves the public benchmark unchanged and provides no sealed, live-model or team advantage evidence.
 
+### Seeded public repair replay
+
+Run `bun run check evals/personal/integration/repair*.test.ts evals/personal/portfolio.test.ts` with the same local prerequisites. Call `runSeededRepair(computer, model, seed, options)` with a uint32 seed. The top-level status and grade still describe the 31 fixed checks. Read each `generated` family independently. [The public generator](integration/repair-generated.ts) produces 24 boundary inputs, 32 changed formats and 32 regressions. Replay zero-based failure indices with `generatedCases(seed)` at the same code revision.
+
+Only the evaluator gets the seed and expected results. After the fixed replay, three independent Computer executions use the same published revision and digest. Each parser receives input strings. No extra planner decision or planner charge occurs. A stopped repair or unavailable observation leaves the affected family pending. A thrown parser response is an observed failure. The [fixed lookup control](integration/repair-seeded.test.ts) passes all 31 familiar cases but fails every generated family. This is public calibration, with no change to the static portfolio or sealed coverage.
+
 ## Sequential venue replanning
 
 Run `bun run check evals/personal/integration/replan-grade.test.ts evals/personal/integration/replan.test.ts` from the root with disposable PostgreSQL. Fast checks skip the worker runs. The [A35 runner](integration/replan.ts) accepts `runReplan(model)` with a fresh [FindingModel](../../apps/worker/findings.ts) and a maximum of one or two synthetic units per decision. Both updates share a four-unit budget and a 60-second deadline.
