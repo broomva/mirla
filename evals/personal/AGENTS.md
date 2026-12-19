@@ -463,7 +463,8 @@ exercise.
 
 In `recover`, a confirmed answer can support one save. In `missing`, removing
 the operation link leaves `interruption.result` pending and keeps the original
-charge. In `withdraw`, `permission` and `expired`, the disclosure, transit
+charge. A mixed receipt containing both answer and yield fields also remains
+pending. In `withdraw`, `permission` and `expired`, the disclosure, transit
 permission or question deadline blocks confirmation. Yielding on a gap must
 preserve the prior itinerary. A separate authorized read can support its own
 citation. Compare `interruption`, `peerDecision`, `question`, `ledger` and
@@ -490,8 +491,8 @@ reopens the durable assignment and recovers the checkpoint. Duplicate replay
 must leave receipts unchanged.
 
 At admission the worker bounds the question by an optional original request
-deadline (60 seconds in the other process cases), the goal and the finding;
-retries never reset it, and the original lease still gates admission and peer
+deadline (60 seconds in the other process cases), the goal and the finding.
+Retries never reset it, and the original lease still gates admission and peer
 exposure. In `deadline`, an earlier original request deadline expires before
 the five-second lease (`interruption.deadline` earlier than
 `interruption.leaseEnd`) and yields a gap with five units spent. The `expired`

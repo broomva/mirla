@@ -3,7 +3,11 @@ import { Goals } from "../../packages/commitments/goals";
 import { pinFinding } from "../../packages/memory/records";
 import { type FindingFixture, withFindings } from "./finding-fixture";
 import { subscribeFinding } from "./findings";
-import { admitPeerDecision, type PeerDecision } from "./peer-decision";
+import {
+	admitPeerDecision,
+	type PeerDecision,
+	settlePeerDecision,
+} from "./peer-decision";
 
 const CONSTRAINT = "East gate only";
 
@@ -223,3 +227,56 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 		});
 	},
 );
+
+for (const failure of ["withdraw", "expire"] as const) {
+	test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+		`withhold before peer allocation on ${failure}`,
+		async () => {
+			await withFindings(
+				async (team) => {
+					const { db, task } = team;
+					const { decision, operation, constraint } = await setup(team);
+					expect(
+						await db.begin((tx) =>
+							admitPeerDecision(tx, decision, new Date(Date.now() + 60000)),
+						),
+					).toBe(true);
+					await new Goals(db).recover(
+						operation,
+						async () => ({
+							actual: 0,
+							evidence: JSON.stringify({
+								evidence: JSON.stringify({ asked: operation }),
+							}),
+						}),
+						task,
+					);
+					if (failure === "withdraw")
+						expect(await team.withdraw(constraint.revision)).toBe(true);
+					else
+						await db`update agent_peer_question set deadline=clock_timestamp() where operation_id=${operation}`;
+					for (let i = 0; i < 2; i++)
+						await settlePeerDecision(db, decision, () => {
+							throw Error("Unexpected peer allocation");
+						});
+					const [q] =
+						await db`select q.result,t.outcome,j.maximum,j.task,j.operation from agent_peer_question q join agent_finding_turn t using(operation_id) join worker_peer_decision j on j.question=q.id where q.operation_id=${operation}`;
+					expect(q).toEqual({
+						result: "gap",
+						outcome: "stale",
+						maximum: null,
+						task: null,
+						operation: null,
+					});
+					expect(
+						await db`select from commitment_task where parent=${task}`,
+					).toHaveLength(0);
+					expect(
+						await db`select from worker_receipt where operation_id=${operation}`,
+					).toHaveLength(0);
+				},
+				{ questions: true },
+			);
+		},
+	);
+}

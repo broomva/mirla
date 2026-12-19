@@ -145,7 +145,7 @@ async function request(tx: TransactionSQL, r: PeerDecision) {
 async function decision(tx: TransactionSQL, r: PeerDecision, id: string) {
 	const { root, peer, lease: l } = r;
 	const [proof] =
-		await tx`select f.evidence::jsonb->'decision' as proposal,j.revision
+		await tx`select f.evidence::jsonb->'decision' as proposal,j.revision,b.spent::float8 as spent
  from worker_peer_decision j join commitment_task child on child.id=j.task and child.parent=${l.task} and child.revision=${l.revision} and child.state='cancelled'
  join agent_task a on a.task=j.task and a.receiver=${peer.executionId} and a.sender=${root.executionId}
  and a.agent_id=${peer.agentId ?? null} and a.root_id=${root.agentId ?? null}
@@ -154,15 +154,17 @@ async function decision(tx: TransactionSQL, r: PeerDecision, id: string) {
  where j.question=${id} and j.maximum=child.share and j.maximum=b.maximum and b.state='settled' and not b.invalid
  for share of j,child,a,f,b`;
 	const d = proof?.proposal;
+	// Both allowed variants contain exactly the tag and one string field.
+	if (!d || typeof d !== "object" || Object.keys(d).length !== 2) return null;
 	if (
-		d?.kind === "yield" &&
+		d.kind === "yield" &&
 		typeof d.question === "string" &&
 		(proof.revision === r.revision ||
-			(proof.revision === null && d.question === "Unavailable"))
+			(proof.revision === null && proof.spent === 0))
 	)
 		return false;
 	if (
-		d?.kind !== "answer" ||
+		d.kind !== "answer" ||
 		typeof d.text !== "string" ||
 		proof.revision !== r.revision
 	)
@@ -205,14 +207,20 @@ async function expose(
  and f.operation_id=${operation} and f.capability='compute' and b.state='started' and not b.invalid and b.maximum=j.maximum
  returning t.goal`;
 	if (!bound || !q.timely) return null;
-	await pinTask(tx, r.peer, bound.goal, task, true);
+	try {
+		if (!(await pinTask(tx, r.peer, bound.goal, task, true)).initiative)
+			return null;
+	} catch (error) {
+		if (error instanceof ExecutionDenied) return null;
+		throw error;
+	}
 	const scope = await peerDependency(tx, r);
 	if (!scope) return null;
 	const { subject, revision, assertion } = scope.dependency;
 	const [exposed] =
 		await tx`update worker_peer_decision j set revision=${revision}
  from commitment_task t join commitment_task c on c.parent=t.id join agent_peer_question q on q.task=t.id
- where j.question=${q.id} and j.operation=${operation} and j.task=c.id and j.revision is null
+ where j.question=q.id and q.id=${q.id} and q.result is null and j.operation=${operation} and j.task=c.id and j.revision is null
  and t.fence=${r.lease.fence} and c.fence=${l.fence} and least(t.lease_end,c.lease_end,q.deadline)>clock_timestamp() returning j.task`;
 	return exposed ? JSON.stringify({ subject, revision, assertion }) : null;
 }
@@ -272,9 +280,24 @@ export async function settlePeerDecision(
 		);
 	return db.begin(async (tx) => {
 		const q = await request(tx, r);
-		if (!q || q.result || q.outcome || q.maximum === null) return;
-		const refused = !q.task && Number(q.maximum) > Number(q.available);
-		const proposed = refused ? false : await decision(tx, r, q.id);
+		if (!q || q.result || q.outcome) return;
+		// Allocation and its journal update commit together. An unallocated
+		// request can close on loss of authority or expiry. A missing operation
+		// on an allocated task, by contrast, is never proof of refusal.
+		if (
+			!q.task &&
+			q.maximum === null &&
+			q.timely &&
+			(await peerDependency(tx, r))
+		)
+			return;
+		if (
+			!q.task &&
+			q.maximum !== null &&
+			Number(q.maximum) <= Number(q.available)
+		)
+			return;
+		const proposed = q.task ? await decision(tx, r, q.id) : false;
 		if (proposed === null) return;
 		const scope = proposed && q.timely && (await peerDependency(tx, r));
 		const [row] =

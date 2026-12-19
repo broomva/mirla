@@ -20,7 +20,7 @@ interface Setup {
 	scope: Omit<ReportScope, "db" | "key">;
 	route: Omit<Awaited<ReturnType<typeof confirmation>>, "team">;
 	project: string;
-	requestDeadline?: string;
+	requestMs?: number;
 	peerUnits?: number;
 	secret: string;
 }
@@ -128,9 +128,11 @@ if (import.meta.main) {
 						secret,
 						respondent: {
 							trial: "move",
-							deadline: config.requestDeadline
-								? new Date(config.requestDeadline)
-								: undefined,
+							// Start the request clock after child startup. Replacements use the stored deadline.
+							deadline:
+								original && config.requestMs
+									? new Date(Date.now() + config.requestMs)
+									: undefined,
 							fresh: () => {
 								assert(original, "Replacement must never invoke the peer");
 								const respondent = fresh("peer", config.peerUnits);

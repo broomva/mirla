@@ -586,13 +586,12 @@ async function exerciseTravel(
 						},
 						project: project.team.project,
 						peerUnits: records.exit.peerUnits,
-						requestDeadline:
+						requestMs:
 							records.recovery === "expired"
 								? undefined
-								: new Date(
-										Date.now() +
-											(records.recovery === "deadline" ? 3500 : 60000),
-									).toISOString(),
+								: records.recovery === "deadline"
+									? 4000
+									: 60000,
 						secret: records.secret,
 					},
 				);
