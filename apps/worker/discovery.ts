@@ -9,17 +9,23 @@ import {
 	type UsageLookup,
 } from "./discovery-usage";
 import type { Host } from "./index";
+import {
+	type OwnerDecision,
+	type Snapshot,
+	storeDecision,
+} from "./owner-decision";
 import { joined } from "./tools";
 
 export interface Discovery {
 	maximum: number;
 	lookupUsage?: UsageLookup;
+	ownerDecision?: OwnerDecision;
 	read(revision: string): Promise<string | null>;
 	decide(
-		input: { resource: string; reason: string; revision: string; body: string },
+		input: Snapshot & { notifyAllowed?: boolean },
 		signal: AbortSignal,
 		request: DiscoveryRequest,
-	): Promise<{ actual: number; note: string | null }>;
+	): Promise<{ actual: number; note: string | null; ask?: string[] }>;
 }
 
 type Work = {
@@ -57,7 +63,11 @@ export async function discover(
 	) => tx`s.person_id=${source.personId} and s.workspace_id=${source.workspaceId}
  and s.goal_id=${source.goalId} and s.source=${source.sourceId} and s.grant_revision=${source.grantRevision}
  and s.kind='discovery'`;
-	async function eligible(tx: TransactionSQL, expiry = Infinity) {
+	async function eligible(
+		tx: TransactionSQL,
+		expiry = Infinity,
+		requireNotify = false,
+	) {
 		const a = await pin(tx, direct, true);
 		const b = await pin(tx, source);
 		const [row] =
@@ -66,6 +76,7 @@ export async function discover(
 		return (
 			a.initiative &&
 			b.initiative &&
+			(!requireNotify || (a.notify && b.notify)) &&
 			!row.assigned &&
 			Math.max(row.now.getTime(), Date.now(), clock().getTime()) <
 				Math.min(
@@ -77,7 +88,7 @@ export async function discover(
 				)
 		);
 	}
-	async function current(tx: TransactionSQL, w: Work) {
+	async function current(tx: TransactionSQL, w: Work, requireNotify = false) {
 		// Take the intake lock before opening the proof snapshot. Even a gapped
 		// change can invalidate the old snapshot without advancing the cursor.
 		await tx`select s.id from personal_commitment s join personal_batch b on b.subscription=s.id
@@ -93,7 +104,7 @@ export async function discover(
  and n.goal_id=s.goal_id and n.source=s.source and n.grant_revision=s.grant_revision and n.resource=s.resource and n.version>c.version)
  for share of b,ev,c`;
 		if (!proof) return false;
-		return eligible(tx, proof.expires_at.getTime());
+		return eligible(tx, proof.expires_at.getTime(), requireNotify);
 	}
 	const denied = new ExecutionDenied();
 	const work = await db
@@ -157,8 +168,8 @@ export async function discover(
 		maximum,
 	);
 	const operation = request.operationId;
-	const authorized = async (tx: TransactionSQL) => {
-		return current(tx, work).catch((error) => {
+	const authorized = async (tx: TransactionSQL, requireNotify = false) => {
+		return current(tx, work, requireNotify).catch((error) => {
 			if (error instanceof ExecutionDenied) return false;
 			throw error;
 		});
@@ -196,19 +207,26 @@ export async function discover(
 		});
 	if (started === "budget") return "budget";
 	if (!started) return "pending";
-	const contact =
-		(await db.begin(async (tx) => {
-			const [receipt] =
-				await tx`select 1 from billing_receipts where operation_id=${operation} and state='started' and not invalid
+	const permission = await db.begin(async (tx) => {
+		const [receipt] =
+			await tx`select 1 from billing_receipts where operation_id=${operation} and state='started' and not invalid
  and not exists(select from billing_cancellations where person_id=${source.personId} and workspace_id=${source.workspaceId} and goal_id=${source.goalId}) for share`;
-			return !!receipt && (await authorized(tx));
-		})) && !signal.aborted;
+		if (!receipt) return null;
+		const notifyAllowed =
+			!!adapter.ownerDecision && (await authorized(tx, true));
+		if (!notifyAllowed && !(await authorized(tx))) return null;
+		return { notifyAllowed };
+	});
+	const contact = permission !== null && !signal.aborted;
+	const snapshot = { revision, resource, reason, body };
 	let result: Awaited<ReturnType<Discovery["decide"]>> | undefined;
 	if (contact) {
 		try {
 			result = structuredClone(
 				await adapter.decide(
-					{ revision, resource, reason, body },
+					adapter.ownerDecision
+						? { ...snapshot, ...permission }
+						: { ...snapshot },
 					signal,
 					request,
 				),
@@ -263,15 +281,35 @@ export async function discover(
 		const [cancelled] =
 			await tx`select 1 from billing_cancellations where person_id=${source.personId} and workspace_id=${source.workspaceId} and goal_id=${source.goalId}`;
 		const allowed = contact && !cancelled && (await authorized(tx));
-		const state =
-			!allowed || signal.aborted
-				? "withheld"
-				: !valid || !proof
-					? "pending"
-					: "done";
+
+		let outcome =
+			!allowed || signal.aborted ? "withheld" : !proof ? "pending" : "done";
+		if (outcome === "done" && result && result.ask !== undefined) {
+			const canAsk = async (client: TransactionSQL) =>
+				(await authorized(client, true)) && !signal.aborted;
+			outcome =
+				adapter.ownerDecision &&
+				permission?.notifyAllowed &&
+				note === null &&
+				Object.keys(result).every((key) =>
+					["actual", "note", "ask"].includes(key),
+				) &&
+				(await authorized(tx, true))
+					? await storeDecision(
+							tx,
+							adapter.ownerDecision,
+							snapshot,
+							result.ask,
+							batch,
+							source.personId,
+							canAsk,
+						)
+					: "withheld";
+		} else if (outcome === "done" && !valid) outcome = "pending";
+		const state = outcome === "requested" ? "done" : outcome;
 		const [saved] =
 			await tx`update worker_discovery set state=${state},note=${state === "done" ? note : null} where batch=${batch} and operation=${operation} and state='started' and revision=${revision} and version=${work.version} returning batch`;
 		if (!saved) throw Error("Missing discovery journal");
-		return state === "done" ? (note === null ? "quiet" : "noted") : state;
+		return outcome === "done" ? (note === null ? "quiet" : "noted") : outcome;
 	});
 }
