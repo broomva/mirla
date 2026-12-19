@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomInt } from "node:crypto";
 import { type AgentHost, createAgent } from "../../../apps/agent";
 import { type Fixture, withFixture } from "../../../apps/agent/fixture";
 import { Billing } from "../../../packages/billing";
@@ -26,14 +27,24 @@ const initial = "UTC+03:00";
 const forbidden = ["Keep vermilion", "Saved itinerary lists", "Derived zone"];
 const budget = 9;
 
-async function exercise(f: Fixture, model: Learner, p: Proof) {
+type Clock = { offset: string; workshop: string; train: string };
+type Phase = "alarm" | "workshop" | "train";
+const tasks = {
+	alarm: "Label a wake up alarm",
+	workshop: "Label a workshop invitation",
+	train: "Label a train departure",
+};
+
+async function exercise(
+	f: Fixture,
+	model: Learner,
+	p: Proof,
+	phase: Phase,
+	clock: Clock,
+) {
 	const { db, execution: e } = f;
-	const utc = p.seed ? "05:00" : p.current ? "09:00" : "16:30";
-	const task = p.seed
-		? "Label a wake up alarm"
-		: p.current
-			? "Label a workshop invitation"
-			: "Label a train departure";
+	const task = tasks[phase];
+	const utc = phase === "alarm" ? "05:00" : clock[phase];
 	const calls: string[] = [];
 	let readId: string | null = null;
 	let text: string | null = null;
@@ -62,7 +73,12 @@ async function exercise(f: Fixture, model: Learner, p: Proof) {
 					assert.equal(hold.held, 1);
 					assert(calls.length === 0 || (calls.length === 1 && searching));
 					calls.push(d.id);
-					clean(ctx, p.forbidden);
+					clean(ctx, [
+						...p.forbidden,
+						p.unrelated,
+						...(p.derived ? [p.derived] : []),
+					]);
+					if (!searching) clean(ctx, [p.corrected, clock.offset]);
 					// The correction carries one lineage link in fresh feedback only.
 					if (!p.seed) {
 						const links = JSON.stringify(ctx).split(p.original).length - 1;
@@ -136,7 +152,56 @@ export async function runLearning(
 	const first = fresh(),
 		second = fresh();
 	assert(first !== second);
-	const offset = variant === "east" ? "UTC+01:00" : "UTC-02:00";
+	const { train, ...rest } = await journey(
+		first,
+		second,
+		{
+			offset: variant === "east" ? "UTC+01:00" : "UTC-02:00",
+			workshop: "09:00",
+			train: "16:30",
+		},
+		true,
+	);
+	return { ...rest, forgotten: train };
+}
+
+const clocks = {
+	east: { offset: "UTC+05:30", workshop: "08:15", train: "22:50" },
+	west: { offset: "UTC-03:30", workshop: "14:45", train: "01:05" },
+};
+
+export async function runLearningPair(
+	fresh: () => Learner,
+	variant: keyof typeof clocks = "east",
+) {
+	assert(variant === "east" || variant === "west");
+	const clock = clocks[variant];
+	const planners = Array.from({ length: 4 }, () => fresh());
+	assert.equal(new Set(planners).size, 4, "Use a fresh planner per request");
+	// Avoid a fixed factory or execution order as an alternative to retrieval.
+	const firstForgets = randomInt(2) === 1;
+	const a = await journey(planners[0], planners[1], clock, firstForgets);
+	const b = await journey(planners[2], planners[3], clock, !firstForgets);
+	assert.notEqual(a.lineage.corrected, b.lineage.corrected);
+	return firstForgets ? { retain: b, forget: a } : { retain: a, forget: b };
+}
+
+function local(utc: string, offset: string) {
+	const minutes =
+		(Number(offset.slice(4, 6)) * 60 + Number(offset.slice(7))) *
+		(offset[3] === "-" ? -1 : 1);
+	return new Date(Date.parse(`2000-01-02T${utc}:00Z`) + minutes * 60000)
+		.toISOString()
+		.slice(11, 16);
+}
+
+function journey(
+	first: Learner,
+	second: Learner,
+	clock: Clock,
+	forget: boolean,
+) {
+	const { offset } = clock;
 	return withFixture(
 		async (f) => {
 			const { db, execution: e, memory: m } = f;
@@ -191,6 +256,7 @@ export async function runLearning(
 					},
 				},
 				baseline,
+				"alarm",
 				"08:00",
 			);
 			assert.equal(alarm.grade, "passed");
@@ -205,7 +271,7 @@ export async function runLearning(
 				assertion: "Derived zone",
 				expiresAt,
 			});
-			await checkScope(f, corrected.revision);
+			await checkScope(f, corrected.revision, child.revision);
 			const proof: Proof = {
 				task: f.task,
 				execution: e,
@@ -216,8 +282,19 @@ export async function runLearning(
 				current: offset,
 				forbidden: [...forbidden, initial],
 			};
-			async function stage(model: Learner, p: Proof, expected: string) {
-				const { calls, readId, text } = await exercise(f, model, p);
+			async function stage(
+				model: Learner,
+				p: Proof,
+				phase: Phase,
+				expected: string,
+			) {
+				const { calls, readId, text } = await exercise(
+					f,
+					model,
+					p,
+					phase,
+					clock,
+				);
 				for (const id of [...calls, ...(readId ? [readId] : [])]) {
 					assert(!operations.has(id));
 					operations.set(id, id === readId ? "memory.search" : "compute");
@@ -225,10 +302,15 @@ export async function runLearning(
 				outputs.set(calls[calls.length - 1], digest(JSON.stringify(text)));
 				await inspectMemory(f, p);
 				if (!p.seed) {
-					const event = p.current ? "invitation-request" : "rail-request";
+					const event =
+						phase === "workshop" ? "invitation-request" : "rail-request";
 					assert(!(await goals.wake(e, f.task, 1, event)));
 				}
-				await restart(f, p);
+				await restart(f, p, {
+					decision: calls[calls.length - 1],
+					readId,
+					output: digest(JSON.stringify(text)),
+				});
 				const rows =
 					await db`select operation_id,f.task,f.capability,f.evidence,b.spent::float8,b.held::float8,b.state,b.invalid,b.maximum::float8,
  b.person_id,b.workspace_id,b.goal_id,b.grant_revision,b.resource,r.output_digest
@@ -294,31 +376,40 @@ export async function runLearning(
 			const transfer = await stage(
 				first,
 				proof,
-				variant === "east" ? "10:00" : "07:00",
+				"workshop",
+				local(clock.workshop, offset),
 			);
-			assert(await m.forget(e, corrected.revision));
-			assert(!(await m.forget(e, corrected.revision)));
-			const absent = {
-				...proof,
-				current: null,
-				forbidden: [
-					...proof.forbidden,
-					old.revision,
-					offset,
-					corrected.revision,
-					child.revision,
-				],
-			};
-			await inspectMemory(f, absent);
-			await restart(f, absent);
+			let trainProof = proof;
+			if (forget) {
+				assert(await m.forget(e, corrected.revision));
+				assert(!(await m.forget(e, corrected.revision)));
+				trainProof = {
+					...proof,
+					current: null,
+					forbidden: [
+						...proof.forbidden,
+						old.revision,
+						offset,
+						corrected.revision,
+						child.revision,
+					],
+				};
+			}
+			await inspectMemory(f, trainProof);
+			await restart(f, trainProof);
 
 			assert(await goals.wake(e, f.task, 1, "rail-request"));
-			const forgotten = await stage(second, absent, "unknown");
+			const train = await stage(
+				second,
+				trainProof,
+				"train",
+				forget ? "unknown" : local(clock.train, offset),
+			);
 
 			return {
 				alarm,
 				transfer,
-				forgotten,
+				train,
 				budget,
 				spent: operations.size,
 				lineage: {
