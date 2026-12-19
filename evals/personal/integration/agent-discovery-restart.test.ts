@@ -4,11 +4,13 @@ import type { SQL } from "bun";
 import { createAgent } from "../../../apps/agent";
 import { Billing } from "../../../packages/billing";
 import { Events, envelope } from "../../../packages/commitments/events";
+import { Goals } from "../../../packages/commitments/goals";
 import type { Execution } from "../../../packages/identity";
 import { digest } from "../../../packages/sandbox";
 import { withPickup } from "./discovery-fixture";
 
 for (const trial of [
+	"assigned",
 	"rollback",
 	"committed",
 	"withdraw-before",
@@ -118,6 +120,28 @@ for (const trial of [
 				const {
 					wakes: [batch],
 				} = await a.receive(change, sign(change));
+				expect((await a.dispatch(signal, "request")).status).toBe("idle");
+				if (trial === "assigned") {
+					await new Goals(db).create(
+						direct,
+						{
+							outcome: "Maintain draft",
+							success: "Verified",
+							stop: "Withdrawn",
+							inputs: {},
+							audience: "owner",
+							capabilities: ["compute"],
+						},
+						new Date(Date.now() + 120000),
+						"tokens",
+						1,
+					);
+					expect((await a.dispatch(signal)).status).toBe("idle");
+					expect((await events.discover(e))?.batch).toBe(batch);
+					expect(await db`select * from worker_discovery`).toHaveLength(0);
+					expect(calls).toBe(0);
+					return;
+				}
 				if (trial === "rollback") {
 					await db`create function interrupt() returns trigger language plpgsql as $$ begin raise exception 'Before commit'; end $$`;
 					await db`create trigger interrupt after insert on worker_discovery for each row execute function interrupt()`;

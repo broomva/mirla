@@ -104,3 +104,11 @@ For these subscriptions `decide(input, operation, ask, read)` may call `await re
 Run `bun run check apps/worker/claims.test.ts apps/worker/claim-denial.test.ts apps/worker/peer.test.ts evals/personal/integration/required-plan.test.ts`. Replace an approval with the same text under a new revision during the decision and verify no version is added. Compare the [standing evidence trial](../../evals/personal/AGENTS.md#required-standing-evidence) with the free-text controls.
 
 For the [peer process exit exercise](../../evals/personal/integration/travel-peer-exit.test.ts), [withFindingReader](finding-fixture.ts) reopens the existing disposable team's scoped discovery and read adapters. It refuses fixture administration. Run `bun run check evals/personal/integration/travel-peer-exit.test.ts` and verify that withdrawal blocks confirmation after restart.
+
+## Opt-in private discovery
+
+Install [022](migrations/022_discovery.sql) after [Events](../../packages/commitments/events/migrations/007_events.sql) and [Billing](../../packages/billing/migrations/002_billing.sql). Supply [Discovery](discovery.ts) on the host with a matched source execution and a positive safe integer token maximum. Use signed `receive` and wake dispatch. A standing discovery subscription supplies the reason and resource. A trusted reader must return the latest UTF-8 snapshot of at most 32 KiB whose SHA-256 digest equals the signed change ID.
+
+The worker commits the claim and a `ready` row together. Only a fresh transition to `started` with a shared reservation can invoke `decide`. Return actual token usage and either a private note of at most 4 KiB or null for silence. The worker rechecks authority and the current revision before saving. Withdrawal or supersession during inference withholds the result. Missing proof before inference can be supplied on another wake. Missing proof after inference leaves the result pending with known usage settled. Unknown usage or an interrupted start keeps the hold and requires separate reconciliation.
+
+Run `bun run check evals/personal/integration/agent-discovery*.test.ts` from the root. A crash before claim commit must roll back both writes. A restart after commit must recover the original batch. See [synthetic controls](../../evals/personal/AGENTS.md#opt-in-agent-discovery-a38).

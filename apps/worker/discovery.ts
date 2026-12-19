@@ -54,6 +54,10 @@ export async function discover(
 		const a = await pin(tx, direct, true);
 		const b = await pin(tx, source);
 		if (!a.initiative || !b.initiative) return false;
+		// Take the intake lock before opening the proof snapshot. Even a gapped
+		// change can invalidate the old snapshot without advancing the cursor.
+		await tx`select s.id from personal_commitment s join personal_batch b on b.subscription=s.id
+ where b.id=${w.batch} and ${scope(tx)} for update of s`;
 		const [proof] =
 			await tx`select s.expires_at from personal_batch b join personal_commitment s on s.id=b.subscription
  join personal_evidence ev on ev.batch=b.id and ev.subscription=s.id and ev.version=s.cursor
@@ -64,7 +68,7 @@ export async function discover(
  and not exists(select from personal_change n where n.person_id=s.person_id and n.workspace_id=s.workspace_id
  and n.goal_id=s.goal_id and n.source=s.source and n.grant_revision=s.grant_revision and n.resource=s.resource and n.version>c.version)
  and not exists(select from commitment_goal g where g.person_id=s.person_id and g.workspace_id=s.workspace_id and g.goal_id=s.goal_id and g.status='active')
- for update of s for share of b,ev,c`;
+ for share of b,ev,c`;
 		if (!proof) return false;
 		const [time] = await tx`select clock_timestamp() as now`;
 		return (
