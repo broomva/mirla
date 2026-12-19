@@ -487,11 +487,13 @@ async function exerciseTravel(
 				report,
 				transit,
 			};
+			let interrupted: Interrupted | undefined;
 			const host: Host = {
 				...base,
 				start(turn) {
 					const runtime = base.start(turn);
 					const lease = turn.claim.lease;
+					if (interrupted) assert.notEqual(lease.fence, interrupted.original);
 					const publish: EveTool = {
 						maximum: 1,
 						async run(input, d) {
@@ -658,7 +660,7 @@ async function exerciseTravel(
 									records.respondent,
 									observation.evidence,
 									turn.signal,
-									records.recovery
+									records.recovery && !interrupted
 										? () => {
 												throw new PeerInterruption();
 											}
@@ -676,7 +678,6 @@ async function exerciseTravel(
 				if (status === "budget" && (solo || trial)) return;
 				assert.equal(status, "waiting");
 			};
-			let interrupted: Interrupted | undefined;
 			if (records?.recovery && project) {
 				await assert.rejects(dispatch(), PeerInterruption);
 				await travelProcess(db, root, source, false);

@@ -161,12 +161,12 @@ export async function answerCitation(
 ) {
 	const [row] =
 		await tx`select from agent_peer_question q join agent_finding_turn t using(operation_id,task)
- join worker_receipt w using(operation_id) join commitment_effect f using(operation_id,task) join billing_usage b using(operation_id)
+ join worker_receipt w using(operation_id) join commitment_effect f using(operation_id,task) join billing_receipts b using(operation_id)
  where q.task=${l.task} and q.operation_id=${id} and q.cause=${p.cause} and t.event=q.cause and t.mandate=${l.revision}
  and t.outcome='yielded' and t.base=${p.team.version} and q.requester=${s.root.agentId ?? null} and q.responder=${p.team.peer.agentId ?? null}
  and q.result='answer' and q.revision=${p.ref.revision} and q.deadline>clock_timestamp()
  and f.capability='records.ask' and f.revision=t.mandate and w.evidence=${JSON.stringify(executed ? { asked: id } : { answered: id })}
- and f.evidence::jsonb->>'evidence'=w.evidence and b.state='settled' and not b.invalid and b.spent=0 for share of q,t,w,f`;
+ and f.evidence::jsonb->>'evidence'=w.evidence and b.state='settled' and not b.invalid and b.spent=0 for share of q,t,w,f,b`;
 	if (
 		!row ||
 		(executed && !(await confirmedPeer(tx, id))) ||
@@ -261,9 +261,10 @@ export async function finishQuestion(
 		await tx`select from commitment_goal where id=(select goal from commitment_task where id=${l.task}) for update`;
 		const [live] =
 			await tx`select from commitment_task t join agent_peer_question q on q.task=t.id
+ join billing_receipts b on b.operation_id=q.operation_id and b.state='settled' and not b.invalid and b.spent=0
  where t.id=${l.task} and t.fence=${l.fence} and t.revision=${l.revision} and t.execution=${s.root.executionId}
  and t.lease_end>clock_timestamp() and q.id=${q.id} and q.operation_id=${asked} and q.revision=${p.ref.revision}
- and q.cause=${p.cause} and q.result is null for update of t,q`;
+ and q.cause=${p.cause} and q.result is null for update of t,q for share of b`;
 		if (!live) return;
 		if (!q.original) {
 			const [proof] =
@@ -271,8 +272,8 @@ export async function finishQuestion(
  join commitment_task child on child.id=j.task and child.parent=${l.task} and child.revision=${l.revision} and child.state='cancelled'
  join agent_task a on a.task=j.task and a.receiver=${p.team.peer.executionId} and a.sender=${s.root.executionId}
  join commitment_effect f on f.operation_id=j.operation and f.task=j.task and f.revision=child.revision and f.capability='compute'
- join billing_usage b using(operation_id)
- where j.question=${q.id} and j.revision=${p.ref.revision} and b.state='settled' and b.held=0 and not b.invalid for share of j,child,a,f`;
+ join billing_receipts b using(operation_id)
+ where j.question=${q.id} and j.revision=${p.ref.revision} and b.state='settled' and not b.invalid for share of j,child,a,f,b`;
 			const decision = proof?.decision;
 			if (
 				!decision ||

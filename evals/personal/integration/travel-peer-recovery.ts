@@ -64,11 +64,26 @@ export async function interruptLease(p: Project, trial: RecoveryTrial) {
 	assert.equal((await db`select from travel_revision`).length, 0);
 	if (trial === "withdraw") assert(await p.team.withdraw(p.ref.revision));
 	if (trial === "missing")
-		await db`update travel_peer set operation=null where question=${receipt.question}`;
+		assert.equal(
+			(
+				await db`update travel_peer set operation=null where question=${receipt.question} and operation=${receipt.operation} returning question`
+			).length,
+			1,
+		);
 	if (trial === "permission")
-		await db`update identity_source set active=false where source_id='transit'`;
+		assert.equal(
+			(
+				await db`update identity_source set active=false where source_id='transit' and active returning source_id`
+			).length,
+			1,
+		);
 	if (trial === "expired")
-		await db`update agent_peer_question set deadline=clock_timestamp() where id=${receipt.question}`;
+		assert.equal(
+			(
+				await db`update agent_peer_question set deadline=clock_timestamp() where id=${receipt.question} and deadline>clock_timestamp() returning id`
+			).length,
+			1,
+		);
 	// Force eligibility, not a wall-clock wait or a process kill.
 	const [expired] =
 		await db`update commitment_task set lease_end=clock_timestamp() where id=${task} and fence=${receipt.original} and lease_end>clock_timestamp() returning id`;
