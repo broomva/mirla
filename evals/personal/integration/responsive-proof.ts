@@ -85,6 +85,7 @@ export async function accounting(
 		peer: Execution;
 		solo: boolean;
 		recovery?: "exact" | "missing";
+		lateLookups?: number;
 		interrupted: boolean;
 		operation: string;
 		branch: string;
@@ -149,7 +150,10 @@ export async function accounting(
 			x.operation,
 		]),
 		[
-			...(scope.recovery ? [["lookup", replyOperation]] : []),
+			...Array.from(
+				{ length: scope.recovery ? 1 + (scope.lateLookups ?? 0) : 0 },
+				() => ["lookup", replyOperation],
+			),
 			["model", answer.operation_id],
 			["notify", notify.operation_id],
 		],
@@ -160,8 +164,9 @@ export async function accounting(
 	);
 	if (scope.recovery)
 		assert.equal(
-			new Set([process.pid, attempts[0].pid, attempts[1].pid]).size,
-			3,
+			new Set([process.pid, ...attempts.map((a: { pid: number }) => a.pid)])
+				.size,
+			attempts.length,
 		);
 	const primary = rows.filter(
 		(x) => x.agent_id === root.agentId && x.goal_id === root.goalId,
