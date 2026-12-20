@@ -14,12 +14,13 @@ type Input = {
 	routes: Route[];
 	phase: "send" | "lose" | "recover" | "idle";
 	planner?: string;
+	ownerRecovery?: "exact" | "missing";
 	supersedeAfterSave?: boolean;
 };
 
 export async function runAttentionRoutes(
 	db: SQL,
-	{ routes, phase, planner, supersedeAfterSave }: Input,
+	{ routes, phase, planner, ownerRecovery, supersedeAfterSave }: Input,
 ) {
 	const sending = phase === "send" || phase === "lose";
 	const fresh: () => EveModel =
@@ -60,7 +61,7 @@ export async function runAttentionRoutes(
 						async lookup(id) {
 							await record("lookup", id);
 							assert.equal(phase, "recover");
-							return delivery.lookup(id);
+							return ownerRecovery === "missing" ? null : delivery.lookup(id);
 						},
 						delivery: {
 							maximum: 1,
@@ -113,7 +114,9 @@ export async function runAttentionRoutes(
 			const status = (
 				await createWorker(local, e).dispatch(
 					new AbortController().signal,
-					reply && sending ? "request" : "wake",
+					reply && (sending || (phase === "recover" && ownerRecovery))
+						? "request"
+						: "wake",
 				)
 			).status;
 			// A normal return before both saves (or either lost acknowledgement)

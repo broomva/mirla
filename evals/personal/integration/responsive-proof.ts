@@ -84,6 +84,7 @@ export async function accounting(
 		root: Execution;
 		peer: Execution;
 		solo: boolean;
+		recovery?: "exact" | "missing";
 		interrupted: boolean;
 		operation: string;
 		branch: string;
@@ -105,15 +106,21 @@ export async function accounting(
 		...(await db`select u.operation_id,u.goal_id,a.agent_id,f.task,f.capability,u.spent::int,u.held::int,u.state,u.invalid,f.evidence
  from billing_usage u full join commitment_effect f using(operation_id) left join agent_task a on a.task=f.task order by u.operation_id`),
 	];
+	const missing = scope.recovery === "missing";
 	const expected = solo ? 2 : 4;
 	assert.equal(rows.length, solo ? 3 : interrupted ? 6 : 7);
 	assert(
-		rows.every(
-			(x) =>
-				x.state === "settled" &&
-				!x.invalid &&
-				x.held === 0 &&
-				x.spent === (x.capability === "compute" ? 1 : 0),
+		rows.every((x) =>
+			missing && x.operation_id === replyOperation
+				? x.state === "pending" &&
+					x.held === 1 &&
+					x.spent === null &&
+					x.evidence === null &&
+					!x.invalid
+				: x.state === "settled" &&
+					!x.invalid &&
+					x.held === 0 &&
+					x.spent === (x.capability === "compute" ? 1 : 0),
 		),
 	);
 	const held = rows.find((x) => x.operation_id === operation);
@@ -129,10 +136,11 @@ export async function accounting(
 		kind: "answer",
 		text: artifact,
 	});
-	assert.deepEqual(JSON.parse(JSON.parse(notify.evidence).evidence), {
-		operation: replyOperation,
-		outcome,
-	});
+	if (!missing)
+		assert.deepEqual(JSON.parse(JSON.parse(notify.evidence).evidence), {
+			operation: replyOperation,
+			outcome,
+		});
 	const attempts =
 		await db`select kind,operation,pid from attention_attempt order by kind`;
 	assert.deepEqual(
@@ -141,13 +149,20 @@ export async function accounting(
 			x.operation,
 		]),
 		[
+			...(scope.recovery ? [["lookup", replyOperation]] : []),
 			["model", answer.operation_id],
 			["notify", notify.operation_id],
 		],
 	);
 	assert(
-		attempts[0].pid === attempts[1].pid && attempts[0].pid !== process.pid,
+		attempts.at(-1).pid === attempts.at(-2).pid &&
+			attempts.at(-1).pid !== process.pid,
 	);
+	if (scope.recovery)
+		assert.equal(
+			new Set([process.pid, attempts[0].pid, attempts[1].pid]).size,
+			3,
+		);
 	const primary = rows.filter(
 		(x) => x.agent_id === root.agentId && x.goal_id === root.goalId,
 	);
@@ -169,7 +184,7 @@ export async function accounting(
 		["person", "workspace"].map((kind) => ({
 			kind,
 			spent: expected,
-			reserved: 0,
+			reserved: missing ? 1 : 0,
 			ceiling: 50,
 		})),
 	);
