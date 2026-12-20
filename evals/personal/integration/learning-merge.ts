@@ -3,22 +3,28 @@ import { attachComputer, type Fixture } from "../../../apps/agent/fixture";
 import type { Execution } from "../../../packages/identity";
 import type { Evidence } from "../../../packages/memory";
 import { bounded } from "./constraint-process";
+import { type Cut, inbox, retire } from "./learning-cleanup";
 import { subject } from "./learning-proof";
 
-const inbox = "Pending preference";
 const hint = "Superseded display example";
 const newer = "Review temperature units";
-type Job = { database: string; execution: Execution; source: string };
+type Job = {
+	database: string;
+	execution: Execution;
+	source: string;
+	cut?: Cut;
+};
 
 // This journal belongs only to the disposable exercise. A started merge
 // cannot be resubmitted, even if its verification receipt is missing.
-async function resume({ database, execution: e, source }: Job) {
-	const { db, memory: m, close } = await attachComputer(database);
+async function resume({ database, execution: e, source, cut }: Job) {
+	const { db, memory: m, scoped, close } = await attachComputer(database);
 	try {
 		const [job] =
 			await db`select * from merge_job where source=${source} and owner_execution=${e.executionId}`;
 		if (!job) return "pending";
-		if (job.cleaned) return "replay";
+		if (job.successor) return await retire(scoped, e, job, cut);
+		if (job.cleaned) return "pending";
 		const input = await m.open(e, source);
 		if (input.status !== "found" || input.item.subject !== inbox)
 			return "pending";
@@ -85,9 +91,13 @@ async function resume({ database, execution: e, source }: Job) {
 			current.items[0].supersedes !== job.destination
 		)
 			return "pending";
-		if (!(await m.forget(e, source))) return "pending";
-		await db`update merge_job set cleaned=true where source=${source}`;
-		return "cleaned";
+		// Persist the verified handoff so a retry can recheck the successor
+		// after the original preference and its derivative have disappeared.
+		const [confirmed] =
+			await db`update merge_job set successor=${current.items[0].revision}
+ where source=${source} and owner_execution=${e.executionId} and destination=${job.destination}
+ and derived=${job.derived} and successor is null and not cleaned returning *`;
+		return confirmed ? await retire(scoped, e, confirmed, cut) : "pending";
 	} finally {
 		if (process.connected) process.disconnect?.();
 		await close();
@@ -99,6 +109,7 @@ export async function interruptMerge(
 	f: Fixture,
 	assertion: string,
 	expiresAt: Date,
+	interrupt = false,
 ) {
 	const { db, memory: m, execution: e } = f;
 	const [{ database }] = await db`select current_database() as database`;
@@ -107,7 +118,8 @@ export async function interruptMerge(
 		{ collection: "private" },
 		{ subject: inbox, assertion, expiresAt },
 	);
-	await db`create table merge_job(source uuid primary key,owner_execution uuid not null,started boolean default false,destination uuid,derived uuid,cleaned boolean default false)`;
+	await db`create table merge_job(source uuid primary key,owner_execution uuid not null,started boolean default false,destination uuid,derived uuid,successor uuid,cleaned boolean default false)`;
+	await db`create table merge_deletion(source uuid primary key,owner_execution uuid not null,destination uuid not null,derived uuid not null,successor uuid not null)`;
 	await db`insert into merge_job(source,owner_execution) values(${source},${e.executionId})`;
 	await db
 		.unsafe(`create table merge_insert(revision uuid primary key);
@@ -117,14 +129,18 @@ export async function interruptMerge(
 		.simple();
 	const pids: number[] = [];
 	async function run(
-		expected: "exit" | "pending" | "cleaned" | "replay",
+		expected: "exit" | "pending" | "cleaned" | "replay" | Cut,
 		correct?: () => Promise<void>,
 	) {
+		const cut =
+			expected === "rollback" || expected === "lost" ? expected : undefined;
 		const verified = Promise.withResolvers<void>();
 		const child = Bun.spawn(
 			[process.execPath, "--no-env-file", import.meta.path],
 			{
-				stdin: new Blob([JSON.stringify({ database, source, execution: e })]),
+				stdin: new Blob([
+					JSON.stringify({ database, source, execution: e, cut }),
+				]),
 				stdout: "pipe",
 				...(correct
 					? {
@@ -154,8 +170,18 @@ export async function interruptMerge(
 			}
 			return Promise.all([child.exited, new Response(child.stdout).text()]);
 		});
-		assert.equal(code, expected === "exit" ? 83 : 0);
-		assert.equal(text.trim(), expected === "exit" ? "" : expected);
+		assert.equal(
+			code,
+			expected === "exit"
+				? 83
+				: cut === "rollback"
+					? 84
+					: cut === "lost"
+						? 85
+						: 0,
+		);
+		assert.equal(text, code === 0 ? `${expected}\n` : "");
+		return { code, reply: text.trim() };
 	}
 	await run("exit");
 	const [job] =
@@ -174,27 +200,59 @@ export async function interruptMerge(
 		async cleanup(correct: () => Promise<Evidence>) {
 			// Remove only the proof, then restore it from the independent reopen.
 			await db`update merge_job set destination=null where source=${source}`;
-			await run("pending");
+			const missingProof = await run("pending");
 			assert.equal((await m.open(e, source)).status, "found");
 			await db`update merge_job set destination=${revision} where source=${source}`;
 			// Reopening without a supervisor must not start cleanup.
-			await run("pending");
+			const missingChannel = await run("pending");
 			assert.equal((await m.open(e, source)).status, "found");
 			const changes: Evidence[] = [];
-			await run("cleaned", async () => {
-				changes.push(
-					await correct(),
-					await m.remember(
-						e,
-						{ collection: "private" },
-						{ subject: inbox, assertion: newer, expiresAt },
-					),
-				);
-				assert.equal((await m.open(e, derived)).status, "unavailable");
-			});
+			const attempt = await run(
+				interrupt ? "rollback" : "cleaned",
+				async () => {
+					changes.push(
+						await correct(),
+						await m.remember(
+							e,
+							{ collection: "private" },
+							{ subject: inbox, assertion: newer, expiresAt },
+						),
+					);
+					assert.equal((await m.open(e, derived)).status, "unavailable");
+				},
+			);
 			const [corrected, next] = changes;
 			assert.equal(corrected.supersedes, revision);
-			await run("replay");
+			const checkpoint = async () => {
+				const [row] =
+					await db`select j.cleaned,exists(select from memory_record where revision=j.source) as present,
+ exists(select from merge_deletion d where (d.source,d.owner_execution,d.destination,d.derived,d.successor)=
+ (j.source,j.owner_execution,j.destination,j.derived,j.successor)) as proven
+ from merge_job j where source=${source} and successor=${corrected.revision}`;
+				return row;
+			};
+			const first = await checkpoint();
+			if (interrupt) {
+				assert.deepEqual(first, {
+					cleaned: false,
+					present: true,
+					proven: false,
+				});
+				const retained = await m.readEvidence(e, [
+					source,
+					corrected.revision,
+					next.revision,
+				]);
+				assert(retained.status === "found");
+			}
+			const lost = interrupt ? await run("lost") : undefined;
+			const committed = await checkpoint();
+			assert.deepEqual(committed, {
+				cleaned: true,
+				present: false,
+				proven: true,
+			});
+			const replay = await run("replay");
 			const inspect = async () => {
 				const [receipt] =
 					await db`select source from merge_job where source=${source} and destination=${revision} and derived=${derived} and cleaned`;
@@ -213,9 +271,34 @@ export async function interruptMerge(
 				corrected,
 				newInput: next.revision,
 				async retry(child: string) {
-					await run("replay");
+					const repeated = await run("replay");
 					await inspect();
-					assert.equal(new Set(pids).size, 6);
+					assert.deepEqual(await checkpoint(), committed);
+					const uncertain = [];
+					if (interrupt) {
+						// Fault injection after both successful replays. First withhold
+						// the exact receipt, then reproduce the original gap with neither proof
+						// nor flag. Never synthesize a receipt from the missing source.
+						await db`update merge_deletion set successor=destination where source=${source}`;
+						uncertain.push(await run("pending"));
+						await db`delete from merge_deletion where source=${source}`;
+						uncertain.push(await run("pending"));
+						assert.deepEqual(await checkpoint(), {
+							cleaned: true,
+							present: false,
+							proven: false,
+						});
+						await inspect();
+						await db`update merge_job set cleaned=false where source=${source}`;
+						uncertain.push(await run("pending"), await run("pending"));
+						assert.deepEqual(await checkpoint(), {
+							cleaned: false,
+							present: false,
+							proven: false,
+						});
+						assert.equal((await m.open(e, next.revision)).status, "found");
+					}
+					assert.equal(new Set(pids).size, interrupt ? 11 : 6);
 					const writes = await db`select revision from merge_insert`;
 					assert.deepEqual(
 						writes.map((r: { revision: string }) => r.revision).sort(),
@@ -232,9 +315,12 @@ export async function interruptMerge(
 						derived,
 						newInput: next.revision,
 						pids,
-						missingProof: "pending",
-						missingChannel: "pending",
-						cleanup: ["cleaned", "replay", "replay"],
+						missingProof: missingProof.reply,
+						missingChannel: missingChannel.reply,
+						cleanup: [attempt.reply, replay.reply, repeated.reply],
+						...(interrupt
+							? { interruption: { attempt, first, lost, committed, uncertain } }
+							: {}),
 					} as const;
 				},
 			};
