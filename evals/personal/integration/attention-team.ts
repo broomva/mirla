@@ -22,12 +22,12 @@ async function observe(db: SQL, arm: Arm, trial: Trial, planner?: string) {
 		ordinal: 1,
 		action: "decline" as const,
 	};
-	const lost = trial === "reply-only" || trial === "reopen-only";
+	const lost = trial !== "withdraw";
 	// The lost acknowledgement forces natural lease expiry before a new claim.
-	const response = trial === "reopen-only" ? 1 : 300;
+	const response = lost ? 2 : 300;
 	const report = await reviewAttention(
 		db,
-		lost ? "lost" : trial === "withdraw" ? "withdraw" : "limited",
+		lost ? "lost" : "withdraw",
 		planner,
 		{
 			arm,
@@ -47,21 +47,8 @@ async function observe(db: SQL, arm: Arm, trial: Trial, planner?: string) {
 					[{ outcome: "accepted" }, { outcome: "limited" }],
 				);
 				assert(await recordTopicDecision(db, decline));
-			},
-			async afterReset() {
-				// Apply the response wait retroactively to the winner in the prior window.
+				// Apply the response wait retroactively to the winner before recovery.
 				await db`update delivery_attention set response_seconds=${response},backoff_seconds=600 where person_id='owner'`;
-				if (trial !== "reply-only") {
-					assert(
-						await recordTopicDecision(db, {
-							...decline,
-							action: "reopen",
-							declineId: decline.eventId,
-							eventId: crypto.randomUUID(),
-							ordinal: 2,
-						}),
-					);
-				}
 				if (trial !== "reopen-only") {
 					const [winner] =
 						await db`select operation_id,link from delivery_receipt where outcome='accepted'`;
@@ -71,6 +58,19 @@ async function observe(db: SQL, arm: Arm, trial: Trial, planner?: string) {
 							operationId: winner.operation_id,
 							linkId: winner.link,
 							replyId: crypto.randomUUID(),
+						}),
+					);
+				}
+			},
+			async afterReset() {
+				if (trial !== "reply-only") {
+					assert(
+						await recordTopicDecision(db, {
+							...decline,
+							action: "reopen",
+							declineId: decline.eventId,
+							eventId: crypto.randomUUID(),
+							ordinal: 2,
 						}),
 					);
 				}
@@ -133,7 +133,7 @@ async function observe(db: SQL, arm: Arm, trial: Trial, planner?: string) {
  where old.operation_id=${original.operation} and fresh.operation_id=${report.operation}`;
 	assert.deepEqual(window, {
 		reset: true,
-		expired: trial === "reopen-only",
+		expired: lost,
 		within: true,
 		distinct_routes: true,
 	});
