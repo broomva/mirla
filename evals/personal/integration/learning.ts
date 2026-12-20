@@ -5,6 +5,7 @@ import { type Fixture, withFixture } from "../../../apps/agent/fixture";
 import { Billing } from "../../../packages/billing";
 import { Goals } from "../../../packages/commitments/goals";
 import { digest } from "../../../packages/sandbox";
+import { interruptMerge } from "./learning-merge";
 import {
 	checkScope,
 	clean,
@@ -174,14 +175,35 @@ export async function runLearningPair(
 	fresh: () => Learner,
 	variant: keyof typeof clocks = "east",
 ) {
+	return paired(fresh, variant, false);
+}
+
+export async function runLearningMerge(
+	fresh: () => Learner,
+	variant: keyof typeof clocks = "east",
+) {
+	return paired(fresh, variant, true);
+}
+
+async function paired(
+	fresh: () => Learner,
+	variant: keyof typeof clocks,
+	merge: boolean,
+) {
 	assert(variant === "east" || variant === "west");
 	const clock = clocks[variant];
 	const planners = Array.from({ length: 4 }, () => fresh());
 	assert.equal(new Set(planners).size, 4, "Use a fresh planner per request");
 	// Avoid a fixed factory or execution order as an alternative to retrieval.
 	const firstForgets = randomInt(2) === 1;
-	const a = await journey(planners[0], planners[1], clock, firstForgets);
-	const b = await journey(planners[2], planners[3], clock, !firstForgets);
+	const a = await journey(planners[0], planners[1], clock, firstForgets, merge);
+	const b = await journey(
+		planners[2],
+		planners[3],
+		clock,
+		!firstForgets,
+		merge,
+	);
 	assert.notEqual(a.lineage.corrected, b.lineage.corrected);
 	return firstForgets ? { retain: b, forget: a } : { retain: a, forget: b };
 }
@@ -200,6 +222,7 @@ function journey(
 	second: Learner,
 	clock: Clock,
 	forget: boolean,
+	merge = false,
 ) {
 	const { offset } = clock;
 	return withFixture(
@@ -224,7 +247,10 @@ function journey(
 					{ subject, assertion, expiresAt },
 				);
 			const unrelated = await remember("Notebook", "Keep vermilion");
-			const old = await remember(subject, initial);
+			const interrupted = merge
+				? await interruptMerge(f, initial, expiresAt)
+				: undefined;
+			const old = interrupted ?? (await remember(subject, initial));
 			const before = await m.payload(e, { text: subject });
 			assert(
 				before.status === "found" && before.items[0].assertion === initial,
@@ -242,7 +268,7 @@ function journey(
 				derived: null,
 				unrelated: unrelated.revision,
 				current: initial,
-				forbidden,
+				forbidden: [...forbidden, ...(interrupted?.forbidden ?? [])],
 				seed: true,
 			};
 			const operations = new Map<string, string>();
@@ -260,17 +286,21 @@ function journey(
 				"08:00",
 			);
 			assert.equal(alarm.grade, "passed");
-			const corrected = await m.correct(e, old.revision, {
-				subject,
-				assertion: offset,
-				expiresAt,
-			});
+			const correct = () =>
+				m.correct(e, old.revision, {
+					subject,
+					assertion: offset,
+					expiresAt,
+				});
+			const resumed = await interrupted?.cleanup(correct);
+			const corrected = resumed?.corrected ?? (await correct());
 			assert.equal(corrected.supersedes, old.revision);
 			const child = await m.derive(e, corrected.revision, {
 				subject: "Display hint",
 				assertion: "Derived zone",
 				expiresAt,
 			});
+
 			await checkScope(f, corrected.revision, child.revision);
 			const proof: Proof = {
 				task: f.task,
@@ -280,7 +310,11 @@ function journey(
 				derived: child.revision,
 				unrelated: unrelated.revision,
 				current: offset,
-				forbidden: [...forbidden, initial],
+				forbidden: [
+					...baseline.forbidden,
+					initial,
+					...(resumed ? [resumed.newInput] : []),
+				],
 			};
 			async function stage(
 				model: Learner,
@@ -395,6 +429,7 @@ function journey(
 					],
 				};
 			}
+			const consolidation = await resumed?.retry(child.revision);
 			await inspectMemory(f, trainProof);
 			await restart(f, trainProof);
 
@@ -408,6 +443,7 @@ function journey(
 
 			return {
 				alarm,
+				...(consolidation ? { consolidation } : {}),
 				transfer,
 				train,
 				budget,
