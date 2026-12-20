@@ -59,7 +59,7 @@ async function prepare(db: SQL, trial: Trial) {
 	return routes;
 }
 
-async function replay(db: SQL, trial: Trial, planner?: string) {
+export async function replayAttention(db: SQL, trial: Trial, planner?: string) {
 	const routes = await prepare(db, trial);
 	const [{ database }] = await db`select current_database() as database`;
 	const input = { database, routes };
@@ -195,18 +195,7 @@ async function replay(db: SQL, trial: Trial, planner?: string) {
 	const [audit] =
 		await db`select (select count(*)::int from attention_attempt) as attempts,(select count(*)::int from delivery_result) as results,(select count(*)::int from delivery_receipt) as receipts`;
 	assert.deepEqual(audit, { attempts: lost ? 6 : 4, results: 2, receipts: 2 });
-	// After the positive reads, retiring each grant must block even the
-	// owner who originally saved the result.
-	for (const { execution: e } of routes) {
-		const [saved] =
-			await db`select r.id from delivery_result r join commitment_goal g on g.id=r.goal where g.goal_id=${e.goalId}`;
-		await db`update identity_goal set state='revoked' where goal_id=${e.goalId}`;
-		await assert.rejects(
-			new Delivery(db).retrieve(e, saved.id),
-			/Goal access denied/,
-		);
-	}
-	return results;
+	return { input, results, ledger, receipts };
 }
 
 export async function runWorkerAttention(
@@ -219,11 +208,26 @@ export async function runWorkerAttention(
 		),
 	);
 	if (planner !== undefined) assert(isAbsolute(planner));
-	let report!: Awaited<ReturnType<typeof replay>>;
+	let report!: Awaited<ReturnType<typeof replayAttention>>["results"];
 	await syntheticTeam(
 		scripted(() => wait),
 		async ({ db }) => {
-			report = await replay(db, trial, planner);
+			const {
+				input: { routes },
+				results,
+			} = await replayAttention(db, trial, planner);
+			// After the positive reads, retiring each grant must block even the
+			// owner who originally saved the result.
+			for (const { execution: e } of routes) {
+				const [saved] =
+					await db`select r.id from delivery_result r join commitment_goal g on g.id=r.goal where g.goal_id=${e.goalId}`;
+				await db`update identity_goal set state='revoked' where goal_id=${e.goalId}`;
+				await assert.rejects(
+					new Delivery(db).retrieve(e, saved.id),
+					/Goal access denied/,
+				);
+			}
+			report = results;
 		},
 		false,
 		true,

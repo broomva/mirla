@@ -14,14 +14,24 @@ type Input = {
 	routes: Route[];
 	phase: "send" | "lose" | "recover" | "idle";
 	planner?: string;
+	supersedeAfterSave?: boolean;
 };
 
-async function run(db: SQL, { routes, phase, planner }: Input) {
+async function run(
+	db: SQL,
+	{ routes, phase, planner, supersedeAfterSave }: Input,
+) {
 	const sending = phase === "send" || phase === "lose";
 	const fresh: () => EveModel =
 		planner && sending
 			? (await import(planner)).fresh
-			: () => scripted((c) => ({ kind: "answer", text: c.assignment.outcome }));
+			: () =>
+					scripted((c) => ({
+						kind: "answer",
+						text: c.events.includes("allowance-review")
+							? `Updated: ${c.assignment.outcome}`
+							: c.assignment.outcome,
+					}));
 	const delivery = new Delivery(db);
 	let committed = 0;
 	const ready = Promise.withResolvers<void>();
@@ -79,6 +89,8 @@ async function run(db: SQL, { routes, phase, planner }: Input) {
 								// Both private saves must commit before either destination attempt.
 								if (++savedCount === routes.length) ready.resolve();
 								await ready.promise;
+								if (supersedeAfterSave)
+									await db`update delivery_policy set evidence='replacement' where goal=(select goal from commitment_task where id=${lease.task})`;
 								const tool = delivery.tool(
 									e,
 									lease,
