@@ -185,10 +185,17 @@ export async function runLearningMerge(
 	return paired(fresh, variant, true);
 }
 
+export function runLearningCleanup(
+	fresh: () => Learner,
+	variant: keyof typeof clocks = "east",
+) {
+	return paired(fresh, variant, "interrupt");
+}
+
 async function paired(
 	fresh: () => Learner,
 	variant: keyof typeof clocks,
-	merge: boolean,
+	merge: boolean | "interrupt",
 ) {
 	assert(variant === "east" || variant === "west");
 	const clock = clocks[variant];
@@ -222,7 +229,7 @@ function journey(
 	second: Learner,
 	clock: Clock,
 	forget: boolean,
-	merge = false,
+	merge: boolean | "interrupt" = false,
 ) {
 	const { offset } = clock;
 	return withFixture(
@@ -248,7 +255,7 @@ function journey(
 				);
 			const unrelated = await remember("Notebook", "Keep vermilion");
 			const interrupted = merge
-				? await interruptMerge(f, initial, expiresAt)
+				? await interruptMerge(f, initial, expiresAt, merge === "interrupt")
 				: undefined;
 			const old = interrupted ?? (await remember(subject, initial));
 			const before = await m.payload(e, { text: subject });

@@ -12,6 +12,7 @@ import {
 import { createMemory } from "../../packages/memory";
 import { privateSkills } from "../../packages/skills";
 import { createWorkspace } from "../../packages/workspace";
+import { access } from "../../packages/workspace/access";
 
 const packageMigrations = [
 	"identity/migrations/001_identity.sql",
@@ -318,9 +319,11 @@ export async function attachComputer(database: string) {
 			throw Error("No skill evaluation");
 		},
 	});
+	const services = localServices(pool);
 	return {
 		db,
-		...localServices(pool),
+		...services,
+		scoped: access(pool, services.identity),
 		skills,
 		async close() {
 			await Promise.all([pool.end(), db.close()]);
