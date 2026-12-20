@@ -5,7 +5,11 @@ import { scripted, syntheticTeam, wait } from "../../../apps/worker/handoff";
 import { Goals } from "../../../packages/commitments/goals";
 import { Delivery } from "../../../packages/delivery";
 import type { Execution } from "../../../packages/identity";
-import { attentionProcess, type Route } from "./attention-worker";
+import {
+	attentionProcess,
+	type Route,
+	senderLeaseMs,
+} from "./attention-worker";
 
 type Trial = "default" | "limited" | "lost" | "missing" | "routes" | "denied";
 async function prepare(db: SQL, trial: Trial) {
@@ -85,7 +89,7 @@ async function replay(db: SQL, trial: Trial, planner?: string) {
 		const [clock] =
 			await db`select count(*)::int as live,ceil(extract(epoch from max(lease_end)-clock_timestamp())*1000)::int as ms
  from commitment_task where lease_end>clock_timestamp()`;
-		assert(clock.live === 2 && clock.ms > 0 && clock.ms <= 3000);
+		assert(clock.live === 2 && clock.ms > 0 && clock.ms <= senderLeaseMs);
 		assert.deepEqual(await ledger(), before);
 		await Bun.sleep(clock.ms + 30);
 		statuses = await attentionProcess({ ...input, phase: "recover" });

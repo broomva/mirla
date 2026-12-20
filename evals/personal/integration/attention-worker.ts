@@ -7,6 +7,7 @@ import type { Execution } from "../../../packages/identity";
 import type { EveModel } from "../../../packages/runtime";
 import { bounded } from "./constraint-process";
 
+export const senderLeaseMs = 5000;
 export type Route = { execution: Execution; reply: boolean };
 type Input = {
 	database: string;
@@ -41,7 +42,7 @@ async function run(db: SQL, { routes, phase, planner }: Input) {
 			});
 			const local: Host = {
 				...host,
-				leaseMs: phase === "lose" ? 3000 : 30000,
+				leaseMs: phase === "lose" ? senderLeaseMs : 30000,
 				start(turn) {
 					const { lease } = turn.claim;
 					return {
@@ -97,15 +98,22 @@ async function run(db: SQL, { routes, phase, planner }: Input) {
 					};
 				},
 			};
-			return (
+			const status = (
 				await createWorker(local, e).dispatch(
 					new AbortController().signal,
 					reply && sending ? "request" : "wake",
 				)
 			).status;
+			// A normal return before both saves (or either lost acknowledgement)
+			// means the other worker cannot finish the paired exercise.
+			if (sending)
+				assert(
+					phase !== "lose" && savedCount === routes.length,
+					"Worker returned before paired delivery",
+				);
+			return status;
 		}),
 	);
-	assert(phase !== "lose");
 	return statuses;
 }
 
