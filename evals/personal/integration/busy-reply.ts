@@ -4,6 +4,7 @@ import { createWorker, runBranch } from "../../../apps/worker";
 import { scripted, syntheticTeam, wait } from "../../../apps/worker/handoff";
 import { pin } from "../../../packages/commitments/goals/authority";
 import { attentionProcess, senderLeaseMs } from "./attention-worker";
+import { lateSignals, type SignalCase, signalCases } from "./busy-late";
 import { startCitation } from "./responsive";
 import { accounting, followUp, observe, verifyHeld } from "./responsive-proof";
 
@@ -15,6 +16,7 @@ async function exercise(
 	trial: Trial,
 	planner: string,
 	hour: number,
+	late?: SignalCase,
 ) {
 	const { db, root, peer, version } = team;
 	const signal = AbortSignal.timeout(30000);
@@ -117,7 +119,7 @@ async function exercise(
 		}
 		const done = await finished;
 		assert.equal(done.status, "complete");
-		const audit = async () => {
+		const audit = async (lateLookups = 0, missing = trial === "missing") => {
 			await db.begin(async (tx) => {
 				for (const actor of [root, peer, direct]) await pin(tx, actor, true);
 			});
@@ -150,7 +152,8 @@ async function exercise(
 				branch,
 				proposal: work.proposal,
 				receipt,
-				recovery: trial === "missing" ? "missing" : "exact",
+				recovery: missing ? "missing" : "exact",
+				lateLookups,
 			});
 		};
 		const proof = await audit();
@@ -158,6 +161,17 @@ async function exercise(
 		assert.deepEqual(await reconcile(), ["idle"]);
 		assert.equal(await runBranch(host, peer, branch, 1, signal), "idle");
 		assert.deepEqual(await audit(), proof);
+		const history = late
+			? await lateSignals(
+					db,
+					input,
+					clock.id,
+					receipt.operation_id,
+					late,
+					audit,
+					proof,
+				)
+			: [];
 		assert.equal(work.calls, 1);
 		const meaningful =
 			receipt.artifact === (hour === 14 ? "Leave at 13:30" : "Leave at 16:30");
@@ -169,6 +183,7 @@ async function exercise(
 			released < done.at;
 		return {
 			...proof,
+			history,
 			receipt,
 			meaningful,
 			order,
@@ -191,10 +206,28 @@ async function exercise(
 	}
 }
 
-export async function runBusyReply(
+export function runBusyLate(
+	mode: SignalCase = "exact",
+	planner = `${import.meta.dir}/responsive-reply.ts`,
+	hour = 14,
+) {
+	assert(signalCases.includes(mode));
+	return run("missing", planner, hour, mode);
+}
+
+export function runBusyReply(
 	trial: Trial = "exact",
 	planner = `${import.meta.dir}/responsive-reply.ts`,
 	hour = 14,
+) {
+	return run(trial, planner, hour);
+}
+
+async function run(
+	trial: Trial,
+	planner: string,
+	hour: number,
+	late?: SignalCase,
 ) {
 	assert(
 		["exact", "missing", "late"].includes(trial) &&
@@ -205,7 +238,7 @@ export async function runBusyReply(
 	await syntheticTeam(
 		scripted(() => wait),
 		async (team) => {
-			result = await exercise(team, trial, planner, hour);
+			result = await exercise(team, trial, planner, hour, late);
 		},
 		false,
 		true,

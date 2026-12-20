@@ -5,6 +5,7 @@ import { scripted, syntheticHost } from "../../../apps/worker/handoff";
 import { Delivery } from "../../../packages/delivery";
 import type { Execution } from "../../../packages/identity";
 import type { EveModel } from "../../../packages/runtime";
+import { lookupSignal } from "./busy-proof";
 import { bounded } from "./constraint-process";
 
 export const senderLeaseMs = 5000;
@@ -14,7 +15,7 @@ type Input = {
 	routes: Route[];
 	phase: "send" | "lose" | "recover" | "idle";
 	planner?: string;
-	ownerRecovery?: "exact" | "missing";
+	ownerRecovery?: "exact" | "missing" | "signal";
 	supersedeAfterSave?: boolean;
 };
 
@@ -61,6 +62,8 @@ export async function runAttentionRoutes(
 						async lookup(id) {
 							await record("lookup", id);
 							assert.equal(phase, "recover");
+							if (ownerRecovery === "signal")
+								return lookupSignal(db, e, lease, turn.claim.events, id);
 							return ownerRecovery === "missing" ? null : delivery.lookup(id);
 						},
 						delivery: {
