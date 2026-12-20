@@ -3,7 +3,12 @@ import { SQL, type TransactionSQL } from "bun";
 import { Billing } from "../billing";
 import { Goals } from "../commitments/goals";
 import type { Execution } from "../identity";
-import { Delivery, type Judgment, recordOfferReply } from "./index";
+import {
+	Delivery,
+	type Judgment,
+	recordOfferReply,
+	recordTopicDecision,
+} from "./index";
 
 const socket = process.env.MIRLA_TEST_SOCKET;
 if (socket && !socket.startsWith("/")) throw Error("Local socket required");
@@ -169,6 +174,7 @@ describe.skipIf(!socket)("PA-02/10/16 synthetic delivery", () => {
 			"agents/migrations/016_handoffs.sql",
 			"delivery/migrations/025_attention.sql",
 			"delivery/migrations/026_backoff.sql",
+			"delivery/migrations/027_topics.sql",
 		])
 			await db.file(`${import.meta.dir}/../${file}`);
 		await db
@@ -206,6 +212,174 @@ insert into identity_link(person_id,channel,subject,proof_id) values('owner','ch
 		return f;
 	}
 
+	async function register(
+		personId: string,
+		topicId: string = crypto.randomUUID(),
+	) {
+		await db`insert into delivery_topic values(${personId},${topicId},true)`;
+		const decline = {
+			personId,
+			sessionId: personId,
+			topicId,
+			eventId: crypto.randomUUID(),
+			ordinal: 1,
+			action: "decline" as const,
+		};
+		const reopen = {
+			...decline,
+			eventId: crypto.randomUUID(),
+			ordinal: 2,
+			action: "reopen" as const,
+			declineId: decline.eventId,
+		};
+		async function offer(agent?: string) {
+			const f = await fixture(agent, personId);
+			await db`update delivery_policy set optional_suggestion=true,offer_topic=${topicId},evidence=${f.key} where goal=${f.key}`;
+			return f;
+		}
+		return { decline, reopen, offer };
+	}
+
+	test("A6 a decline follows the person across agents, goals, routes and a reset", async () => {
+		const person = await personWindow();
+		const { decline, reopen, offer } = await register(person);
+		expect(await (await offer()).attempt()).toBe("accepted");
+		expect(await recordTopicDecision(db, decline)).toBe(true);
+		await db`update delivery_attention set starts_at=clock_timestamp() where person_id=${person}`;
+		const [peer] =
+			await db`insert into agent_identity(person_id,name,responsibility,initiative) values(${person},'Scout','Research',true) returning agent_id`;
+		const f = await offer(peer.agent_id);
+		await db`update delivery_policy set proactive_agent=${peer.agent_id},channel='alternate',link=(select link_id from identity_link where person_id=${person} and channel='alternate') where goal=${f.key}`;
+		const result = await f.save(),
+			op = await f.reserve();
+		const fresh = new SQL(options);
+		try {
+			const service = new Delivery(fresh);
+			await expect(
+				service.tool(f.e, f.l, result, "lose-response").run(artifact, op),
+			).rejects.toThrow("Unknown delivery outcome");
+			expect(await f.recover(op.id)).toContain("limited");
+			expect((await service.lookup(op.id))?.result).toMatchObject({
+				deferred: true,
+			});
+			expect((await service.retrieve(f.e, result))?.artifact).toBe(artifact);
+			const other = await register(await personWindow(), decline.topicId);
+			expect(await (await other.offer()).attempt()).toBe("accepted");
+			const separate = await register(person);
+			expect(await (await separate.offer()).attempt()).toBe("accepted");
+			expect(await recordTopicDecision(fresh, reopen)).toBe(true);
+			expect(await f.accepted()).toBe(0);
+			expect(await f.attempt()).toBe("limited");
+			await db`update delivery_attention set starts_at=clock_timestamp() where person_id=${person}`;
+			expect(await f.attempt()).toBe("accepted");
+			expect(await f.recover(op.id)).toContain("limited");
+			expect(await f.accepted()).toBe(1);
+			expect(
+				await db`select from billing_usage where person_id=${person} and (spent<>0 or held<>0 or state<>'settled')`,
+			).toHaveLength(0);
+		} finally {
+			await fresh.close();
+		}
+	});
+
+	test("A7 replay, reordering and incomplete proof cannot reopen a newer decline", async () => {
+		const person = await personWindow();
+		const { decline, reopen, offer } = await register(person);
+		expect(await recordTopicDecision(db, reopen)).toBe(false);
+		expect(await recordTopicDecision(db, decline)).toBe(true);
+		expect(await recordTopicDecision(db, reopen)).toBe(true);
+		const later = { ...decline, eventId: crypto.randomUUID(), ordinal: 4 };
+		expect(await recordTopicDecision(db, later)).toBe(true);
+		const valid = {
+			...reopen,
+			eventId: crypto.randomUUID(),
+			ordinal: 5,
+			declineId: later.eventId,
+		};
+		for (const stale of [
+			reopen,
+			{ ...valid, ordinal: 3 },
+			{ ...valid, declineId: decline.eventId },
+			{ ...valid, eventId: reopen.eventId },
+			{ ...valid, sessionId: await personWindow() },
+		]) {
+			expect(await recordTopicDecision(db, stale)).toBe(false);
+		}
+		const f = await offer();
+		expect(await f.attempt()).toBe("limited");
+		expect(await (await suggestion(person)).attempt()).toBe(
+			"attention_pending",
+		);
+		const unknown = await suggestion(person);
+		await db`update delivery_policy set offer_topic=gen_random_uuid() where goal=${unknown.key}`;
+		expect(await unknown.attempt()).toBe("attention_pending");
+		expect(await recordTopicDecision(db, { ...valid, declineId: "" })).toBe(
+			false,
+		);
+		await db`update delivery_topic set history_complete=false where person_id=${person}`;
+		expect(await recordTopicDecision(db, valid)).toBe(false);
+		expect(await f.attempt()).toBe("attention_pending");
+		await db`update delivery_topic set history_complete=true where person_id=${person}`;
+		await db`update "session" set "expiresAt"=now() where id=${person}`;
+		expect(await recordTopicDecision(db, valid)).toBe(false);
+		expect(
+			await db`select from delivery_topic_decision where person_id=${person}`,
+		).toHaveLength(3);
+	});
+
+	test("A6 topic decisions cannot grant contact, satisfy backoff or block an authorized reply or alert", async () => {
+		const person = await configured(4);
+		const { decline, reopen, offer } = await register(person);
+		const original = await offer();
+		expect(await original.attempt()).toBe("accepted");
+		expect(await recordTopicDecision(db, decline)).toBe(true);
+		const direct = await offer();
+		await db`update delivery_policy set reply_execution=${direct.e.executionId},reply_fence=${direct.l.fence} where goal=${direct.key}`;
+		expect(await direct.attempt()).toBe("accepted");
+		const alert = await fixture(undefined, person);
+		expect(await alert.attempt()).toBe("accepted");
+		expect(await recordTopicDecision(db, reopen)).toBe(true);
+		const next = await offer();
+		expect(await next.attempt()).toBe("limited");
+		expect(await recordOfferReply(db, await proof(person, original.key))).toBe(
+			true,
+		);
+		await db`update delivery_policy set allowed=false where goal=${next.key}`;
+		expect(await next.attempt()).toBe("denied");
+		expect(await (await offer()).attempt()).toBe("accepted");
+	});
+
+	test("A6 a dispatch queued behind a decline observes the committed decision", async () => {
+		const person = await personWindow();
+		const { decline, offer } = await register(person);
+		const f = await offer(),
+			result = await f.save(),
+			op = await f.reserve();
+		let decision: Promise<boolean> | undefined,
+			send: Promise<unknown> | undefined;
+		await db.begin(async (tx) => {
+			await tx`select from delivery_topic where person_id=${person} for update`;
+			async function blocked(query: string) {
+				const end = Date.now() + 3000;
+				do {
+					await tx`select pg_stat_clear_snapshot()`;
+					const [row] =
+						await tx`select from pg_stat_activity where datname=current_database() and wait_event_type='Lock' and query ilike ${query}`;
+					if (row) return;
+					await Bun.sleep(5);
+				} while (Date.now() < end);
+				throw Error(`Expected blocked query ${query}`);
+			}
+			decision = recordTopicDecision(db, decline);
+			await blocked("%from delivery_topic%for share%");
+			send = delivery.tool(f.e, f.l, result).run(artifact, op);
+			await blocked("%from delivery_attention%for update%");
+		});
+		expect(await decision).toBe(true);
+		expect(await send).toMatchObject({ deferred: true });
+		expect(await f.recover(op.id)).toContain("limited");
+		expect(await f.accepted()).toBe(0);
+	}, 10000);
 	async function configured(allowance = 1) {
 		const person = await personWindow(true, allowance);
 		await db`update delivery_attention set response_seconds=60,backoff_seconds=120 where person_id=${person}`;
