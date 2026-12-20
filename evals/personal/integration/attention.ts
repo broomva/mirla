@@ -12,7 +12,14 @@ import {
 } from "./attention-worker";
 
 type Trial = "default" | "limited" | "lost" | "missing" | "routes" | "denied";
-async function prepare(db: SQL, trial: Trial) {
+export type AttentionRace = {
+	arm: "solo" | "team";
+	topic: string;
+	expected: "accepted" | "limited" | "denied";
+	afterCommit(): Promise<void>;
+	afterReset(): Promise<void>;
+};
+async function prepare(db: SQL, trial: Trial, race?: AttentionRace) {
 	await db.file(
 		`${import.meta.dir}/../../../packages/delivery/migrations/025_attention.sql`,
 	);
@@ -21,9 +28,18 @@ async function prepare(db: SQL, trial: Trial) {
 	const controls = trial === "routes" || trial === "denied";
 	if (trial !== "default")
 		await db`insert into delivery_attention values('owner',now()-interval '1 hour',now()+interval '1 hour',${controls ? 0 : 1},${trial !== "missing"})`;
+	if (race) {
+		for (const migration of ["026_backoff", "027_topics"])
+			await db.file(
+				`${import.meta.dir}/../../../packages/delivery/migrations/${migration}.sql`,
+			);
+		await db`insert into identity_link(person_id,channel,subject,proof_id) values('owner','alternate','second','verified')`;
+		await db`insert into delivery_topic values('owner',${race.topic},true)`;
+	}
 	const goals = new Goals(db);
 	const routes: Route[] = [];
 	for (const item of ["train", "ferry"]) {
+		const teammate = race?.arm === "team" && item === "ferry";
 		const reply = controls && item === "train";
 		await db`insert into identity_goal(person_id,workspace_id,goal_id,work,notify,initiative,expires_at)
  values('owner','space',${item},true,true,true,now()+interval '1 hour')`;
@@ -33,7 +49,7 @@ async function prepare(db: SQL, trial: Trial) {
  returning execution_id as "executionId",person_id as "personId",workspace_id as "workspaceId",goal_id as "goalId",grant_revision as "grantRevision",source_id as "sourceId"`;
 		const [a] =
 			await db`insert into agent_assignment(execution_id,person_id,agent_id,agent_revision)
- select ${e.executionId},person_id,agent_id,revision from agent_identity where name='Mirla'
+ select ${e.executionId},person_id,agent_id,revision from agent_identity where name=${teammate ? "Scout" : "Mirla"}
  returning agent_id as "agentId",agent_revision as "agentRevision"`;
 		const execution: Execution = { ...e, ...a };
 		const task = await goals.create(
@@ -52,15 +68,22 @@ async function prepare(db: SQL, trial: Trial) {
 		);
 		await db`insert into delivery_policy(goal,evidence,preferences,interruption_cost,allowed,link,channel,opens_at,closes_at,fresh_until,zone,optional_suggestion)
  select t.goal,${item},'Travel changes','Busy',${trial !== "denied"},l.link_id,l.channel,now()-interval '1 hour',now()+interval '1 hour',now()+interval '1 hour','UTC',${trial !== "default" && (!controls || reply)}
- from commitment_task t cross join identity_link l where t.id=${task} and l.channel='local'`;
+ from commitment_task t cross join identity_link l where t.id=${task} and l.channel=${race && item === "ferry" ? "alternate" : "local"}`;
+		if (race)
+			await db`update delivery_policy set offer_topic=${race.topic},proactive_agent=${teammate ? execution.agentId : null} where goal=(select goal from commitment_task where id=${task})`;
 		if (!reply) assert(await goals.wake(execution, task, 1, item));
 		routes.push({ execution, reply });
 	}
 	return routes;
 }
 
-export async function replayAttention(db: SQL, trial: Trial, planner?: string) {
-	const routes = await prepare(db, trial);
+export async function replayAttention(
+	db: SQL,
+	trial: Trial,
+	planner?: string,
+	race?: AttentionRace,
+) {
+	const routes = await prepare(db, trial, race);
 	const [{ database }] = await db`select current_database() as database`;
 	const input = { database, routes };
 	const lost = trial === "lost" || trial === "missing";
@@ -81,6 +104,7 @@ export async function replayAttention(db: SQL, trial: Trial, planner?: string) {
 	assert.equal(original.length, 2);
 	const before = await ledger();
 	assert.equal(before.length, 4);
+	await race?.afterCommit();
 	if (lost) {
 		assert.deepEqual(await attentionProcess({ ...input, phase: "idle" }), [
 			"idle",
