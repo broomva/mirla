@@ -1,6 +1,7 @@
 import type { Execution } from "../../packages/identity";
 import type {
 	Context,
+	Decision,
 	Dispatch,
 	EveTool,
 	Runtime,
@@ -64,6 +65,33 @@ function live(d: Dispatch) {
 	const window = d.commitWindow?.();
 	if (!window || !(window.now < window.cutoff))
 		throw Error("Expired operation");
+}
+
+// Check the submitted payload, not structural fields such as the decision kind.
+// This catches literal copies, not paraphrases or a provider's later recall.
+function copiesAssertion(decision: Decision, items: { assertion: string }[]) {
+	const fields = Object.entries(decision ?? {}).flatMap(([key, value]) =>
+		key !== "kind" && typeof value === "string" ? [value] : [],
+	);
+	if (decision?.kind === "call") {
+		// Validate syntax, then decode each JSON string separately. Parsing
+		// the object alone would drop earlier values for duplicate keys.
+		try {
+			JSON.parse(decision.input);
+			for (const [token] of decision.input.matchAll(/"(?:[^"\\]|\\.)*"/gs)) {
+				fields.push(JSON.parse(token));
+			}
+		} catch {
+			// Do not journal an input that cannot be checked.
+			return true;
+		}
+	}
+	return items.some(
+		({ assertion }) =>
+			typeof assertion === "string" &&
+			assertion.length > 0 &&
+			fields.some((text) => text.includes(assertion)),
+	);
 }
 
 function local(
@@ -193,10 +221,24 @@ function local(
 				// cancellation guard. A pre-guard throw would leave the hold unresolved.
 				await d.guard(execution);
 				live(d);
-				return yield* model.stream(
+				const output = yield* model.stream(
 					{ ...context, recent: [...context.recent, feedback] },
 					d,
 				);
+				// The runtime journals the decision before consulting action policy.
+				// Recheck the exposed search while its exact fingerprint is still local.
+				const { name, untrusted } = JSON.parse(feedback);
+				if (
+					name === "memory.search" &&
+					untrusted?.items?.length &&
+					((await result(context, d)) !== feedback ||
+						copiesAssertion(output.decision, untrusted.items))
+				)
+					return {
+						actual: output.actual,
+						decision: { kind: "yield", question: "Memory unavailable" },
+					};
+				return output;
 			},
 		},
 	};
