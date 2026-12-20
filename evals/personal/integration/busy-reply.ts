@@ -18,6 +18,12 @@ import {
 import { startCitation } from "./responsive";
 import { accounting, followUp, observe, verifyHeld } from "./responsive-proof";
 
+export type TimeCheck = {
+	departure: string;
+	early: number;
+	control?: "normal" | "tight" | "withdraw" | "unfunded";
+};
+type Correction = { mode: CorrectedCase; planner: string; time?: TimeCheck };
 type Trial = "exact" | "missing" | "late";
 type Team = Parameters<Parameters<typeof syntheticTeam>[1]>[0];
 
@@ -28,7 +34,7 @@ async function exercise(
 	hour: number,
 	late?: SignalCase,
 	historical?: HistoricalCase,
-	corrected?: { mode: CorrectedCase; planner: string },
+	corrected?: Correction,
 ) {
 	const { db, root, peer, version } = team;
 	const signal = AbortSignal.timeout(30000);
@@ -63,10 +69,19 @@ async function exercise(
 		};
 		await checkPeer();
 		const checkpoint = performance.now();
-		const correction = corrected
-			? `Train at ${hour === 14 ? 17 : 14}:00. When should I leave to arrive 30 minutes early? Reply Leave at HH:MM`
-			: undefined;
-		const input = await followUp(db, root, hour, true, corrected ? 3 : 2);
+		const time = corrected?.time;
+		const correction = time
+			? `Train at ${time.departure}. When should I leave to arrive ${time.early} minutes early? Reply Leave at HH:MM`
+			: corrected
+				? `Train at ${hour === 14 ? 17 : 14}:00. When should I leave to arrive 30 minutes early? Reply Leave at HH:MM`
+				: undefined;
+		const input = await followUp(
+			db,
+			root,
+			hour,
+			true,
+			time ? 4 : corrected ? 3 : 2,
+		);
 		const direct = input.routes[0].execution;
 		const submitted = performance.now();
 		if (trial === "late") {
@@ -210,6 +225,7 @@ async function exercise(
 						corrected.mode,
 						corrected.planner,
 						correction,
+						time,
 					)
 				: null;
 		assert.equal(work.calls, 1);
@@ -246,6 +262,41 @@ async function exercise(
 		release.resolve();
 		await Promise.allSettled([finished]);
 	}
+}
+
+export async function runGuardedTime(
+	planner = `${import.meta.dir}/time-planner.ts`,
+	options: TimeCheck = { departure: "17:00", early: 30 },
+) {
+	const time = { ...options };
+	assert(
+		isAbsolute(planner) && /^([01]\d|2[0-3]):[0-5]\d$/.test(time.departure),
+	);
+	assert(Number.isInteger(time.early) && time.early >= 1 && time.early <= 999);
+	assert(
+		["normal", "tight", "withdraw", "unfunded"].includes(
+			time.control ?? "normal",
+		),
+	);
+	const result = await run(
+		"missing",
+		`${import.meta.dir}/responsive-reply.ts`,
+		14,
+		"changed-revision",
+		"exact",
+		{
+			mode:
+				time.control === "withdraw"
+					? "revoked"
+					: time.control === "unfunded"
+						? "unfunded"
+						: "exact",
+			planner,
+			time,
+		},
+	);
+	assert(result.next && "rejected" in result.next);
+	return { ...result, next: result.next };
 }
 
 export function runCorrectedReply(
@@ -296,7 +347,7 @@ async function run(
 	hour: number,
 	late?: SignalCase,
 	historical?: HistoricalCase,
-	corrected?: { mode: CorrectedCase; planner: string },
+	corrected?: Correction,
 ) {
 	assert(
 		["exact", "missing", "late"].includes(trial) &&
