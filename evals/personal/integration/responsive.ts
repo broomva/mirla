@@ -100,12 +100,11 @@ async function exercise(
 		release.resolve();
 	};
 	try {
-		const operation = await Promise.race([
-			entered.promise,
-			finished.then((done) => {
-				throw Error(`No live checkpoint: ${done.status}`);
-			}),
-		]);
+		const operation = await Promise.race([entered.promise, finished]);
+		assert(
+			typeof operation === "string",
+			"Worker stopped before reaching live checkpoint",
+		);
 		const actor = solo ? root : peer;
 		await verifyHeld(db, actor, branch, operation);
 		// All stamps come from this observer. Receipt observation is an upper
@@ -114,13 +113,14 @@ async function exercise(
 		const input = await followUp(db, root, hour, trial !== "denied");
 		const submitted = performance.now();
 		if (trial === "late") {
+			await verifyHeld(db, actor, branch, operation);
 			resume();
 			await finished;
 		}
 
 		const status = await attentionProcess({ ...input, phase: "send", planner });
 		assert.deepEqual(status, ["complete"]);
-		const receipt = await observe(db, input.routes[0].execution);
+		const receipt = await observe(db, input.routes[0].execution, input.linkId);
 		const observed = performance.now();
 		if (trial !== "late") {
 			await verifyHeld(db, actor, branch, operation);
@@ -210,7 +210,10 @@ async function exercise(
 			const [counts] =
 				await db`select (select count(*)::int from delivery_receipt) receipts,(select count(*)::int from delivery_result) results`;
 			assert.deepEqual(counts, { receipts: 1, results: 1 });
-			assert.deepEqual(await observe(db, input.routes[0].execution), receipt);
+			assert.deepEqual(
+				await observe(db, input.routes[0].execution, input.linkId),
+				receipt,
+			);
 			return accounting(db, {
 				root,
 				peer,

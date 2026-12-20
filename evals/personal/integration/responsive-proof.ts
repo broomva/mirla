@@ -13,12 +13,13 @@ export async function followUp(
 ) {
 	const [{ database }] = await db`select current_database() as database`;
 	await db`create table attention_attempt(goal_id text,kind text,operation text,pid int)`;
-	await db`insert into identity_link(person_id,channel,subject,proof_id) values('owner','local','private','verified')`;
+	const [link] =
+		await db`insert into identity_link(person_id,channel,subject,proof_id) values(${root.personId},'local','private','verified') returning link_id`;
 	await db`insert into identity_goal(person_id,workspace_id,goal_id,work,notify,expires_at)
- values('owner','space','departure',true,true,now()+interval '1 hour')`;
+ values(${root.personId},${root.workspaceId},'departure',true,true,now()+interval '1 hour')`;
 	const [x] =
 		await db`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id)
- select person_id,workspace_id,goal_id,revision,'session' from identity_authority where goal_id='departure'
+ select person_id,workspace_id,goal_id,revision,'session' from identity_authority where goal_id='departure' and person_id=${root.personId} and workspace_id=${root.workspaceId}
  returning execution_id as "executionId",person_id as "personId",workspace_id as "workspaceId",goal_id as "goalId",grant_revision as "grantRevision",source_id as "sourceId"`;
 	const [a] =
 		await db`insert into agent_assignment(execution_id,person_id,agent_id,agent_revision)
@@ -44,8 +45,12 @@ export async function followUp(
 	);
 	await db`insert into delivery_policy(goal,evidence,preferences,interruption_cost,allowed,link,channel,opens_at,closes_at,fresh_until,zone)
  select t.goal,'departure','Direct','Requested',${allowed},l.link_id,l.channel,now()-interval '1 hour',now()+interval '1 hour',now()+interval '1 hour','UTC'
- from commitment_task t cross join identity_link l where t.id=${task} and l.channel='local'`;
-	return { database, routes: [{ execution, reply: true }] };
+ from commitment_task t cross join identity_link l where t.id=${task} and l.link_id=${link.link_id} and l.person_id=${root.personId}`;
+	return {
+		linkId: link.link_id,
+		database,
+		routes: [{ execution, reply: true }],
+	};
 }
 
 export async function verifyHeld(
@@ -60,9 +65,9 @@ where t.id=${branch} and t.execution=${actor.executionId} and a.agent_id=${actor
 and not exists(select from agent_event where cause is not null)`;
 	assert.equal(live.length, 1);
 }
-export async function observe(db: SQL, e: Execution) {
+export async function observe(db: SQL, e: Execution, linkId: string) {
 	const rows =
-		await db`select d.operation_id,d.outcome,r.artifact,r.id from delivery_receipt d join delivery_result r on r.id=d.result and r.goal=d.goal join commitment_goal g on g.id=d.goal join identity_link l on l.link_id=d.link where g.goal_id=${e.goalId} and l.person_id=${e.personId} and d.channel='local' and r.grant_revision=${e.grantRevision} and g.person_id=l.person_id
+		await db`select d.operation_id,d.outcome,r.artifact,r.id from delivery_receipt d join delivery_result r on r.id=d.result and r.goal=d.goal join commitment_goal g on g.id=d.goal join identity_link l on l.link_id=d.link where d.link=${linkId} and g.workspace_id=${e.workspaceId} and g.goal_id=${e.goalId} and l.person_id=${e.personId} and d.channel='local' and r.grant_revision=${e.grantRevision} and g.person_id=l.person_id
  and exists(select from agent_roster where person_id=g.person_id and primary_id=${e.agentId})`;
 	assert.equal(rows.length, 1);
 	const [row] = rows;
