@@ -60,7 +60,7 @@ async function reconcile(db: SQL, e: Execution, ref: Reference) {
 			task,
 		);
 		assert.equal(result, evidence);
-		await pinTask(tx, e, goal.id, task, true);
+		assert((await pinTask(tx, e, goal.id, task, true)).notify);
 		return true;
 	});
 }
@@ -93,9 +93,9 @@ export async function historicalReply(
 		const [row] = await db`select to_jsonb(g) as goal,to_jsonb(t) as task,
  (select count(*)::int from commitment_effect f where f.task=t.id and f.revision=g.revision) as current_effects,
  (select jsonb_agg(ev order by enqueue_order) from commitment_event ev where ev.task=t.id) as events,
- (select jsonb_agg(a) from identity_authority a where a.goal_id=g.goal_id) as grants,
- (select jsonb_agg(r) from delivery_receipt r) as receipts,
- (select jsonb_agg(d) from delivery_result d) as results
+ (select jsonb_agg(a order by a.person_id,a.workspace_id,a.goal_id) from identity_authority a where a.goal_id=g.goal_id) as grants,
+ (select jsonb_agg(r order by r.operation_id) from delivery_receipt r) as receipts,
+ (select jsonb_agg(d order by d.id) from delivery_result d) as results
  from commitment_task t join commitment_goal g on g.id=t.goal where t.id=${task}`;
 		return row;
 	};
@@ -118,17 +118,18 @@ export async function historicalReply(
 		mode === "invalid-execution"
 			? { ...direct, executionId: crypto.randomUUID() }
 			: direct;
-	const check = () =>
+	const attempt = () =>
 		reconcile(db, actor, {
 			task,
 			operation,
 			revision: mode === "wrong-revision" ? 2 : 1,
 			signal,
-		}).catch((error) => {
-			if (mode === "invalid-execution" && error instanceof ExecutionDenied)
-				return false;
-			throw error;
 		});
+	const check = async () => {
+		if (mode !== "invalid-execution") return attempt();
+		await assert.rejects(attempt, ExecutionDenied);
+		return false;
+	};
 	const settled = mode === "exact";
 	const outcomes = await Promise.all([check(), check()]);
 	assert.equal(outcomes.filter(Boolean).length, settled ? 1 : 0);
