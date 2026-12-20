@@ -23,30 +23,57 @@ export async function startCitation(
 	signal: AbortSignal,
 	afterDelegation: Decision = wait,
 ) {
+	if (!solo)
+		await delegateCitation({ db, root, peer }, signal, afterDelegation);
+	return holdCitation({ db, root, peer, task, version }, solo, signal);
+}
+
+export async function delegateCitation(
+	{ db, root, peer }: Pick<Team, "db" | "root" | "peer">,
+	signal: AbortSignal,
+	afterDelegation: Decision,
+	record?: (operation: string) => Promise<void>,
+) {
+	const model = scripted((c) =>
+		c.evidence.length
+			? afterDelegation
+			: call("agents.delegate", {
+					recipient: peer.agentId,
+					requestId: "review",
+					inputs: c.assignment.inputs,
+					outcome: c.assignment.outcome,
+					stop: "One citation",
+					share: 5,
+				}),
+	);
+	const host = syntheticHost(
+		db,
+		record
+			? {
+					...model,
+					async *stream(c, d) {
+						await record(d.id);
+						return yield* model.stream(c, d);
+					},
+				}
+			: model,
+		[peer],
+	);
+	assert.equal(
+		(await createWorker(host, root).dispatch(signal, "request")).status,
+		"waiting",
+	);
+}
+
+export async function holdCitation(
+	{ db, root, peer, task, version }: Omit<Team, "host">,
+	solo: boolean,
+	signal: AbortSignal,
+) {
 	let branch = task;
 	let cause: string | undefined;
 	let proposal: Decision = wait;
 	if (!solo) {
-		const host = syntheticHost(
-			db,
-			scripted((c) =>
-				c.evidence.length
-					? afterDelegation
-					: call("agents.delegate", {
-							recipient: peer.agentId,
-							requestId: "review",
-							inputs: c.assignment.inputs,
-							outcome: c.assignment.outcome,
-							stop: "One citation",
-							share: 5,
-						}),
-			),
-			[peer],
-		);
-		assert.equal(
-			(await createWorker(host, root).dispatch(signal, "request")).status,
-			"waiting",
-		);
 		const [request] =
 			await db`select id,branch from agent_event where kind='delegation.requested' and sender=${root.agentId} and recipient=${peer.agentId} and correlation=${task}`;
 		assert(request);

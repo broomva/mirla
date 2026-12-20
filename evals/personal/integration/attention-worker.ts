@@ -17,7 +17,7 @@ type Input = {
 	supersedeAfterSave?: boolean;
 };
 
-async function run(
+export async function runAttentionRoutes(
 	db: SQL,
 	{ routes, phase, planner, supersedeAfterSave }: Input,
 ) {
@@ -172,7 +172,7 @@ if (import.meta.main) {
 		database: input.database,
 	});
 	try {
-		console.log(JSON.stringify(await run(db, input)));
+		console.log(JSON.stringify(await runAttentionRoutes(db, input)));
 	} finally {
 		await db.close();
 	}
