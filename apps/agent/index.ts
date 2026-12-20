@@ -70,14 +70,17 @@ function live(d: Dispatch) {
 // Check the submitted payload, not structural fields such as the decision kind.
 // This catches literal copies, not paraphrases or a provider's later recall.
 function copiesAssertion(decision: Decision, items: { assertion: string }[]) {
-	const fields = Object.entries(decision ?? {}).filter(
-		([key, value]) => key !== "kind" && typeof value === "string",
+	const fields = Object.entries(decision ?? {}).flatMap(([key, value]) =>
+		key !== "kind" && typeof value === "string" ? [value] : [],
 	);
 	if (decision?.kind === "call") {
-		// Compare JSON strings after normalizing equivalent escapes, retaining
-		// the raw input check for duplicate keys and malformed payloads.
+		// Validate syntax, then decode each JSON string separately. Parsing
+		// the object alone would drop earlier values for duplicate keys.
 		try {
-			fields.push(["input", JSON.stringify(JSON.parse(decision.input))]);
+			JSON.parse(decision.input);
+			for (const [token] of decision.input.matchAll(/"(?:[^"\\]|\\.)*"/gs)) {
+				fields.push(JSON.parse(token));
+			}
 		} catch {
 			// Do not journal an input that cannot be checked.
 			return true;
@@ -87,12 +90,7 @@ function copiesAssertion(decision: Decision, items: { assertion: string }[]) {
 		({ assertion }) =>
 			typeof assertion === "string" &&
 			assertion.length > 0 &&
-			fields.some(
-				([key, text]) =>
-					text.includes(assertion) ||
-					(key === "input" &&
-						text.includes(JSON.stringify(assertion).slice(1, -1))),
-			),
+			fields.some((text) => text.includes(assertion)),
 	);
 }
 

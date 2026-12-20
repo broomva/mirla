@@ -22,6 +22,7 @@ const trials = [
 	"revoke",
 	"after",
 	"call",
+	"duplicate",
 	"answer",
 	"effort",
 ] as const;
@@ -31,7 +32,10 @@ async function exercise(f: Fixture, change: Trial) {
 	const { db, execution: e, memory } = f;
 	const [{ database }] = await db`select current_database() as database`;
 	const marker = crypto.randomUUID();
-	const old = change === "call" ? `station "${marker}"` : marker,
+	const old =
+			change === "call" || change === "duplicate"
+				? `station "${marker}"`
+				: marker,
 		updated = crypto.randomUUID();
 	const expiresAt = new Date(Date.now() + 180000);
 	const seed = await memory.remember(
@@ -45,15 +49,21 @@ async function exercise(f: Fixture, change: Trial) {
 	let unavailable = false;
 	let revoked = false;
 
+	function escaped(value: string) {
+		const encoded = JSON.stringify(value).replace("station", "\\u0073tation");
+		return (
+			'{"text":' +
+			encoded +
+			(change === "duplicate" ? ',"text":"Other"' : "") +
+			"}"
+		);
+	}
 	async function interrupt(value: string): Promise<Decision> {
 		expect(value).toBe(old);
-		if (change === "call")
+		if (change === "call" || change === "duplicate")
 			return {
 				...search,
-				input: JSON.stringify({ text: value }).replace(
-					"station",
-					"\\u0073tation",
-				),
+				input: escaped(value),
 			};
 		if (change === "answer") return { kind: "answer", text: value };
 		if (change === "effort") return { kind: "effort", level: value };
@@ -133,7 +143,7 @@ async function exercise(f: Fixture, change: Trial) {
 	expect(await dispatch(running)).toBe("waiting");
 	// Reauthorize the independent later requests only.
 	revoked = false;
-	if (["after", "call", "answer", "effort"].includes(change))
+	if (["after", "duplicate", "call", "answer", "effort"].includes(change))
 		expect(await memory.forget(e, seed.revision)).toBe(true);
 	const goals = new Goals(db);
 	expect(await goals.wake(e, f.task, 1, "same")).toBe(true);
@@ -167,13 +177,10 @@ async function exercise(f: Fixture, change: Trial) {
 				kind: "yield",
 				question: "Derived suggestion",
 			});
-		else if (change === "call")
+		else if (change === "call" || change === "duplicate")
 			expect(proposals[0]).toEqual({
 				...search,
-				input: JSON.stringify({ text: old }).replace(
-					"station",
-					"\\u0073tation",
-				),
+				input: escaped(old),
 			});
 		else expect(JSON.stringify(proposals[0]).includes(old)).toBe(blocked);
 		const questions = [
