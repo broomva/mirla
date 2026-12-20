@@ -8,6 +8,7 @@ import type { EveModel } from "../../../packages/runtime";
 import { lookupSignal } from "./busy-proof";
 import { bounded } from "./constraint-process";
 
+import { timePolicy } from "./time-policy";
 export const senderLeaseMs = 5000;
 export type Route = { execution: Execution; reply: boolean };
 type Input = {
@@ -15,13 +16,21 @@ type Input = {
 	routes: Route[];
 	phase: "send" | "lose" | "recover" | "idle" | "correct";
 	planner?: string;
+	guardTime?: boolean;
 	ownerRecovery?: "exact" | "missing" | "signal";
 	supersedeAfterSave?: boolean;
 };
 
 export async function runAttentionRoutes(
 	db: SQL,
-	{ routes, phase, planner, ownerRecovery, supersedeAfterSave }: Input,
+	{
+		routes,
+		phase,
+		planner,
+		guardTime,
+		ownerRecovery,
+		supersedeAfterSave,
+	}: Input,
 ) {
 	const sending = phase === "correct" || phase === "send" || phase === "lose";
 	const fresh: () => EveModel =
@@ -49,7 +58,7 @@ export async function runAttentionRoutes(
 				async *stream(c, d) {
 					await record("model", d.id);
 					if (phase === "correct")
-						await db`insert into corrected_input values(${d.id},${JSON.stringify(c)}::text::jsonb)`;
+						await db`insert into corrected_input(operation,context) values(${d.id},${JSON.stringify(c)}::text::jsonb)`;
 					assert(sending, "Inference during replay");
 					return yield* model.stream(c, d);
 				},
@@ -59,8 +68,15 @@ export async function runAttentionRoutes(
 				leaseMs: phase === "lose" ? senderLeaseMs : 30000,
 				start(turn) {
 					const { lease } = turn.claim;
+					const services = host.start(turn);
 					return {
-						...host.start(turn),
+						...services,
+						policy:
+							guardTime && phase === "correct"
+								? timePolicy(services.policy, async (text) => {
+										await db`insert into time_denial(proposal) values(${text})`;
+									})
+								: services.policy,
 						async lookup(id) {
 							await record("lookup", id);
 							assert(phase === "recover" || phase === "correct");

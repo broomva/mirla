@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import type { SQL } from "bun";
 import { Goals } from "../../../packages/commitments/goals";
 import { attentionProcess } from "./attention-worker";
+import type { TimeCheck } from "./busy-reply";
 import type { followUp } from "./responsive-proof";
+import { gradeTime } from "./time-proof";
 
 export const correctedCases = [
 	"exact",
@@ -12,7 +14,7 @@ export const correctedCases = [
 ] as const;
 export type CorrectedCase = (typeof correctedCases)[number];
 
-async function inspect(db: SQL, task: string) {
+async function inspect(db: SQL, task: string, guarded = false) {
 	const [goal] =
 		await db`select g.revision,g.mandate,t.state,t.assignment,t.checkpoint from commitment_task t join commitment_goal g on g.id=t.goal where t.id=${task}`;
 	const operations = [
@@ -28,8 +30,14 @@ async function inspect(db: SQL, task: string) {
 		...(await db`select kind,spent,reserved from billing_balances where resource='tokens' order by kind`),
 	];
 	const settlements = [...(await db`select operation from reply_settlement`)];
-	const contexts = [...(await db`select * from corrected_input`)];
+	const contexts = [
+		...(await db`select * from corrected_input order by ordinal`),
+	];
+	const denials = guarded
+		? [...(await db`select proposal from time_denial order by ordinal`)]
+		: [];
 	return {
+		denials,
 		goal,
 		operations,
 		receipts,
@@ -40,6 +48,7 @@ async function inspect(db: SQL, task: string) {
 	};
 }
 
+export type Inspection = Awaited<ReturnType<typeof inspect>>;
 export async function correctedTurn(
 	db: SQL,
 	input: Awaited<ReturnType<typeof followUp>>,
@@ -48,14 +57,16 @@ export async function correctedTurn(
 	mode: CorrectedCase,
 	planner: string,
 	correction: string,
+	time?: TimeCheck,
 ) {
 	const direct = input.routes[0].execution;
 	const idle = () =>
 		attentionProcess({ ...input, phase: "recover", ownerRecovery: "missing" });
-	await db`create table corrected_input(operation text primary key, context jsonb)`;
-	const before = await inspect(db, task);
+	await db`create table corrected_input(ordinal serial,operation text primary key, context jsonb)`;
+	if (time) await db`create table time_denial(ordinal serial,proposal text)`;
+	const before = await inspect(db, task, !!time);
 	assert.deepEqual(await idle(), ["idle"]);
-	assert.deepEqual(await inspect(db, task), before);
+	assert.deepEqual(await inspect(db, task, !!time), before);
 	const goals = new Goals(db);
 	const wake = () => goals.wake(direct, task, 2, "owner-correction");
 	assert(await wake());
@@ -64,6 +75,8 @@ export async function correctedTurn(
 	const policy =
 		await db`update delivery_policy set allowed=true,evidence='changed' where goal=(select goal from commitment_task where id=${task}) and not allowed and reply_execution is null and reply_fence is null returning goal`;
 	assert.equal(policy.length, 1);
+	if (time?.control === "tight")
+		await db`update billing_limits set ceiling=5 where kind='workspace' and resource='tokens'`;
 	if (mode === "unfunded")
 		await db`update billing_limits set ceiling=4 where kind='workspace' and resource='tokens'`;
 	if (mode === "revoked")
@@ -72,6 +85,7 @@ export async function correctedTurn(
 		attentionProcess({
 			...input,
 			phase: "correct",
+			guardTime: !!time,
 			ownerRecovery: "missing",
 			planner,
 		});
@@ -82,13 +96,13 @@ export async function correctedTurn(
 		unfunded: "budget",
 		revoked: "execution-denied",
 	}[mode];
-	assert.deepEqual(statuses, [expected]);
-	const after = await inspect(db, task);
+	if (!time || mode !== "exact") assert.deepEqual(statuses, [expected]);
+	const after = await inspect(db, task, !!time);
 	if (mode !== "revoked") {
 		assert.equal(await wake(), false);
 		assert.deepEqual(await idle(), ["idle"]);
 	} else assert.deepEqual(await request(), ["execution-denied"]);
-	assert.deepEqual(await inspect(db, task), after);
+	assert.deepEqual(await inspect(db, task, !!time), after);
 	const {
 		goal,
 		operations,
@@ -112,15 +126,16 @@ export async function correctedTurn(
 		settlements,
 		missing ? [] : [{ operation: original.operation_id }],
 	);
-	assert.equal(receipts.length, exact ? 2 : 1);
+	if (!time) assert.equal(receipts.length, exact ? 2 : 1);
 	assert.deepEqual(receipts[0], before.receipts[0]);
 	assert.equal(receipts[0].operation_id, original.operation_id);
 	const spent = exact ? 5 : 4,
 		held = missing ? 1 : 0;
-	assert.deepEqual(
-		balances,
-		["person", "workspace"].map((kind) => ({ kind, spent, reserved: held })),
-	);
+	if (!time)
+		assert.deepEqual(
+			balances,
+			["person", "workspace"].map((kind) => ({ kind, spent, reserved: held })),
+		);
 	const fresh = attempts.filter(
 		(a) => !before.attempts.some((b) => b.pid === a.pid),
 	);
@@ -128,6 +143,19 @@ export async function correctedTurn(
 		attempts.filter((a) => !fresh.includes(a)),
 		before.attempts,
 	);
+	if (time) {
+		assert(statuses?.length === 1);
+		return gradeTime(
+			time,
+			statuses[0],
+			after,
+			current,
+			fresh,
+			original,
+			input.linkId,
+			direct.grantRevision,
+		);
+	}
 	assert.equal(contexts.length, exact ? 1 : 0);
 	assert.equal(current.length, exact ? 2 : 0);
 	if (!exact) {
