@@ -637,6 +637,8 @@ Call `runWorkerAttention(trial, absoluteModulePath?)`. A trusted local module ma
 
 In `lost` and `missing` the sender exits after both local receipts commit and before either notification settles. An early process must be idle. After natural five-second lease expiry a new process looks up the original operations. Expect waiting on limited or incomplete history, no extra decision or send, unchanged receipts and zero remaining holds. This tests two assigned goals and a synthetic wake, not autonomous discovery or remote acknowledgement. Retrieval is checked before and after grant withdrawal.
 
+Run `bun run check evals/personal/integration/attention-reset.test.ts` for [explicit review after deferral](integration/attention-reset.ts). Call `runAttentionReset(trial, absoluteModulePath?)` with the same local planner contract. A reset after `limited` or `lost`, or restored history in `restore`, must leave both workers idle. Only a new host wake (`allowance-review`) prompts one fresh decision. Repeating it adds no work. In `withdraw` the host withdraws contact permission after queueing. Expect a denied receipt even though the private review completes. In `stale` evidence changes after the save and the worker waits without a timer. The replay checks original and new results, current read permissions and settled costs separately. The host changes the synthetic window explicitly. This exercise supplies no automatic retry or new contact rights.
+
 ## Corrected local reply (A7, A15)
 
 Run `bun run check evals/personal/integration/constraint-reply.test.ts evals/personal/integration/constraint-recovery.test.ts packages/delivery packages/runtime`.
