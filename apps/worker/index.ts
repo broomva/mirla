@@ -113,6 +113,7 @@ export function createWorker(
 	const configured = host.discovery;
 	const discovery = configured && {
 		maximum: configured.maximum,
+		outreach: configured.outreach === true,
 		ownerSession: configured.ownerSession,
 		ownerDecision: configured.ownerDecision?.bind(configured),
 		ownerContext: configured.ownerContext?.bind(configured),

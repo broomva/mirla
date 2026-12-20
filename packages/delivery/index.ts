@@ -9,6 +9,7 @@ import {
 } from "../identity";
 import type { EveTool, Proof } from "../runtime";
 import { attentionWindow } from "./attention";
+import { deliverDiscovery, discoveryRoute } from "./discovery";
 
 import { topicStatus } from "./topics";
 
@@ -64,6 +65,8 @@ function proof(
 
 // Trusted server API. No scheduling, inference or outbound transport.
 export class Delivery {
+	static readonly discoveryRoute = discoveryRoute;
+	static readonly deliverDiscovery = deliverDiscovery;
 	constructor(private readonly db: SQL) {}
 
 	async review(execution: Execution): Promise<Review> {

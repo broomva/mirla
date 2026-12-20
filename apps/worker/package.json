@@ -9,12 +9,12 @@
 		"@mirla/agents": "workspace:*",
 		"@mirla/billing": "workspace:*",
 		"@mirla/commitments": "workspace:*",
+		"@mirla/delivery": "workspace:*",
 		"@mirla/identity": "workspace:*",
 		"@mirla/memory": "workspace:*",
 		"@mirla/runtime": "workspace:*"
 	},
 	"devDependencies": {
-		"@mirla/delivery": "workspace:*",
 		"@mirla/workspace": "workspace:*",
 		"@types/pg": "^8.23.1",
 		"pg": "^8.23.1"
