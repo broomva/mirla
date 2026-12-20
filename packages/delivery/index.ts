@@ -10,7 +10,10 @@ import {
 import type { EveTool, Proof } from "../runtime";
 import { attentionWindow } from "./attention";
 
+import { topicStatus } from "./topics";
+
 export { recordOfferReply } from "./attention";
+export { recordTopicDecision } from "./topics";
 
 export interface Review {
 	revision: string;
@@ -193,7 +196,8 @@ export class Delivery {
  for update of b`;
 					if (!op) throw Error("Operation unavailable");
 					const [p] =
-						await tx`select p.link,p.channel,to_jsonb(p)->>'optional_suggestion' as optional,to_jsonb(p)->>'reply_execution' as reply,
+						await tx`select p.link,p.channel,to_jsonb(p) ? 'offer_topic' as topics,to_jsonb(p)->>'offer_topic' as topic,
+ to_jsonb(p)->>'optional_suggestion' as optional,to_jsonb(p)->>'reply_execution' as reply,
  to_jsonb(p)->>'reply_fence' as reply_fence,to_jsonb(p)->>'proactive_agent' as proactive
  from delivery_policy p
  where p.goal=${g.id} for update`;
@@ -215,6 +219,11 @@ export class Delivery {
 					const attention = optional
 						? await attentionWindow(tx, e.personId)
 						: null;
+					d.signal.throwIfAborted();
+					const topic =
+						attention && p.topics
+							? await topicStatus(tx, e.personId, p.topic)
+							: "open";
 					d.signal.throwIfAborted();
 					const window = d.commitWindow?.();
 					const now = new Date(Math.max(Date.now(), window?.now ?? -Infinity));
@@ -243,9 +252,9 @@ export class Delivery {
  when at_time<p.opens_at or at_time>=p.closes_at then 'window'
  when delivery_quiet(p.zone,p.quiet_start,p.quiet_end,at_time) then 'quiet'
  when exists(select from delivery_receipt where goal=g.id and evidence=r.evidence and outcome='accepted') then 'duplicate'
- when ${optional} and (${!attention} or at_time<${attention?.start ?? null}::timestamptz
+ when ${optional} and (${!attention || topic === "pending"} or at_time<${attention?.start ?? null}::timestamptz
  or at_time>=${attention?.end_time ?? null}::timestamptz) then 'attention_pending'
- when ${attention?.full ?? false} or at_time<${attention?.wait_until ?? null}::timestamptz then 'limited'
+ when ${topic === "closed" || !!attention?.full} or at_time<${attention?.wait_until ?? null}::timestamptz then 'limited'
  else ${simulate === "reject" ? "rejected" : "accepted"} end
  ${optional ? tx`,${e.personId}` : tx``}
  from delivery_result r join commitment_goal g on g.id=r.goal join commitment_task t on t.goal=g.id
