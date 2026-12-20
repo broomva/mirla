@@ -54,6 +54,7 @@ export async function reviewAttention(
 	else
 		await db`update delivery_attention set starts_at=clock_timestamp() where person_id='owner'`;
 	assert.equal(await goals.wake(e, task.id, 1, e.goalId), false);
+	await race?.observe?.(input);
 	await idle(original);
 	if (race) {
 		await race.afterReset();

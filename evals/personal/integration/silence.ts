@@ -19,7 +19,7 @@ const processId = crypto.randomUUID();
 // Disposable DB only. Keep a record even of changes reverted between samples.
 // billing_usage is a view. Its holds and spending come from billing_receipts.
 // The start control precedes installation. The end control follows the last sample.
-async function instrument(db: SQL) {
+export async function instrument(db: SQL) {
 	await db
 		.unsafe(`
  create table idle_change (relation text not null);

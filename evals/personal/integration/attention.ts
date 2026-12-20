@@ -18,6 +18,7 @@ export type AttentionRace = {
 	expected: "accepted" | "limited" | "denied";
 	afterCommit(): Promise<void>;
 	afterReset(): Promise<void>;
+	observe?(input: { database: string; routes: Route[] }): Promise<void>;
 };
 async function prepare(db: SQL, trial: Trial, race?: AttentionRace) {
 	await db.file(
@@ -25,9 +26,10 @@ async function prepare(db: SQL, trial: Trial, race?: AttentionRace) {
 	);
 	await db`create table attention_attempt(goal_id text,kind text,operation text,pid int)`;
 	await db`insert into identity_link(person_id,channel,subject,proof_id) values('owner','local','private','verified')`;
+	const hours = race?.observe ? 26 : 1;
 	const controls = trial === "routes" || trial === "denied";
 	if (trial !== "default")
-		await db`insert into delivery_attention values('owner',now()-interval '1 hour',now()+interval '1 hour',${controls ? 0 : 1},${trial !== "missing"})`;
+		await db`insert into delivery_attention values('owner',now()-interval '1 hour',now()+make_interval(hours=>${hours}),${controls ? 0 : 1},${trial !== "missing"})`;
 	if (race) {
 		for (const migration of ["026_backoff", "027_topics"])
 			await db.file(
@@ -42,7 +44,7 @@ async function prepare(db: SQL, trial: Trial, race?: AttentionRace) {
 		const teammate = race?.arm === "team" && item === "ferry";
 		const reply = controls && item === "train";
 		await db`insert into identity_goal(person_id,workspace_id,goal_id,work,notify,initiative,expires_at)
- values('owner','space',${item},true,true,true,now()+interval '1 hour')`;
+ values('owner','space',${item},true,true,true,now()+make_interval(hours=>${hours}))`;
 		const [e] =
 			await db`insert into identity_execution(person_id,workspace_id,goal_id,grant_revision,session_id)
  select person_id,workspace_id,goal_id,revision,'session' from identity_authority where goal_id=${item}
@@ -62,12 +64,12 @@ async function prepare(db: SQL, trial: Trial, race?: AttentionRace) {
 				inputs: {},
 				capabilities: ["compute", "initiative", "notify"],
 			},
-			new Date(Date.now() + 300000),
+			new Date(Date.now() + (race?.observe ? 25 * 3600000 : 300000)),
 			"tokens",
 			4,
 		);
 		await db`insert into delivery_policy(goal,evidence,preferences,interruption_cost,allowed,link,channel,opens_at,closes_at,fresh_until,zone,optional_suggestion)
- select t.goal,${item},'Travel changes','Busy',${trial !== "denied"},l.link_id,l.channel,now()-interval '1 hour',now()+interval '1 hour',now()+interval '1 hour','UTC',${trial !== "default" && (!controls || reply)}
+ select t.goal,${item},'Travel changes','Busy',${trial !== "denied"},l.link_id,l.channel,now()-interval '1 hour',now()+make_interval(hours=>${hours}),now()+make_interval(hours=>${hours}),'UTC',${trial !== "default" && (!controls || reply)}
  from commitment_task t cross join identity_link l where t.id=${task} and l.channel=${race && item === "ferry" ? "alternate" : "local"}`;
 		if (race)
 			await db`update delivery_policy set offer_topic=${race.topic},proactive_agent=${teammate ? execution.agentId : null} where goal=(select goal from commitment_task where id=${task})`;

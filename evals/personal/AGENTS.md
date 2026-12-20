@@ -157,6 +157,14 @@ Keep the exit status and all JSON lines. Check each arm independently. Require s
 
 The observer uses passive database waits of at most 30 seconds. It compares host wall, process monotonic and database time, rejects sample gaps over 60 seconds and rejects divergence over one second. Sampling bounds liveness evidence. It cannot detect every shorter connectivity loss. No model provider, real delivery, recurring job or product timer is involved. These results apply only to local duplicate-event dispatch. Keep runtime receipts separate from public benchmark coverage and consented trials.
 
+### Optional offer silence
+
+For PA-10 A48, run `bash scripts/check.sh offer-silence --short` and [fault controls](integration/offer-silence.test.ts) with `bun run check evals/personal/integration/offer-silence.test.ts`. The [observer](integration/offer-silence.ts) runs separate disposable solo and team databases. Each races two local routes, verifies both private results and links the accepted and limited receipts to the actual task actors. Expect one distinct actor for solo and two for team. The allowance resets while the original acceptance still imposes a one-second response window and three-second backoff. No reply is required. Neither reset nor expiry wakes the workers.
+
+Only this observation extends the synthetic goals to 25 hours and authority and delivery windows to 26 hours. For a separately authorized foreground run follow the [elapsed silence prerequisites](#elapsed-silence) with a new receipt directory and substitute `bash scripts/check.sh offer-silence --24h > "$receipt/offers.jsonl"`. Keep each arm's start, samples and end separately. Require the blocked sample, then a continuous day of `ready` samples after expiry under the same clock and coverage rules. Require three distinct control operations including the fresh accepted offer after an explicit wake. Duplicate wakes must stay inert. The one-second short observation remains pending.
+
+Each sample dispatches both workers and checks current bindings, permission, deadlines, instrumentation and idle receipts. Inference, wake writes, result or delivery activity, spend or holds fail the arm. Missing samples, expired grants, changed eligibility, lost coverage or missing positive controls leave a quiet run pending. This local exercise cannot establish continuous connectivity, live delivery or a team advantage.
+
 ## Portable spreadsheet exercise
 
 From the root with [local Docker settings](../../packages/sandbox/README.md#local-tests), run `bun run check evals/personal/integration/meeting.test.ts`. The tests require disposable PostgreSQL and a pinned image with Bash and Python 3 at `/usr/bin/python3`. They skip without the service settings. A raw XLSX export must fail UTF-8 validation. A report with a misplaced claim link must fail grading even when every amount matches.
