@@ -327,6 +327,51 @@ insert into identity_link(person_id,channel,subject,proof_id) values('owner','ch
 		).toHaveLength(3);
 	});
 
+	test("A7 require an active owner, canonical events and current transaction snapshots", async () => {
+		const person = await personWindow();
+		const { decline, reopen } = await register(person);
+		for (const invalid of [
+			{ ...decline, ordinal: 0 },
+			{ ...decline, ordinal: Number.MAX_SAFE_INTEGER + 1 },
+			{ ...decline, eventId: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA" },
+		]) {
+			expect(await recordTopicDecision(db, invalid)).toBe(false);
+		}
+		const isolated = new SQL({ ...options, max: 1 });
+		try {
+			await isolated`set default_transaction_isolation='repeatable read'`;
+			expect(await recordTopicDecision(isolated, decline)).toBe(false);
+		} finally {
+			await isolated.close();
+		}
+		await db`update identity_person set paused=true where person_id=${person}`;
+		expect(await recordTopicDecision(db, decline)).toBe(false);
+		await db`update identity_person set paused=false where person_id=${person}`;
+		expect(await recordTopicDecision(db, decline)).toBe(true);
+		await db`update identity_person set paused=true where person_id=${person}`;
+		expect(await recordTopicDecision(db, reopen)).toBe(false);
+	});
+
+	test("A7 storage binds reopening to one decline for the same person and topic", async () => {
+		const person = await personWindow();
+		const { decline, reopen } = await register(person);
+		const other = await register(person),
+			foreign = await register(await personWindow(), decline.topicId);
+		expect(await recordTopicDecision(db, decline)).toBe(true);
+		async function invalid(
+			personId: string,
+			topicId: string,
+			declineId: string,
+		) {
+			await expect(db`insert into delivery_topic_decision(person_id,topic_id,event_id,ordinal,action,decline_id)
+ values(${personId},${topicId},gen_random_uuid(),3,'reopen',${declineId})`).rejects.toThrow();
+		}
+		await invalid(person, other.decline.topicId, decline.eventId);
+		await invalid(foreign.decline.personId, decline.topicId, decline.eventId);
+		expect(await recordTopicDecision(db, reopen)).toBe(true);
+		await invalid(person, decline.topicId, decline.eventId);
+		await invalid(person, decline.topicId, reopen.eventId);
+	});
 	test("A6 topic decisions cannot grant contact, satisfy backoff or block an authorized reply or alert", async () => {
 		const person = await configured(4);
 		const { decline, reopen, offer } = await register(person);

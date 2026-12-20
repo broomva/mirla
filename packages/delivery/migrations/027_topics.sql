@@ -15,7 +15,13 @@ create table delivery_topic_decision (
     topic_id uuid not null,
     ordinal bigint not null check (ordinal > 0),
     action text not null check (action in ('decline','reopen')),
-    decline_id uuid references delivery_topic_decision,
+    -- Only declines can be referenced, once, within the original scope.
+    decline_event uuid generated always as
+        (case when action='decline' then event_id end) stored,
+    unique (person_id, topic_id, decline_event),
+    decline_id uuid unique,
+    foreign key (person_id, topic_id, decline_id)
+        references delivery_topic_decision(person_id, topic_id, decline_event),
     check ((action = 'reopen') = (decline_id is not null)),
     unique (person_id, topic_id, ordinal),
     foreign key (person_id, topic_id) references delivery_topic
