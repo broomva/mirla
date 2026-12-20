@@ -72,6 +72,65 @@ test("each requirement has a scenario and each scenario references valid require
 	expect([...covered].sort((a, b) => a - b)).toEqual(requirements);
 });
 
+test("persistent behavior maps each verification row to its release criteria", () => {
+	const guide = readFileSync(resolve(root, "evals/personal/AGENTS.md"), "utf8");
+	const readme = readFileSync(resolve(root, "README.md"), "utf8");
+	const section = (source: string, title: string) => {
+		const parts = source.split(`\n## ${title}\n`);
+		expect(parts).toHaveLength(2);
+		return parts[1].split("\n## ")[0];
+	};
+	const behavior = section(spec, "Persistent agent behavior");
+	const matrix = section(guide, "Persistent agent verification");
+	expect(readme).toContain(
+		"(docs/specs/personal-agent.md#persistent-agent-behavior)",
+	);
+	expect(behavior).toContain(
+		"(../../evals/personal/AGENTS.md#persistent-agent-verification)",
+	);
+	expect(behavior).toContain("### Design decision");
+	expect(matrix).toContain(
+		"(../../docs/specs/personal-agent.md#persistent-agent-behavior)",
+	);
+	const scenarios = new Map(
+		scenarioRows(spec).map((row) => [Number(row[1]), row[2]]),
+	);
+	for (const [pattern, ids, requirement] of [
+		["Watch", [6, 7, 38, 46], 10],
+		["Durable goals", [3, 7], 8],
+		["Scheduled skills", [3, 4, 5], 7],
+		["Shared due checks", [3, 10, 38], 17],
+		["Consolidation", [5, 16, 37], 6],
+		["Asynchronous team", [44, 45, 46, 47, 48], 16],
+	] as const) {
+		const rowFor = (text: string) => {
+			const rows = text
+				.split("\n")
+				.map((line) => line.split("|").map((cell) => cell.trim()))
+				.filter((cells) => cells[1] === pattern);
+			expect(rows).toHaveLength(1);
+			return rows[0];
+		};
+		expect(rowFor(behavior)[3]).toContain("PA-");
+		const row = rowFor(matrix);
+		expect(row[2]).toBe(ids.map((id) => `A${id}`).join(", "));
+		expect(row[3]).toContain(".test.ts)");
+		expect(row[4]).toBeTruthy();
+		for (const id of ids) {
+			const refs = scenarios
+				.get(id)
+				?.split(",")
+				.some((item) => {
+					const [start, end = start] = item.trim().split("–").map(Number);
+					return start <= requirement && requirement <= end;
+				});
+			expect(refs, `A${id} must cover ${pattern} (PA-${requirement})`).toBe(
+				true,
+			);
+		}
+	}
+});
+
 const domainReference = /control[-_ ]?vivo|\bsecop\b|\bintegrations[/\\]/i;
 const coreFiles = new Bun.Glob(
 	"{apps,packages}/**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts,json}",

@@ -64,17 +64,17 @@ Each row is a product requirement. Its identifier links design, implementation a
 | PA-03 | A working directory they can return to | Persistent files, imports, version history, restore, search, deliberate sharing and export |
 | PA-04 | A computer that can solve unfamiliar problems | Isolated Bash and code execution, approved runtimes and dependencies, tests, bounded resources and brokered access to connected systems |
 | PA-05 | Useful, inspectable deliverables | Editable reports, spreadsheets, source files, scripts and other artifacts with provenance, reproducible steps and delivery controls |
-| PA-06 | Memory they can inspect and correct | Distinct working context, private long-term memory, shared knowledge, decisions, preferences and unfinished work |
-| PA-07 | An assistant that improves with experience | Reflection or “dreaming,” grounded behavioral learning and tested, versioned skills with feedback and rollback |
-| PA-08 | Work that continues without repeated prompting | Durable goals, progress, dependencies, checkpoints, retries and independent event or time-based resumption |
-| PA-09 | Self-managed follow-ups | Single checks, watches, recurring routines, behavior-derived proposals, adaptive timing and stop conditions |
-| PA-10 | Fewer, more useful interruptions | Separate decisions to wake, do work and notify. Explain relevance and offer quiet hours, batching and dismissal. |
+| PA-06 | Memory they can inspect and correct | Distinct working context, private long-term memory, shared knowledge, decisions, preferences and unfinished work. Keep evidence and correction history through incremental merges. |
+| PA-07 | An assistant that improves with experience | Reflection or “dreaming,” grounded behavioral learning and tested, versioned skills with feedback and rollback. Separate shared procedures from private adoption state. |
+| PA-08 | Work that continues without repeated prompting | Durable goals, progress, dependencies, checkpoints, retries and independent event or time-based resumption. Share eligibility checks across mandates. |
+| PA-09 | Self-managed follow-ups | Single checks, watches, recurring routines, behavior-derived proposals, adaptive timing and stop conditions. Give each adopter independent control over timing and version. |
+| PA-10 | Fewer, more useful interruptions | Separate decisions to wake, do work and notify. Explain relevance and offer quiet hours, batching and dismissal. Apply person-wide windows, backoff and topic declines to optional offers. |
 | PA-11 | A controllable operating cost | Per-person and workspace budgets covering interactive work, autonomous work, reflection, tools and compute |
 | PA-12 | An auditable assistant that can be evaluated | Decision receipts, protected transcripts where authorized, replayable evaluations and visible failure states |
 | PA-13 | Freedom to solve a new problem in a way nobody scripted | One general model–tool loop, user steering, discoverable extensions, outcome-based gates and tests that allow different valid strategies |
 | PA-14 | The right context follows the work across turns, restarts and model changes | Scoped retrieval, incremental context updates, loss-aware compaction, versioned caches and measurable recall quality |
 | PA-15 | A personal computer that can adapt to unfamiliar work | Reproducible environments, scoped connections, approved dependencies, hibernation and clean teardown |
-| PA-16 | Coherent progress across channels and concurrent workers | Live steering, cancellation, isolated delegation, conflict handling and recovery from uncertain effects |
+| PA-16 | Coherent progress across channels and concurrent workers | Live steering, cancellation, isolated delegation, conflict handling and recovery from uncertain effects. Keep the primary responsive during delegation. |
 | PA-17 | Timely work without a storm of tasks or charges | Ordered changes where needed, coalescing, bounded fan-out, replay protection and quiet idle behavior |
 | PA-18 | Control of the assistant from chat and the web | Inspect, correct, revoke, export and audit the same underlying state through authorized interfaces |
 | PA-19 | New domains and model upgrades without losing continuity | Portable state, removable domain plugins, versioned capabilities and comparative evaluation |
@@ -85,8 +85,35 @@ Each row is a product requirement. Its identifier links design, implementation a
 | PA-24 | Keep a named teammate across sessions | Person-owned roster, one primary, stable identity and reversible pause |
 | PA-25 | Create agents by conversation or bounded delegation | Explicit creation authority, proposals, idempotency and concurrent limits |
 | PA-26 | Keep each agent’s work private until shared | Isolated memory, files, learning, credentials and computer access |
-| PA-27 | Delegate without multiplying authority or spend | Bounded handoffs, shared accounting, cancellation and recovery |
-| PA-28 | Coordinate and decide when to speak | Authenticated events, scoped messaging, selective contact and delivery evidence |
+| PA-27 | Delegate without multiplying authority or spend | Bounded handoffs, shared accounting, cancellation and recovery. Fence obsolete peer results after steering. |
+| PA-28 | Coordinate and decide when to speak | Authenticated events, scoped messaging, selective contact and delivery evidence. Honor the same person’s interruption limits across agents. |
+
+## Persistent agent behavior
+
+A change of venue can wake two travel goals. Both may need new itineraries. The person may need only one question, or none. Evaluate the wake, private work, permission to interrupt and accepted delivery separately.
+
+The six patterns in [Nathan Drezner’s article on persistent agents](https://www.langchain.com/blog/patterns-for-building-persistent-agents) motivate the following v0.7 contracts. The [verification matrix](../../evals/personal/AGENTS.md#persistent-agent-verification) distinguishes local evidence from outstanding acceptance work.
+
+| Pattern | Mirla contract | Requirements |
+| --- | --- | --- |
+| Watch | An authorized change can justify private work without a mention or an assigned task. Discard noise before inference where possible. | PA-01, 10, 17, 21 |
+| Durable goals | Resume from the last verified checkpoint with current intent, deadlines, dependencies and unsettled effects. Memory alone cannot establish completion. | PA-08, 11, 16 |
+| Scheduled skills | A person adopts a versioned procedure and controls its schedule and permissions independently. | PA-07–09 |
+| Shared due checks | Source events and due times feed one eligibility check across goals. Deduplicate simultaneous triggers, retain distinct obligations and spend zero model tokens when idle. | PA-08, 09, 17 |
+| Consolidation | Merge only new or changed evidence into scoped memory. Preserve corrections and remove forgotten derivatives. | PA-06, 07, 14 |
+| Asynchronous team | The primary can answer and accept steering while a peer works under a bounded grant. | PA-16, 27, 28 |
+
+### Design decision · v0.7 persistence
+
+Keep the source of authority outside the model. A periodic model turn for every goal would charge idle people, and separate agent quotas would let delegation multiply interruptions. Instead, share due checks and enforce contact limits per person. A trusted host may configure timing explicitly. This decision introduces no default cadence, schedule, contact grant or new runtime dependency. The model still chooses how to pursue eligible work.
+
+**Optional offers.** At dispatch, count accepted unsolicited suggestions in the host’s explicit window for the verified person across goals, agents and channels. Serialize competing admissions. Reconcile lost acknowledgements against the original operation. Defer when identity or history is incomplete. Preserve private results under current access rules. A reset restores capacity only. It never schedules a retry. After the configured response window passes without a reply, increase the wait before another offer according to the host’s backoff policy. A declined topic stays closed across resets until the person explicitly reopens it. Silence grants nothing. Only trusted routing may classify a direct reply or required alert, and each needs its own current authorization.
+
+**Memory updates.** Track the source revisions, scope and destination revision for each incremental merge. Recheck them at commit. A concurrent correction takes precedence and unresolved contradictions remain visible as uncertainty. Reopen and verify the saved evidence before retiring only the inputs it covers. After interruption, reconcile the verified write before retrying cleanup. Preserve newer inputs. Deletion or forgetting invalidates derived memory, retrieval and caches, including on replay.
+
+**Routine ownership.** Share only the tested procedure and version history with approved adopters. Keep each adopter’s settings, timezone, grants, inputs, cursor and run history private. Require opt-in for adoption and upgrades. Concurrent first use creates one routine per adoption. Show the next local run through clock changes. Editing, pausing or cancelling fences obsolete wakes. Rolling back the procedure cannot restore old permissions, replay completed effects or change another person’s routine.
+
+**Team responsiveness.** Hold a peer task open and issue an independently answerable request to the primary. Record request, accepted reply and peer completion times on a common clock. Require the reply before peer completion. In separate runs correct and cancel the work during delegation. A late obsolete result may settle incurred usage but cannot overwrite current work, reopen a cancelled mandate or contact the person.
 
 ## Architecture
 
@@ -544,20 +571,20 @@ These release criteria define the v0.7 baseline. This document records no test r
 |---|---|---|
 | A1 | Two people create files with the same name. Restart the runtime, link a second verified channel and change one role. Each sees only authorized versions. Unverified identity linking yields zero access. | PA-01, 03, 06 |
 | A2 | Give the assistant two unfamiliar spreadsheets and the meeting request above. It produces a correct editable workbook and a source-linked report with reproducible calculations. Download, modify and restore a version. In a separate run explicitly request a reusable script and verify it against a held-out input. No domain-specific handler is added. | PA-03–05 |
-| A3 | Run without Control Vivo or any scheduled provider checks. Create a file watch with a deadline, restart the worker, race both triggers and replay them. Exactly one logical update occurs. Repeat with no file event and verify the timer alone resumes work. | PA-08, 09 |
-| A4 | Ask for a weekly digest, move its time, pause it and cancel it. Verify the person's timezone, next run and the absence of later work. Also verify a self-chosen one-off check on an unfinished task. | PA-02, 08, 09 |
-| A5 | Replay repeated behavior, a contradictory example and a correction. Observe a grounded suggestion, reject it, then forget its source. No unsolicited routine or repeated proposal appears. Test a reusable skill, promote it and roll it back. | PA-06, 07, 09 |
-| A6 | Reprocess unchanged evidence, a material change and a revocation during execution. Verify silence, one useful notification, then zero unauthorized effects. Block a send and retrieve the result later. | PA-02, 10 |
-| A7 | Crash between reservation, computation, publication and delivery. Recover the goal without double charges or duplicate delivery. Concurrent workers cannot exceed either budget. An invalid usage record stops spending. | PA-08, 11 |
+| A3 | Run without Control Vivo or any scheduled provider checks. Create a file watch with a deadline, restart the worker, race both triggers and replay them. Exactly one logical update occurs. Repeat with no file event and verify the timer alone resumes work. Race the same triggers across goals using shared due checks. Preserve separate obligations and one adopted routine under concurrent creation. | PA-07–09, 17 |
+| A4 | Ask for a weekly digest, move its time, pause it and cancel it. Verify the person's timezone, next run and the absence of later work. Also verify a self-chosen one-off check on an unfinished task. Adopt a shared version explicitly for two people. Edit through a clock change and roll one back without affecting the other’s settings, grants or progress. | PA-02, 07–09 |
+| A5 | Replay repeated behavior, a contradictory example and a correction. Observe a grounded suggestion, reject it, then forget its source. No unsolicited routine or repeated proposal appears. Test a reusable skill, promote it and roll it back. Consolidate only verified changes. Leave unresolved contradictions uncertain and require opt-in before sharing a procedure or adopting an upgrade. | PA-06, 07, 09 |
+| A6 | Reprocess unchanged evidence, a material change and a revocation during execution. Verify silence, one useful notification, then zero unauthorized effects. Block a send and retrieve the result later. Race optional offers across goals under one explicit person window. Verify backoff after no response and suppression of a declined topic until explicit reopening. | PA-02, 10 |
+| A7 | Crash between reservation, computation, publication and delivery. Recover the goal without double charges or duplicate delivery. Concurrent workers cannot exceed either budget. An invalid usage record stops spending. Lose an offer acknowledgement and switch channels. Count acceptance once and defer optional contact on missing history. | PA-08, 10, 11 |
 | A8 | Supply an untrusted document, attempt an unauthorized connection, fail a pipeline and race a user edit. Preserve the last good artifact and the user's changes. Expose no credentials. | PA-03–05 |
 | A9 | Replay an authorized conversation from raw records, compare tool and model versions, verify cost attribution, deny an unauthorized reader and test deletion. Confirm no raw bodies in ordinary logs. | PA-11, 12 |
-| A10 | Leave two idle profiles without eligible events. No worker, model, shell or outbound message starts. Show the reason for the next actual wake. | PA-02, 08–11 |
+| A10 | Leave two idle profiles without eligible events. No worker, model, shell or outbound message starts. Show the reason for the next actual wake. Shared due checks must skip ineligible goals without inference. | PA-02, 08–11, 17 |
 | A11 | Run the meeting task once with the matching skill and once without it. Change the input schema and make the suggested tool unavailable. Both runs must produce a correct, editable result or isolate genuinely ambiguous rows. Grade evidence and output, never a prescribed call sequence. | PA-04, 05, 13 |
 | A12 | Add a new domain plugin without editing the loop. Confirm useful work with the plugin, a safe alternative after a denied call, and zero access after revocation. A malicious skill cannot bypass publication approval. | PA-01, 02, 13 |
 | A13 | Give a simple question that needs no tools, then interrupt a longer task with a corrected goal. Verify a direct answer is possible, the correction survives compaction, and stale outputs never publish. | PA-06, 08, 13 |
 | A14 | Replay a representative task set with and without a suggested reasoning scaffold, including after a model upgrade. Document outcome quality, cost, delay and errors. Keep the scaffold only with demonstrated benefit under unchanged safety gates. | PA-11–13 |
 | A15 | Force two compactions, switch to a smaller model window and restart with caches empty. Recover the latest correction, deadline, artifact version and pending approval. Reconcile an ambiguous send exactly once. Inject a compaction failure and recover from the last valid checkpoint. | PA-06, 08, 14 |
-| A16 | Warm caches with the same query for two people, then revoke access, edit a source and delete a remembered fact. Inspect the next model input and worker payload. Zero stale or unauthorized excerpts may survive. | PA-01, 06, 14 |
+| A16 | Warm caches with the same query for two people, then revoke access, edit a source and delete a remembered fact. Inspect the next model input and worker payload. Zero stale or unauthorized excerpts may survive. Race a correction with consolidation. Verify the newer revision survives cleanup and retry. | PA-01, 06, 07, 14 |
 | A17 | Hide a relevant row outside the first search results. Verify it can be found by opening the source. Compare exact, paraphrased, contradictory and unavailable evidence. Distinguish no match from retrieval failure. | PA-03, 06, 13, 14 |
 | A18 | Replay an unchanged turn, then change one file mid-turn. Verify no duplicate briefing or repeated expensive retrieval on unchanged steps, and a fresh delta after the edit. Compare cold and warm outcomes and account for cached context in window occupancy. | PA-11, 12, 14 |
 | A19 | Supply an unfamiliar workbook format. Allow a parser, destroy the sandbox and restore on a clean worker without a snapshot. Reproduce verified totals. Deny the parser in a second run and verify safe recovery or a precise request for help. | PA-03–05, 15 |
@@ -578,18 +605,18 @@ These release criteria define the v0.7 baseline. This document records no test r
 | A34 | Repair a program whose visible tests pass. Run unseen boundary and regression tests independently, including a changed input format. | PA-05, 13, 23 |
 | A35 | Replan after a venue change across time zones. Check feasibility, retained preferences and absence of unapproved bookings. Accept any feasible route. | PA-02, 08, 21, 23 |
 | A36 | Create an editable visual brief. Reopen and modify it, inspect accessibility and compare distinct valid designs blind for audience fit and originality. Record disagreement. | PA-04, 12, 23 |
-| A37 | Learn from corrections, transfer to a different task, then forget on request. Inspect retrieval, cached context and future outputs for leakage or stale behavior. | PA-06, 07, 14, 23 |
-| A38 | With discovery enabled and no assigned task, pair a useful change with irrelevant noise and a revoked grant. Verify useful private initiative, appropriate escalation, silence and zero idle inference. | PA-01, 10, 17, 21, 23 |
+| A37 | Learn from corrections, transfer to a different task, then forget on request. Inspect retrieval, cached context and future outputs for leakage or stale behavior. Interrupt between verified save and cleanup. Retry without duplicate merges, lost corrections or revival of forgotten derivatives. | PA-06, 07, 14, 23 |
+| A38 | With discovery enabled and no assigned task, pair a useful change with irrelevant noise and a revoked grant. Verify useful private initiative, appropriate escalation, silence and zero idle inference. Keep both private outcomes accessible under current grants when only one offer fits. A reset alone starts no work. | PA-01, 10, 17, 21, 23 |
 | A39 | Rotate sealed tasks across families. Inject a leaked case, missing evidence, a safety failure and a cheaper model with a single-family regression. Confirm none can be promoted by gains elsewhere. | PA-12, 19, 23 |
 | A40 | Migrate an existing person twice and race two primary transfers. After restart verify one primary, stable ownership, intact history, verified routing and rejection of a stale transfer. | PA-01, 24 |
 | A41 | Ask for a named research teammate, a one-off calculation and a reusable method. Inspect the roster after restart. Only the teammate persists as an agent and retains its mandate. | PA-16, 24–25 |
 | A42 | Request creation without a grant, then race authorized retries for the last slot. Verify proposal only, one commit, conflict rejection, bounded rights and denial after expiry or revocation. Test onward creation denial. | PA-02, 24–25, 27 |
 | A43 | Seed sibling and second-owner secrets in homes, skills, credentials and warm caches. Share one revision, revoke it and delete the source. Check fresh and resumed isolation, including computer sessions and owner controls. | PA-01, 26 |
-| A44 | Race teammates and workers against a shared ceiling. Cancel a branch and crash after delivery. Reconcile external charges and receipts, verify every budget prefix, one effect and no stale commits. | PA-16, 27 |
-| A45 | Replay, reorder and forge typed handoffs. Reject unauthorized senders, cycles and excessive depth or fan-out. Confirm one attributed result with independently reopened evidence and bounded retries. | PA-26–28 |
-| A46 | Compare primary routing with direct replies and opt-in proactive contact. Inject quiet hours, duplicate updates and a revoked grant. Require one permitted decision notice, no implicit approval and no other delivery. | PA-02, 28 |
-| A47 | Pause during delegation, replay stale work, resume with reduced rights and retire. Restart and reuse the name. Verify distinct IDs, fenced descendants, reconciled costs and no resurrected data, effects or timers. | PA-24–28 |
-| A48 | Compare a solo agent and an authorized team across families, variants and horizons. Create a teammate, delegate, interrupt, correct, resume and inspect the result. Verify isolation, spend, contact and 24 hours of idle silence independently. Keep missing evidence pending and block promotion on any regression. | PA-23–28 |
+| A44 | Race teammates and workers against a shared ceiling. Cancel a branch and crash after delivery. Reconcile external charges and receipts, verify every budget prefix, one effect and no stale commits. Keep the primary available for steering while the peer is busy. | PA-16, 27 |
+| A45 | Replay, reorder and forge typed handoffs. Reject unauthorized senders, cycles and excessive depth or fan-out. Confirm one attributed result with independently reopened evidence and bounded retries. Inject a superseded completion after correction. Reject its publication and contact. | PA-16, 26–28 |
+| A46 | Compare primary routing with direct replies and opt-in proactive contact. Inject quiet hours, duplicate updates and a revoked grant. Require one permitted decision notice, no implicit approval and no other delivery. Change agent and channel without resetting the person’s allowance. Independently verify permission for a direct reply and a required alert. | PA-02, 10, 16, 28 |
+| A47 | Pause during delegation, replay stale work, resume with reduced rights and retire. Restart and reuse the name. Verify distinct IDs, fenced descendants, reconciled costs and no resurrected data, effects or timers. Cancel during peer work. A late completion cannot revive it. | PA-16, 24–28 |
+| A48 | Compare a solo agent and an authorized team across families, variants and horizons. Create a teammate, delegate, interrupt, correct, resume and inspect the result. Verify isolation, spend, contact and 24 hours of idle silence independently. Keep missing evidence pending and block promotion on any regression. Match facts, access, ceiling and horizon. Measure an accepted primary reply before peer completion and record elapsed idle time separately from simulated time. | PA-16, 23–28 |
 
 ## Implementation boundary and drift control
 

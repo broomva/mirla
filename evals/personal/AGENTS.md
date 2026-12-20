@@ -6,6 +6,23 @@ Add a plausible wrong answer and a valid alternative to the [portfolio tests](po
 
 From the [repository root](../../AGENTS.md) run `bun run check evals/personal`.
 
+## Persistent agent verification
+
+Use the [v0.7 behavior contract](../../docs/specs/personal-agent.md#persistent-agent-behavior) and [acceptance criteria](../../docs/specs/personal-agent.md#acceptance-criteria). Run `bun test tests/architecture.test.ts` for the mapping and `bun run check packages/delivery evals/personal/integration/attention.test.ts` for local attention controls. A missing receipt leaves the affected check pending.
+
+| Pattern           | Criteria                | Local checks                                                                                                         | Pending acceptance                                                                                                                                                        |
+| ----------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Watch             | A6, A7, A38, A46        | [Delivery](../../packages/delivery/index.test.ts) and [worker race](integration/attention.test.ts)                   | Race goals, agents and channels together. Check ignored offers, topic decline across resets, explicit reopening and independent reply and alert permissions.              |
+| Durable goals     | A3, A7                  | [Goal recovery](../../packages/commitments/goals/index.test.ts)                                                      | Reopen dependencies, corrections and charges after interruption across the whole journey.                                                                                 |
+| Scheduled skills  | A3, A4, A5              | [Private skill controls](../../packages/skills/index.test.ts)                                                        | Race adoption, edit across a timezone transition, pause, cancel and roll back one adopter while a second stays unchanged.                                                 |
+| Shared due checks | A3, A10, A38            | [Event intake](../../packages/commitments/events/index.test.ts) and [discovery](integration/agent-discovery.test.ts) | Race a due time with a source event. Inspect distinct obligations, deduplication and zero idle inference across the roster.                                               |
+| Consolidation     | A5, A16, A37            | [Retain and forget](integration/learning-pair.test.ts)                                                               | Interrupt after verified save, correct concurrently, retry cleanup and forget. Inspect reopened memory, derived data and the next model input for stale facts.            |
+| Asynchronous team | A44, A45, A46, A47, A48 | [Peer recovery](integration/travel-peer-exit.test.ts)                                                                | Timestamp an accepted primary reply before peer completion. Correct or cancel, inject a late result and compare matched solo and team runs through 24 elapsed idle hours. |
+
+Local synthetic evidence from [#125](https://github.com/broomva/mirla/pull/125) covers an explicit person window and channel changes. [#126](https://github.com/broomva/mirla/pull/126) covers two worker mandates, private retrieval, lost acknowledgement and incomplete history. Check the destination receipt separately from turn completion. A stored question alone proves no contact.
+
+Match facts, authorized access, ceiling and horizon across solo and team runs. Report progress, response latency, total elapsed time, contacts, spend, holds and idle inference separately. Accelerating a test clock cannot prove elapsed silence. These checks establish neither live behavior nor a team advantage.
+
 ## Venue correction controls
 
 Run `bun run check evals/personal/integration/venue.test.ts evals/personal/integration/venue-evidence.test.ts` from the root. The [venue runner](integration/venue.ts) requires disposable PostgreSQL. Call `venueBaselines(arm => freshModels(arm))` with a new [journey model](../../apps/worker/journey.ts) per trial. The harness chooses the source variant privately, randomizes arm order within each pair and resets the database. Inspect each report separately, including elapsed time, decisions, branches, spend, holds, notices and idle replay. An arm mismatch leaves the common grade pending.
