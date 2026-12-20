@@ -73,6 +73,16 @@ function copiesAssertion(decision: Decision, items: { assertion: string }[]) {
 	const fields = Object.entries(decision ?? {}).filter(
 		([key, value]) => key !== "kind" && typeof value === "string",
 	);
+	if (decision?.kind === "call") {
+		// Compare JSON strings after normalizing equivalent escapes, retaining
+		// the raw input check for duplicate keys and malformed payloads.
+		try {
+			fields.push(["input", JSON.stringify(JSON.parse(decision.input))]);
+		} catch {
+			// Do not journal an input that cannot be checked.
+			return true;
+		}
+	}
 	return items.some(
 		({ assertion }) =>
 			typeof assertion === "string" &&

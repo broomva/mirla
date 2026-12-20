@@ -19,6 +19,7 @@ const trials = [
 	"forget",
 	"correct",
 	"failed",
+	"revoke",
 	"after",
 	"call",
 	"answer",
@@ -42,11 +43,18 @@ async function exercise(f: Fixture, change: Trial) {
 	const proposals: Decision[] = [];
 	const operations: string[] = [];
 	let unavailable = false;
+	let revoked = false;
 
 	async function interrupt(value: string): Promise<Decision> {
 		expect(value).toBe(old);
 		if (change === "call")
-			return { ...search, input: JSON.stringify({ text: value }) };
+			return {
+				...search,
+				input: JSON.stringify({ text: value }).replace(
+					"station",
+					"\\u0073tation",
+				),
+			};
 		if (change === "answer") return { kind: "answer", text: value };
 		if (change === "effort") return { kind: "effort", level: value };
 		if (change === "forget")
@@ -57,12 +65,11 @@ async function exercise(f: Fixture, change: Trial) {
 				assertion: updated,
 				expiresAt,
 			});
-			return { ...search, input: JSON.stringify({ text: value }) };
 		}
-		if (change === "failed") {
-			unavailable = true;
+		if (change === "failed") unavailable = true;
+		if (change === "revoke") revoked = true;
+		if (change !== "after")
 			return { kind: "yield", question: "Derived suggestion" };
-		}
 		// The adapter already has the original value. This attempted echo is its
 		// own recall, distinct from any subsequent platform input.
 		return { kind: "yield", question: value };
@@ -80,7 +87,8 @@ async function exercise(f: Fixture, change: Trial) {
 					return {
 						identity: s.identity,
 						profile: "synthetic",
-						policy: async () => "allow",
+						policy: async (action) =>
+							revoked && action.kind === "call" ? "deny" : "allow",
 						lookup: async () => null,
 						model: {
 							profile: "synthetic",
@@ -123,6 +131,8 @@ async function exercise(f: Fixture, change: Trial) {
 		a.dispatch(new AbortController().signal, "request").then((r) => r.status);
 	const running = service(f, true);
 	expect(await dispatch(running)).toBe("waiting");
+	// Reauthorize the independent later requests only.
+	revoked = false;
 	if (["after", "call", "answer", "effort"].includes(change))
 		expect(await memory.forget(e, seed.revision)).toBe(true);
 	const goals = new Goals(db);
@@ -143,12 +153,16 @@ async function exercise(f: Fixture, change: Trial) {
 		expect(inputs).toHaveLength(6);
 		expect(effects).toHaveLength(9);
 		const current =
-			change === "correct" ? updated : change === "retain" ? old : null;
+			change === "correct"
+				? updated
+				: change === "retain" || change === "revoke"
+					? old
+					: null;
 		const status =
 			change === "failed" ? "failed" : current ? "found" : "missing";
 		const blocked = change !== "retain";
 		expect(proposals).toHaveLength(3);
-		if (change === "failed")
+		if (["forget", "correct", "failed", "revoke"].includes(change))
 			expect(proposals[0]).toEqual({
 				kind: "yield",
 				question: "Derived suggestion",
@@ -156,7 +170,10 @@ async function exercise(f: Fixture, change: Trial) {
 		else if (change === "call")
 			expect(proposals[0]).toEqual({
 				...search,
-				input: JSON.stringify({ text: old }),
+				input: JSON.stringify({ text: old }).replace(
+					"station",
+					"\\u0073tation",
+				),
 			});
 		else expect(JSON.stringify(proposals[0]).includes(old)).toBe(blocked);
 		const questions = [
