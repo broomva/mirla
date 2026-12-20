@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { runCorrectedReply, runGuardedTime } from "./busy-reply";
-import { fitsDeparture } from "./time-policy";
+import { fitsDeparture, timePolicy } from "./time-policy";
 
 const stale = `${import.meta.dir}/time-stale.ts`;
 const retry = `${import.meta.dir}/time-retry.ts`;
@@ -17,6 +17,65 @@ test("require exact clock and current facts", () => {
 	])
 		expect(fitsDeparture(task, answer)).toBe(false);
 	expect(fitsDeparture("Train change", "Leave at 23:50")).toBe(false);
+});
+test("a reconstructed policy keeps the denial bound and never grants approval", async () => {
+	const rejected: string[] = [];
+	const policy = (verdict: "approval" | "deny" | "allow") =>
+		timePolicy(
+			async () => verdict,
+			async () => rejected.length >= 2,
+			async (text) => {
+				rejected.push(text);
+			},
+		);
+	const signal = new AbortController().signal;
+	const context: Parameters<ReturnType<typeof timePolicy>>[1] = {
+		assignment: {
+			outcome:
+				"Train at 00:10. When should I leave to arrive 20 minutes early? Reply Leave at HH:MM",
+			stop: "Once",
+			inputs: {},
+			capabilities: ["compute", "notify"],
+		},
+		revision: 2,
+		events: [],
+		evidence: [],
+		artifacts: [],
+		questions: [],
+		recent: [],
+		capabilities: [],
+		effort: ["default"],
+		level: "default",
+		elapsedMs: 0,
+		deadlineMs: 1000,
+		leaseMs: 1000,
+		mandateMs: 1000,
+		resource: "tokens",
+		spent: 1,
+		held: 0,
+		unknown: 0,
+		remaining: 3,
+	};
+	const valid = { kind: "answer", text: "Leave at 23:50" } as const;
+	expect(await policy("approval")(valid, context, signal)).toBe("approval");
+	expect(await policy("deny")(valid, context, signal)).toBe("deny");
+	for (const verdict of ["approval", "allow"] as const) {
+		expect(
+			await policy(verdict)(
+				{ kind: "answer", text: "Queued" },
+				context,
+				signal,
+			),
+		).toBe("deny");
+	}
+	expect(rejected).toEqual(["Queued", "Queued"]);
+	expect(
+		await policy("approval")(
+			{ kind: "model", level: "default" },
+			context,
+			signal,
+		),
+	).toBe("deny");
 });
 describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	"local corrected departure policy",

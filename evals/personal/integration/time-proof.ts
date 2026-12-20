@@ -99,6 +99,9 @@ export function gradeTime(
 			outcome: "accepted",
 		});
 	} else {
+		assert.notEqual(goal.state, "complete");
+		assert.deepEqual(goal.checkpoint.evidence, []);
+		assert.deepEqual(goal.checkpoint.artifacts, []);
 		assert.equal(
 			status,
 			time.control === "withdraw"

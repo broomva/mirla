@@ -18,21 +18,20 @@ export function fitsDeparture(outcome: string, answer: string) {
 
 export function timePolicy(
 	base: Runtime["policy"],
+	exhausted: () => Promise<boolean>,
 	denied: (text: string) => Promise<void>,
 ): Runtime["policy"] {
-	let rejected = 0;
 	return async (proposal, context, signal) => {
 		const permission = await base(proposal, context, signal);
-		if (permission !== "allow") return permission;
-		if (proposal.kind === "model" && rejected >= 2) return "deny";
+		if (permission === "deny") return permission;
+		if (proposal.kind === "model" && (await exhausted())) return "deny";
 		if (
 			proposal.kind === "answer" &&
 			!fitsDeparture(context.assignment.outcome, proposal.text)
 		) {
 			await denied(proposal.text);
-			rejected++;
 			return "deny";
 		}
-		return "allow";
+		return permission;
 	};
 }

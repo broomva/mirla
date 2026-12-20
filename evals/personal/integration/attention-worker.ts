@@ -73,9 +73,18 @@ export async function runAttentionRoutes(
 						...services,
 						policy:
 							guardTime && phase === "correct"
-								? timePolicy(services.policy, async (text) => {
-										await db`insert into time_denial(proposal) values(${text})`;
-									})
+								? timePolicy(
+										services.policy,
+										async () => {
+											// Each disposable database has one corrected owner turn.
+											const [row] =
+												await db`select count(*)>=2 as exhausted from time_denial`;
+											return row.exhausted;
+										},
+										async (text) => {
+											await db`insert into time_denial(proposal) values(${text})`;
+										},
+									)
 								: services.policy,
 						async lookup(id) {
 							await record("lookup", id);
