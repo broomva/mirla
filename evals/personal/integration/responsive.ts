@@ -17,15 +17,12 @@ import { accounting, followUp, observe, verifyHeld } from "./responsive-proof";
 type Trial = "team" | "correct" | "cancel" | "solo" | "late" | "denied";
 type Team = Parameters<Parameters<typeof syntheticTeam>[1]>[0];
 
-async function exercise(
-	{ db, root, peer, task, version }: Team,
-	trial: Trial,
-	planner: string,
-	hour: number,
+export async function startCitation(
+	{ db, root, peer, task, version }: Omit<Team, "host">,
+	solo: boolean,
+	signal: AbortSignal,
+	afterDelegation: Decision = wait,
 ) {
-	const solo = trial === "solo";
-	const signal = AbortSignal.timeout(20000);
-	const goals = new Goals(db);
 	let branch = task;
 	let cause: string | undefined;
 	let proposal: Decision = wait;
@@ -34,7 +31,7 @@ async function exercise(
 			db,
 			scripted((c) =>
 				c.evidence.length
-					? wait
+					? afterDelegation
 					: call("agents.delegate", {
 							recipient: peer.agentId,
 							requestId: "review",
@@ -58,7 +55,7 @@ async function exercise(
 	}
 	const entered = Promise.withResolvers<string>();
 	const release = Promise.withResolvers<void>();
-	let released = 0;
+
 	let calls = 0;
 	const model: EveModel = {
 		profile: "synthetic",
@@ -95,6 +92,38 @@ async function exercise(
 				.then((r) => r.status)
 		: runBranch(host, peer, branch, 1, signal);
 	const finished = work.then((status) => ({ status, at: performance.now() }));
+	return {
+		branch,
+		cause,
+		entered,
+		release,
+		finished,
+		host,
+		get calls() {
+			return calls;
+		},
+		get proposal() {
+			return proposal;
+		},
+	};
+}
+
+async function exercise(
+	{ db, root, peer, task, version }: Team,
+	trial: Trial,
+	planner: string,
+	hour: number,
+) {
+	const solo = trial === "solo";
+	const signal = AbortSignal.timeout(20000);
+	const goals = new Goals(db);
+	const work = await startCitation(
+		{ db, root, peer, task, version },
+		solo,
+		signal,
+	);
+	const { branch, cause, entered, release, finished, host } = work;
+	let released = 0;
 	const resume = () => {
 		released = performance.now();
 		release.resolve();
@@ -221,7 +250,7 @@ async function exercise(
 				interrupted,
 				operation,
 				branch,
-				proposal,
+				proposal: work.proposal,
 				receipt,
 			});
 		};
@@ -232,7 +261,7 @@ async function exercise(
 		if (!solo)
 			assert.equal(await runBranch(host, peer, branch, 1, signal), "idle");
 		assert.deepEqual(await audit(), costs);
-		assert.equal(calls, 1);
+		assert.equal(work.calls, 1);
 		const meaningful =
 			receipt.artifact === (hour === 14 ? "Leave at 13:30" : "Leave at 16:30");
 		return {
