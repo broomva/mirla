@@ -32,6 +32,7 @@ export async function lateSignals(
 	mode: SignalCase,
 	audit: (lookups: number, missing: boolean) => Promise<Ledger>,
 	initial: Ledger,
+	correction = "Recheck a different departure",
 ) {
 	await prepareProof(db);
 	const goals = new Goals(db);
@@ -84,7 +85,7 @@ export async function lateSignals(
 		assert.deepEqual(await audit(round - 1, true), prior);
 		if (revision === 2) {
 			await goals.steer(direct, 1, {
-				outcome: "Recheck a different departure",
+				outcome: correction,
 				deadline: new Date(Date.now() + 120000),
 			});
 			assert.equal(await goals.wake(direct, task, 1, signals[0]), false);

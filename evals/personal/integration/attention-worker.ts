@@ -3,7 +3,7 @@ import { SQL } from "bun";
 import { createWorker, type Host } from "../../../apps/worker";
 import { scripted, syntheticHost } from "../../../apps/worker/handoff";
 import { Delivery } from "../../../packages/delivery";
-import type { Execution } from "../../../packages/identity";
+import { type Execution, ExecutionDenied } from "../../../packages/identity";
 import type { EveModel } from "../../../packages/runtime";
 import { lookupSignal } from "./busy-proof";
 import { bounded } from "./constraint-process";
@@ -13,7 +13,7 @@ export type Route = { execution: Execution; reply: boolean };
 type Input = {
 	database: string;
 	routes: Route[];
-	phase: "send" | "lose" | "recover" | "idle";
+	phase: "send" | "lose" | "recover" | "idle" | "correct";
 	planner?: string;
 	ownerRecovery?: "exact" | "missing" | "signal";
 	supersedeAfterSave?: boolean;
@@ -23,7 +23,7 @@ export async function runAttentionRoutes(
 	db: SQL,
 	{ routes, phase, planner, ownerRecovery, supersedeAfterSave }: Input,
 ) {
-	const sending = phase === "send" || phase === "lose";
+	const sending = phase === "correct" || phase === "send" || phase === "lose";
 	const fresh: () => EveModel =
 		planner && sending
 			? (await import(planner)).fresh
@@ -48,6 +48,8 @@ export async function runAttentionRoutes(
 				levels: model.levels,
 				async *stream(c, d) {
 					await record("model", d.id);
+					if (phase === "correct")
+						await db`insert into corrected_input values(${d.id},${JSON.stringify(c)}::text::jsonb)`;
 					assert(sending, "Inference during replay");
 					return yield* model.stream(c, d);
 				},
@@ -61,7 +63,7 @@ export async function runAttentionRoutes(
 						...host.start(turn),
 						async lookup(id) {
 							await record("lookup", id);
-							assert.equal(phase, "recover");
+							assert(phase === "recover" || phase === "correct");
 							if (ownerRecovery === "signal")
 								return lookupSignal(db, e, lease, turn.claim.events, id);
 							return ownerRecovery === "missing" ? null : delivery.lookup(id);
@@ -114,17 +116,24 @@ export async function runAttentionRoutes(
 					};
 				},
 			};
-			const status = (
-				await createWorker(local, e).dispatch(
+			const status = await createWorker(local, e)
+				.dispatch(
 					new AbortController().signal,
 					reply && (sending || (phase === "recover" && ownerRecovery))
 						? "request"
 						: "wake",
 				)
-			).status;
+				.then(
+					(result) => result.status,
+					(error) => {
+						if (phase === "correct" && error instanceof ExecutionDenied)
+							return "execution-denied";
+						throw error;
+					},
+				);
 			// A normal return before both saves (or either lost acknowledgement)
 			// means the other worker cannot finish the paired exercise.
-			if (sending)
+			if (sending && phase !== "correct")
 				assert(
 					phase !== "lose" && savedCount === routes.length,
 					"Worker returned before paired delivery",

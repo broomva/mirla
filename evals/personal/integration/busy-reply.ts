@@ -6,6 +6,11 @@ import { pin } from "../../../packages/commitments/goals/authority";
 import { attentionProcess, senderLeaseMs } from "./attention-worker";
 import { lateSignals, type SignalCase, signalCases } from "./busy-late";
 import {
+	type CorrectedCase,
+	correctedCases,
+	correctedTurn,
+} from "./corrected-turn";
+import {
 	type HistoricalCase,
 	historicalCases,
 	historicalReply,
@@ -23,6 +28,7 @@ async function exercise(
 	hour: number,
 	late?: SignalCase,
 	historical?: HistoricalCase,
+	corrected?: { mode: CorrectedCase; planner: string },
 ) {
 	const { db, root, peer, version } = team;
 	const signal = AbortSignal.timeout(30000);
@@ -57,7 +63,10 @@ async function exercise(
 		};
 		await checkPeer();
 		const checkpoint = performance.now();
-		const input = await followUp(db, root, hour, true);
+		const correction = corrected
+			? `Train at ${hour === 14 ? 17 : 14}:00. When should I leave to arrive 30 minutes early? Reply Leave at HH:MM`
+			: undefined;
+		const input = await followUp(db, root, hour, true, corrected ? 3 : 2);
 		const direct = input.routes[0].execution;
 		const submitted = performance.now();
 		if (trial === "late") {
@@ -176,6 +185,7 @@ async function exercise(
 					late,
 					audit,
 					proof,
+					correction,
 				)
 			: [];
 		const reconciliation = historical
@@ -187,8 +197,21 @@ async function exercise(
 					historical,
 					audit,
 					history[0],
+					correction,
 				)
 			: null;
+		const next =
+			corrected && correction
+				? await correctedTurn(
+						db,
+						input,
+						clock.id,
+						receipt,
+						corrected.mode,
+						corrected.planner,
+						correction,
+					)
+				: null;
 		assert.equal(work.calls, 1);
 		const meaningful =
 			receipt.artifact === (hour === 14 ? "Leave at 13:30" : "Leave at 16:30");
@@ -200,6 +223,7 @@ async function exercise(
 			released < done.at;
 		return {
 			...proof,
+			next,
 			history,
 			reconciliation,
 			receipt,
@@ -222,6 +246,22 @@ async function exercise(
 		release.resolve();
 		await Promise.allSettled([finished]);
 	}
+}
+
+export function runCorrectedReply(
+	mode: CorrectedCase = "exact",
+	planner = `${import.meta.dir}/responsive-reply.ts`,
+	hour = 14,
+) {
+	assert(isAbsolute(planner) && correctedCases.includes(mode));
+	return run(
+		"missing",
+		`${import.meta.dir}/responsive-reply.ts`,
+		hour,
+		"changed-revision",
+		mode === "missing" ? "missing" : "exact",
+		{ mode, planner },
+	);
 }
 
 export function runHistoricalReply(
@@ -256,6 +296,7 @@ async function run(
 	hour: number,
 	late?: SignalCase,
 	historical?: HistoricalCase,
+	corrected?: { mode: CorrectedCase; planner: string },
 ) {
 	assert(
 		["exact", "missing", "late"].includes(trial) &&
@@ -266,7 +307,15 @@ async function run(
 	await syntheticTeam(
 		scripted(() => wait),
 		async (team) => {
-			result = await exercise(team, trial, planner, hour, late, historical);
+			result = await exercise(
+				team,
+				trial,
+				planner,
+				hour,
+				late,
+				historical,
+				corrected,
+			);
 		},
 		false,
 		true,

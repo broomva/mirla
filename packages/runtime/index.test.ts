@@ -1704,6 +1704,27 @@ select person_id,workspace_id,goal_id,grant_revision,session_id from identity_ex
 		expect(f.sent).toEqual(["result"]);
 		expect(f.contexts).toHaveLength(1);
 	});
+	test("A7 A15 A31 recovered answer on an older revision stays out of current evidence", async () => {
+		const f = await fixture((c) => answer(c.assignment.outcome));
+		const send = f.runtime.delivery.run;
+		f.runtime.delivery.run = async (text, d) => {
+			await d.guard();
+			f.sent.push(text);
+			throw Error("Lost acknowledgement");
+		};
+		expect(await run(f.runtime, await f.turn())).toBe("uncertain");
+		await goals.steer(f.execution, 1, { outcome: "Corrected", deadline });
+		await goals.wake(f.execution, f.task, 2, "owner");
+		f.runtime.delivery.run = send;
+		f.runtime.lookup = async () => ({
+			actual: 1,
+			result: { evidence: "Previous delivery", artifact: "Previous artifact" },
+		});
+		expect(await run(f.runtime, await f.turn(2))).toBe("complete");
+		expect(f.sent).toEqual(["Prepare meeting", "Corrected"]);
+		expect(f.contexts[1].evidence).toEqual([]);
+		expect(f.contexts[1].artifacts).toEqual([]);
+	});
 	test("A27 recover a lost delivery receipt without sending or inferring twice", async () => {
 		const f = await fixture(() => answer("result"));
 		let delivered = "";
