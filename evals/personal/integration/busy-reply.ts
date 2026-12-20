@@ -5,6 +5,11 @@ import { scripted, syntheticTeam, wait } from "../../../apps/worker/handoff";
 import { pin } from "../../../packages/commitments/goals/authority";
 import { attentionProcess, senderLeaseMs } from "./attention-worker";
 import { lateSignals, type SignalCase, signalCases } from "./busy-late";
+import {
+	type HistoricalCase,
+	historicalCases,
+	historicalReply,
+} from "./historical-reply";
 import { startCitation } from "./responsive";
 import { accounting, followUp, observe, verifyHeld } from "./responsive-proof";
 
@@ -17,6 +22,7 @@ async function exercise(
 	planner: string,
 	hour: number,
 	late?: SignalCase,
+	historical?: HistoricalCase,
 ) {
 	const { db, root, peer, version } = team;
 	const signal = AbortSignal.timeout(30000);
@@ -172,6 +178,17 @@ async function exercise(
 					proof,
 				)
 			: [];
+		const reconciliation = historical
+			? await historicalReply(
+					db,
+					direct,
+					clock.id,
+					receipt.operation_id,
+					historical,
+					audit,
+					history[0],
+				)
+			: null;
 		assert.equal(work.calls, 1);
 		const meaningful =
 			receipt.artifact === (hour === 14 ? "Leave at 13:30" : "Leave at 16:30");
@@ -184,6 +201,7 @@ async function exercise(
 		return {
 			...proof,
 			history,
+			reconciliation,
 			receipt,
 			meaningful,
 			order,
@@ -204,6 +222,15 @@ async function exercise(
 		release.resolve();
 		await Promise.allSettled([finished]);
 	}
+}
+
+export function runHistoricalReply(
+	mode: HistoricalCase = "exact",
+	planner = `${import.meta.dir}/responsive-reply.ts`,
+	hour = 14,
+) {
+	assert(historicalCases.includes(mode));
+	return run("missing", planner, hour, "changed-revision", mode);
 }
 
 export function runBusyLate(
@@ -228,6 +255,7 @@ async function run(
 	planner: string,
 	hour: number,
 	late?: SignalCase,
+	historical?: HistoricalCase,
 ) {
 	assert(
 		["exact", "missing", "late"].includes(trial) &&
@@ -238,7 +266,7 @@ async function run(
 	await syntheticTeam(
 		scripted(() => wait),
 		async (team) => {
-			result = await exercise(team, trial, planner, hour, late);
+			result = await exercise(team, trial, planner, hour, late, historical);
 		},
 		false,
 		true,
