@@ -18,7 +18,7 @@ type Request = Pick<Answer, "batch" | "revision"> & {
 	choices: string[];
 };
 
-async function ownerExpiry(
+export async function ownerExpiry(
 	tx: TransactionSQL,
 	session: string,
 	direct: Execution,

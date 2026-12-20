@@ -11,10 +11,13 @@ import { type Execution, matchesFileSource } from "../../packages/identity";
 import { type Runtime, run, type Turn } from "../../packages/runtime";
 import { type Discovery, discover } from "./discovery";
 import { reconcileDiscovery } from "./discovery-usage";
+import { readOwnerProgress } from "./owner-progress";
 import { ownerDecisions } from "./owner-resolution";
 import { joined, withCommitments } from "./tools";
 
 export interface Host {
+	// Bound by trusted intake for an authenticated owner request only.
+	progressSession?: string;
 	discovery?: Discovery;
 	targets?: readonly Execution[];
 	db: SQL;
@@ -106,6 +109,7 @@ export function createWorker(
 		throw Error("Invalid worker scope");
 	const { db, clock, key } = host;
 	const targets = structuredClone(host.targets);
+	const progressSession = source ? undefined : host.progressSession;
 	const configured = host.discovery;
 	const discovery = configured && {
 		maximum: configured.maximum,
@@ -127,6 +131,9 @@ export function createWorker(
 	const events = new Events(db, key, clock);
 	return {
 		...ownerDecisions(db, clock, direct, source, discovery),
+		async ownerProgress(revision: number) {
+			return readOwnerProgress(db, clock, direct, progressSession, revision);
+		},
 		async reconcileDiscovery(operationId: string) {
 			if (!discovery?.lookupUsage || !source) return "disabled";
 			return reconcileDiscovery(db, source, operationId, discovery.lookupUsage);
