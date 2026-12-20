@@ -16,6 +16,7 @@ const trials = [
 	"correct",
 	"cancel",
 	"revoke",
+	"peer-pause",
 	"expiry",
 	"incomplete",
 	"isolation",
@@ -125,6 +126,14 @@ async function exercise(trial: (typeof trials)[number]) {
 					"idle",
 				);
 				if (trial === "isolation") {
+					expect(
+						await createWorker(bound, root, {
+							...root,
+							sourceId: "files",
+							grantRevision: `${root.grantRevision}/source`,
+						}).ownerProgress(1),
+					).toBeNull();
+
 					await db`insert into "user"(id,name,email,"emailVerified") values('other','Other','other@example.test',true)`;
 					await db`insert into "session"(id,"expiresAt",token,"updatedAt","userId") values('other',now()+interval '1 day','other',now(),'other')`;
 					for (const progressSession of ["other", "unknown", "", "session\0"]) {
@@ -167,6 +176,11 @@ async function exercise(trial: (typeof trials)[number]) {
 					).toBeNull();
 				}
 				if (trial === "incomplete") {
+					await db`insert into billing_receipts(operation_id,person_id,workspace_id,goal_id,grant_revision,resource,maximum,state)
+ select 'unlinked',person_id,workspace_id,goal_id,grant_revision,resource,maximum,state from billing_receipts where operation_id=${operation}`;
+					expect(await read.ownerProgress(1)).toBeNull();
+					await db`delete from billing_receipts where operation_id='unlinked'`;
+
 					const [missing] =
 						await db`delete from commitment_effect where operation_id=${operation} returning *`;
 					expect(await read.ownerProgress(1)).toBeNull();
@@ -208,6 +222,11 @@ async function exercise(trial: (typeof trials)[number]) {
 					expect(await read.ownerProgress(1)).toBeNull();
 					expect(await read.ownerProgress(2)).toBeNull();
 				}
+				if (trial === "peer-pause") {
+					await db`update agent_identity set state='paused' where agent_id=${peer.agentId}`;
+					expect(await read.ownerProgress(1)).toBeNull();
+					expect((await goals.inspect(root)).status).toBe("active");
+				}
 				if (trial === "revoke") {
 					await db`update identity_goal set state='revoked'`;
 					expect(await read.ownerProgress(1)).toBeNull();
@@ -217,7 +236,12 @@ async function exercise(trial: (typeof trials)[number]) {
 				release.resolve();
 				await Promise.allSettled([finished]);
 			}
-			const interrupted = ["correct", "cancel", "revoke"].includes(trial);
+			const interrupted = [
+				"correct",
+				"cancel",
+				"revoke",
+				"peer-pause",
+			].includes(trial);
 			expect(await finished).toBe(interrupted ? "interrupted" : "complete");
 			expect(await read.ownerProgress(1)).toBeNull();
 			expect(
@@ -233,7 +257,7 @@ async function exercise(trial: (typeof trials)[number]) {
 				settled.every((x) => x.state === "settled" && Number(x.held) === 0),
 			).toBe(true);
 			expect(settled.reduce((n, x) => n + Number(x.spent), 0)).toBe(3);
-			if (trial !== "revoke")
+			if (trial !== "revoke" && trial !== "peer-pause")
 				expect(await runBranch(runner, peer, branch, 1, signal)).toBe("idle");
 			expect(await ledger()).toEqual(settled);
 			expect(decisions).toBe(2);

@@ -36,7 +36,7 @@ export async function readOwnerProgress(
 			// The goal lock serializes steering, lease changes and effect admission.
 			// Require one direct branch of the waiting primary and its original request.
 			// No operation-to-lease link survives takeover. Withhold on later attempts.
-			const [child] =
+			const branches =
 				await tx`select c.id,c.lease_end,q.expires_at,a.receiver,b.agent_id,b.agent_revision
  from commitment_task p join agent_task r on r.task=p.id
  join agent_roster roster on roster.person_id=${root.personId} and roster.primary_id=r.agent_id
@@ -45,13 +45,14 @@ export async function readOwnerProgress(
  join agent_assignment b on b.execution_id=a.receiver and b.agent_id=a.agent_id and b.person_id=roster.person_id
  join agent_event q on q.branch=c.id and q.correlation=p.id and q.kind='delegation.requested'
  and q.revision=c.revision and q.sender=r.agent_id and q.recipient=a.agent_id and q.owner_id=roster.person_id
- where p.goal=${goal.id} and p.parent is null and p.revision=${revision} and p.state='waiting'
+ where p.goal=${goal.id} and p.parent is null and p.revision=${revision} and p.state='waiting' and p.execution is null and p.fence is null
  and r.agent_id=${root.agentId} and r.root_id=r.agent_id and a.agent_id<>r.agent_id
  and c.state='ready' and c.revision=p.revision and c.fence is not null and c.lease_end is not null
  and not exists(select from commitment_task t where t.goal=p.goal and t.id<>c.id and t.parent is not null and t.state in ('ready','waiting'))
  and not exists(select from agent_event e where e.branch=c.id and e.kind in ('work.completed','work.declined'))
- for share of roster,q,a,b,r,c,p`;
-			if (!child) return null;
+ limit 2 for share of roster,q,a,b,r,c,p`;
+			if (branches.length !== 1) return null;
+			const [child] = branches;
 			const peer = await pin(
 				tx,
 				{
@@ -73,27 +74,31 @@ export async function readOwnerProgress(
 				peer.mandateExpiresAt.getTime(),
 				peer.sessionExpiresAt?.getTime() ?? Infinity,
 			);
-			// Count unresolved operations before testing their bindings. An unrelated
-			// open effect cannot be dropped by the filter and mistaken for certainty.
-			const rows =
-				await tx`select f.task,f.revision,f.capability,f.evidence is null as unresolved,
- b.state,b.maximum::float8 as held,b.resource,b.person_id,b.workspace_id,b.goal_id,b.grant_revision,b.invalid
- from commitment_task t join commitment_effect f on f.task=t.id join billing_receipts b using(operation_id)
- where t.goal=${goal.id} and (f.evidence is null or b.state in ('started','pending','reserved'))
- limit 2 for share of f,b`;
-			const [work] = rows;
+			// Count each side before matching. An orphan hold or an unresolved
+			// effect with missing billing evidence must withhold the entire view.
+			const effects =
+				await tx`select f.operation_id,f.task,f.revision,f.capability
+ from commitment_task t join commitment_effect f on f.task=t.id
+ where t.goal=${goal.id} and f.evidence is null limit 2 for share of f`;
+			const [effect] = effects;
 			if (
-				rows.length !== 1 ||
-				!work.unresolved ||
-				work.task !== child.id ||
-				work.revision !== revision ||
-				work.capability !== "compute" ||
+				effects.length !== 1 ||
+				effect.task !== child.id ||
+				effect.revision !== revision ||
+				effect.capability !== "compute"
+			)
+				return null;
+			const holds =
+				await tx`select operation_id,state,maximum::float8 as held,resource,grant_revision,invalid
+ from billing_receipts where person_id=${root.personId} and workspace_id=${root.workspaceId} and goal_id=${root.goalId}
+ and state in ('started','pending','reserved') limit 2 for share`;
+			const [work] = holds;
+			if (
+				holds.length !== 1 ||
+				work.operation_id !== effect.operation_id ||
 				work.invalid ||
 				work.state !== "started" ||
 				work.resource !== goal.resource ||
-				work.person_id !== root.personId ||
-				work.workspace_id !== root.workspaceId ||
-				work.goal_id !== root.goalId ||
 				work.grant_revision !== root.grantRevision ||
 				!Number.isSafeInteger(work.held) ||
 				work.held <= 0
