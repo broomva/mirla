@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { type Argument, parseSync, Visitor } from "oxc-parser";
 
@@ -36,6 +36,19 @@ test("reject an additional malformed scenario instead of skipping it", () => {
 	).toThrow("Malformed scenario");
 });
 
+function requirementIds(list: string) {
+	const ids = new Set<number>();
+	for (const item of list.split(",")) {
+		expect(item.trim()).toMatch(requirementRange);
+		const [start, end = start] = item.trim().split("–").map(Number);
+		expect(start).toBeGreaterThan(0);
+		expect(end).toBeGreaterThanOrEqual(start);
+		expect(end).toBeLessThanOrEqual(28);
+		for (let id = start; id <= end; id++) ids.add(id);
+	}
+	return ids;
+}
+
 test("each requirement has a scenario and each scenario references valid requirements", () => {
 	const requirements = [...spec.matchAll(/^\| PA-(\d+) \|/gm)].map((row) =>
 		Number(row[1]),
@@ -47,18 +60,9 @@ test("each requirement has a scenario and each scenario references valid require
 	const teamCases = new Map<number, Set<number>>();
 
 	for (const row of cases) {
-		const ids = new Set<number>();
+		const ids = requirementIds(row[2]);
 		if (Number(row[1]) >= 40) teamCases.set(Number(row[1]), ids);
-		for (const item of row[2].split(",")) {
-			expect(item.trim()).toMatch(requirementRange);
-			const [start, end = start] = item.trim().split("–").map(Number);
-			expect(end).toBeGreaterThanOrEqual(start);
-			expect(end).toBeLessThanOrEqual(requirements.length);
-			for (let id = start; id <= end; id++) {
-				covered.add(id);
-				ids.add(id);
-			}
-		}
+		for (const id of ids) covered.add(id);
 	}
 	for (const [scenario, ids] of teamCases) {
 		expect(
@@ -85,6 +89,9 @@ test("persistent behavior maps each verification row to its release criteria", (
 	expect(readme).toContain(
 		"(docs/specs/personal-agent.md#persistent-agent-behavior)",
 	);
+	expect(readme).toContain(
+		"(evals/personal/AGENTS.md#persistent-agent-verification)",
+	);
 	expect(behavior).toContain(
 		"(../../evals/personal/AGENTS.md#persistent-agent-verification)",
 	);
@@ -93,41 +100,55 @@ test("persistent behavior maps each verification row to its release criteria", (
 		"(../../docs/specs/personal-agent.md#persistent-agent-behavior)",
 	);
 	const scenarios = new Map(
-		scenarioRows(spec).map((row) => [Number(row[1]), row[2]]),
+		scenarioRows(spec).map((row) => [Number(row[1]), requirementIds(row[2])]),
 	);
-	for (const [pattern, ids, requirement] of [
+	const patterns = [
 		["Watch", [6, 7, 38, 46], 10],
-		["Durable goals", [3, 7], 8],
+		["Durable goals", [3, 7, 31], 8],
 		["Scheduled skills", [3, 4, 5], 7],
 		["Shared due checks", [3, 10, 38], 17],
 		["Consolidation", [5, 16, 37], 6],
 		["Asynchronous team", [44, 45, 46, 47, 48], 16],
-	] as const) {
-		const rowFor = (text: string) => {
-			const rows = text
-				.split("\n")
-				.map((line) => line.split("|").map((cell) => cell.trim()))
-				.filter((cells) => cells[1] === pattern);
-			expect(rows).toHaveLength(1);
-			return rows[0];
-		};
-		expect(rowFor(behavior)[3]).toContain("PA-");
-		const row = rowFor(matrix);
-		expect(row[2]).toBe(ids.map((id) => `A${id}`).join(", "));
-		expect(row[3]).toContain(".test.ts)");
-		expect(row[4]).toBeTruthy();
-		for (const id of ids) {
-			const refs = scenarios
-				.get(id)
-				?.split(",")
-				.some((item) => {
-					const [start, end = start] = item.trim().split("–").map(Number);
-					return start <= requirement && requirement <= end;
-				});
-			expect(refs, `A${id} must cover ${pattern} (PA-${requirement})`).toBe(
+	] as const;
+	const table = (text: string) => {
+		const rows = text
+			.split("\n")
+			.filter((line) => line.startsWith("|"))
+			.slice(2)
+			.map((line) => line.split("|").map((cell) => cell.trim()));
+		expect(rows.map((row) => row[1]).sort()).toEqual(
+			patterns.map(([pattern]) => pattern).sort(),
+		);
+		return new Map(rows.map((row) => [row[1], row]));
+	};
+	const contracts = table(behavior);
+	const checks = table(matrix);
+	for (const [pattern, ids, anchor] of patterns) {
+		const row = checks.get(pattern);
+		const refs = contracts.get(pattern)?.[3] ?? "";
+		expect(refs).toStartWith("PA-");
+		const requirements = requirementIds(refs.slice(3));
+		expect(requirements.has(anchor)).toBe(true);
+		expect(row?.[2]).toBe(ids.map((id) => `A${id}`).join(", "));
+		const links = [...(row?.[3] ?? "").matchAll(/\]\(([^)]+)\)/g)];
+		expect(links.length).toBeGreaterThan(0);
+		for (const [, path] of links) {
+			expect(path).toEndWith(".test.ts");
+			expect(statSync(resolve(root, "evals/personal", path)).isFile()).toBe(
 				true,
 			);
 		}
+		expect(row?.[4]).toBeTruthy();
+		for (const id of ids)
+			expect(
+				scenarios.get(id)?.has(anchor),
+				`A${id} must cover ${pattern}`,
+			).toBe(true);
+		for (const requirement of requirements)
+			expect(
+				ids.some((id) => scenarios.get(id)?.has(requirement)),
+				`${pattern} needs a scenario for PA-${requirement}`,
+			).toBe(true);
 	}
 });
 
