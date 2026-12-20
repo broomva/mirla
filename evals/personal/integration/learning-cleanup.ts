@@ -45,8 +45,18 @@ export async function retire(
 		const current = await client.query(
 			`select expires_at from memory_record where revision=$1 and supersedes=$2
  and subject=$3 and execution_id=$4 and agent_id=current_setting('mirla.agent')::uuid
+ and person_id=$5 and workspace_id=$6 and goal_id=$7 and source_id is not distinct from $8
  and collection='private' and expires_at>clock_timestamp() for share`,
-			[job.successor, job.destination, subject, e.executionId],
+			[
+				job.successor,
+				job.destination,
+				subject,
+				e.executionId,
+				e.personId,
+				e.workspaceId,
+				e.goalId,
+				e.sourceId,
+			],
 		);
 		if (!current.rowCount) return "pending";
 		bounds.requireUntil(current.rows[0].expires_at);

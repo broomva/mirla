@@ -32,6 +32,7 @@ for (const [variant, offset, departure] of [
 					interruption: {
 						attempt: { code: 84, reply: "" },
 						first: { cleaned: false, present: true, proven: false },
+						wrongScope: { code: 0, reply: "pending" },
 						lost: { code: 85, reply: "" },
 						committed: { cleaned: true, present: false, proven: true },
 						uncertain: [
@@ -42,7 +43,7 @@ for (const [variant, offset, departure] of [
 						],
 					},
 				});
-				expect(new Set(arm.consolidation?.pids).size).toBe(11);
+				expect(new Set(arm.consolidation?.pids).size).toBe(12);
 				expect(arm.spent).toBe(9);
 				for (const stage of [arm.alarm, arm.transfer, arm.train]) {
 					expect(stage).toMatchObject({

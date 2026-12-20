@@ -232,6 +232,7 @@ export async function interruptMerge(
 				return row;
 			};
 			const first = await checkpoint();
+			let wrongScope: Awaited<ReturnType<typeof run>> | undefined;
 			if (interrupt) {
 				assert.deepEqual(first, {
 					cleaned: false,
@@ -244,6 +245,13 @@ export async function interruptMerge(
 					next.revision,
 				]);
 				assert(retained.status === "found");
+				// Keep the handles and actor intact while faulting the successor scope.
+				await db`insert into identity_goal(person_id,workspace_id,goal_id,expires_at)
+ values(${e.personId},${e.workspaceId},'unrelated',${expiresAt})`;
+				await db`update memory_record set goal_id='unrelated' where revision=${corrected.revision}`;
+				wrongScope = await run("pending");
+				assert.deepEqual(await checkpoint(), first);
+				await db`update memory_record set goal_id=${e.goalId} where revision=${corrected.revision}`;
 			}
 			const lost = interrupt ? await run("lost") : undefined;
 			const committed = await checkpoint();
@@ -298,7 +306,7 @@ export async function interruptMerge(
 						});
 						assert.equal((await m.open(e, next.revision)).status, "found");
 					}
-					assert.equal(new Set(pids).size, interrupt ? 11 : 6);
+					assert.equal(new Set(pids).size, interrupt ? 12 : 6);
 					const writes = await db`select revision from merge_insert`;
 					assert.deepEqual(
 						writes.map((r: { revision: string }) => r.revision).sort(),
@@ -319,7 +327,16 @@ export async function interruptMerge(
 						missingChannel: missingChannel.reply,
 						cleanup: [attempt.reply, replay.reply, repeated.reply],
 						...(interrupt
-							? { interruption: { attempt, first, lost, committed, uncertain } }
+							? {
+									interruption: {
+										attempt,
+										first,
+										wrongScope,
+										lost,
+										committed,
+										uncertain,
+									},
+								}
 							: {}),
 					} as const;
 				},
