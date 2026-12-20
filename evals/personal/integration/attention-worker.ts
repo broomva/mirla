@@ -1,0 +1,159 @@
+import assert from "node:assert/strict";
+import { SQL } from "bun";
+import { createWorker, type Host } from "../../../apps/worker";
+import { scripted, syntheticHost } from "../../../apps/worker/handoff";
+import { Delivery } from "../../../packages/delivery";
+import type { Execution } from "../../../packages/identity";
+import type { EveModel } from "../../../packages/runtime";
+import { bounded } from "./constraint-process";
+
+export type Route = { execution: Execution; reply: boolean };
+type Input = {
+	database: string;
+	routes: Route[];
+	phase: "send" | "lose" | "recover" | "idle";
+	planner?: string;
+};
+
+async function run(db: SQL, { routes, phase, planner }: Input) {
+	const sending = phase === "send" || phase === "lose";
+	const fresh: () => EveModel =
+		planner && sending
+			? (await import(planner)).fresh
+			: () => scripted((c) => ({ kind: "answer", text: c.assignment.outcome }));
+	const delivery = new Delivery(db);
+	let committed = 0;
+	const ready = Promise.withResolvers<void>();
+	let savedCount = 0;
+	const statuses = await Promise.all(
+		routes.map(async ({ execution: e, reply }) => {
+			const record = (kind: string, id: string) =>
+				db`insert into attention_attempt values(${e.goalId},${kind},${id},${process.pid})`;
+			const model = fresh();
+			const host = syntheticHost(db, {
+				profile: model.profile,
+				levels: model.levels,
+				async *stream(c, d) {
+					await record("model", d.id);
+					assert(sending, "Inference during replay");
+					return yield* model.stream(c, d);
+				},
+			});
+			const local: Host = {
+				...host,
+				leaseMs: phase === "lose" ? 3000 : 30000,
+				start(turn) {
+					const { lease } = turn.claim;
+					return {
+						...host.start(turn),
+						async lookup(id) {
+							await record("lookup", id);
+							assert.equal(phase, "recover");
+							return delivery.lookup(id);
+						},
+						delivery: {
+							maximum: 1,
+							async run(text, d) {
+								await record("notify", d.id);
+								assert(sending, "Delivery during replay");
+								await d.guard();
+								if (reply)
+									await db`update delivery_policy set reply_execution=${e.executionId},reply_fence=${lease.fence}
+ where goal=(select goal from commitment_task where id=${lease.task})`;
+								const review = await delivery.review(e);
+								const saved = await delivery.save(
+									e,
+									lease,
+									review.revision,
+									text,
+									{
+										work: false,
+										notify: true,
+										reason: "Local travel review",
+										changed: review.evidence,
+										whyNow: "Schedule changed",
+										nextDecision: "Review updated time",
+									},
+								);
+								// Both private saves must commit before either destination attempt.
+								if (++savedCount === routes.length) ready.resolve();
+								await ready.promise;
+								const tool = delivery.tool(
+									e,
+									lease,
+									saved,
+									phase === "lose" ? "lose-response" : "accept",
+								);
+								if (phase !== "lose") return tool.run(text, d);
+								await assert.rejects(
+									tool.run(text, d),
+									/^Error: Unknown delivery outcome$/,
+								);
+								// Neither runtime sees an acknowledgement or settles its notify reservation.
+								if (++committed === routes.length) process.exit(86);
+								return new Promise<never>(() => {});
+							},
+						},
+					};
+				},
+			};
+			return (
+				await createWorker(local, e).dispatch(
+					new AbortController().signal,
+					reply && sending ? "request" : "wake",
+				)
+			).status;
+		}),
+	);
+	assert(phase !== "lose");
+	return statuses;
+}
+
+export async function attentionProcess(input: Input) {
+	const child = Bun.spawn(
+		[process.execPath, "--no-env-file", import.meta.path],
+		{
+			stdin: new Blob([JSON.stringify(input)]),
+			stdout: "pipe",
+			stderr: "inherit",
+			env: {
+				PATH: process.env.PATH,
+				MIRLA_TEST_SOCKET: process.env.MIRLA_TEST_SOCKET,
+			},
+		},
+	);
+	return bounded(child, async () => {
+		const [code, output] = await Promise.all([
+			child.exited,
+			new Response(child.stdout).text(),
+		]);
+		if (input.phase === "lose") {
+			assert.equal(code, 86);
+			assert.equal(output, "");
+			return null;
+		}
+		assert.equal(code, 0);
+		return JSON.parse(output) as string[];
+	});
+}
+
+if (import.meta.main) {
+	const input: Input = await Bun.stdin.json();
+	const path = process.env.MIRLA_TEST_SOCKET;
+	assert(
+		path &&
+			/^\/tmp\/mirla\.[a-z0-9]+$/i.test(path) &&
+			/^team_[a-f0-9]{32}$/.test(input.database),
+	);
+	const db = new SQL({
+		path,
+		username: "synthetic",
+		port: 5432,
+		database: input.database,
+	});
+	try {
+		console.log(JSON.stringify(await run(db, input)));
+	} finally {
+		await db.close();
+	}
+}

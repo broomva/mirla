@@ -48,7 +48,9 @@ function proof(
 		actual: 0,
 		result: {
 			evidence: JSON.stringify({ operation: id, outcome }),
-			...(outcome === "stale" || outcome === "attention_pending"
+			...(outcome === "stale" ||
+			outcome === "attention_pending" ||
+			outcome === "limited"
 				? { deferred: true as const }
 				: {}),
 		},

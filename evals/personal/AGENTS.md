@@ -629,6 +629,14 @@ and forced lease expiry. Ambiguous external sends,
 live provider recovery, sealed transfer and full scenario coverage remain
 unverified. Portfolio accounting stays separate.
 
+## Optional suggestions across worker mandates (A6, A7, A38, A46)
+
+Run `bun run check evals/personal/integration/attention.test.ts packages/delivery packages/runtime`. The [replay](integration/attention.ts) dispatches two active mandates for one person using the [local delivery policy](../../packages/delivery/AGENTS.md#optional-suggestions-across-goals). The team fixture's original root stays unused. Only the host selects the purpose and binds the direct reply. No channel transport or live model is involved.
+
+Call `runWorkerAttention(trial, absoluteModulePath?)`. A trusted local module may export `fresh(): EveModel` for each sender. Supply a deterministic answer with one unit of usage. The [child](integration/attention-worker.ts) runs both workers concurrently and saves both private results before attempting delivery. The [tests](integration/attention.test.ts) compare unchanged defaults (`default`), allowance one (`limited`, `lost`), incomplete attention history (`missing`), and a direct reply plus a required alert with zero optional allowance (`routes`, `denied`). Read `accepted` from the destination receipt. A completed turn can still have a denied receipt.
+
+In `lost` and `missing` the sender exits after both local receipts commit and before either notification settles. An early process must be idle. After natural three-second lease expiry a new process looks up the original operations. Expect waiting on limited or incomplete history, no extra decision or send, unchanged receipts and zero remaining holds. This tests two assigned goals and a synthetic wake, not autonomous discovery or remote acknowledgement. Retrieval is checked before and after grant withdrawal.
+
 ## Corrected local reply (A7, A15)
 
 Run `bun run check evals/personal/integration/constraint-reply.test.ts evals/personal/integration/constraint-recovery.test.ts packages/delivery packages/runtime`.
