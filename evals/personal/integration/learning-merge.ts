@@ -68,14 +68,15 @@ async function resume({ database, execution: e, source }: Job) {
 		)
 			return "pending";
 		// The parent corrects from a separate connection while this snapshot is held.
-		const gate = Promise.withResolvers<void>();
+		if (!process.send || !process.connected) return "pending";
+		const gate = Promise.withResolvers<boolean>();
+		process.once("disconnect", () => gate.resolve(false));
 		process.once("message", (v) => {
 			assert.equal(v, "resume");
-			gate.resolve();
+			gate.resolve(true);
 		});
-		process.send?.("verified");
-		await gate.promise;
-		process.disconnect?.();
+		process.send("verified");
+		if (!(await gate.promise)) return "pending";
 		// Only a visible direct successor proves the correction in this exercise.
 		const current = await m.payload(e, { text: subject });
 		if (
@@ -88,6 +89,7 @@ async function resume({ database, execution: e, source }: Job) {
 		await db`update merge_job set cleaned=true where source=${source}`;
 		return "cleaned";
 	} finally {
+		if (process.connected) process.disconnect?.();
 		await close();
 	}
 }
@@ -171,10 +173,13 @@ export async function interruptMerge(
 		forbidden: [source, derived, hint, newer, inbox, "Prior hint"],
 		async cleanup(correct: () => Promise<Evidence>) {
 			// Remove only the proof, then restore it from the independent reopen.
-			await db`update merge_job set destination=null`;
+			await db`update merge_job set destination=null where source=${source}`;
 			await run("pending");
 			assert.equal((await m.open(e, source)).status, "found");
-			await db`update merge_job set destination=${revision}`;
+			await db`update merge_job set destination=${revision} where source=${source}`;
+			// Reopening without a supervisor must not start cleanup.
+			await run("pending");
+			assert.equal((await m.open(e, source)).status, "found");
 			const changes: Evidence[] = [];
 			await run("cleaned", async () => {
 				changes.push(
@@ -210,7 +215,7 @@ export async function interruptMerge(
 				async retry(child: string) {
 					await run("replay");
 					await inspect();
-					assert.equal(new Set(pids).size, 5);
+					assert.equal(new Set(pids).size, 6);
 					const writes = await db`select revision from merge_insert`;
 					assert.deepEqual(
 						writes.map((r: { revision: string }) => r.revision).sort(),
@@ -228,6 +233,7 @@ export async function interruptMerge(
 						newInput: next.revision,
 						pids,
 						missingProof: "pending",
+						missingChannel: "pending",
 						cleanup: ["cleaned", "replay", "replay"],
 					} as const;
 				},

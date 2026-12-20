@@ -34,9 +34,10 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				for (const arm of [retain, forget]) {
 					expect(arm.consolidation).toMatchObject({
 						missingProof: "pending",
+						missingChannel: "pending",
 						cleanup: ["cleaned", "replay", "replay"],
 					});
-					expect(new Set(arm.consolidation?.pids).size).toBe(5);
+					expect(new Set(arm.consolidation?.pids).size).toBe(6);
 					expect(arm.transfer.text).toBe(invite);
 					expect(arm.spent).toBe(9);
 					for (const stage of [arm.alarm, arm.transfer, arm.train])
