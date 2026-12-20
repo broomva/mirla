@@ -17,7 +17,11 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				const ack = trial === "ack";
 				const r = await runPrimaryRestart(
 					ack ? "restart" : trial,
-					ack ? `${import.meta.dir}/responsive-ack.ts` : undefined,
+					ack
+						? `${import.meta.dir}/responsive-ack.ts`
+						: trial === "withdraw"
+							? `${import.meta.dir}/primary-isolation.ts`
+							: undefined,
 					trial === "withdraw" ? 17 : 14,
 				);
 				const interrupted = trial === "correct" || trial === "cancel";

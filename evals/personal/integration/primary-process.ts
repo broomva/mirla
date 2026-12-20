@@ -128,22 +128,23 @@ if (import.meta.main) {
 			);
 			console.log(`waiting ${process.pid}`);
 			assert.equal(await Bun.stdin.text(), "stop");
-			process.exit(83);
+		} else {
+			assert.equal(mode.phase, "send");
+			const host = syntheticHost(
+				db,
+				scripted(() => wait),
+			);
+			const progress = await createWorker(
+				{ ...host, progressSession: "session" },
+				root,
+			).ownerProgress(1);
+			const statuses = await runAttentionRoutes(db, { database, ...mode });
+			console.log(
+				JSON.stringify({ pid: process.pid, shared, progress, statuses }),
+			);
 		}
-		assert.equal(mode.phase, "send");
-		const host = syntheticHost(
-			db,
-			scripted(() => wait),
-		);
-		const progress = await createWorker(
-			{ ...host, progressSession: "session" },
-			root,
-		).ownerProgress(1);
-		const statuses = await runAttentionRoutes(db, { database, ...mode });
-		console.log(
-			JSON.stringify({ pid: process.pid, shared, progress, statuses }),
-		);
 	} finally {
 		await db.close();
 	}
+	if (mode.phase === "delegate") process.exit(83);
 }
