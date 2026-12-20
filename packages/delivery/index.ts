@@ -10,6 +10,8 @@ import {
 import type { EveTool, Proof } from "../runtime";
 import { attentionWindow } from "./attention";
 
+export { recordOfferReply } from "./attention";
+
 export interface Review {
 	revision: string;
 	evidence: string;
@@ -243,7 +245,7 @@ export class Delivery {
  when exists(select from delivery_receipt where goal=g.id and evidence=r.evidence and outcome='accepted') then 'duplicate'
  when ${optional} and (${!attention} or at_time<${attention?.start ?? null}::timestamptz
  or at_time>=${attention?.end_time ?? null}::timestamptz) then 'attention_pending'
- when ${attention?.full ?? false} then 'limited'
+ when ${attention?.full ?? false} or at_time<${attention?.wait_until ?? null}::timestamptz then 'limited'
  else ${simulate === "reject" ? "rejected" : "accepted"} end
  ${optional ? tx`,${e.personId}` : tx``}
  from delivery_result r join commitment_goal g on g.id=r.goal join commitment_task t on t.goal=g.id

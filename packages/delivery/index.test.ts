@@ -3,7 +3,7 @@ import { SQL, type TransactionSQL } from "bun";
 import { Billing } from "../billing";
 import { Goals } from "../commitments/goals";
 import type { Execution } from "../identity";
-import { Delivery, type Judgment } from "./index";
+import { Delivery, type Judgment, recordOfferReply } from "./index";
 
 const socket = process.env.MIRLA_TEST_SOCKET;
 if (socket && !socket.startsWith("/")) throw Error("Local socket required");
@@ -168,6 +168,7 @@ describe.skipIf(!socket)("PA-02/10/16 synthetic delivery", () => {
 			"delivery/migrations/015_delivery.sql",
 			"agents/migrations/016_handoffs.sql",
 			"delivery/migrations/025_attention.sql",
+			"delivery/migrations/026_backoff.sql",
 		])
 			await db.file(`${import.meta.dir}/../${file}`);
 		await db
@@ -205,6 +206,147 @@ insert into identity_link(person_id,channel,subject,proof_id) values('owner','ch
 		return f;
 	}
 
+	async function configured(allowance = 1) {
+		const person = await personWindow(true, allowance);
+		await db`update delivery_attention set response_seconds=60,backoff_seconds=120 where person_id=${person}`;
+		return person;
+	}
+	async function proof(personId: string, goal: string) {
+		const [row] =
+			await db`select operation_id as "operationId",link_id as "linkId"
+ from delivery_receipt cross join identity_link where goal=${goal} and person_id=${personId}
+ and identity_link.channel='alternate' order by recorded_at desc limit 1`;
+		return {
+			personId,
+			operationId: row.operationId as string,
+			linkId: row.linkId as string,
+			replyId: crypto.randomUUID(),
+		};
+	}
+	test("A6 reset cannot bypass unanswered offer wait", async () => {
+		const person = await configured();
+		const first = await suggestion(person);
+		const result = await first.save(),
+			op = await first.reserve();
+		await expect(
+			delivery
+				.tool(first.e, first.l, result, "lose-response")
+				.run(artifact, op),
+		).rejects.toThrow("Unknown delivery outcome");
+		await db`update delivery_attention set starts_at=clock_timestamp() where person_id=${person}`;
+		const [peer] =
+			await db`insert into agent_identity(person_id,name,responsibility,initiative) values(${person},'Scout','Research',true) returning agent_id`;
+		const next = await fixture(peer.agent_id, person);
+		await db`update delivery_policy set optional_suggestion=true,proactive_agent=${peer.agent_id},
+ channel='alternate',link=(select link_id from identity_link where channel='alternate' and person_id=${person}) where goal=${next.key}`;
+		expect(await next.attempt()).toBe("limited");
+		expect(await first.recover(op.id)).toContain("accepted");
+		expect(await first.recover(op.id)).toContain("accepted");
+		expect(await first.accepted()).toBe(1);
+		expect((await delivery.retrieve(first.e, result))?.artifact).toBe(artifact);
+		expect(await (await suggestion(await configured())).attempt()).toBe(
+			"accepted",
+		);
+		// Shift only this disposable destination clock. The extra wait survives timeout.
+		await db`update delivery_receipt set recorded_at=clock_timestamp()-interval '61 seconds' where operation_id=${op.id}`;
+		expect(await next.attempt()).toBe("limited");
+		const reply = await proof(person, first.key);
+		expect(await recordOfferReply(db, reply)).toBe(true);
+		await db`update delivery_offer_reply r set received_at=s.recorded_at+interval '60 seconds' from delivery_receipt s where s.operation_id=r.operation_id and r.operation_id=${op.id}`;
+		expect(await next.attempt()).toBe("limited");
+		await db`update delivery_receipt set recorded_at=clock_timestamp()-interval '180 seconds' where operation_id=${op.id}`;
+		expect(await next.accepted()).toBe(0);
+		expect(await next.attempt()).toBe("accepted");
+		expect(
+			await db`select from billing_usage where person_id=${person} and (spent<>0 or held<>0 or state<>'settled')`,
+		).toHaveLength(0);
+	});
+	test("A7 only a correlated timely response ends the wait and never grants capacity", async () => {
+		const person = await configured();
+		const first = await suggestion(person);
+		expect(await first.attempt()).toBe("accepted");
+		const reply = await proof(person, first.key);
+		const other = await configured();
+		const [foreign] =
+			await db`select link_id from identity_link where person_id=${other}`;
+		expect(
+			await recordOfferReply(db, { ...reply, linkId: foreign.link_id }),
+		).toBe(false);
+		expect(
+			await recordOfferReply(db, {
+				...reply,
+				personId: other,
+				linkId: foreign.link_id,
+			}),
+		).toBe(false);
+		expect(
+			await recordOfferReply(db, {
+				...reply,
+				operationId: crypto.randomUUID(),
+			}),
+		).toBe(false);
+		const direct = await suggestion(person);
+		await db`update delivery_policy set reply_execution=${direct.e.executionId},reply_fence=${direct.l.fence} where goal=${direct.key}`;
+		expect(await direct.attempt()).toBe("accepted");
+		expect(await recordOfferReply(db, await proof(person, direct.key))).toBe(
+			false,
+		);
+		const next = await suggestion(person);
+		expect(await next.attempt()).toBe("limited");
+		expect(await recordOfferReply(db, await proof(person, next.key))).toBe(
+			false,
+		);
+		expect(await recordOfferReply(db, reply)).toBe(true);
+		expect(await recordOfferReply(db, reply)).toBe(false);
+		expect(await next.attempt()).toBe("limited");
+		await db`update delivery_attention set starts_at=clock_timestamp(),history_complete=false where person_id=${person}`;
+		expect(await next.attempt()).toBe("attention_pending");
+		await db`update delivery_attention set history_complete=true where person_id=${person}`;
+		expect(await next.attempt()).toBe("accepted");
+		const second = await proof(person, next.key);
+		expect(
+			await recordOfferReply(db, { ...second, replyId: reply.replyId }),
+		).toBe(false);
+		await db`update delivery_attention set starts_at=clock_timestamp() where person_id=${person}`;
+		expect(await (await suggestion(person)).attempt()).toBe("limited");
+		await db`update identity_link set revoked_at=now() where link_id=${second.linkId}`;
+		expect(await recordOfferReply(db, second)).toBe(false);
+	});
+	test("A6 a timely response cannot clear a different outstanding offer", async () => {
+		const person = await personWindow(true, 3);
+		const first = await suggestion(person),
+			second = await suggestion(person);
+		expect(await first.attempt()).toBe("accepted");
+		expect(await second.attempt()).toBe("accepted");
+		await db`update delivery_attention set response_seconds=60,backoff_seconds=120 where person_id=${person}`;
+		expect(await recordOfferReply(db, await proof(person, second.key))).toBe(
+			true,
+		);
+		const next = await suggestion(person);
+		expect(await next.attempt()).toBe("limited");
+		expect(await recordOfferReply(db, await proof(person, first.key))).toBe(
+			true,
+		);
+		expect(await next.attempt()).toBe("accepted");
+	});
+	test("A6 competing offers share a wait even with spare allowance", async () => {
+		const person = await configured(3);
+		const a = await suggestion(person),
+			b = await suggestion(person);
+		expect((await Promise.all([a.attempt(), b.attempt()])).sort()).toEqual([
+			"accepted",
+			"limited",
+		]);
+		const direct = await suggestion(person);
+		await db`update delivery_policy set reply_execution=${direct.e.executionId},reply_fence=${direct.l.fence},allowed=false where goal=${direct.key}`;
+		expect(await direct.attempt()).toBe("denied");
+		await expect(
+			db`update delivery_attention set backoff_seconds=null where person_id=${person}`,
+		).rejects.toThrow();
+		await expect(
+			db`update delivery_attention set response_seconds=0 where person_id=${person}`,
+		).rejects.toThrow();
+	});
 	for (const enabled of [false, true]) {
 		test(`A6/A7/A38 cross-goal lost acknowledgements, attention enabled=${enabled}`, async () => {
 			const person = await personWindow();

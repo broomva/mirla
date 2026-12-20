@@ -30,3 +30,11 @@ Set one `delivery_attention` row per person with finite absolute `starts_at` (in
 Run `bun run check packages/delivery packages/runtime`. The [cross-goal replay](index.test.ts) loses both responses and reopens the database. Expect two acceptances by default and one with allowance one. Switching channels cannot create a second acceptance. This exercises no external transport or live model.
 
 Run `bun run check evals/personal/integration/attention.test.ts` to verify [worker recovery](../../evals/personal/integration/attention.ts) across a lost response. A limited suggestion must leave the goal active and the task waiting.
+
+### Optional response wait (PA-10, A6, A7)
+
+Apply [026](migrations/026_backoff.sql) after 025 to enable host-configured backoff. Leave both durations null for allowance-only behavior. Set positive integer `response_seconds` and `backoff_seconds` together. Keep them across resets. Current settings apply to all accepted optional offers for the person, including earlier windows. Certify `history_complete` only with complete acceptance and reply history covering the counting window and the combined lookback across all agents and routes.
+
+Each acceptance starts a wait. Only trusted local intake may call [recordOfferReply](attention.ts) with the verified person's `personId`, active inbound `linkId`, exact accepted `operationId` and a globally stable inbound event UUID `replyId`. Authenticate the event and verify its reply association upstream. The helper stores the first correlation once without message text. Database receipt time must precede the response deadline to clear that offer's wait. Otherwise the wait extends by the configured backoff and ends at equality. A late reply leaves the extension intact. Outstanding waits return deferred `limited`. No response or timer grants permission, replenishes capacity, wakes work or implies a decline. Topic closure and reopening remain separate.
+
+Run `bun run check packages/delivery`. Lose the acknowledgement, reset capacity and change agent and channel. Expect deferral until the wait ends. Verify a separately authorized direct reply still works, and that another person's link cannot clear the wait.
