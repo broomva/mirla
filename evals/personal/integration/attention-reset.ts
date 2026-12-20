@@ -5,16 +5,22 @@ import type { SQL } from "bun";
 import { scripted, syntheticTeam, wait } from "../../../apps/worker/handoff";
 import { Goals } from "../../../packages/commitments/goals";
 import { Delivery } from "../../../packages/delivery";
-import { replayAttention } from "./attention";
+import { type AttentionRace, replayAttention } from "./attention";
 import { attentionProcess } from "./attention-worker";
 
 type Trial = "limited" | "lost" | "restore" | "withdraw" | "stale";
 
-async function review(db: SQL, trial: Trial, planner?: string) {
+export async function reviewAttention(
+	db: SQL,
+	trial: Trial,
+	planner?: string,
+	race?: AttentionRace,
+) {
 	const { input, results, ledger, receipts } = await replayAttention(
 		db,
 		trial === "restore" ? "missing" : trial === "lost" ? "lost" : "limited",
 		planner,
+		race,
 	);
 	const i = results.findIndex(
 		(x) =>
@@ -49,6 +55,10 @@ async function review(db: SQL, trial: Trial, planner?: string) {
 		await db`update delivery_attention set starts_at=clock_timestamp() where person_id='owner'`;
 	assert.equal(await goals.wake(e, task.id, 1, e.goalId), false);
 	await idle(original);
+	if (race) {
+		await race.afterReset();
+		await idle(original);
+	}
 	assert(await wake());
 	assert.equal(await wake(), false);
 	// A queued wake cannot preserve a withdrawn permission to contact.
@@ -77,10 +87,11 @@ async function review(db: SQL, trial: Trial, planner?: string) {
 				`Changed original ${key}`,
 			);
 	}
+	const deferred = trial === "stale" || race?.expected === "limited";
 	const [end] =
 		await db`select state,wake_at from commitment_task where id=${task.id}`;
 	assert.deepEqual(end, {
-		state: trial === "stale" ? "waiting" : "complete",
+		state: deferred ? "waiting" : "complete",
 		wake_at: null,
 	});
 	const fresh = after.ledger.filter(
@@ -129,13 +140,14 @@ async function review(db: SQL, trial: Trial, planner?: string) {
 	assert.equal(policy.allowed, trial !== "withdraw");
 	assert.equal(policy.evidence === receipt.evidence, trial !== "stale");
 	assert.equal(policy.revision === receipt.policy, trial !== "stale");
+	if (race) assert.equal(receipt.outcome, race.expected);
 	assert.equal(JSON.parse(model.evidence).decision.text, receipt.artifact);
 	const proof = JSON.parse(send.evidence);
 	assert.deepEqual(JSON.parse(proof.evidence), {
 		operation: send.operation_id,
 		outcome: receipt.outcome,
 	});
-	assert.equal(proof.deferred, trial === "stale" ? true : undefined);
+	assert.equal(proof.deferred, deferred ? true : undefined);
 	const delivery = new Delivery(db);
 	for (const row of after.receipts) {
 		const actor = row.goal === task.goal ? route : input.routes[1 - i];
@@ -168,11 +180,11 @@ export async function runAttentionReset(
 ) {
 	assert(["limited", "lost", "restore", "withdraw", "stale"].includes(trial));
 	if (planner !== undefined) assert(isAbsolute(planner));
-	let result!: Awaited<ReturnType<typeof review>>;
+	let result!: Awaited<ReturnType<typeof reviewAttention>>;
 	await syntheticTeam(
 		scripted(() => wait),
 		async ({ db }) => {
-			result = await review(db, trial, planner);
+			result = await reviewAttention(db, trial, planner);
 		},
 		false,
 		true,
