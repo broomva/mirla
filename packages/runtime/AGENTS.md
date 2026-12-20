@@ -6,6 +6,8 @@ In the [runtime tests](index.test.ts), interrupt after acceptance but before rec
 
 From the [repository root](../../AGENTS.md) run `bun run check packages/runtime`.
 
+For A7/A15/A31 a recovered answer from an earlier mandate revision settles only its original operation. Keep the receipt and artifact out of the corrected planner input. Run `bun run check packages/runtime evals/personal/integration/corrected-turn.test.ts` and check that unavailable proof still blocks inference. See the [explicit owner turn](../../evals/personal/AGENTS.md#explicit-owner-turn-after-historical-settlement).
+
 For PA-27 keep the admitted agent ID and revision on the execution and broker sources. A changed agent revision discards old decisions while retaining pending receipt lookup. Run `bun run check packages/runtime packages/agents` and verify a mismatched source cannot reach the adapter.
 
 For A47, migration 014 marks existing root checkpoints with the original agent ID. Only a matching claim may adopt a fieldless runtime state. Reconcile a dispatched answer before continuing. A confirmed answer on the same mandate must finish without another dispatch, including after pause and resume. The next checkpoint replaces the migration marker.

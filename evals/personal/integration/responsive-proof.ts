@@ -10,6 +10,7 @@ export async function followUp(
 	root: Execution,
 	hour: number,
 	allowed: boolean,
+	ceiling = 2,
 ) {
 	const [{ database }] = await db`select current_database() as database`;
 	await db`create table attention_attempt(goal_id text,kind text,operation text,pid int)`;
@@ -41,7 +42,7 @@ export async function followUp(
 		},
 		new Date(Date.now() + 120000),
 		"tokens",
-		2,
+		ceiling,
 	);
 	await db`insert into delivery_policy(goal,evidence,preferences,interruption_cost,allowed,link,channel,opens_at,closes_at,fresh_until,zone)
  select t.goal,'departure','Direct','Requested',${allowed},l.link_id,l.channel,now()-interval '1 hour',now()+interval '1 hour',now()+interval '1 hour','UTC'

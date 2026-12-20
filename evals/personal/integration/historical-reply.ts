@@ -74,6 +74,7 @@ export async function historicalReply(
 	mode: HistoricalCase,
 	audit: (lookups: number, missing: boolean) => Promise<Ledger>,
 	initial: Ledger,
+	correction = "Recheck a different departure",
 ) {
 	const signal = `history/${operation}`;
 	if (mode !== "missing") {
@@ -102,7 +103,7 @@ export async function historicalReply(
 	const before = await snapshot();
 	assert.equal(before.goal.revision, 2);
 	assert.equal(before.goal.status, "active");
-	assert.equal(before.goal.mandate.outcome, "Recheck a different departure");
+	assert.equal(before.goal.mandate.outcome, correction);
 	assert.equal(before.current_effects, 0);
 	assert.equal(before.task.state, "waiting");
 	assert.equal(before.task.revision, 2);

@@ -436,6 +436,12 @@ export async function run(runtime: Runtime, turn: Turn) {
 		stale = false,
 		recovering = false,
 	) {
+		// A previous answer settles its own operation only. Keep its receipt
+		// in the ledger without projecting it into the revised assignment.
+		if (stale && proposal.kind === "answer") {
+			delete state.pending;
+			return null;
+		}
 		if (proposal.kind === "model") state.level = "default";
 		if ("failure" in result) {
 			note(result.failure);
