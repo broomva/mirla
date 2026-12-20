@@ -3,14 +3,18 @@ import type { SQL, TransactionSQL } from "bun";
 // A separate statement after the lock sees the preceding winner at READ COMMITTED.
 // Keep the lock through the local receipt insert. No model input.
 export async function attentionWindow(tx: TransactionSQL, person: string) {
-	const [policy] = await tx`select to_jsonb(a)->>'response_seconds' as response
+	const [policy] = await tx`select to_jsonb(a)->>'response_seconds' as response,
+ to_regclass('delivery_discovery_receipt') is not null as combined
  from delivery_attention a
  where current_setting('transaction_isolation')='read committed' and history_complete
  and person_id=${person} for update`;
 	if (!policy) return null;
+	const history = policy.combined
+		? tx`delivery_optional_history`
+		: tx`delivery_receipt`;
 	const [window] =
 		await tx`select starts_at::text as start,ends_at::text as end_time,
- (select count(*) from (select 1 from delivery_receipt s
+ (select count(*) from (select 1 from ${history} s
  where s.outcome='accepted' and s.suggestion_person=a.person_id
  and s.recorded_at>=a.starts_at and s.recorded_at<a.ends_at limit a.allowance) used) >= allowance as full
  from delivery_attention a where person_id=${person}`;
@@ -20,7 +24,7 @@ export async function attentionWindow(tx: TransactionSQL, person: string) {
 	const [wait] =
 		await tx`select (s.recorded_at + make_interval(secs=>a.response_seconds)
  + make_interval(secs=>a.backoff_seconds))::text as wait_until
- from delivery_attention a join delivery_receipt s on s.suggestion_person=a.person_id
+ from delivery_attention a join ${history} s on s.suggestion_person=a.person_id
  where a.person_id=${person} and s.outcome='accepted'
  and s.recorded_at > statement_timestamp() - make_interval(secs=>a.response_seconds)
  - make_interval(secs=>a.backoff_seconds)

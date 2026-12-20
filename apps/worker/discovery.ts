@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { TransactionSQL } from "bun";
 import { Events } from "../../packages/commitments/events";
 import { ledger, pin } from "../../packages/commitments/goals/authority";
+import { Delivery } from "../../packages/delivery";
 import { type Execution, ExecutionDenied } from "../../packages/identity";
 import {
 	type DiscoveryRequest,
@@ -23,12 +24,18 @@ export interface Discovery {
 	ownerDecision?: OwnerDecision;
 	ownerContext?: OwnerContext;
 	ownerSession?: string;
+	outreach?: boolean;
 	read(revision: string): Promise<string | null>;
 	decide(
 		input: Snapshot & { notifyAllowed?: boolean },
 		signal: AbortSignal,
 		request: DiscoveryRequest,
-	): Promise<{ actual: number; note: string | null; ask?: string[] }>;
+	): Promise<{
+		actual: number;
+		note: string | null;
+		ask?: string[];
+		notify?: true;
+	}>;
 }
 
 export type Work = {
@@ -227,7 +234,11 @@ export async function discover(
 		const notifyAllowed =
 			!!adapter.ownerDecision && (await authorized(tx, true));
 		if (!notifyAllowed && !(await authorized(tx))) return null;
-		return { notifyAllowed };
+		const route =
+			adapter.outreach && notifyAllowed
+				? await Delivery.discoveryRoute(tx, batch, direct)
+				: null;
+		return { notifyAllowed, route };
 	});
 	const contact = permission !== null && !signal.aborted;
 	const snapshot = { revision, resource, reason, body };
@@ -237,7 +248,7 @@ export async function discover(
 			result = structuredClone(
 				await adapter.decide(
 					adapter.ownerDecision
-						? { ...snapshot, ...permission }
+						? { ...snapshot, notifyAllowed: permission?.notifyAllowed }
 						: { ...snapshot },
 					signal,
 					request,
@@ -303,8 +314,12 @@ export async function discover(
 				adapter.ownerDecision &&
 				permission?.notifyAllowed &&
 				note === null &&
-				Object.keys(result).every((key) =>
-					["actual", "note", "ask"].includes(key),
+				Object.keys(result).every(
+					(key) =>
+						["actual", "note", "ask"].includes(key) ||
+						(key === "notify" &&
+							adapter.outreach === true &&
+							result.notify === true),
 				) &&
 				(await authorized(tx, true))
 					? await storeDecision(
@@ -330,10 +345,41 @@ export async function discover(
 						)
 					: "withheld";
 		} else if (outcome === "done" && !valid) outcome = "pending";
+		// Only this transition may attempt the local notice. Once the journal
+		// leaves started, even a previously private request is ineligible.
+		let delivery: string | undefined;
+		if (
+			outcome === "requested" &&
+			adapter.outreach &&
+			result?.notify === true
+		) {
+			const route = permission?.route;
+			if (!route) delivery = "denied";
+			else {
+				// Destination and private work commit together. A failed local insert
+				// must preserve the settled cost and private request without retrying.
+				try {
+					delivery = await tx.savepoint((client) =>
+						Delivery.deliverDiscovery(
+							client,
+							direct,
+							source,
+							batch,
+							route,
+							(client) => authorized(client, true),
+							signal,
+						),
+					);
+				} catch {
+					delivery = "pending";
+				}
+			}
+		}
 		const state = outcome === "requested" ? "done" : outcome;
 		const [saved] =
 			await tx`update worker_discovery set state=${state},note=${state === "done" ? note : null} where batch=${batch} and operation=${operation} and state='started' and revision=${revision} and version=${work.version} returning batch`;
 		if (!saved) throw Error("Missing discovery journal");
+		if (delivery) return delivery;
 		return outcome === "done" ? (note === null ? "quiet" : "noted") : outcome;
 	});
 }
