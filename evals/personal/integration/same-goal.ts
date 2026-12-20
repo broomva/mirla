@@ -21,7 +21,7 @@ function status(
 		snapshot.status !== "active" ||
 		snapshot.revision !== revision ||
 		snapshot.needsReassessment ||
-		snapshot.mandateExpiresAt.getTime() <= Date.now()
+		!(snapshot.mandateExpiresAt.getTime() > Date.now())
 	)
 		return null;
 	const parent = tasks.find((t: { id: string }) => t.id === task);
@@ -35,12 +35,11 @@ function status(
 		return null;
 	const [child] = children;
 	if (child.state !== "ready" || !(child.lease_end > new Date())) return null;
-	const live = effects.filter(
-		(f: { task: string; revision: number; state: string }) =>
-			f.task === child.id && f.revision === revision && f.state === "started",
-	);
+	const live = effects.filter((f: { state: string }) => f.state === "started");
 	if (
 		live.length !== 1 ||
+		live[0].task !== child.id ||
+		live[0].revision !== revision ||
 		live[0].capability !== "compute" ||
 		live[0].held !== 1 ||
 		live[0].evidence !== null
@@ -121,6 +120,26 @@ async function exercise(team: Team, trial: Trial, answer: string) {
 			1,
 		);
 		const observed = performance.now();
+		// Mutate copies only. Goals.inspect includes internal checkpoints. Never
+		// return those to the caller, even if the peer stored private text.
+		if (trial === "active") {
+			const copy = structuredClone(snapshot);
+			const child = copy.tasks.find((t: { id: string }) => t.id === branch);
+			child.checkpoint = { privateText: "peer-only detail" };
+			assert.deepEqual(status(copy, task, 1), view);
+			assert.equal(
+				status({ ...copy, mandateExpiresAt: new Date(NaN) }, task, 1),
+				null,
+			);
+			const held = copy.effects.find(
+				(f: { operation_id: string }) => f.operation_id === operation,
+			);
+			copy.effects.push({ ...held, task });
+			assert.equal(status(copy, task, 1), null);
+			copy.effects.pop();
+			held.revision = 0;
+			assert.equal(status(copy, task, 1), null);
+		}
 		await verifyHeld(db, peer, branch, operation);
 		assert.equal(
 			(await createWorker(host, root).dispatch(signal, "request")).status,
@@ -159,7 +178,10 @@ async function exercise(team: Team, trial: Trial, answer: string) {
 							deadline: new Date(Date.now() + 120000),
 						},
 			);
-			assert.equal(status(await goals.inspect(root), task, 1), null);
+			const changed = await goals.inspect(root);
+			assert.equal(changed.revision, 2);
+			assert.equal(status(changed, task, 1), null);
+			assert.equal(status(changed, task, 2), null);
 		}
 		const released = performance.now();
 		release.resolve();
@@ -243,6 +265,7 @@ async function exercise(team: Team, trial: Trial, answer: string) {
 			assert.equal(current.revision, interrupted ? 2 : 1);
 			assert.equal(current.status, trial === "cancel" ? "cancelled" : "active");
 			assert.equal(status(current, task, 1), null);
+			assert.equal(status(current, task, current.revision), null);
 			const balances =
 				await db`select kind,spent,reserved,ceiling from billing_balances where resource='tokens' order by kind`;
 			assert.deepEqual(
