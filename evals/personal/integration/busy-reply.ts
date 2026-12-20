@@ -78,11 +78,18 @@ async function exercise(
 			capability: "notify",
 			evidence: null,
 		});
+		const reconcile = () =>
+			attentionProcess({
+				...input,
+				phase: "recover",
+				ownerRecovery: trial === "missing" ? "missing" : "exact",
+			});
 		const idle = async () =>
 			assert.deepEqual(await attentionProcess({ ...input, phase: "idle" }), [
 				"idle",
 			]);
 		await idle();
+		assert.deepEqual(await reconcile(), ["idle"]);
 		assert.deepEqual(await prior(), before);
 		const [clock] =
 			await db`select id,lease_end,ceil(extract(epoch from lease_end-clock_timestamp())*1000)::int as ms from commitment_task where execution=${direct.executionId}`;
@@ -98,11 +105,7 @@ async function exercise(
 		]);
 		assert.deepEqual(await prior(), before);
 		const recoveryStarted = performance.now();
-		const recovery = await attentionProcess({
-			...input,
-			phase: "recover",
-			ownerRecovery: trial === "missing" ? "missing" : "exact",
-		});
+		const recovery = await reconcile();
 		const recovered = performance.now();
 		assert.deepEqual(recovery, [
 			trial === "missing" ? "uncertain" : "complete",
@@ -152,6 +155,7 @@ async function exercise(
 		};
 		const proof = await audit();
 		await idle();
+		assert.deepEqual(await reconcile(), ["idle"]);
 		assert.equal(await runBranch(host, peer, branch, 1, signal), "idle");
 		assert.deepEqual(await audit(), proof);
 		assert.equal(work.calls, 1);
