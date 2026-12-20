@@ -10,8 +10,9 @@ trap 'fail "See the error above and rerun the same command."' ERR
 mode=${1:-}
 diagnostics=1
 silence=false
-if [[ $mode == silence ]]; then
-  [[ $# == 2 && ( $2 == --short || $2 == --24h ) ]] || fail "Use silence --short or silence --24h."
+if [[ $mode == silence || $mode == offer-silence ]]; then
+  observer=$mode
+  [[ $# == 2 && ( $2 == --short || $2 == --24h ) ]] || fail "Use $mode --short or $mode --24h."
   silence=true
   diagnostics=2
   mode=full
@@ -53,7 +54,7 @@ if [[ $mode == eve-private ]]; then
   mode=eve
   [[ -S ${MIRLA_DOCKER_SOCKET:-} && ${MIRLA_TEST_IMAGE:-} =~ ^sha256:[0-9a-f]{64}$ ]] || fail "Set the local Docker socket and pinned test image."
 fi
-[[ $mode == fast || $mode == full || $mode == eve ]] || fail "Expected fast, full, silence, dialogue, terminal, eve, eve-terminal, eve-reconnect, eve-free, eve-read, eve-dogfood, eve-initiative or eve-private. Run bun run check or bun run check:fast."
+[[ $mode == fast || $mode == full || $mode == eve ]] || fail "Expected fast, full, silence, offer-silence, dialogue, terminal, eve, eve-terminal, eve-reconnect, eve-free, eve-read, eve-dogfood, eve-initiative or eve-private. Run bun run check or bun run check:fast."
 shift
 for tool in biome tsc turbo; do
   [[ -x node_modules/.bin/$tool ]] || fail "Missing $tool. Run bun install --frozen-lockfile."
@@ -71,7 +72,7 @@ node_modules/.bin/turbo run lint typecheck --cache=local:rw >&"$diagnostics"
 
 run_tests() {
   if $silence; then
-    env -i PATH="$PATH" MIRLA_TEST_SOCKET="$MIRLA_TEST_SOCKET" bun --no-env-file evals/personal/integration/silence.ts "$@"
+    env -i PATH="$PATH" MIRLA_TEST_SOCKET="$MIRLA_TEST_SOCKET" bun --no-env-file "evals/personal/integration/$observer.ts" "$@"
     return
   fi
   if $dialogue; then
