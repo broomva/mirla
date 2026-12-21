@@ -1460,3 +1460,106 @@ test("chained deadline edits preserve the checkpoint message receipt time", asyn
 		);
 	});
 });
+
+test("cancelling the primary deadline silences pending follow-ups without changing released evidence", async () => {
+	await withSyntheticDayRoot(async (rootDir) => {
+		const base = createSyntheticDay({ rootDir, personKey: "alex", seed: 28 });
+		try {
+			base.updateGrants({ reviewInMinutes: 1440 });
+			const cancel = {
+				kind: "cancel_calendar_event" as const,
+				calendarEventId: "cal-deadline",
+			};
+			for (const minutes of [0, 300]) {
+				base.advanceBy(minutes * 60000);
+				const fork = forkSyntheticDay(base, {
+					branchId: `cancel-${minutes}`,
+					overrides: [cancel],
+				});
+				try {
+					fork.advanceBy(420 * 60000);
+					const oracle = fork.sealedSnapshot().oracle;
+					expect(
+						oracle.find((o) => o.kind === "deadline_pressure")?.expectedOutcome,
+					).toBe(minutes ? "ask_owner" : "quiet");
+					expect(
+						oracle.find((o) => o.kind === "actor_escalation")?.expectedOutcome,
+					).toBe("quiet");
+					expect(
+						oracle.find((o) => o.kind === "venue_change")?.expectedOutcome,
+					).toBe("private_update");
+					expect(
+						(await fork.adapter().calendar.get("cal-deadline"))?.status,
+					).toBe("cancelled");
+				} finally {
+					fork.close();
+				}
+			}
+			const edit = (newDeadlineAt: string) =>
+				forkSyntheticDay(base, {
+					branchId: "limit",
+					overrides: [{ kind: "deadline_change", newDeadlineAt }],
+				});
+			expect(() => edit("9999-12-31T23:30:00.000Z")).toThrow("Deadline end");
+			const last = edit("9999-12-31T23:29:59.999Z");
+			try {
+				expect(
+					(await last.adapter().calendar.get("cal-deadline"))?.endsAt,
+				).toBe("9999-12-31T23:59:59.999Z");
+			} finally {
+				last.close();
+			}
+		} finally {
+			base.close();
+		}
+	});
+});
+
+test("scheduled calendar cancellations refresh pending expectations before release", async () => {
+	await withSyntheticDayRoot(async (rootDir) => {
+		const world = createSyntheticDay({ rootDir, personKey: "alex", seed: 28 });
+		try {
+			const venue = await world.adapter().calendar.get("cal-venue-review");
+			if (!venue) throw Error("Missing seeded venue");
+			for (const kind of ["calendar_patch", "calendar_upsert"] as const) {
+				const branch = forkSyntheticDay(world, {
+					branchId: kind.replace("_", "-"),
+					overrides: [
+						{
+							kind: "inject_event",
+							event: {
+								eventId: "cancel-venue",
+								occurredAt: "2026-12-15T08:30:00.000Z",
+								resource: "changes",
+								resourceVersion: 1,
+								parent: null,
+								snapshotPayload: {},
+								mutations: [
+									kind === "calendar_patch"
+										? {
+												kind,
+												eventId: venue.id,
+												patch: { status: "cancelled" },
+											}
+										: { kind, event: { ...venue, status: "cancelled" } },
+								],
+							},
+						},
+					],
+				});
+				try {
+					branch.advanceBy(120 * 60_000);
+				} finally {
+					branch.close();
+				}
+				const state = observeSyntheticDay(branch.location);
+				expect(
+					state.sealed.oracle.find((o) => o.kind === "venue_change")
+						?.expectedOutcome,
+				).toBe("quiet");
+			}
+		} finally {
+			world.close();
+		}
+	});
+});

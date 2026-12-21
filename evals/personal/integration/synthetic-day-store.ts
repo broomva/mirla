@@ -643,11 +643,14 @@ export function copyBranchDirectories(
 	mkdirSync(dirname(dst.personDir), { recursive: true, mode: 0o700 });
 	mkdirSync(dst.personDir, { mode: 0o700 });
 	try {
-		cpSync(src.personDir, dst.personDir, {
-			recursive: true,
-			errorOnExist: true,
-			verbatimSymlinks: true,
-		});
+		for (const entry of readdirSync(src.personDir)) {
+			cpSync(join(src.personDir, entry), join(dst.personDir, entry), {
+				recursive: true,
+				force: false,
+				errorOnExist: true,
+				verbatimSymlinks: true,
+			});
+		}
 		return dst;
 	} catch (error) {
 		rmSync(dst.personDir, { recursive: true, force: true });

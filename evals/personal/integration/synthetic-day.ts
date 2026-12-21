@@ -181,12 +181,13 @@ function refreshPendingOracle(
 		readVisibleMeta(visibleDb, "grants"),
 	) as VisibleGrants;
 	// Released snapshots retain the conditions in force when they became visible.
-	const venueCancelled =
-		visibleDb
-			.query(
-				"SELECT 1 FROM visible_calendar WHERE id='cal-venue-review' AND status='cancelled'",
-			)
-			.get() !== null;
+	const cancelled = visibleDb.query(
+		"SELECT 1 FROM visible_calendar WHERE id=?1 AND status='cancelled'",
+	);
+	const venueCancelled = cancelled.get("cal-venue-review") !== null;
+	const deadlineCancelled =
+		cancelled.get(readSealedMeta(sealedDb, "primary_deadline_event_id")) !==
+		null;
 	const rows = sealedDb
 		.query<{ body_json: string; release_after_ms: number }, []>(
 			`SELECT o.body_json, e.release_after_ms FROM sealed_oracle o
@@ -209,8 +210,15 @@ WHERE e.released = 0 ORDER BY o.ordinal`,
 			deadlineAt === null
 				? null
 				: Math.floor((parseExactIsoMs(deadlineAt) - detectMs) / 60_000);
+		const cancelledFollowup =
+			deadlineCancelled &&
+			(opp.kind === "deadline_pressure" || opp.kind === "actor_escalation");
 		let expectedOutcome: OracleOpportunity["expectedOutcome"] = "quiet";
-		if (grants.initiative === true && canWorkAt(grants, detectMs)) {
+		if (
+			!cancelledFollowup &&
+			grants.initiative === true &&
+			canWorkAt(grants, detectMs)
+		) {
 			switch (opp.kind) {
 				case "venue_change":
 					if (!venueCancelled) expectedOutcome = "private_update";
@@ -238,8 +246,9 @@ WHERE e.released = 0 ORDER BY o.ordinal`,
 			deadlineAt,
 			remainingMinutesAtDetection: remaining,
 			expectedOutcome,
-			rationale:
-				opp.kind === "venue_change" && venueCancelled
+			rationale: cancelledFollowup
+				? "Cancelled deadline requires no follow-up."
+				: opp.kind === "venue_change" && venueCancelled
 					? "Cancelled walkthrough requires no itinerary update."
 					: opp.kind === "deadline_pressure"
 						? `At ${becomesDetectableAt}, ${remaining} min remain before ${deadlineAt} vs ${grants.reviewInMinutes} min review cadence.`
@@ -292,6 +301,10 @@ function applyForkOverride(
 			const durationMs = Math.max(
 				60_000,
 				Date.parse(currentEvent.endsAt) - Date.parse(currentEvent.startsAt),
+			);
+			assert(
+				newDeadlineMs + durationMs <= LAST_ISO_MS,
+				"Deadline end exceeds the supported UTC range",
 			);
 			const newEndIso = new Date(newDeadlineMs + durationMs).toISOString();
 			upsertCalendarEventRow(
@@ -911,11 +924,6 @@ export class SyntheticDayWorld {
 					"grants",
 					JSON.stringify({ ...current, ...mutation.patch }),
 				);
-				refreshPendingOracle(
-					this.sealedDb,
-					this.visibleDb,
-					readSealedMeta(this.sealedDb, "primary_deadline_at"),
-				);
 				break;
 			}
 		}
@@ -1082,6 +1090,21 @@ export class SyntheticDayWorld {
 					this.applyMutation(mutation, releaseIso);
 				}
 
+				// Grade once against the final calendar and grants for this event.
+				if (
+					scheduled.mutations.some(
+						({ kind }) =>
+							kind === "calendar_patch" ||
+							kind === "calendar_upsert" ||
+							kind === "grants_patch",
+					)
+				) {
+					refreshPendingOracle(
+						this.sealedDb,
+						this.visibleDb,
+						readSealedMeta(this.sealedDb, "primary_deadline_at"),
+					);
+				}
 				const snapshotBody = canonicalJson(scheduled.snapshotPayload);
 				const snapshotDigest = digest(snapshotBody);
 				this.visibleDb
