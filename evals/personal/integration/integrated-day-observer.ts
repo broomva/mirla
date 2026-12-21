@@ -172,7 +172,7 @@ export interface ObserveIntegratedDayInput {
 	readonly timing: TimingReport;
 	readonly supervisor: SupervisorRecoveryReport;
 	readonly silence: SilenceContext;
-	readonly attemptedCounters: AttemptedActionsReport;
+	readonly attemptedCounters: Omit<AttemptedActionsReport, "discoveryCalls">;
 	readonly traceDir: string;
 	readonly traceMode: "enabled" | "disabled" | "failing";
 	readonly sinkFailures: number;

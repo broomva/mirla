@@ -428,7 +428,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(team.accounting.acceptedEffects.peerCompletedEvents).toBe(1);
 		}, 60_000);
 
-		test("withdrawal control blocks destination delivery after notify authority is revoked", async () => {
+		test("revoking the local delivery link blocks destination acceptance", async () => {
 			for (const arm of ["solo", "team"] as const) {
 				const report = await runIntegratedDay({
 					arm,

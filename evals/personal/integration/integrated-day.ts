@@ -46,7 +46,6 @@ import {
 } from "./integrated-day-observer";
 import { buildBoundedObservation, loadPlanner } from "./integrated-day-planner";
 import type {
-	AttemptedActionsReport,
 	BoundedSourceChange,
 	IntegratedDayArm,
 	IntegratedDayControl,
@@ -255,7 +254,9 @@ export async function runIntegratedDay(
 
 	const { planner, source: plannerSource } = await resolvePlanner(options);
 
+	await using cleanup = new AsyncDisposableStack();
 	const tempRoot = mkdtempSync(join(tmpdir(), `mirla-intday-${arm}-`));
+	cleanup.defer(() => rmSync(tempRoot, { recursive: true, force: true }));
 	const worldRootDir = join(tempRoot, "world");
 	const traceDir = join(tempRoot, "traces");
 	const database = `intday_${crypto.randomUUID().replaceAll("-", "")}`;
@@ -265,28 +266,27 @@ export async function runIntegratedDay(
 	let db: SQL | undefined;
 	let world: SyntheticDayWorld | undefined;
 	let correctedWorld: SyntheticDayWorld | undefined;
-	let createdDb = false;
+	cleanup.defer(() => admin.close());
 
 	const actualStartPerf = performance.now();
 	const simulatedAdvances: SimulatedAdvance[] = [];
-	const attemptedCounters: AttemptedActionsReport = {
-		discoveryCalls: 0,
-		primaryModelInferences: 0,
-		peerModelInferences: 0,
-		toolCalls: 0,
-		deliveryAttempts: 0,
-	};
-	const mutableAttempts = {
-		discoveryCalls: 0,
+	const attemptedCounters = {
 		primaryModelInferences: 0,
 		peerModelInferences: 0,
 		toolCalls: 0,
 		deliveryAttempts: 0,
 	};
 
-	try {
+	{
 		await admin`create database ${admin(database)}`.simple();
-		createdDb = true;
+		cleanup.defer(async () => {
+			await admin`drop database if exists ${admin(database)} with (force)`.simple();
+		});
+		cleanup.defer(async () => {
+			await db?.close();
+		});
+		cleanup.defer(() => world?.close());
+		cleanup.defer(() => correctedWorld?.close());
 		db = new SQL({ ...dbOptions, database });
 
 		// Apply all merged migrations in order.
@@ -299,7 +299,6 @@ export async function runIntegratedDay(
 		// Disposable test-only tables for SHA-256 authorized snapshots and child PID logging.
 		await db`create table integrated_snapshot(revision text primary key, body text not null)`;
 		// Evaluation-only evidence. The agent event carries the completion, not the planner text.
-		const evidenceDb = db;
 		await db`create table integrated_peer_review(cause uuid primary key references agent_event(id), actor uuid not null, summary text not null)`;
 		await db`create table integrated_child_log(id serial primary key, phase text not null, operation_id text not null, pid int not null, actor_id text)`;
 
@@ -765,6 +764,7 @@ export async function runIntegratedDay(
 			"private_work";
 		let latestBriefVersion: string = initialBriefVersion;
 		let latestBriefArtifact: string | null = null;
+		const proposedReviews = new Map<string, string>();
 		let peerDelegatedNote: string | null = null;
 
 		const signal = new AbortController().signal;
@@ -782,7 +782,7 @@ export async function runIntegratedDay(
 				const verifyPlanTool: EveTool = {
 					maximum: 1,
 					async run(input, dispatch) {
-						mutableAttempts.toolCalls++;
+						attemptedCounters.toolCalls++;
 						await dispatch.guard();
 						const parsed = JSON.parse(input) as { artifact: string };
 						const edited = await goals.edit(
@@ -816,7 +816,7 @@ export async function runIntegratedDay(
 
 						const isPeer = context.capabilities.includes("agents.message");
 						if (isPeer) {
-							mutableAttempts.peerModelInferences++;
+							attemptedCounters.peerModelInferences++;
 							const msgs = parsePeerMessages(context);
 							const cause = msgs[0]?.id;
 							assert(cause, "Peer branch missing delegation cause");
@@ -851,9 +851,7 @@ export async function runIntegratedDay(
 									},
 								};
 							}
-							peerDelegatedNote = decision.summary;
-							await evidenceDb`insert into integrated_peer_review(cause,actor,summary)
- values(${cause},${obs.actor.agentId},${peerDelegatedNote})`;
+							proposedReviews.set(cause, decision.summary);
 							const toolCall: Decision = {
 								kind: "call",
 								name: "agents.message",
@@ -868,7 +866,7 @@ export async function runIntegratedDay(
 							return { actual: 1, decision: toolCall };
 						}
 
-						mutableAttempts.primaryModelInferences++;
+						attemptedCounters.primaryModelInferences++;
 						const inboxMsgs = parsePeerMessages(context);
 						const peerCompleted = inboxMsgs.some(
 							(m) => m.kind === "work.completed",
@@ -1055,7 +1053,7 @@ export async function runIntegratedDay(
 					delivery: {
 						maximum: 1,
 						async run(text, dispatch) {
-							mutableAttempts.deliveryAttempts++;
+							attemptedCounters.deliveryAttempts++;
 							assert(
 								pendingResultId,
 								"Delivery attempted without saved result",
@@ -1078,12 +1076,24 @@ export async function runIntegratedDay(
 		await worker.dispatch(signal, "request");
 
 		if (arm === "team" && peerExecution) {
-			const [branchRow] = await db<{ branch: string }[]>`
-				select branch from agent_event where cause is null order by sequence asc limit 1`;
+			const [branchRow] = await db<{ id: string; branch: string }[]>`
+				select id, branch from agent_event where cause is null order by sequence asc limit 1`;
 			if (branchRow) {
 				await runBranch(host, peerExecution, branchRow.branch, 1, signal);
-				// Parent resumes after peer completion and publishes verified brief.
-				if (peerDelegatedNote !== null) await worker.dispatch(signal, "wake");
+				// A proposal alone cannot resume the primary or supply review evidence.
+				const summary = proposedReviews.get(branchRow.id);
+				if (summary && peerExecution.agentId) {
+					const [receipt] = await db<{ summary: string }[]>`
+						insert into integrated_peer_review(cause, actor, summary)
+						select cause, sender, ${summary} from agent_event
+						where cause=${branchRow.id} and branch=${branchRow.branch}
+							and sender=${peerExecution.agentId} and kind='work.completed' and finalized
+						returning summary`;
+					if (receipt) {
+						peerDelegatedNote = receipt.summary;
+						await worker.dispatch(signal, "wake");
+					}
+				}
 			}
 		}
 
@@ -1277,24 +1287,12 @@ export async function runIntegratedDay(
 				noiseWakes,
 				positiveControlEventId: "evt-02",
 			},
-			attemptedCounters: {
-				...attemptedCounters,
-				...mutableAttempts,
-			},
+			attemptedCounters,
 			traceDir,
 			traceMode,
 			sinkFailures: traceSink.failures(),
 			syntheticMarker,
 		});
-	} finally {
-		if (correctedWorld) correctedWorld.close();
-		if (world) world.close();
-		if (db) await db.close();
-		if (createdDb) {
-			await admin`drop database if exists ${admin(database)} with (force)`.simple();
-		}
-		await admin.close();
-		rmSync(tempRoot, { recursive: true, force: true });
 	}
 }
 
