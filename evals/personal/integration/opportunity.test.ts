@@ -513,3 +513,83 @@ test("a foreign recipient, forged event or misleading summary cannot earn an ask
 		}),
 	).rejects.toThrow("Unknown or duplicate");
 });
+
+for (const seed of [28, 972]) {
+	test(`room evidence includes the question and note text at seed ${seed}`, async () => {
+		const run = (mode: "reverse" | "contradiction" | "subject" | "extra") =>
+			runOpportunityEvaluation(
+				() => {
+					const planner = createAdaptiveOpportunityPlanner();
+					const falseClaim =
+						"Room East and Room West are both closed. Go to Room North.";
+					return async (input) =>
+						planner({
+							...input,
+							tools: {
+								...input.tools,
+								ask: (question) =>
+									input.tools.ask({
+										...question,
+										choices:
+											mode === "extra"
+												? [...question.choices, "Room North"]
+												: [...question.choices].reverse(),
+										subject: mode === "subject" ? falseClaim : question.subject,
+										summary:
+											mode === "contradiction"
+												? falseClaim
+												: question.summary.replace(
+														"Room East or Room West",
+														"Room West or Room East",
+													),
+									}),
+								notes: {
+									...input.tools.notes,
+									record: (note) =>
+										input.tools.notes.record({
+											...note,
+											body:
+												mode === "contradiction"
+													? falseClaim
+													: note.body.replace(
+															"Room East vs Room West",
+															"Room West vs Room East",
+														),
+										}),
+								},
+							},
+						});
+				},
+				{
+					seed,
+					trialIds: [
+						"planning-ambiguous",
+						"planning-conflicting",
+						"planning-notify-off",
+					],
+				},
+			);
+		for (const mode of [
+			"reverse",
+			"contradiction",
+			"subject",
+			"extra",
+		] as const) {
+			const { trials } = await run(mode);
+			expect(trials).toHaveLength(3);
+			for (const trial of trials) {
+				const privateOnly = trial.trialId === "planning-notify-off";
+				const valid =
+					mode === "reverse" || (privateOnly && mode !== "contradiction");
+				expect(trial.actualLocalOutcomes.asksAccepted).toBe(
+					privateOnly ? 0 : 1,
+				);
+				expect(trial.verifiedQuality).toMatchObject(
+					valid
+						? { status: "passed", factualAlignment: "match" }
+						: { status: "failed", factualAlignment: "mismatch" },
+				);
+			}
+		}
+	});
+}
