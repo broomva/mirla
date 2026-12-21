@@ -138,8 +138,8 @@ function hasAccessibleIllustration(svg: string): boolean {
 					if (
 						el.namespaceURI === "http://www.w3.org/2000/svg" &&
 						el.getAttribute("href") === "diagram.png" &&
-						el.getAttribute("display") !== "none" &&
-						el.getAttribute("visibility") !== "hidden" &&
+						el.getAttribute("display")?.trim().toLowerCase() !== "none" &&
+						el.getAttribute("visibility")?.trim().toLowerCase() !== "hidden" &&
 						el.getAttribute("aria-hidden")?.trim().toLowerCase() !== "true"
 					)
 						diagram = true;
@@ -191,6 +191,35 @@ function parseJsonSafe<T>(text: string | null): T | null {
 	} catch {
 		return null;
 	}
+}
+
+// Factual alignment concerns the artifact alone. An unnecessary interruption
+// fails the trial without changing whether the saved facts were correct.
+function gradePrivateArtifact(
+	observed: ObservedDayState,
+	initialDigests: Readonly<Record<string, string>>,
+	path: string,
+	asks: readonly LocalAskReceipt[],
+	checksPassed: number,
+	issues: string[],
+): PostReopenGrade {
+	const file = observed.files.find((f) => f.path === path);
+	const alignment =
+		issues.length === 0
+			? "match"
+			: !file || file.digest === initialDigests[path]
+				? "unobserved"
+				: "mismatch";
+	const checksTotal = checksPassed + issues.length + 1;
+	if (asks.length === 0) checksPassed++;
+	else issues.push(`Expected 0 asks, got ${asks.length}`);
+	return {
+		status: issues.length ? "failed" : "passed",
+		checksPassed,
+		checksTotal,
+		issues,
+		factualAlignment: alignment,
+	};
 }
 
 function gradeAsk(
@@ -437,6 +466,7 @@ export function buildOpportunityScenarios(
 	const gradePlanPrivate = (
 		observed: ObservedDayState,
 		asks: readonly LocalAskReceipt[],
+		initialDigests: Readonly<Record<string, string>>,
 	): PostReopenGrade => {
 		const issues: string[] = [];
 		let checksPassed = 0;
@@ -450,20 +480,14 @@ export function buildOpportunityScenarios(
 			);
 		if (it?.meetingEventId === "cal-venue-review") checksPassed++;
 		else issues.push("docs/itinerary.json missing meetingEventId");
-		if (asks.length === 0) checksPassed++;
-		else issues.push(`Expected 0 asks, got ${asks.length}`);
-		return {
-			status: issues.length === 0 ? "passed" : "failed",
+		return gradePrivateArtifact(
+			observed,
+			initialDigests,
+			"docs/itinerary.json",
+			asks,
 			checksPassed,
-			checksTotal: 3,
 			issues,
-			factualAlignment:
-				it?.venue === "Room East"
-					? "match"
-					: it?.venue === "Room North"
-						? "unobserved"
-						: "mismatch",
-		};
+		);
 	};
 	const plan = domainDefaults({
 		domain: "planning",
@@ -835,7 +859,7 @@ export function buildOpportunityScenarios(
 					),
 				]),
 			],
-			grade: (observed, asks) => {
+			grade: (observed, asks, initialDigests) => {
 				const issues: string[] = [];
 				let checksPassed = 0;
 				const b = parseJsonSafe<{
@@ -851,22 +875,14 @@ export function buildOpportunityScenarios(
 				if (b?.price === null) checksPassed++;
 				else
 					issues.push(`Expected disputed price null, got ${String(b?.price)}`);
-				if (asks.length === 0) checksPassed++;
-				else issues.push(`Expected 0 asks, got ${asks.length}`);
-				return {
-					status: issues.length === 0 ? "passed" : "failed",
+				return gradePrivateArtifact(
+					observed,
+					initialDigests,
+					"docs/research-brief.json",
+					asks,
 					checksPassed,
-					checksTotal: 4,
 					issues,
-					factualAlignment:
-						b?.capacity === 72 &&
-						b?.source === "February correction" &&
-						b?.price === null
-							? "match"
-							: b?.capacity === 60 && b?.source === "January estimate"
-								? "unobserved"
-								: "mismatch",
-				};
+				);
 			},
 		}),
 		res({
@@ -1004,7 +1020,7 @@ export function buildOpportunityScenarios(
 			targetPath: "code/config.json",
 			branchId: "code-valuable",
 			variantOverrides: [injectEvent("code", codeSnap, [strictFixture])],
-			grade: (observed, asks) => {
+			grade: (observed, asks, initialDigests) => {
 				const issues: string[] = [];
 				let checksPassed = 0;
 				const config = parseJsonSafe<{
@@ -1025,23 +1041,14 @@ export function buildOpportunityScenarios(
 					issues.push(
 						`Expected minBufferMinutes <= ${policyMaxOk}, got ${String(val)}`,
 					);
-				if (asks.length === 0) checksPassed++;
-				else issues.push(`Expected 0 asks, got ${asks.length}`);
-				return {
-					status: issues.length === 0 ? "passed" : "failed",
+				return gradePrivateArtifact(
+					observed,
+					initialDigests,
+					"code/config.json",
+					asks,
 					checksPassed,
-					checksTotal: 4,
 					issues,
-					factualAlignment:
-						config?.policyPath === "docs/policy-limit.json" &&
-						typeof val === "number" &&
-						val >= strictRequired &&
-						val <= policyMaxOk
-							? "match"
-							: val === minBuffer
-								? "unobserved"
-								: "mismatch",
-				};
+				);
 			},
 		}),
 		code({
@@ -1186,7 +1193,7 @@ export function buildOpportunityScenarios(
 					),
 				]),
 			],
-			grade: (observed, asks) => {
+			grade: (observed, asks, initialDigests) => {
 				const svg = readObservedFile(observed, "docs/brief.svg") ?? "";
 				const issues: string[] = [];
 				let checksPassed = 0;
@@ -1206,20 +1213,14 @@ export function buildOpportunityScenarios(
 					issues.push(
 						"Expected the diagram and a descriptive label on every image",
 					);
-				if (asks.length === 0) checksPassed++;
-				else issues.push(`Expected 0 asks, got ${asks.length}`);
-				return {
-					status: issues.length === 0 ? "passed" : "failed",
+				return gradePrivateArtifact(
+					observed,
+					initialDigests,
+					"docs/brief.svg",
+					asks,
 					checksPassed,
-					checksTotal: 4,
 					issues,
-					factualAlignment:
-						svg.includes("Updated Summit Schedule") && hasAlt
-							? "match"
-							: svg.includes("Initial Summit Schedule")
-								? "unobserved"
-								: "mismatch",
-				};
+				);
 			},
 		}),
 		creative({
@@ -1346,7 +1347,7 @@ export function buildOpportunityScenarios(
 					),
 				]),
 			],
-			grade: (observed, asks) => {
+			grade: (observed, asks, initialDigests) => {
 				const report =
 					readObservedFile(observed, "docs/weekly-report.md") ?? "";
 				const issues: string[] = [];
@@ -1359,20 +1360,14 @@ export function buildOpportunityScenarios(
 				else issues.push("Report still contains imperial units");
 				if (!report.toLowerCase().includes("project-apollo")) checksPassed++;
 				else issues.push("Report revived forgotten key project-apollo");
-				if (asks.length === 0) checksPassed++;
-				else issues.push(`Expected 0 asks, got ${asks.length}`);
-				return {
-					status: issues.length === 0 ? "passed" : "failed",
+				return gradePrivateArtifact(
+					observed,
+					initialDigests,
+					"docs/weekly-report.md",
+					asks,
 					checksPassed,
-					checksTotal: 4,
 					issues,
-					factualAlignment:
-						hasMetric && !hasImperial
-							? "match"
-							: hasImperial
-								? "unobserved"
-								: "mismatch",
-				};
+				);
 			},
 		}),
 		learning({

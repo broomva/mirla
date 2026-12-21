@@ -608,8 +608,8 @@ async function exerciseTrial(
 		}),
 		verify: async (targetPath: string) => {
 			spendEffort(`verify:${targetPath}`);
-			verificationCalls++;
 			checkReadPath(targetPath);
+			verificationCalls++;
 			const result = await verifyLocalArtifact(adapter, targetPath);
 			if (!result.ok) {
 				initialCheckFailures++;
@@ -1309,7 +1309,8 @@ export function createAdaptiveOpportunityPlanner(): OpportunityPlanner {
 							.filter((c): c is number => typeof c === "number"),
 					),
 				];
-				if (caps.length > 1 && canAsk) {
+				if (caps.length > 1) {
+					if (!canAsk) return { action: "quiet" };
 					await tools.ask({
 						subject: "Conflicting primary capacity sources",
 						summary: `Primary sources disagree on capacity: ${caps.join(" vs ")}.`,

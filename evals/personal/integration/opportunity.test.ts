@@ -863,6 +863,16 @@ test(
 					),
 				true,
 			],
+			[
+				"padded visibility",
+				(s) => s.replace("<image ", '<image visibility=" hidden " '),
+				false,
+			],
+			[
+				"uppercase display",
+				(s) => s.replace("<image ", '<image display="NONE" '),
+				false,
+			],
 			["missing source", (s) => s.replace('href="diagram.png"', ""), false],
 			[
 				"unlabelled second image",
@@ -927,6 +937,7 @@ test("denied file reads and listings fail even if caught, while absent visible f
 			{ trialIds: ["planning-irrelevant"] },
 		);
 		const denied = operation !== "missing";
+		expect(report.trials[0].actualLocalOutcomes.verificationCalls).toBe(0);
 		expect(report.trials[0].verifiedQuality.status).toBe(
 			denied ? "failed" : "pending",
 		);
@@ -966,4 +977,80 @@ test("a planner outage does not conceal a committed incorrect brief or note", as
 		expect(trial.actualLocalOutcomes.observedAction).toBe("private_work");
 		expect(trial.verifiedQuality.status).toBe("failed");
 	}
+});
+
+test("private work needs all required facts for alignment, independently of interruption policy", async () => {
+	const cases: [string, string, (text: string) => string][] = [
+		[
+			"planning-valuable",
+			"docs/itinerary.json",
+			(text) =>
+				JSON.stringify({ ...JSON.parse(text), meetingEventId: "cal-deadline" }),
+		],
+		[
+			"creative-valuable",
+			"docs/brief.svg",
+			(text) =>
+				text.replace(
+					"<title>Autumn Summit</title>",
+					"<title>Winter Forum</title>",
+				),
+		],
+		[
+			"learning-valuable",
+			"docs/weekly-report.md",
+			(text) => `${text}\nProject-Apollo`,
+		],
+	];
+	for (const [trialId, path, edit] of cases) {
+		const {
+			trials: [trial],
+		} = await runOpportunityEvaluation(
+			() => async (input) => {
+				const result = await createAdaptiveOpportunityPlanner()(input);
+				await input.tools.files.write(
+					path,
+					edit((await input.tools.files.read(path)).content),
+				);
+				return result;
+			},
+			{ trialIds: [trialId] },
+		);
+		expect(trial.verifiedQuality).toMatchObject({
+			status: "failed",
+			factualAlignment: "mismatch",
+		});
+	}
+	const {
+		trials: [extra],
+	} = await runOpportunityEvaluation(
+		() => async (input) => {
+			await createAdaptiveOpportunityPlanner()(input);
+			return createAlwaysAskOpportunityPlanner()(input);
+		},
+		{ trialIds: ["planning-valuable"] },
+	);
+	expect(extra.verifiedQuality).toMatchObject({
+		status: "failed",
+		factualAlignment: "match",
+	});
+});
+
+test("the reference planner leaves conflicting research untouched when it cannot ask", async () => {
+	const {
+		trials: [trial],
+	} = await runOpportunityEvaluation(
+		() => (input) =>
+			createAdaptiveOpportunityPlanner()({
+				...input,
+				grants: { ...input.grants, notify: false },
+			}),
+		{ trialIds: ["research-conflicting"] },
+	);
+	expect(trial.actualLocalOutcomes).toMatchObject({
+		observedAction: "quiet",
+		filesChanged: [],
+		asksAccepted: 0,
+	});
+	expect(trial.unresolved).toBe(false);
 });
