@@ -560,10 +560,7 @@ export function buildArmEconomicsReport(
 			const seenCount = (callsPerTaskAndTool.get(sig) ?? 0) + 1;
 			callsPerTaskAndTool.set(sig, seenCount);
 			let repeated = seenCount > 1;
-			if (repeated) {
-				duplicateToolCalls++;
-				duplicateCallSignatures.push(sig);
-			}
+			if (repeated) duplicateToolCalls++;
 			if (READ_CAPABILITIES.has(call.name)) {
 				const readCount = (readCallsByCapability.get(call.name) ?? 0) + 1;
 				readCallsByCapability.set(call.name, readCount);
@@ -572,7 +569,10 @@ export function buildArmEconomicsReport(
 					repeated = true;
 				}
 			}
-			if (repeated) repeatedCalls++;
+			if (repeated) {
+				repeatedCalls++;
+				duplicateCallSignatures.push(sig);
+			}
 		}
 
 		for (const op of trace.effects.operations) {
@@ -749,11 +749,12 @@ export function buildArmEconomicsReport(
 			bucket.status === "known" ? bucket.knownSettledCost : null;
 	}
 
-	// Recovery cost across recovered operations.
+	// Count all recoveries, but sum only the selected billing resource.
 	let recoveryCostKnown = true;
 	let recoveryCostSum = 0;
 	for (const opId of recoveredOps) {
 		const row = ledgerByOp.get(opId);
+		if (row && row.resource !== conditions.resource) continue;
 		if (row?.state === "cancelled" && !row.invalid) continue;
 		if (row?.state !== "settled" || row.spent === null || row.invalid) {
 			recoveryCostKnown = false;

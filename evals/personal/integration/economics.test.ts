@@ -533,6 +533,60 @@ describe("economics accounting and comparison invariants (service-free)", () => 
 		expect(report.duplicateWork.repeatedOperationsInTraces).toBe(1);
 	});
 
+	test("recovery costs keep units separate and repeated reads identify the later task", () => {
+		const report = buildArmEconomicsReport({
+			strategy: "temporary_worker",
+			conditions: BASE_CONDITIONS,
+			rootTaskId: "task-root",
+			traces: ["task-root", "task-child"].map((taskId, i) =>
+				makeTrace({
+					taskId,
+					turnId: `turn-${i}`,
+					recovery: true,
+					lookups: [
+						{
+							operationId: taskId,
+							status: "verified",
+							actual: 1,
+							durationMs: 1,
+						},
+					],
+					toolCalls: [
+						{
+							operationId: taskId,
+							name: "report.read",
+							kind: "tool",
+							status: "succeeded",
+							durationMs: 1,
+							maximum: 1,
+							actual: 1,
+							guardPassed: "yes",
+							evidencePresent: true,
+							artifactPresent: false,
+							checkDiscrepancy: null,
+						},
+					],
+				}),
+			),
+			ledgerRows: [
+				makeLedgerRow({ operationId: "task-root" }),
+				makeLedgerRow({
+					operationId: "task-child",
+					taskId: "task-child",
+					resource: "toolCalls",
+				}),
+			],
+			verifiedOutcome: mkArm("solo", 1, true, 1).verifiedOutcome,
+		});
+		expect(report.recovery.recoveredOperations).toBe(2);
+		expect(report.recovery.recoveryCost).toBe(1);
+		expect(report.duplicateWork.duplicateToolCalls).toBe(0);
+		expect(report.duplicateWork.repeatedCalls).toBe(1);
+		expect(report.duplicateWork.duplicateCallSignatures).toEqual([
+			"task-child:report.read",
+		]);
+	});
+
 	test("a verified cancellation releases the reserve without a charge", () => {
 		const operationId = "cancelled";
 		for (const invalid of [false, true]) {
