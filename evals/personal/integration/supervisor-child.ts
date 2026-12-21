@@ -16,7 +16,12 @@ import { type Execution, ExecutionDenied } from "../../../packages/identity";
 import type { Decision } from "../../../packages/runtime";
 import { pickupDecision } from "./agent-owner";
 import { decodeDecision, MissingDecision } from "./initiative-decision";
-import { applyReview, type ReviewUpdate, validReview } from "./review-event";
+import {
+	applyReview,
+	matchesReviewSnapshot,
+	type ReviewUpdate,
+	validReview,
+} from "./review-event";
 
 export type DiscoveryChildConfig = {
 	mode: "discovery";
@@ -121,7 +126,7 @@ function createDiscoverySession(db: SQL, config: DiscoveryChildConfig) {
 									config.experiment.reviewEvent.key,
 									active,
 								) ||
-								active.signature !== JSON.parse(input.body).reviewSignature
+								!matchesReviewSnapshot(input.body, active)
 							)
 								return null;
 						}

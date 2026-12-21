@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { signReview, validReview } from "./review-event";
+import { digest } from "../../../packages/sandbox";
+import { matchesReviewSnapshot, signReview, validReview } from "./review-event";
 import {
 	type ReviewTrial,
 	runReviewReconsideration,
@@ -48,6 +49,8 @@ for (const trial of Object.keys(scenarios) as ReviewTrial[])
 					? "pending"
 					: "complete",
 				versions: calls === 2 ? [1, 2] : [1],
+				budgetBlocked: trial === "budget",
+				noticeVersion: notices ? 3 : null,
 				projected: calls === 2 || trial === "budget",
 				active: trial !== "expired",
 				restarts: trial === "restart" ? 1 : 0,
@@ -90,9 +93,22 @@ test("a review update binds its authority, original facts, value and version", (
 		executionId: "synthetic",
 	};
 	const key = randomBytes(32).toString("hex");
-	const update = { base: "hold", minutes: 90, version: 2 };
+	const update = {
+		base: digest(JSON.stringify({ minutesLeft: 60 })),
+		minutes: 90,
+		version: 2,
+	};
 	const event = { ...update, signature: signReview(source, key, update) };
 	expect(validReview(source, key, event)).toBe(true);
+	for (const bad of ["", "zz".repeat(32), `${key}00`])
+		expect(validReview(source, bad, event)).toBe(false);
+	for (const minutesLeft of [60, 61])
+		expect(
+			matchesReviewSnapshot(
+				JSON.stringify({ minutesLeft, reviewSignature: event.signature }),
+				event,
+			),
+		).toBe(minutesLeft === 60);
 	for (const field of [
 		"personId",
 		"workspaceId",

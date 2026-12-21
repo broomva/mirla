@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import type { SQL } from "bun";
 import type { Execution } from "../../../packages/identity";
 import { digest } from "../../../packages/sandbox";
@@ -10,11 +10,14 @@ export type ReviewUpdate = {
 	version: number;
 	signature: string;
 };
+const hex32 = (s: unknown): s is string =>
+	typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
 export function signReview(
 	source: Execution,
 	key: string,
 	update: Omit<ReviewUpdate, "signature">,
 ) {
+	if (!hex32(key)) throw Error("Invalid review key");
 	return createHmac("sha256", Buffer.from(key, "hex"))
 		.update(
 			JSON.stringify([
@@ -37,7 +40,12 @@ export function validReview(
 	event: ReviewUpdate,
 ) {
 	return (
-		event.signature === signReview(source, key, event) &&
+		hex32(key) &&
+		hex32(event.signature) &&
+		timingSafeEqual(
+			Buffer.from(event.signature, "hex"),
+			Buffer.from(signReview(source, key, event), "hex"),
+		) &&
 		Number.isSafeInteger(event.version) &&
 		event.version > 1 &&
 		(event.minutes === null ||
@@ -58,4 +66,12 @@ export async function applyReview(
 			await tx`update outreach_review set minutes=${event.minutes},version=${event.version},signature=${event.signature} where person=${source.personId} and version=${event.version - 1} and base=${event.base} returning version`;
 		return !!changed;
 	});
+}
+
+export function matchesReviewSnapshot(body: string, review: ReviewUpdate) {
+	const { reviewSignature, ...facts } = JSON.parse(body);
+	return (
+		reviewSignature === review.signature &&
+		digest(JSON.stringify(facts)) === review.base
+	);
 }

@@ -38,7 +38,11 @@ const INITIAL_EXPOSURE: PlannerInput = {
 
 const RECONSIDER_EXPOSURE = { ...INITIAL_EXPOSURE, reviewIn: 90 };
 
-async function runLaterWithPlanner(name: string, decideBody: string) {
+async function runWithPlanner(
+	name: string,
+	decideBody: string,
+	trial: "later" | "forged" = "later",
+) {
 	const dir = mkdtempSync(join(tmpdir(), "mirla-review-reconsider-ctrl-"));
 	const plannerModule = join(dir, `${name}.ts`);
 	const logPath = join(dir, "invocations.jsonl");
@@ -52,7 +56,7 @@ export async function decide(input) {
 }`;
 	try {
 		writeFileSync(plannerModule, source, "utf8");
-		const report = await runReviewReconsideration("later", plannerModule);
+		const report = await runReviewReconsideration(trial, plannerModule);
 		const lines = existsSync(logPath)
 			? readFileSync(logPath, "utf8").trim().split(LF).filter(Boolean)
 			: [];
@@ -80,7 +84,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	"A38/A31 review reconsideration injectable planner controls",
 	() => {
 		test("always-ask fences stale first proposal and delivers one notice on reconsideration", async () => {
-			const { report, invocations } = await runLaterWithPlanner(
+			const { report, invocations } = await runWithPlanner(
 				"always-ask",
 				"return { note: null, ask: input.choices, notify: true as const };",
 			);
@@ -98,8 +102,29 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			});
 		}, 30_000);
 
+		test("a rejected update cannot own a notice from the unchanged original decision", async () => {
+			const { report, invocations } = await runWithPlanner(
+				"ask-original",
+				"return {note:null,ask:input.choices,notify:true};",
+				"forged",
+			);
+			expectExposures(invocations, [INITIAL_EXPOSURE]);
+			expect(report).toMatchObject({
+				calls: 1,
+				verified: false,
+				noticeVersion: 2,
+				projected: false,
+				gate: "notified",
+				notices: [FIXED_LOCAL_NOTICE],
+				versions: [1],
+				spent: 1,
+				held: 0,
+				evidence: "pending",
+			});
+		}, 30000);
+
 		test("always-silent delivers zero notices across both decisions", async () => {
-			const { report, invocations } = await runLaterWithPlanner(
+			const { report, invocations } = await runWithPlanner(
 				"always-silent",
 				"return { note: null };",
 			);
@@ -117,7 +142,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 		}, 30_000);
 
 		test("throwing on second decision delivers zero notices and retains unknown held unit", async () => {
-			const { report, invocations } = await runLaterWithPlanner(
+			const { report, invocations } = await runWithPlanner(
 				"throws-on-second",
 				[
 					"if (callIndex === 1) {",
@@ -140,7 +165,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 		}, 30_000);
 
 		test("throwing on first decision stops after one call with no retry", async () => {
-			const { report, invocations } = await runLaterWithPlanner(
+			const { report, invocations } = await runWithPlanner(
 				"throws-on-first",
 				'throw new Error("Synthetic planner failure on initial decision");',
 			);

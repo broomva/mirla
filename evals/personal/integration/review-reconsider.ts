@@ -216,10 +216,18 @@ where w.agent_id=${source.agentId} order by w.version`;
 				review.version === 2 &&
 				validReview(source, ownerKey, review);
 			assert.equal(authenticated, verified);
+			// A rejected update leaves the original preference in force.
+			const current =
+				review?.version === 1 && !second
+					? rows[0]
+					: second && authenticated
+						? rows[1]
+						: undefined;
 			if (counts.requests) {
+				assert(current);
 				const [request] = await audit`select * from worker_owner_decision`;
-				assert.equal(request.batch, rows[1]?.batch);
-				assert.equal(request.revision, second?.id);
+				assert.equal(request.batch, current.batch);
+				assert.equal(request.revision, current.revision);
 				assert.equal(request.owner_id, "owner");
 				assert.deepEqual(request.choices, facts.choices);
 				assert.equal(
@@ -229,12 +237,10 @@ where w.agent_id=${source.agentId} order by w.version`;
 			}
 			assert(counts.calls <= 2 && receipts.length <= 1 && counts.requests <= 1);
 			for (const receipt of receipts) {
-				const row = rows[1];
+				const row = current;
 				assert(
 					row &&
-						second &&
-						row.version === 3 &&
-						row.revision === second.id &&
+						row.revision === (second?.id ?? base) &&
 						row.state === "done" &&
 						row.proposal === "ask" &&
 						review.active,
@@ -242,7 +248,7 @@ where w.agent_id=${source.agentId} order by w.version`;
 				assert.equal(receipt.operation_id, row.operation);
 				assert.equal(receipt.batch, row.batch);
 				assert.equal(receipt.revision, row.revision);
-				assert.equal(receipt.version, 3);
+				assert.equal(receipt.version, row.version);
 				assert.equal(receipt.link, link.link_id);
 				assert.equal(receipt.channel, "local");
 				assert.equal(
@@ -253,6 +259,16 @@ where w.agent_id=${source.agentId} order by w.version`;
 				assert.equal(receipt.agent_id, direct.agentId);
 				assert.equal(receipt.suggestion_person, "owner");
 			}
+			const [budgetProof] =
+				second && final.lastStatus === "budget"
+					? await audit`select w.batch from worker_discovery w
+join personal_batch b on b.id=w.batch and b.claimed
+join personal_evidence e on e.batch=b.id and e.subscription=b.subscription and e.version=w.version
+join personal_change c on c.event_id=w.revision and c.version=w.version and c.resource='holds' and c.source=${source.sourceId}
+join billing_balances a on a.kind='person' and a.owner_id=c.person_id and a.resource='tokens'
+where w.version=3 and w.revision=${second.id} and w.state='ready' and w.operation is null and w.agent_id=${source.agentId}
+and a.ceiling=1 and a.available=0 and a.spent=1 and a.reserved=0`
+					: [];
 			const joined =
 				rows.length === counts.calls &&
 				counts.charges === counts.calls &&
@@ -290,11 +306,11 @@ where w.agent_id=${source.agentId} order by w.version`;
 				evidence:
 					known &&
 					authenticated &&
-					(!second || rows.length === 2 || final.lastStatus === "budget") &&
+					(!second || rows.length === 2 || !!budgetProof) &&
 					rows.every((row, i) => {
 						const gate = i === 0 ? initial.lastStatus : final.lastStatus;
-						const request = i === 1 && counts.requests === 1;
-						const receipt = i === 1 && receipts.length === 1;
+						const request = row === current && counts.requests === 1;
+						const receipt = row === current && receipts.length === 1;
 						if (gate === "limited")
 							return (
 								row.state === "done" &&
@@ -323,6 +339,8 @@ where w.agent_id=${source.agentId} order by w.version`;
 				active: review?.active,
 				replay: replay.status,
 				projected: !!second,
+				budgetBlocked: !!budgetProof,
+				noticeVersion: receipts[0]?.version ?? null,
 			};
 		} finally {
 			await supervisor.stop();
