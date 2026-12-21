@@ -11,6 +11,7 @@ Start with Mirla alone. When a responsibility needs its own history, you can [cr
 **Status** · This is the design target. Individual components are under development. End-to-end operation and live use still require verification.
 
 - [Persistent agent behavior](docs/specs/personal-agent.md#persistent-agent-behavior) and [verification matrix](evals/personal/AGENTS.md#persistent-agent-verification)
+- [How to verify a changing synthetic day](docs/specs/personal-agent.md#integrated-autonomy) · [execution guide](docs/specs/execution-frameworks.md#replaying-a-changing-day) · [local controls and gaps](evals/personal/AGENTS.md#integrated-autonomy-checks)
 - [How we evaluate different kinds of work](docs/specs/personal-agent.md#evaluation-portfolio)
 - [Architecture and feature map](docs/specs/personal-agent.md)
 - [Eve integration proposal and framework audit](docs/specs/execution-frameworks.md)

@@ -10,6 +10,18 @@ At [1392aac](https://github.com/broomva/mirla/tree/1392aacc19c5ad1be4dcbca6b1d74
 
 This review used the [Eve 1.16.0 package](https://registry.npmjs.org/eve/1.16.0) and its bundled docs. The package requires Node 24 or newer. [Eve setup](https://eve.dev/docs/getting-started) recommends Node 26. Mirla pins Bun 1.4.5 and uses Bun SQL transactions and [Bun-specific hashing](../../packages/agents/index.ts). Before adoption check the stable tag, package age policy, peer ranges, runtime support, service status, data retention and pricing. Pin the compatible versions actually tested. Record the runtime and lockfile digest with the results.
 
+## Replaying a changing day
+
+Use the same [integrated autonomy contract](personal-agent.md#integrated-autonomy) for the Bun worker and a candidate execution framework. Start with the [local controls and open checks](../../evals/personal/AGENTS.md#integrated-autonomy-checks). Keep the simulation, execution host and observer separate.
+
+1. Freeze the revision, seed, clock mode, workload, identities, grants, resource ceilings and grader version. Prepare two isolated copies. Give the agent only authorized observations available at the current instant. Keep the future event stream, fault plan, answer keys and grading state outside its tools, prompts and memory.
+2. Advance the environment independently. Deliver signed changes or eligible due events through normal intake. Keep a timeline of opportunities even when intake produces no wake. Record the decision before applying permission and attention checks. An unavailable decision cannot establish deliberate silence.
+3. Stop the worker after intake and again during an operation in separate runs. A bounded local supervisor should reconstruct pending work, respect backoff and cancellation, and reconcile any uncertain effect before retry. Verify concurrent work can still progress. End every child and close the disposable store on exit.
+4. Reopen the destination, private results and [billing receipts](../../packages/observability/README.md#receipts) independently. Join allowlisted local evlog events by opaque operation and parent identifiers. A trace can locate an attempt. Only destination evidence establishes acceptance and only the ledger establishes spend. Keep missing traces visible and repeat with logging disabled or failing. Exclude message text, model inputs, tool payloads and raw errors. Leave network export off.
+5. Change one deadline, preference or grant and replay the fork. Compare each family and horizon against the frozen control under matched resources. Restore the original configuration and verify rollback. Keep real elapsed measurements separate from simulated advances.
+
+This protocol requires no installed daemon, external delivery or provider account. A synthetic exercise cannot establish production readiness.
+
 ## One turn, one execution owner
 
 Start with a local Node host and a narrow authenticated boundary to Bun services. First run an isolated build and a no-effect request. Keep Bun transactions and private credentials on the service side. Cross the boundary with typed requests, opaque references and bounded results. A direct import needs a clean Node build and equivalent transaction and cancellation behavior first.
