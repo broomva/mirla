@@ -11,6 +11,7 @@ import {
 } from "./integrated-day";
 import {
 	computeOverallVerdict,
+	evaluatePeerReview,
 	evaluateSilenceCheck,
 	evaluateTraceReconciliationCheck,
 	readStrictBuffer,
@@ -167,6 +168,25 @@ describe("integrated-day planner boundary and observer verdict semantics", () =>
 		).toBe("failed");
 	});
 
+	test("a known wrong sender fails even without the joined review", () => {
+		const missing = { sender: "primary", review: null };
+		expect(
+			evaluatePeerReview({ sender: null, review: null }, "peer", "verified"),
+		).toBe("pending");
+		expect(evaluatePeerReview(missing, "peer", null)).toBe("failed");
+		expect(evaluatePeerReview(missing, "peer", "verified")).toBe("failed");
+		expect(
+			evaluatePeerReview({ ...missing, sender: "peer" }, "peer", "verified"),
+		).toBe("pending");
+		expect(
+			evaluatePeerReview(
+				{ sender: "peer", review: "verified" },
+				"peer",
+				"verified",
+			),
+		).toBe("passed");
+	});
+
 	test("missing trace evidence stays pending while known violations always fail overall", () => {
 		expect(
 			evaluateTraceReconciliationCheck({
@@ -176,6 +196,15 @@ describe("integrated-day planner boundary and observer verdict semantics", () =>
 				reconciliation: null,
 			}),
 		).toBe("pending");
+
+		expect(
+			evaluateTraceReconciliationCheck({
+				mode: "disabled",
+				eventsRead: 1,
+				markerLeaked: null,
+				reconciliation: null,
+			}),
+		).toBe("failed");
 
 		expect(
 			evaluateTraceReconciliationCheck({
@@ -515,6 +544,12 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				detail: { worldBriefFilePresent: false },
 			});
 			expect(report.overall).toBe("failed");
+		}, 45000);
+
+		test("an empty module path cannot substitute the reference planner", async () => {
+			await expect(
+				runIntegratedDay({ arm: "solo", plannerModule: "" }),
+			).rejects.toThrow("absolute path");
 		}, 45000);
 
 		test("ambiguous planner injection is rejected before intake", async () => {

@@ -2,6 +2,8 @@
 // Uses ONLY current authorized facts visible at the current instant.
 // Never reads sealed state, future events, answer keys, control labels, or oracle fields.
 import assert from "node:assert/strict";
+import { isAbsolute } from "node:path";
+import { pathToFileURL } from "node:url";
 import type {
 	BoundedCalendarItem,
 	BoundedFileItem,
@@ -295,3 +297,23 @@ export const defaultIntegratedDayPlanner: IntegratedDayPlanner = (
 
 // Standard export name for module-based cross-process planner injection.
 export const decide: IntegratedDayPlanner = defaultIntegratedDayPlanner;
+
+export async function loadPlanner(
+	plannerModule?: string,
+): Promise<IntegratedDayPlanner> {
+	if (plannerModule === undefined) return defaultIntegratedDayPlanner;
+	assert(
+		isAbsolute(plannerModule),
+		"Injected plannerModule must be an absolute path",
+	);
+	const loaded = (await import(pathToFileURL(plannerModule).href)) as {
+		decide?: IntegratedDayPlanner;
+		default?: IntegratedDayPlanner;
+	};
+	const fn = loaded.decide ?? loaded.default;
+	assert(
+		typeof fn === "function",
+		"Injected plannerModule must export decide(observation)",
+	);
+	return fn;
+}

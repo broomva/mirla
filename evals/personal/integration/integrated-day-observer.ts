@@ -65,6 +65,17 @@ export function evaluateSilenceCheck(
 	return "passed";
 }
 
+export function evaluatePeerReview(
+	completion: { sender: string | null; review: string | null } | undefined,
+	peerId: string | undefined,
+	expectedReview: string | null,
+): CheckVerdict {
+	if (!completion?.sender || !peerId) return "pending";
+	if (completion.sender !== peerId) return "failed";
+	if (completion.review === null || expectedReview === null) return "pending";
+	return completion.review === expectedReview ? "passed" : "failed";
+}
+
 export interface TraceReconciliationEvaluationInput {
 	readonly mode: "enabled" | "disabled" | "failing";
 	readonly eventsRead: number;
@@ -89,7 +100,7 @@ export function evaluateTraceReconciliationCheck(
 		}
 	}
 	if (input.mode === "disabled") {
-		return "pending";
+		return input.eventsRead > 0 ? "failed" : "pending";
 	}
 	if (!input.reconciliation || input.eventsRead === 0) {
 		return "pending";
@@ -565,7 +576,9 @@ export async function observeIntegratedDay(
 			(input.arm === "solo" ||
 				(peerActor !== undefined &&
 					peerActor.operationCount >= 1 &&
-					peerCompletedEvents.length === 1));
+					peerCompletedEvents.length === 1 &&
+					(peerCompletedEvents[0]?.sender === null ||
+						peerCompletedEvents[0]?.sender === peerActor.actorId)));
 		checks.push({
 			id: "distinct_authorized_actors",
 			area: "actors",
@@ -694,18 +707,19 @@ export async function observeIntegratedDay(
 			observedBuffer === buffer;
 		const expectedReview = `Peer verified strict fixture (${buffer} min buffer) and venue (${room}).`;
 		const completion = peerCompletedEvents[0];
+		const peerVerdict =
+			factsAvailable && !factsVerified
+				? "failed"
+				: evaluatePeerReview(
+						completion,
+						peerActor?.actorId,
+						factsAvailable ? expectedReview : null,
+					);
 		if (input.arm === "team") {
 			checks.push({
 				id: "peer_review_content",
 				area: "private_work",
-				status:
-					!factsAvailable || !completion?.review
-						? "pending"
-						: factsVerified &&
-								completion.sender === peerActor?.actorId &&
-								completion.review === expectedReview
-							? "passed"
-							: "failed",
+				status: peerVerdict,
 				detail: { reviewAvailable: completion?.review != null, factsVerified },
 			});
 		}
@@ -717,7 +731,7 @@ export async function observeIntegratedDay(
 				discoveryNotes[0] === `Custom planner venue update: ${room}`);
 		const brief = `Private day brief: strict buffer ${buffer} min; venue ${room}.`;
 		const canCitePeer =
-			input.arm === "team" && completion?.review === expectedReview;
+			input.arm === "team" && actorsOk && peerVerdict === "passed";
 		const briefHasBuffer =
 			factsVerified &&
 			(privateBriefArtifact === brief ||

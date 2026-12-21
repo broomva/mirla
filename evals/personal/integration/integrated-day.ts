@@ -7,8 +7,7 @@ import assert from "node:assert/strict";
 import { createHmac, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { join } from "node:path";
 import { SQL } from "bun";
 import { createWorker, type Host, runBranch } from "../../../apps/worker";
 import { createSupervisor } from "../../../apps/worker/supervisor";
@@ -45,10 +44,7 @@ import {
 	observeIntegratedDay,
 	scanDirectoryForMarker,
 } from "./integrated-day-observer";
-import {
-	buildBoundedObservation,
-	defaultIntegratedDayPlanner,
-} from "./integrated-day-planner";
+import { buildBoundedObservation, loadPlanner } from "./integrated-day-planner";
 import type {
 	AttemptedActionsReport,
 	BoundedSourceChange,
@@ -121,32 +117,24 @@ async function resolvePlanner(options: IntegratedDayOptions): Promise<{
 	planner: IntegratedDayPlanner;
 	source: "default-scripted" | "injected-fn" | "injected-module";
 }> {
-	assert(
-		!(options.planner && options.plannerModule !== undefined),
-		"Choose one planner or plannerModule",
-	);
-	if (options.planner) {
+	if (options.planner !== undefined) {
+		assert(
+			options.plannerModule === undefined,
+			"Choose one planner or plannerModule",
+		);
+		assert(
+			typeof options.planner === "function",
+			"Expected a planner function",
+		);
 		return { planner: options.planner, source: "injected-fn" };
 	}
-	if (options.plannerModule) {
-		assert(
-			isAbsolute(options.plannerModule),
-			"plannerModule must be an absolute path",
-		);
-		const loaded = (await import(
-			pathToFileURL(options.plannerModule).href
-		)) as {
-			decide?: IntegratedDayPlanner;
-			default?: IntegratedDayPlanner;
-		};
-		const fn = loaded.decide ?? loaded.default;
-		assert(
-			typeof fn === "function",
-			"plannerModule must export decide(observation)",
-		);
-		return { planner: fn, source: "injected-module" };
-	}
-	return { planner: defaultIntegratedDayPlanner, source: "default-scripted" };
+	return {
+		planner: await loadPlanner(options.plannerModule),
+		source:
+			options.plannerModule === undefined
+				? "default-scripted"
+				: "injected-module",
+	};
 }
 
 function signChange(

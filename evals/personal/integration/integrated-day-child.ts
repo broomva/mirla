@@ -1,9 +1,7 @@
 // Disposable local child process for integrated-day supervisor recovery and offline
 // trace drain failure controls. Never installed as a service or run outside local tests.
 import assert from "node:assert/strict";
-import { isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
-import { pathToFileURL } from "node:url";
 import { SQL } from "bun";
 import { createAgent } from "../../../apps/agent";
 import type {
@@ -18,14 +16,8 @@ import {
 	type WorkerTracePayload,
 } from "../../../packages/observability";
 import { pickupDecision } from "./agent-owner";
-import {
-	assertCleanObservation,
-	defaultIntegratedDayPlanner,
-} from "./integrated-day-planner";
-import type {
-	IntegratedDayObservation,
-	IntegratedDayPlanner,
-} from "./integrated-day-types";
+import { assertCleanObservation, loadPlanner } from "./integrated-day-planner";
+import type { IntegratedDayObservation } from "./integrated-day-types";
 
 export type IntegratedDiscoveryChildConfig = {
 	mode: "discovery";
@@ -58,26 +50,6 @@ function classifyError(error: unknown): ChildWireResponse {
 	if (error instanceof Error && error.name === "ProviderUnavailableError")
 		return { ok: false, error: "unavailable" };
 	return { ok: false, error: "error" };
-}
-
-async function loadPlanner(
-	plannerModule?: string,
-): Promise<IntegratedDayPlanner> {
-	if (!plannerModule) return defaultIntegratedDayPlanner;
-	assert(
-		isAbsolute(plannerModule),
-		"Injected plannerModule must be an absolute path",
-	);
-	const loaded = (await import(pathToFileURL(plannerModule).href)) as {
-		decide?: IntegratedDayPlanner;
-		default?: IntegratedDayPlanner;
-	};
-	const fn = loaded.decide ?? loaded.default;
-	assert(
-		typeof fn === "function",
-		"Injected plannerModule must export decide(observation)",
-	);
-	return fn;
 }
 
 function sampleTracePayload(operationId: string): WorkerTracePayload {
