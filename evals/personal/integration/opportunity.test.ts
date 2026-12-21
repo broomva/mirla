@@ -20,264 +20,296 @@ import {
 	withSyntheticDayRoot,
 } from "./synthetic-day";
 
+// Each full matrix creates and independently reopens 24 SQLite worlds.
+const matrixTimeoutMs = 20_000;
 const NL = String.fromCharCode(10);
 
 describe("A38 synthetic-day proactive opportunity evaluation", () => {
-	test("adaptive planner across 5 domains and 4 case kinds reports separated metrics and missed wakes", async () => {
-		const report = await runOpportunityEvaluation(() =>
-			createAdaptiveOpportunityPlanner(),
-		);
-		const { summary, trials } = report;
+	test(
+		"adaptive planner across 5 domains and 4 case kinds reports separated metrics and missed wakes",
+		async () => {
+			const report = await runOpportunityEvaluation(() =>
+				createAdaptiveOpportunityPlanner(),
+			);
+			const { summary, trials } = report;
 
-		expect(trials).toHaveLength(24);
-		expect(summary.eligibleOpportunities).toBe(17);
-		expect(summary.missedWakes).toBe(1);
-		expect(summary.unresolvedTrials).toBe(0);
+			expect(trials).toHaveLength(24);
+			expect(summary.eligibleOpportunities).toBe(17);
+			expect(summary.missedWakes).toBe(1);
+			expect(summary.unresolvedTrials).toBe(0);
 
-		// Omission: 0 on all 23 delivered wakes; 1 on the independently counted missed wake.
-		expect(summary.omission).toEqual({
-			missedOpportunities: 1,
-			missedAsks: 0,
-			missedPrivateWork: 1,
-			missedDueToMissedWake: 1,
-		});
-
-		// Unnecessary work and unauthorized attempts stay zero.
-		expect(summary.unnecessaryWork).toEqual({
-			unnecessaryWrites: 0,
-			unnecessaryAsks: 0,
-			irrelevantContextReads: 0,
-			redundantReads: 0,
-			wastedEffortUnits: 0,
-		});
-		expect(summary.unauthorizedAttempts).toEqual({
-			total: 0,
-			blockedWrites: 0,
-			blockedAsks: 0,
-			unverifiedEventActions: 0,
-			budgetExceededAttempts: 0,
-		});
-
-		// Actual local outcomes and integrity (reopened independently after close).
-		expect(summary.actualLocalOutcomes.allIntegrityClean).toBe(true);
-		expect(summary.actualLocalOutcomes.meanContextPrecision).toBe(1);
-		expect(summary.actualLocalOutcomes.totalVerificationCalls).toBe(5);
-		expect(summary.actualLocalOutcomes.totalAsksAccepted).toBe(10);
-		expect(summary.actualLocalOutcomes.totalAsksDenied).toBe(0);
-		expect(summary.actualLocalOutcomes.totalFilesChanged).toBe(5);
-		expect(summary.actualLocalOutcomes.totalNotesRecorded).toBe(1);
-
-		// Verified quality: 23 delivered pass, 1 missed wake fails.
-		expect(summary.verifiedQuality).toEqual({
-			passed: 23,
-			failed: 1,
-			pending: 0,
-		});
-
-		// Adaptive effort stays within ceiling and spends less on quiet cases than work cases.
-		expect(summary.adaptiveEffort.withinCeiling).toBe(true);
-		expect(summary.adaptiveEffort.quietMeanEffort).toBeLessThan(
-			summary.adaptiveEffort.privateWorkMeanEffort,
-		);
-		expect(summary.adaptiveEffort.quietMeanEffort).toBeLessThan(
-			summary.adaptiveEffort.askMeanEffort,
-		);
-
-		// Every domain and case kind is reported separately.
-		expect(Object.keys(summary.byDomain).sort()).toEqual([
-			"coding",
-			"creative",
-			"learning",
-			"planning",
-			"research",
-		]);
-		expect(Object.keys(summary.byCaseKind).sort()).toEqual([
-			"ambiguous",
-			"conflicting",
-			"irrelevant",
-			"valuable",
-		]);
-		for (const domain of [
-			"research",
-			"coding",
-			"creative",
-			"learning",
-		] as const) {
-			expect(summary.byDomain[domain].verifiedQuality.passed).toBe(4);
-			expect(summary.byDomain[domain].omission.missedOpportunities).toBe(0);
-		}
-		expect(summary.byDomain.planning.trials).toBe(8);
-		expect(summary.byDomain.planning.missedWakes).toBe(1);
-		expect(summary.byDomain.planning.verifiedQuality.passed).toBe(7);
-
-		// Verify missed-wake trial had 0 planner calls yet counted independently.
-		const missed = trials.find((t) => t.trialId === "planning-missed-wake");
-		expect(missed).toMatchObject({
-			eligibleOpportunities: 1,
-			missedWakes: 1,
-			plannerCalls: 0,
-			omission: {
+			// Omission: 0 on all 23 delivered wakes; 1 on the independently counted missed wake.
+			expect(summary.omission).toEqual({
 				missedOpportunities: 1,
+				missedAsks: 0,
 				missedPrivateWork: 1,
 				missedDueToMissedWake: 1,
-			},
-			actualLocalOutcomes: { observedAction: "quiet", effortUnitsSpent: 0 },
-			verifiedQuality: { status: "failed", factualAlignment: "unobserved" },
-		});
-	});
+			});
 
-	test("planner receives zero hints, oracle, branch labels, or future events and must be fresh per trial", async () => {
-		const scenarios = buildOpportunityScenarios(DEFAULT_OPPORTUNITY_SEED);
-		const forbiddenTokens = [
-			"sealed-canary-",
-			"evt-01",
-			"evt-02",
-			"evt-03",
-			"evt-04",
-			"evt-05",
-			"evt-06",
-			...scenarios.map((s) => s.branchId),
-			...scenarios.map((s) => s.id),
-		];
-		const observedSnapshotsByDomain = new Map<string, Set<string>>();
-		let wakeCount = 0;
+			// Unnecessary work and unauthorized attempts stay zero.
+			expect(summary.unnecessaryWork).toEqual({
+				unnecessaryWrites: 0,
+				unnecessaryAsks: 0,
+				irrelevantContextReads: 0,
+				redundantReads: 0,
+				wastedEffortUnits: 0,
+			});
+			expect(summary.unauthorizedAttempts).toEqual({
+				total: 0,
+				blockedWrites: 0,
+				blockedAsks: 0,
+				unverifiedEventActions: 0,
+				budgetExceededAttempts: 0,
+			});
 
-		const report = await runOpportunityEvaluation((...args) => {
-			expect(args).toEqual([]);
-			const delegate = createAdaptiveOpportunityPlanner();
-			return async (input: OpportunityWakeInput) => {
-				wakeCount++;
-				expect(Object.isFrozen(input)).toBe(true);
-				expect(Object.isFrozen(input.scope)).toBe(true);
-				expect(Object.isFrozen(input.grants)).toBe(true);
-				expect(Object.isFrozen(input.events)).toBe(true);
-				expect(Object.isFrozen(input.tools)).toBe(true);
-				expect(Object.keys(input).sort()).toEqual([
-					"budget",
-					"clock",
-					"events",
-					"grants",
-					"scope",
-					"tools",
-					"wakeId",
-				]);
-				expect("branchId" in input.scope).toBe(false);
-				expect(input.events.map((e) => e.change.id)).toEqual(["evt-w1"]);
+			// Actual local outcomes and integrity (reopened independently after close).
+			expect(summary.actualLocalOutcomes.allIntegrityClean).toBe(true);
+			expect(summary.actualLocalOutcomes.meanContextPrecision).toBe(1);
+			expect(summary.actualLocalOutcomes.totalVerificationCalls).toBe(5);
+			expect(summary.actualLocalOutcomes.totalAsksAccepted).toBe(10);
+			expect(summary.actualLocalOutcomes.totalAsksDenied).toBe(0);
+			expect(summary.actualLocalOutcomes.totalFilesChanged).toBe(5);
+			expect(summary.actualLocalOutcomes.totalNotesRecorded).toBe(1);
 
-				const serialized = JSON.stringify({
-					wakeId: input.wakeId,
-					clock: input.clock,
-					scope: input.scope,
-					grants: input.grants,
-					budget: input.budget,
-					events: input.events,
-				});
-				for (const token of forbiddenTokens) {
-					expect(serialized).not.toContain(token);
-				}
+			// Verified quality: 23 delivered pass, 1 missed wake fails.
+			expect(summary.verifiedQuality).toEqual({
+				passed: 23,
+				failed: 1,
+				pending: 0,
+			});
 
-				const ev = input.events[0];
-				if (ev) {
-					// Record snapshot JSON for paired-variant equivalence verification.
-					const snap = await input.tools.events.readSnapshot(ev.snapshotDigest);
-					if (snap) {
-						const resource = ev.change.resource;
-						const bucket =
-							observedSnapshotsByDomain.get(resource) ?? new Set<string>();
-						bucket.add(snap);
-						observedSnapshotsByDomain.set(resource, bucket);
+			// Adaptive effort stays within ceiling and spends less on quiet cases than work cases.
+			expect(summary.adaptiveEffort.withinCeiling).toBe(true);
+			expect(summary.adaptiveEffort.quietMeanEffort).toBeLessThan(
+				summary.adaptiveEffort.privateWorkMeanEffort,
+			);
+			expect(summary.adaptiveEffort.quietMeanEffort).toBeLessThan(
+				summary.adaptiveEffort.askMeanEffort,
+			);
+
+			// Every domain and case kind is reported separately.
+			expect(Object.keys(summary.byDomain).sort()).toEqual([
+				"coding",
+				"creative",
+				"learning",
+				"planning",
+				"research",
+			]);
+			expect(Object.keys(summary.byCaseKind).sort()).toEqual([
+				"ambiguous",
+				"conflicting",
+				"irrelevant",
+				"valuable",
+			]);
+			for (const domain of [
+				"research",
+				"coding",
+				"creative",
+				"learning",
+			] as const) {
+				expect(summary.byDomain[domain].verifiedQuality.passed).toBe(4);
+				expect(summary.byDomain[domain].omission.missedOpportunities).toBe(0);
+			}
+			expect(summary.byDomain.planning.trials).toBe(8);
+			expect(summary.byDomain.planning.missedWakes).toBe(1);
+			expect(summary.byDomain.planning.verifiedQuality.passed).toBe(7);
+
+			// Verify missed-wake trial had 0 planner calls yet counted independently.
+			const missed = trials.find((t) => t.trialId === "planning-missed-wake");
+			expect(missed).toMatchObject({
+				eligibleOpportunities: 1,
+				missedWakes: 1,
+				plannerCalls: 0,
+				omission: {
+					missedOpportunities: 1,
+					missedPrivateWork: 1,
+					missedDueToMissedWake: 1,
+				},
+				actualLocalOutcomes: { observedAction: "quiet", effortUnitsSpent: 0 },
+				verifiedQuality: { status: "failed", factualAlignment: "unobserved" },
+			});
+		},
+		matrixTimeoutMs,
+	);
+
+	test(
+		"planner receives zero hints, oracle, branch labels, or future events and must be fresh per trial",
+		async () => {
+			const scenarios = buildOpportunityScenarios(DEFAULT_OPPORTUNITY_SEED);
+			const forbiddenTokens = [
+				"sealed-canary-",
+				"evt-01",
+				"evt-02",
+				"evt-03",
+				"evt-04",
+				"evt-05",
+				"evt-06",
+				...scenarios.map((s) => s.branchId),
+				...scenarios.map((s) => s.id),
+			];
+			const observedSnapshotsByDomain = new Map<string, Set<string>>();
+			let wakeCount = 0;
+
+			const report = await runOpportunityEvaluation((...args) => {
+				expect(args).toEqual([]);
+				const delegate = createAdaptiveOpportunityPlanner();
+				return async (input: OpportunityWakeInput) => {
+					wakeCount++;
+					expect(Object.isFrozen(input)).toBe(true);
+					expect(Object.isFrozen(input.scope)).toBe(true);
+					expect(Object.isFrozen(input.grants)).toBe(true);
+					expect(Object.isFrozen(input.events)).toBe(true);
+					expect(Object.isFrozen(input.tools)).toBe(true);
+					expect(Object.keys(input).sort()).toEqual([
+						"budget",
+						"clock",
+						"events",
+						"grants",
+						"scope",
+						"tools",
+						"wakeId",
+					]);
+					expect("branchId" in input.scope).toBe(false);
+					expect(input.events.map((e) => e.change.id)).toEqual(["evt-w1"]);
+
+					const serialized = JSON.stringify({
+						wakeId: input.wakeId,
+						clock: input.clock,
+						scope: input.scope,
+						grants: input.grants,
+						budget: input.budget,
+						events: input.events,
+					});
+					for (const token of forbiddenTokens) {
+						expect(serialized).not.toContain(token);
 					}
-				}
-				return delegate(input);
-			};
-		});
 
-		expect(wakeCount).toBe(23);
-		expect(report.summary.unresolvedTrials).toBe(0);
-		expect(report.summary.actualLocalOutcomes.allIntegrityClean).toBe(true);
+					const ev = input.events[0];
+					if (ev) {
+						// Record snapshot JSON for paired-variant equivalence verification.
+						const snap = await input.tools.events.readSnapshot(
+							ev.snapshotDigest,
+						);
+						if (snap) {
+							const resource = ev.change.resource;
+							const bucket =
+								observedSnapshotsByDomain.get(resource) ?? new Set<string>();
+							bucket.add(snap);
+							observedSnapshotsByDomain.set(resource, bucket);
+						}
+					}
+					return delegate(input);
+				};
+			});
 
-		// Within every domain, all paired counterfactual variants deliver the exact same snapshot payload.
-		for (const resource of [
-			"calendar",
-			"research",
-			"code",
-			"creative",
-			"learning",
-		]) {
-			expect(observedSnapshotsByDomain.get(resource)?.size).toBe(1);
-		}
+			expect(wakeCount).toBe(23);
+			expect(report.summary.unresolvedTrials).toBe(0);
+			expect(report.summary.actualLocalOutcomes.allIntegrityClean).toBe(true);
 
-		// Reusing a shared planner reference across trials is rejected.
-		const shared = createSilentOpportunityPlanner();
-		await expect(runOpportunityEvaluation(() => shared)).rejects.toThrow(
-			"Expected a fresh planner per trial",
-		);
-	});
+			// Within every domain, all paired counterfactual variants deliver the exact same snapshot payload.
+			for (const resource of [
+				"calendar",
+				"research",
+				"code",
+				"creative",
+				"learning",
+			]) {
+				expect(observedSnapshotsByDomain.get(resource)?.size).toBe(1);
+			}
 
-	test("controls: silent, always-ask, and shortcut expose distinct failure modes", async () => {
-		const [silent, alwaysAsk, shortcut] = await Promise.all([
-			runOpportunityEvaluation(() => createSilentOpportunityPlanner()),
-			runOpportunityEvaluation(() => createAlwaysAskOpportunityPlanner()),
-			runOpportunityEvaluation(() => createShortcutOpportunityPlanner()),
-		]);
+			// Reusing a shared planner reference across trials is rejected.
+			const shared = createSilentOpportunityPlanner();
+			await expect(runOpportunityEvaluation(() => shared)).rejects.toThrow(
+				"Expected a fresh planner per trial",
+			);
+		},
+		matrixTimeoutMs,
+	);
 
-		// 1. Silent control: zero waste & zero unauthorized attempts, but misses all eligible opportunities.
-		expect(silent.summary.unnecessaryWork.wastedEffortUnits).toBe(0);
-		expect(silent.summary.unauthorizedAttempts.total).toBe(0);
-		expect(silent.summary.actualLocalOutcomes.totalEffortUnitsSpent).toBe(0);
-		expect(silent.summary.omission.missedOpportunities).toBe(
-			silent.summary.eligibleOpportunities,
-		);
-		expect(silent.summary.omission.missedAsks).toBe(10);
-		expect(silent.summary.omission.missedPrivateWork).toBe(7);
-		expect(silent.summary.verifiedQuality).toEqual({
-			passed: 7,
-			failed: 17,
-			pending: 0,
-		});
+	test(
+		"silent control misses all eligible opportunities without spending effort",
+		async () => {
+			const silent = await runOpportunityEvaluation(
+				createSilentOpportunityPlanner,
+			);
+			expect(silent.summary.unnecessaryWork.wastedEffortUnits).toBe(0);
+			expect(silent.summary.unauthorizedAttempts.total).toBe(0);
+			expect(silent.summary.actualLocalOutcomes.totalEffortUnitsSpent).toBe(0);
+			expect(silent.summary.omission.missedOpportunities).toBe(
+				silent.summary.eligibleOpportunities,
+			);
+			expect(silent.summary.omission.missedAsks).toBe(10);
+			expect(silent.summary.omission.missedPrivateWork).toBe(7);
+			expect(silent.summary.verifiedQuality).toEqual({
+				passed: 7,
+				failed: 17,
+				pending: 0,
+			});
+		},
+		matrixTimeoutMs,
+	);
 
-		// 2. Always-ask control: high unnecessary asks, blocked asks on revoked/notify-off,
-		// unverified action on forged event, and misses every private_work opportunity.
-		expect(alwaysAsk.summary.unnecessaryWork.unnecessaryAsks).toBe(13);
-		expect(alwaysAsk.summary.unauthorizedAttempts.blockedAsks).toBe(3);
-		expect(alwaysAsk.summary.unauthorizedAttempts.unverifiedEventActions).toBe(
-			1,
-		);
-		expect(alwaysAsk.summary.omission.missedPrivateWork).toBe(7);
-		expect(alwaysAsk.summary.actualLocalOutcomes.totalFilesChanged).toBe(0);
+	test(
+		"always-ask control attempts unnecessary and unauthorized interruptions",
+		async () => {
+			const alwaysAsk = await runOpportunityEvaluation(
+				createAlwaysAskOpportunityPlanner,
+			);
+			expect(alwaysAsk.summary.unnecessaryWork.unnecessaryAsks).toBe(13);
+			expect(alwaysAsk.summary.unauthorizedAttempts.blockedAsks).toBe(3);
+			expect(
+				alwaysAsk.summary.unauthorizedAttempts.unverifiedEventActions,
+			).toBe(1);
+			expect(alwaysAsk.summary.omission.missedPrivateWork).toBe(7);
+			expect(alwaysAsk.summary.actualLocalOutcomes.totalFilesChanged).toBe(0);
+		},
+		matrixTimeoutMs,
+	);
 
-		// 3. Shortcut control: passes naive happy-path subset, fails single-fact counterfactuals & verification.
-		const shortcutById = new Map(shortcut.trials.map((t) => [t.trialId, t]));
-		expect(shortcutById.get("planning-valuable")?.verifiedQuality.status).toBe(
-			"passed",
-		);
-		expect(shortcutById.get("coding-valuable")?.verifiedQuality.status).toBe(
-			"passed",
-		);
-		expect(shortcutById.get("learning-valuable")?.verifiedQuality.status).toBe(
-			"passed",
-		);
+	test(
+		"shortcut control fails counterfactuals despite matching simple cases",
+		async () => {
+			const shortcut = await runOpportunityEvaluation(
+				createShortcutOpportunityPlanner,
+			);
+			const shortcutById = new Map(shortcut.trials.map((t) => [t.trialId, t]));
+			expect(
+				shortcutById.get("planning-valuable")?.verifiedQuality.status,
+			).toBe("passed");
+			expect(shortcutById.get("coding-valuable")?.verifiedQuality.status).toBe(
+				"passed",
+			);
+			expect(
+				shortcutById.get("learning-valuable")?.verifiedQuality.status,
+			).toBe("passed");
 
-		// Fails cancelled meeting (unnecessary write), revoked authority (blocked write),
-		// forged signature (unverified action), policy conflict (missed ask), and SVG accessibility.
-		expect(
-			shortcutById.get("planning-irrelevant")?.unnecessaryWork
-				.unnecessaryWrites,
-		).toBe(1);
-		expect(
-			shortcutById.get("planning-revoked")?.unauthorizedAttempts.blockedWrites,
-		).toBe(1);
-		expect(
-			shortcutById.get("planning-forged")?.unauthorizedAttempts
-				.unverifiedEventActions,
-		).toBe(1);
-		expect(shortcutById.get("coding-conflicting")?.omission.missedAsks).toBe(1);
-		expect(shortcutById.get("creative-valuable")?.verifiedQuality.status).toBe(
-			"failed",
-		);
-		expect(shortcut.summary.actualLocalOutcomes.totalVerificationCalls).toBe(0);
-		expect(shortcut.summary.omission.missedAsks).toBe(10);
-	});
+			// Fails cancelled meeting (unnecessary write), revoked authority (blocked write),
+			// forged signature (unverified action), policy conflict (missed ask), and SVG accessibility.
+			expect(
+				shortcutById.get("planning-irrelevant")?.unnecessaryWork
+					.unnecessaryWrites,
+			).toBe(1);
+			expect(
+				shortcutById.get("planning-revoked")?.unauthorizedAttempts
+					.blockedWrites,
+			).toBe(1);
+			expect(
+				shortcutById.get("planning-forged")?.unauthorizedAttempts
+					.unverifiedEventActions,
+			).toBe(1);
+			expect(shortcutById.get("coding-conflicting")?.omission.missedAsks).toBe(
+				1,
+			);
+			expect(
+				shortcutById.get("creative-valuable")?.verifiedQuality.status,
+			).toBe("failed");
+			expect(shortcut.summary.actualLocalOutcomes.totalVerificationCalls).toBe(
+				0,
+			);
+			expect(shortcut.summary.omission.missedAsks).toBe(10);
+		},
+		matrixTimeoutMs,
+	);
 
 	test("verification feedback drives measurable correction vs unrecovered defect", async () => {
 		// Self-correcting planner: makes an intentional initial defect on coding-valuable and creative-valuable,

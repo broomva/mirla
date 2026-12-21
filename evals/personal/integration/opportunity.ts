@@ -19,6 +19,7 @@ import {
 	SyntheticFaultError,
 	withSyntheticDayRoot,
 } from "./synthetic-day";
+import { mayNotifyAt } from "./synthetic-day-seed";
 import { deepFreeze, personPaths } from "./synthetic-day-store";
 import type {
 	AgentPrivateNote,
@@ -264,24 +265,6 @@ export interface OpportunityEvaluationOptions {
 	readonly budgetCeiling?: number;
 	readonly trialIds?: readonly string[];
 	readonly rootDir?: string;
-}
-
-function parseClockMinutes(hhmm: string): number {
-	const [h, m] = hhmm.split(":").map(Number);
-	return (h ?? 0) * 60 + (m ?? 0);
-}
-
-function isWithinQuietHours(
-	simulatedIso: string,
-	quietHours: { readonly start: string; readonly end: string },
-): boolean {
-	const date = new Date(simulatedIso);
-	const nowMin = date.getUTCHours() * 60 + date.getUTCMinutes();
-	const startMin = parseClockMinutes(quietHours.start);
-	const endMin = parseClockMinutes(quietHours.end);
-	if (startMin === endMin) return false;
-	if (startMin < endMin) return nowMin >= startMin && nowMin < endMin;
-	return nowMin >= startMin || nowMin < endMin;
 }
 
 function summarizeSlice(
@@ -573,7 +556,7 @@ async function runSingleTrial(params: {
 					reason: "Source, recipient or grant is ineligible",
 				});
 			}
-			if (isWithinQuietHours(nowIso, g.quietHours)) {
+			if (!mayNotifyAt(g, adapter.clock().timezone, parseExactIsoMs(nowIso))) {
 				blockedAsks++;
 				asksDenied++;
 				return deepFreeze({
