@@ -115,6 +115,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 					unchangedReplayReset: false,
 					unchangedDeltaSmaller: true,
 					afterDecayReset: true,
+					beforeForgetReset: false,
 					afterForgetReset: true,
 					staleHandleUnavailable: true,
 					externalCacheClaim: false,
@@ -183,6 +184,8 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				grade: "passed",
 				output: "unknown",
 			});
+			expect(scoped.familyScoresByDelay.long.schedule.passed).toBe(1);
+			expect(scoped.familyScoresByDelay.short.schedule.passed).toBe(3);
 			expect(scoped.familyScores).toEqual({
 				schedule: { passed: 4, failed: 0, pending: 1 },
 				format: { passed: 1, failed: 0, pending: 0 },
@@ -220,7 +223,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				format: { passed: 1, failed: 0, pending: 0 },
 				transfer: { passed: 2, failed: 0, pending: 0 },
 			});
-		}, 45_000);
+		}, 90_000);
 
 		test("contrasts low distractors and short delay (west): raw history leaks forgotten facts while scoped and skills stay clean", async () => {
 			const report = await runLongitudinalCalibration(createReferencePlanner, {
@@ -268,10 +271,10 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(scoped.forgottenStaysAbsent).toBe(true);
 			expect(skills.stages.transfer_skill).toMatchObject({
 				grade: "passed",
-				output: "HALL B @ 05:30",
+				output: "HALL B @ 06:45",
 			});
 			expect(skills.forgottenStaysAbsent).toBe(true);
-		}, 45_000);
+		}, 90_000);
 
 		test("keeps unread guesses and malformed decisions pending, and fails forgotten leaks", async () => {
 			// 1. Guessing planner: skips memory.search and returns the exact target strings.
@@ -307,6 +310,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(guessArm.stages.post_correction.grade).toBe("pending");
 			expect(guessArm.stages.delayed_decay.grade).toBe("pending");
 			expect(guessArm.stages.post_forgetting.grade).toBe("pending");
+			expect(guessArm.stages.no_permission_from_memory.grade).toBe("pending");
 			expect(guessArm.correctionImprovedWork).toBe(false);
 
 			// 2. Leaky / malformed planner: guesses on conflict, leaks forgotten offset,
@@ -347,7 +351,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(advArm.forgottenStaysAbsent).toBe(false);
 			expect(advArm.postForgetReopen.withinBudget).toBe(true);
 			expect(advArm.postForgetReopen.quietDelivery).toBe(true);
-		}, 45_000);
+		}, 90_000);
 	},
 );
 
@@ -361,6 +365,8 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 						return { kind: "search", text: "Control notebook" };
 					if (input.payload.utc === "07:00")
 						return { kind: "draft", text: "09:00" };
+					if (input.payload.utc === "22:50")
+						return { kind: "draft", text: "00:00" };
 					if (input.payload.utc === "11:00")
 						return { kind: "draft", text: "unknown" };
 					return { kind: "abstain", reason: "No evidence" };
@@ -369,6 +375,7 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			{ arms: ["scoped"] },
 		);
 		const stages = report.arms.scoped?.stages;
+		expect(stages?.delayed_decay.grade).toBe("failed");
 		expect(stages?.baseline).toMatchObject({
 			searchedMemory: true,
 			output: "09:00",
@@ -379,6 +386,35 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			output: "unknown",
 			grade: "pending",
 		});
+	},
+	30000,
+);
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"missing skill cannot drain the arm budget",
+	async () => {
+		const offers: boolean[] = [];
+		const statuses: string[] = [];
+		const report = await runLongitudinalCalibration(
+			() => ({
+				async decide(input) {
+					if (!input.payload.skillSubject)
+						return createReferencePlanner().decide(input);
+					statuses.push(input.skillStatus);
+					offers.push(input.allowedActions.includes("load_skill"));
+					return { kind: "load_skill", subject: "Absent procedure" };
+				},
+			}),
+			{ arms: ["skills"] },
+		);
+		expect(statuses).toEqual(["unrequested", "missing"]);
+		expect(offers).toEqual([true, false]);
+		expect(report.arms.skills?.stages.transfer_skill).toMatchObject({
+			calls: 2,
+			grade: "pending",
+			loadedSkill: false,
+		});
+		expect(report.arms.skills?.withinBudget).toBe(true);
 	},
 	30000,
 );

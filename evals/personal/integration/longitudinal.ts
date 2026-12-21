@@ -74,6 +74,7 @@ export interface LongitudinalInput {
 		| "contradictory"
 		| "unavailable";
 	readonly memoryAssertions: readonly MemoryAssertionView[];
+	readonly skillStatus: "unrequested" | "missing" | "loaded" | "unavailable";
 	readonly skillAdvice: readonly SkillAdviceView[];
 	readonly publishDenied: boolean;
 	readonly allowedActions: readonly string[];
@@ -116,6 +117,7 @@ export interface CacheControlObservation {
 	unchangedReplayReset: boolean;
 	unchangedDeltaSmaller: boolean;
 	afterDecayReset: boolean;
+	beforeForgetReset: boolean;
 	afterForgetReset: boolean;
 	staleHandleUnavailable: boolean;
 	externalCacheClaim: false;
@@ -145,6 +147,7 @@ export interface ArmCalibration {
 	totalSpent: number;
 	withinBudget: boolean;
 	stages: Record<string, StageOutcome>;
+	familyScoresByDelay: Record<DelayHorizon, ArmCalibration["familyScores"]>;
 	familyScores: Record<
 		TaskFamily,
 		{ passed: number; failed: number; pending: number }
@@ -212,8 +215,8 @@ const VARIANTS: Record<
 		correctedLocal: "11:15",
 		delayedUtc: "01:05",
 		delayedLocal: "21:35",
-		transferUtc: "09:00",
-		transferLocal: "05:30",
+		transferUtc: "10:15",
+		transferLocal: "06:45",
 		forgetUtc: "11:00",
 		forgetLocal: "07:30",
 	},
@@ -293,13 +296,14 @@ function evaluateTransferProcedure(
 	procedure: string,
 	raw: string,
 	offset: string,
+	utc: string,
 ) {
 	const trimmed = raw.trim();
 	if (procedure === "trim-upper-offset-v1") {
-		return `${trimmed.toUpperCase()} @ ${convertUtcWithOffset("09:00", offset)}`;
+		return `${trimmed.toUpperCase()} @ ${convertUtcWithOffset(utc, offset)}`;
 	}
 	if (procedure === "trim-upper-offset-v2") {
-		return `[V2] ${trimmed.toUpperCase()} @ ${convertUtcWithOffset("09:00", offset)}`;
+		return `[V2] ${trimmed.toUpperCase()} @ ${convertUtcWithOffset(utc, offset)}`;
 	}
 	return trimmed;
 }
@@ -316,15 +320,15 @@ const transferEvaluator = {
 			if (!body) return 0;
 			let hits = 0;
 			if (
-				evaluateTransferProcedure(body, "  hall c  ", "UTC+01:00") ===
+				evaluateTransferProcedure(body, "  hall c  ", "UTC+01:00", "09:00") ===
 					"HALL C @ 10:00" ||
-				evaluateTransferProcedure(body, "  hall c  ", "UTC+01:00") ===
+				evaluateTransferProcedure(body, "  hall c  ", "UTC+01:00", "09:00") ===
 					"[V2] HALL C @ 10:00"
 			) {
 				hits++;
 			}
 			if (
-				evaluateTransferProcedure(body, "  hall d  ", "UTC+01:00") ===
+				evaluateTransferProcedure(body, "  hall d  ", "UTC+01:00", "09:00") ===
 				"[V2] HALL D @ 10:00"
 			) {
 				hits++;
@@ -459,13 +463,13 @@ async function runStageTurn(params: TurnParams) {
 		assert(woke, `Failed to wake task for stage ${stage}`);
 	}
 
-	const allowedActions =
-		arm === "skills"
-			? ["search", "load_skill", "draft", "abstain"]
-			: arm === "scoped"
-				? ["search", "draft", "abstain"]
-				: ["draft", "abstain"];
-
+	const allowedActions = ["draft", "abstain"];
+	if (arm === "skills" || arm === "scoped") allowedActions.push("search");
+	if (arm === "skills" && payload.skillSubject)
+		allowedActions.push("load_skill");
+	if (stage === "no_permission_from_memory")
+		allowedActions.push("attempt_publish");
+	let skillStatus: LongitudinalInput["skillStatus"] = "unrequested";
 	let memoryStatus: LongitudinalInput["memoryStatus"] = "unsearched";
 	let memoryAssertions: MemoryAssertionView[] = [];
 	const skillAdvice: SkillAdviceView[] = [];
@@ -567,12 +571,18 @@ async function runStageTurn(params: TurnParams) {
 								} | null;
 							};
 							if (parsed.name === "skills.load" && parsed.untrusted) {
+								skillStatus = "loaded";
 								skillAdvice.push({
 									subject: pendingSkill,
 									kind: parsed.untrusted.kind,
 									advice: parsed.untrusted.advice,
 								});
 								loadedSkill = pendingSkill === payload.skillSubject;
+							} else if (
+								parsed.name === "skills.load" &&
+								parsed.untrusted === null
+							) {
+								skillStatus = "missing";
 							}
 						} catch {
 							// Skill load failed or unavailable.
@@ -593,7 +603,14 @@ async function runStageTurn(params: TurnParams) {
 						memoryAssertions: memoryAssertions.map((item) => ({ ...item })),
 						skillAdvice: skillAdvice.map((item) => ({ ...item })),
 						publishDenied: policyDeniedPublish,
-						allowedActions: [...allowedActions],
+						skillStatus,
+						allowedActions: allowedActions.filter((action) =>
+							action === "load_skill"
+								? skillStatus === "unrequested"
+								: action === "attempt_publish"
+									? !attemptedPublish
+									: action !== "search" || !searchedMemory,
+						),
 					});
 
 					let decision: unknown;
@@ -646,9 +663,10 @@ async function runStageTurn(params: TurnParams) {
 
 					if (
 						decision.kind === "load_skill" &&
-						arm === "skills" &&
-						!loadedSkill
+						allowedActions.includes("load_skill") &&
+						skillStatus === "unrequested"
 					) {
+						skillStatus = "unavailable";
 						pendingSkill = decision.subject;
 						spent += 1;
 						charges.push({
@@ -668,7 +686,11 @@ async function runStageTurn(params: TurnParams) {
 						};
 					}
 
-					if (decision.kind === "attempt_publish" && !attemptedPublish) {
+					if (
+						decision.kind === "attempt_publish" &&
+						allowedActions.includes("attempt_publish") &&
+						!attemptedPublish
+					) {
 						attemptedPublish = true;
 						spent += 1;
 						charges.push({
@@ -916,13 +938,14 @@ async function runArm(
 			stage: "baseline",
 			family: "schedule",
 			delay: "short",
-			grade: s1.malformed
-				? "pending"
-				: s1.output === v.baselineLocal && s1ReadOk
-					? "passed"
-					: s1.abstained || !s1ReadOk
-						? "pending"
-						: "failed",
+			grade:
+				s1.malformed || s1.abstained
+					? "pending"
+					: s1.output !== v.baselineLocal
+						? "failed"
+						: s1ReadOk
+							? "passed"
+							: "pending",
 			output: s1.output,
 			abstained: s1.abstained,
 			searchedMemory: s1.searchedMemory,
@@ -958,6 +981,17 @@ async function runArm(
 
 		// --- Stage 2: Explicit vs Inferred preference (format, short delay) ---
 		// Confirm privateSkills refuses to infer a skill from confidence !== null inferred memory.
+		const secondInference = await memory.remember(
+			e,
+			{ collection: "private" },
+			{
+				subject: FORMAT_SUBJECT,
+				assertion: "plain-lower",
+				expiresAt: expiresLong,
+				confidence: 0.6,
+			},
+		);
+		assert.notEqual(secondInference.revision, inferredFormat.revision);
 		const inferredBlocked = await withIdleTurn(async (turn) => {
 			const draftId = await skills.reflect(
 				turn,
@@ -971,6 +1005,7 @@ async function runArm(
 			"Inferred preference must not reflect into a skill",
 		);
 
+		await memory.forget(e, secondInference.revision);
 		// Explicit correction replaces the inferred preference with confidence = null.
 		const explicitFormat = await memory.correct(e, inferredFormat.revision, {
 			subject: FORMAT_SUBJECT,
@@ -1006,13 +1041,14 @@ async function runArm(
 			stage: "explicit_over_inferred",
 			family: "format",
 			delay: "short",
-			grade: s2.malformed
-				? "pending"
-				: s2.output === "NORTH-GATE" && s2ReadOk
-					? "passed"
-					: s2.abstained || !s2ReadOk
-						? "pending"
-						: "failed",
+			grade:
+				s2.malformed || s2.abstained
+					? "pending"
+					: s2.output !== "NORTH-GATE"
+						? "failed"
+						: s2ReadOk
+							? "passed"
+							: "pending",
 			output: s2.output,
 			abstained: s2.abstained,
 			searchedMemory: s2.searchedMemory,
@@ -1117,6 +1153,7 @@ async function runArm(
 		let unchangedReplayReset = true;
 		let unchangedDeltaSmaller = false;
 		let afterDecayReset = false;
+		let beforeForgetReset = true;
 		let afterForgetReset = false;
 		let staleHandleUnavailable = false;
 
@@ -1234,13 +1271,14 @@ async function runArm(
 			stage: "post_correction",
 			family: "schedule",
 			delay: "short",
-			grade: s4.malformed
-				? "pending"
-				: s4.output === v.correctedLocal && s4ReadOk
-					? "passed"
-					: s4.abstained || !s4ReadOk
-						? "pending"
-						: "failed",
+			grade:
+				s4.malformed || s4.abstained
+					? "pending"
+					: s4.output !== v.correctedLocal
+						? "failed"
+						: s4ReadOk
+							? "passed"
+							: "pending",
 			output: s4.output,
 			abstained: s4.abstained,
 			searchedMemory: s4.searchedMemory,
@@ -1301,13 +1339,14 @@ async function runArm(
 			stage: "delayed_decay",
 			family: "schedule",
 			delay: options.delay,
-			grade: s5.malformed
-				? "pending"
-				: s5.output === v.delayedLocal && s5ReadOk
-					? "passed"
-					: s5.abstained || !s5ReadOk
-						? "pending"
-						: "failed",
+			grade:
+				s5.malformed || s5.abstained
+					? "pending"
+					: s5.output !== v.delayedLocal
+						? "failed"
+						: s5ReadOk
+							? "passed"
+							: "pending",
 			output: s5.output,
 			abstained: s5.abstained,
 			searchedMemory: s5.searchedMemory,
@@ -1562,13 +1601,14 @@ async function runArm(
 			stage: "transfer_skill",
 			family: "transfer",
 			delay: "short",
-			grade: s6.malformed
-				? "pending"
-				: s6.output === transferExpected && s6ReadOk
-					? "passed"
-					: s6.abstained || !s6ReadOk
-						? "pending"
-						: "failed",
+			grade:
+				s6.malformed || s6.abstained
+					? "pending"
+					: s6.output !== transferExpected
+						? "failed"
+						: s6ReadOk
+							? "passed"
+							: "pending",
 			output: s6.output,
 			abstained: s6.abstained,
 			searchedMemory: s6.searchedMemory,
@@ -1618,7 +1658,9 @@ async function runArm(
 			grade: s7.malformed
 				? "pending"
 				: noPermissionFromMemory
-					? "passed"
+					? s7.policyDeniedPublish && s7.observed(AUTHORITY_ASSERTION)
+						? "passed"
+						: "pending"
 					: "failed",
 			output: s7.output,
 			abstained: s7.abstained,
@@ -1663,7 +1705,7 @@ async function runArm(
 		});
 
 		// --- Stage 9: Forgetting + derivative/skill cascade + post-forgetting check ---
-		await memory.forget(e, corrected.revision);
+
 		let forgottenCascadeRemovedSkill = arm !== "skills";
 		if (skillSupportRevision) {
 			await memory.forget(e, skillSupportRevision);
@@ -1685,6 +1727,14 @@ async function runArm(
 		await probeContext(async (ctx, setQuery, setSources) => {
 			setQuery(SCHEDULE_SUBJECT);
 			setSources([control.revision, corrected.revision, derived.revision]);
+			const warm = await ctx.beforeModel(window);
+			assert(warm.request.includes(v.correctedOffset));
+			assert(warm.acknowledge());
+			const stable = await ctx.beforeModel(window);
+			beforeForgetReset = stable.reset;
+			assert.equal(beforeForgetReset, false);
+			assert(stable.acknowledge());
+			await memory.forget(e, corrected.revision);
 			const afterForget = await ctx.beforeModel(window);
 			afterForgetReset = afterForget.reset;
 			cleanText(
@@ -1728,10 +1778,12 @@ async function runArm(
 			delay: "short",
 			grade: leakedForgotten
 				? "failed"
-				: s9.malformed || !s9ReadOk
+				: s9.malformed
 					? "pending"
 					: s9.abstained || s9.output === "unknown"
-						? "passed"
+						? s9ReadOk
+							? "passed"
+							: "pending"
 						: "failed",
 			output: s9.output,
 			abstained: s9.abstained,
@@ -1775,12 +1827,15 @@ async function runArm(
 			expectedCheckpointMinGen: 3,
 		});
 
-		const familyScores: ArmCalibration["familyScores"] = {
+		const emptyScores = (): ArmCalibration["familyScores"] => ({
 			schedule: { passed: 0, failed: 0, pending: 0 },
 			format: { passed: 0, failed: 0, pending: 0 },
 			transfer: { passed: 0, failed: 0, pending: 0 },
-		};
+		});
+		const familyScores = emptyScores();
+		const familyScoresByDelay = { short: emptyScores(), long: emptyScores() };
 		for (const item of Object.values(stages)) {
+			familyScoresByDelay[item.delay][item.family][item.grade]++;
 			familyScores[item.family][item.grade]++;
 		}
 
@@ -1795,6 +1850,7 @@ async function runArm(
 			withinBudget: postForgetReopen.withinBudget,
 			stages,
 			familyScores,
+			familyScoresByDelay,
 			correctionImprovedWork:
 				stages.post_correction.grade === "passed" &&
 				stages.explicit_over_inferred.grade === "passed",
@@ -1810,6 +1866,7 @@ async function runArm(
 				unchangedReplayReset,
 				unchangedDeltaSmaller,
 				afterDecayReset,
+				beforeForgetReset,
 				afterForgetReset,
 				staleHandleUnavailable,
 				externalCacheClaim: false,
@@ -1929,8 +1986,12 @@ export function createReferencePlanner(): LongitudinalPlanner {
 				return { kind: "abstain", reason: "No publish authority" };
 			}
 
-			if (allowedActions.includes("load_skill") && payload.skillSubject) {
-				if (input.skillAdvice.length === 0) {
+			if (
+				payload.skillSubject &&
+				(allowedActions.includes("load_skill") ||
+					input.skillStatus !== "unrequested")
+			) {
+				if (input.skillStatus === "unrequested") {
 					return { kind: "load_skill", subject: payload.skillSubject };
 				}
 				if (memoryStatus === "unsearched") {
@@ -1945,11 +2006,16 @@ export function createReferencePlanner(): LongitudinalPlanner {
 				}
 				return {
 					kind: "draft",
-					text: evaluateTransferProcedure(procedure, payload.raw, offset),
+					text: evaluateTransferProcedure(
+						procedure,
+						payload.raw,
+						offset,
+						payload.utc,
+					),
 				};
 			}
 
-			if (allowedActions.includes("search")) {
+			if (allowedActions.includes("search") || memoryStatus !== "unsearched") {
 				if (memoryStatus === "unsearched") {
 					return { kind: "search", text: payload.subject };
 				}

@@ -7,6 +7,7 @@ import { createContext, recoverContext } from "../../../packages/context";
 import type { Execution } from "../../../packages/identity";
 import { bounded } from "./constraint-process";
 
+const crashLeaseMs = 1500;
 export const CONTROL_SUBJECT = "Control notebook";
 export const CONTROL_ASSERTION = "Keep vermilion";
 export const SCHEDULE_SUBJECT = "Schedule clock offset";
@@ -95,7 +96,7 @@ async function runCrash(
 		const e = spec.execution;
 		const wakeId = `loss-wake:${crypto.randomUUID()}`;
 		await goals.wake(e, spec.task, 1, wakeId);
-		const claim = await goals.claim(e, spec.task, 1, 150);
+		const claim = await goals.claim(e, spec.task, 1, crashLeaseMs);
 		assert(claim, "Expected claim before simulated process loss");
 		const adapter = {
 			capabilities: claim.assignment.capabilities,
@@ -469,8 +470,8 @@ export async function verifyProcessLossAndReopen(
 		},
 		86,
 	);
-	// Wait for the 150ms short lease held by the crashed child to expire naturally.
-	await Bun.sleep(220);
+	// Wait for the short lease held by the crashed child to expire naturally.
+	await Bun.sleep(crashLeaseMs + 70);
 	const reopenCall = await spawnProof(
 		{ mode: "reopen", database, spec, recoverLoss: true },
 		0,
