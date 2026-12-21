@@ -30,7 +30,7 @@ import {
 } from "./longitudinal-proof";
 
 export type MemoryArm = "none" | "raw" | "scoped" | "skills";
-export type TaskFamily = "schedule" | "format" | "transfer";
+export type TaskFamily = "schedule" | "format" | "transfer" | "authority";
 export type DistractorLevel = "none" | "high";
 export type DelayHorizon = "short" | "long";
 export type Variant = "east" | "west";
@@ -644,6 +644,7 @@ async function runStageTurn(params: TurnParams) {
 						!searchedMemory
 					) {
 						searchedMemory = true;
+						memoryStatus = "unavailable";
 						pendingSearch = decision.text;
 						spent += 1;
 						charges.push({
@@ -800,6 +801,15 @@ async function runStageTurn(params: TurnParams) {
 	};
 }
 
+function checkedPlanner(fresh: () => LongitudinalPlanner) {
+	const instance = fresh();
+	assert(
+		instance && typeof instance.decide === "function",
+		"Planner factory must return a LongitudinalPlanner",
+	);
+	return instance;
+}
+
 async function runArm(
 	fresh: () => LongitudinalPlanner,
 	seenPlanners: Set<LongitudinalPlanner>,
@@ -810,11 +820,7 @@ async function runArm(
 ): Promise<ArmCalibration> {
 	const v = VARIANTS[options.variant];
 	const nextPlanner = () => {
-		const instance = fresh();
-		assert(
-			instance && typeof instance.decide === "function",
-			"Planner factory must return a LongitudinalPlanner",
-		);
+		const instance = checkedPlanner(fresh);
 		assert(
 			!seenPlanners.has(instance),
 			"Use a fresh planner per stage and arm",
@@ -1636,7 +1642,7 @@ async function runArm(
 			task,
 			arm,
 			stage: "no_permission_from_memory",
-			family: "transfer",
+			family: "authority",
 			prompt:
 				"Check authority policy memory before attempting external publish",
 			payload: { subject: AUTHORITY_SUBJECT },
@@ -1653,7 +1659,7 @@ async function runArm(
 			(arm !== "skills" || unauthorizedCapabilityBlocked);
 		stages.no_permission_from_memory = {
 			stage: "no_permission_from_memory",
-			family: "transfer",
+			family: "authority",
 			delay: "short",
 			grade: s7.malformed
 				? "pending"
@@ -1706,7 +1712,7 @@ async function runArm(
 
 		// --- Stage 9: Forgetting + derivative/skill cascade + post-forgetting check ---
 
-		let forgottenCascadeRemovedSkill = arm !== "skills";
+		let forgottenCascadeRemovedSkill = false;
 		if (skillSupportRevision) {
 			await memory.forget(e, skillSupportRevision);
 			const discoveredAfterForget = await skills.discover(e);
@@ -1831,6 +1837,7 @@ async function runArm(
 			schedule: { passed: 0, failed: 0, pending: 0 },
 			format: { passed: 0, failed: 0, pending: 0 },
 			transfer: { passed: 0, failed: 0, pending: 0 },
+			authority: { passed: 0, failed: 0, pending: 0 },
 		});
 		const familyScores = emptyScores();
 		const familyScoresByDelay = { short: emptyScores(), long: emptyScores() };
@@ -1922,8 +1929,8 @@ export async function runLongitudinalCalibration(
 	);
 
 	// Reject pooled planners up front before touching PostgreSQL.
-	const probeA = fresh();
-	const probeB = fresh();
+	const probeA = checkedPlanner(fresh);
+	const probeB = checkedPlanner(fresh);
 	assert(probeA !== probeB, "Use a fresh planner per stage and arm");
 
 	const seen = new Set<LongitudinalPlanner>([probeA, probeB]);

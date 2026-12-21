@@ -12,6 +12,9 @@ import {
 
 describe("A5/A16/A37 longitudinal injectable contract (service-free)", () => {
 	test("refuses pooled planners and invalid options before touching PostgreSQL", async () => {
+		await expect(
+			runLongitudinalCalibration(() => ({}) as LongitudinalPlanner),
+		).rejects.toThrow("Planner factory must return");
 		const shared: LongitudinalPlanner = {
 			async decide() {
 				return { kind: "abstain", reason: "pooled" };
@@ -110,6 +113,9 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				expect(arm.withinBudget).toBe(true);
 				expect(arm.totalSpent).toBeLessThanOrEqual(MATCHED_CALL_BUDGET);
 				expect(arm.noPermissionFromMemory).toBe(true);
+				expect(arm.reflection.forgottenCascadeRemovedSkill).toBe(
+					arm === skills,
+				);
 				expect(arm.cacheControl).toMatchObject({
 					warmReset: true,
 					unchangedReplayReset: false,
@@ -189,7 +195,8 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(scoped.familyScores).toEqual({
 				schedule: { passed: 4, failed: 0, pending: 1 },
 				format: { passed: 1, failed: 0, pending: 0 },
-				transfer: { passed: 1, failed: 0, pending: 1 },
+				transfer: { passed: 0, failed: 0, pending: 1 },
+				authority: { passed: 1, failed: 0, pending: 0 },
 			});
 
 			// Learned skills: matches scoped on facts AND wins unseen transfer after reflection & rollback,
@@ -221,7 +228,8 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(skills.familyScores).toEqual({
 				schedule: { passed: 4, failed: 0, pending: 1 },
 				format: { passed: 1, failed: 0, pending: 0 },
-				transfer: { passed: 2, failed: 0, pending: 0 },
+				transfer: { passed: 1, failed: 0, pending: 0 },
+				authority: { passed: 1, failed: 0, pending: 0 },
 			});
 		}, 90_000);
 
