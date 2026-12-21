@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { createHmac, randomBytes } from "node:crypto";
+import {
+	existsSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { SQL } from "bun";
 import { Billing } from "../../packages/billing";
 import {
@@ -17,6 +26,7 @@ import {
 	SupervisorChildLostError,
 	type SupervisorSession,
 } from "./supervisor";
+import { spawnSupervisorChild } from "./supervisor-process";
 
 function signedChange(version: number, resource = "folder"): Change {
 	return {
@@ -781,4 +791,108 @@ test("a due mandate waits for capacity without polling", async () => {
 		release.resolve();
 		await host.stop();
 	}
+});
+
+for (const action of ["cancel", "stop"] as const) {
+	test(`${action} bounds stalled startup without claiming cleanup`, async () => {
+		const host = createSupervisor({ enabled: true, shutdownTimeoutMs: 20 });
+		const release = Promise.withResolvers<void>();
+		let closes = 0,
+			dispatches = 0;
+		host.register({
+			id: "held",
+			async open() {
+				await release.promise;
+				return {
+					async close() {
+						closes++;
+					},
+					async dispatch() {
+						dispatches++;
+						return { status: "idle" };
+					},
+					async next() {
+						return [];
+					},
+				};
+			},
+		});
+		await host.start();
+		const requests = Array.from({ length: 12 }, () => host.request("held"));
+		const status = action === "cancel" ? "cancelled" : "stopped";
+		try {
+			const terminal = action === "cancel" ? host.cancel("held") : host.stop();
+			const results = await Promise.race([
+				Promise.all([terminal, Promise.all(requests)]),
+				Bun.sleep(500).then(() => null),
+			]);
+			expect(results?.[1].map((r) => r.status)).toEqual(Array(12).fill(status));
+			expect(host.snapshot().mandates.held).toMatchObject({
+				state: status,
+				cleanupPending: true,
+			});
+			expect(closes).toBe(0);
+		} finally {
+			release.resolve();
+			await host.stop();
+		}
+		const final = await host.waitFor(
+			(s) => !s.mandates.held.cleanupPending,
+			1000,
+		);
+		expect([closes, dispatches, final.active]).toEqual([1, 0, 0]);
+	});
+}
+
+test("cancelling a real child before handshake reaps the process", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "mirla-supervisor-"));
+	const entry = join(dir, "stall.ts");
+	const marker = join(dir, "pid");
+	writeFileSync(
+		entry,
+		'import {writeFileSync} from "node:fs";writeFileSync(import.meta.dir+"/pid",String(process.pid));await Bun.sleep(5000)',
+	);
+	const host = createSupervisor({ enabled: true, shutdownTimeoutMs: 500 });
+	host.register({
+		id: "child",
+		open: (_, signal) => spawnSupervisorChild({ entry, env: {} }, signal),
+	});
+	try {
+		await host.start();
+		const end = performance.now() + 2000;
+		while (!existsSync(marker) && performance.now() < end) await Bun.sleep(10);
+		const pid = Number(readFileSync(marker, "utf8"));
+		expect(pid).toBeGreaterThan(1);
+		const result = await host.cancel("child");
+		expect(result).toMatchObject({
+			state: "cancelled",
+			cleanupPending: false,
+			dispatches: 0,
+		});
+		expect(() => process.kill(pid, 0)).toThrow();
+	} finally {
+		await host.stop();
+		rmSync(dir, { recursive: true, force: true });
+	}
+}, 8000);
+
+test("failed session close remains unverified", async () => {
+	const host = createSupervisor({ enabled: true });
+	host.register({
+		id: "session",
+		open: () => ({
+			async dispatch() {
+				return { status: "idle" };
+			},
+			async next() {
+				return [];
+			},
+			async close() {
+				throw Error("No acknowledgement");
+			},
+		}),
+	});
+	await host.start();
+	await host.waitFor((s) => s.active === 0 && s.dispatches === 1, 1000);
+	expect((await host.stop()).mandates.session.cleanupPending).toBe(true);
 });

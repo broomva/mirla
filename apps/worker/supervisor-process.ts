@@ -95,7 +95,7 @@ export async function spawnSupervisorChild(
 		} catch {
 			// Ignore broken pipe on already exited child.
 		}
-		const half = Math.max(50, Math.floor(timeoutMs / 2));
+		const half = Math.max(1, Math.floor(timeoutMs / 2));
 		if (child.exitCode === null && child.signalCode === null) {
 			try {
 				await waitWithTimeout(child.exited, half, "graceful");
@@ -115,7 +115,12 @@ export async function spawnSupervisorChild(
 		reader.close();
 	}
 
-	// Confirm the child booted cleanly before handing the session to the supervisor.
+	// Before the handshake there is no session for the host to close.
+	const abortStartup = () => {
+		if (child.exitCode === null && child.signalCode === null)
+			child.kill("SIGKILL");
+	};
+	signal?.addEventListener("abort", abortStartup, { once: true });
 	try {
 		const readyLine = await waitWithTimeout(
 			lines.next(),
@@ -136,11 +141,14 @@ export async function spawnSupervisorChild(
 			ready?: boolean;
 			pid?: number;
 		};
+		signal?.throwIfAborted();
 		if (handshake.ready !== true)
 			throw Error("Invalid child startup handshake");
 	} catch (error) {
 		await terminate(500);
 		throw error;
+	} finally {
+		signal?.removeEventListener("abort", abortStartup);
 	}
 
 	async function rpc(

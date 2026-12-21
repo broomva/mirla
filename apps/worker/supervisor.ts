@@ -122,6 +122,7 @@ export interface SupervisorOptions {
 }
 
 export interface MandateSnapshot {
+	cleanupPending: boolean;
 	id: string;
 	state: SupervisorMandateState;
 	spawns: number;
@@ -173,6 +174,7 @@ type InternalMandate = {
 	state: SupervisorMandateState;
 	session: SupervisorSession | null;
 	opening: Promise<SupervisorSession> | null;
+	intakeController: AbortController;
 	controller: AbortController | null;
 	pendingWake: boolean;
 	pendingRequest: boolean;
@@ -191,6 +193,8 @@ type InternalMandate = {
 	lastStatus: string | null;
 	backoffWaits: number[];
 	closing: boolean;
+	closeFailed: boolean;
+	shutdown: Promise<void> | null;
 	startupDone: boolean;
 	inFlight: Promise<void> | null;
 	intakeInFlight: Promise<void> | null;
@@ -324,6 +328,7 @@ export function createSupervisor(options: SupervisorOptions) {
 	function mandateSnapshot(m: InternalMandate): MandateSnapshot {
 		return {
 			id: m.spec.id,
+			cleanupPending: m.closing || m.closeFailed,
 			state: m.state,
 			spawns: m.spawns,
 			restarts: m.restarts,
@@ -386,7 +391,7 @@ export function createSupervisor(options: SupervisorOptions) {
 		try {
 			await session.close(shutdownTimeoutMs);
 		} catch {
-			// Best-effort cleanup of already exited or broken child processes.
+			m.closeFailed = true;
 		}
 	}
 
@@ -410,7 +415,11 @@ export function createSupervisor(options: SupervisorOptions) {
 		const attempt = m.spawns;
 		const opened = await m.spec.open(attempt, signal);
 		if (signal.aborted || m.state === "cancelled" || status !== "running") {
-			await opened.close?.(shutdownTimeoutMs).catch(() => {});
+			try {
+				await opened.close?.(shutdownTimeoutMs);
+			} catch {
+				m.closeFailed = true;
+			}
 			throw Error("Supervisor stopped");
 		}
 		m.session = opened;
@@ -497,6 +506,7 @@ export function createSupervisor(options: SupervisorOptions) {
 		const nowMs = clock().getTime();
 		let targetMs = nowMs + exp;
 		const leaseEnd = await probeRecoveryAt(m);
+		if (m.shutdown || status !== "running") return;
 		if (leaseEnd && leaseEnd.getTime() > nowMs) {
 			targetMs = Math.max(targetMs, leaseEnd.getTime() + timerMarginMs);
 		}
@@ -520,7 +530,7 @@ export function createSupervisor(options: SupervisorOptions) {
 	async function refreshTimers(m: InternalMandate, session: SupervisorSession) {
 		try {
 			const items = await session.next();
-			m.nextTimerAt = earliestTimer(items);
+			if (!m.shutdown) m.nextTimerAt = earliestTimer(items);
 		} catch (error) {
 			if (error instanceof ExecutionDenied) {
 				parkStaleAuthority(m, error.message);
@@ -536,7 +546,7 @@ export function createSupervisor(options: SupervisorOptions) {
 	}
 
 	function nextModeFor(m: InternalMandate, nowMs: number) {
-		if (m.state === "running" || m.closing) return null;
+		if (m.state === "running" || m.shutdown || m.inFlight) return null;
 		if (
 			m.state === "cancelled" ||
 			m.state === "stale_authority" ||
@@ -631,6 +641,7 @@ export function createSupervisor(options: SupervisorOptions) {
 			// wait once until the exact lease expiry instead of dropping recovery.
 			if (trigger === "backoff" && result.status === "idle") {
 				const leaseEnd = await probeRecoveryAt(m);
+				if (m.shutdown || status !== "running") return;
 				if (
 					leaseEnd &&
 					leaseEnd.getTime() > clock().getTime() &&
@@ -646,7 +657,7 @@ export function createSupervisor(options: SupervisorOptions) {
 			m.leaseRetryCount = 0;
 			m.state = "idle";
 			await refreshTimers(m, session);
-			if (m.state === "idle") {
+			if (m.state === "idle" && !m.shutdown) {
 				settleWaiters(m, result, requestCount);
 				emit({
 					type: "dispatch_done",
@@ -810,6 +821,7 @@ export function createSupervisor(options: SupervisorOptions) {
 			state: enabled ? "idle" : "stopped",
 			session: null,
 			opening: null,
+			intakeController: new AbortController(),
 			controller: null,
 			pendingWake: false,
 			pendingRequest: false,
@@ -828,6 +840,8 @@ export function createSupervisor(options: SupervisorOptions) {
 			lastStatus: null,
 			backoffWaits: [],
 			closing: false,
+			closeFailed: false,
+			shutdown: null,
 			startupDone: false,
 			inFlight: null,
 			intakeInFlight: null,
@@ -867,7 +881,7 @@ export function createSupervisor(options: SupervisorOptions) {
 		) {
 			return { status: "ignored", reason: m.state, wakes: [], gaps: [] };
 		}
-		const signal = rootController?.signal ?? new AbortController().signal;
+		const signal = m.intakeController.signal;
 		const intakeWork = (async (): Promise<SupervisorIntakeResult> => {
 			let activeSession: SupervisorSession | null = null;
 			try {
@@ -876,6 +890,8 @@ export function createSupervisor(options: SupervisorOptions) {
 				if (!session.receive)
 					throw Error(`Mandate ${mandateId} has no signed event receiver`);
 				const accepted = await session.receive(change, signature);
+				if (m.shutdown)
+					return { status: "ignored", reason: m.state, wakes: [], gaps: [] };
 				if (accepted.wakes.length > 0 || accepted.gaps.length > 0) {
 					m.wakes += accepted.wakes.length;
 					m.pendingWake = true;
@@ -938,24 +954,56 @@ export function createSupervisor(options: SupervisorOptions) {
 		});
 	}
 
-	async function cancel(mandateId: string): Promise<MandateSnapshot> {
-		const m = requireMandate(mandateId);
-		if (m.state === "cancelled") return mandateSnapshot(m);
-		m.state = "cancelled";
+	function shutdownMandate(
+		m: InternalMandate,
+		terminal: "cancelled" | "stopped",
+	) {
+		if (m.shutdown) return m.shutdown;
 		m.closing = true;
+		if (
+			terminal === "cancelled" ||
+			["idle", "running", "backoff"].includes(m.state)
+		)
+			m.state = terminal;
 		m.pendingWake = false;
 		m.pendingRequest = false;
 		m.nextTimerAt = null;
 		m.nextRetryAt = null;
-		m.controller?.abort(Error("Mandate cancelled"));
-		await closeSession(m);
-		if (m.inFlight) await m.inFlight.catch(() => {});
-		if (m.intakeInFlight) await m.intakeInFlight.catch(() => {});
-		m.closing = false;
-		m.lastStatus = "cancelled";
-		settleWaiters(m, { status: "cancelled" });
-		emit({ type: "cancelled", mandateId, status: "cancelled" });
-		nudge();
+		settleWaiters(m, { status: terminal });
+		m.controller?.abort(Error(terminal));
+		m.intakeController.abort(Error(terminal));
+		// Bound the caller's wait. Never infer cleanup merely from the deadline.
+		m.shutdown = Promise.allSettled([
+			closeSession(m),
+			m.inFlight,
+			m.intakeInFlight,
+		]).then((results) => {
+			m.closeFailed ||= results.some((result) => result.status === "rejected");
+			m.closing = false;
+			notifyWaiters();
+		});
+		return m.shutdown;
+	}
+	function boundedShutdown(cleanup: Promise<unknown>) {
+		return new Promise<void>((resolve) => {
+			const timer = setTimeout(resolve, shutdownTimeoutMs);
+			void cleanup.then(() => {
+				clearTimeout(timer);
+				resolve();
+			});
+		});
+	}
+
+	async function cancel(mandateId: string): Promise<MandateSnapshot> {
+		const m = requireMandate(mandateId);
+		const first = !m.shutdown;
+		const cleanup = shutdownMandate(m, "cancelled");
+		if (first) {
+			m.lastStatus = "cancelled";
+			emit({ type: "cancelled", mandateId, status: "cancelled" });
+			nudge();
+		}
+		await boundedShutdown(cleanup);
 		return mandateSnapshot(m);
 	}
 
@@ -1043,7 +1091,12 @@ export function createSupervisor(options: SupervisorOptions) {
 
 	async function stop(): Promise<SupervisorSnapshot> {
 		if (!enabled) return snapshot();
-		if (stopPromise) return stopPromise;
+		if (stopPromise) {
+			await boundedShutdown(
+				Promise.all([...mandates.values()].map((m) => m.shutdown)),
+			);
+			return snapshot();
+		}
 		stopPromise = (async () => {
 			if (status === "stopped") return snapshot();
 			status = "stopped";
@@ -1057,24 +1110,10 @@ export function createSupervisor(options: SupervisorOptions) {
 			}
 			rootController?.abort(Error("Supervisor stopped"));
 			nudge();
-			for (const m of mandates.values()) {
-				m.controller?.abort(Error("Supervisor stopped"));
-			}
-			await Promise.allSettled(
-				[...mandates.values()].map(async (m) => {
-					await closeSession(m);
-					if (m.inFlight) await m.inFlight;
-					if (m.intakeInFlight) await m.intakeInFlight;
-					if (
-						m.state === "idle" ||
-						m.state === "running" ||
-						m.state === "backoff"
-					)
-						m.state = "stopped";
-					m.nextTimerAt = null;
-					m.nextRetryAt = null;
-					settleWaiters(m, { status: "stopped" });
-				}),
+			await boundedShutdown(
+				Promise.all(
+					[...mandates.values()].map((m) => shutdownMandate(m, "stopped")),
+				),
 			);
 			if (loopPromise) await loopPromise.catch(() => {});
 			emit({ type: "stopped" });
