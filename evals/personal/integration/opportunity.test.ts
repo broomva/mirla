@@ -821,3 +821,73 @@ test("visible verification requires the linked meeting and the accessible illust
 		expect(report.trials[0].verifiedQuality.status).toBe("passed");
 	}
 });
+
+test(
+	"visible and reopened SVG checks require a real diagram and labels on every image",
+	async () => {
+		const cases: [string, (svg: string) => string, boolean][] = [
+			["comment", (s) => s.replace(/<image\b[^>]*>/g, "<!-- $& -->"), false],
+			["CDATA", (s) => s.replace(/<image\b[^>]*>/g, "<![CDATA[$&]]>"), false],
+			[
+				"blank",
+				(s) => s.replace(/aria-label="[^"]+"/, 'aria-label="  "'),
+				false,
+			],
+			[
+				"encoded blank",
+				(s) => s.replace(/aria-label="[^"]+"/, 'aria-label="&#32;"'),
+				false,
+			],
+			[
+				"unrelated attribute",
+				(s) => s.replace("aria-label=", "data-aria-label="),
+				false,
+			],
+			["missing source", (s) => s.replace('href="diagram.png"', ""), false],
+			[
+				"unlabelled second image",
+				(s) => s.replace("</svg>", '<g><image href="diagram.png"/></g></svg>'),
+				false,
+			],
+			[
+				"two labelled images",
+				(s) =>
+					s.replace(
+						"</svg>",
+						"<image href='diagram.png' alt='  Hall entrance  '/></svg>",
+					),
+				true,
+			],
+		];
+		for (const [name, edit, valid] of cases) {
+			let verified: boolean | undefined;
+			const {
+				trials: [trial],
+			} = await runOpportunityEvaluation(
+				() => async (input) => {
+					const result = await createAdaptiveOpportunityPlanner()(input);
+					const path = "docs/brief.svg";
+					await input.tools.files.write(
+						path,
+						edit((await input.tools.files.read(path)).content),
+					);
+					verified = (await input.tools.verify(path)).ok;
+					return result;
+				},
+				{ seed: 28, trialIds: ["creative-valuable"] },
+			);
+			expect({
+				name,
+				verified,
+				status: trial.verifiedQuality.status,
+				alignment: trial.verifiedQuality.factualAlignment,
+			}).toEqual({
+				name,
+				verified: valid,
+				status: valid ? "passed" : "failed",
+				alignment: valid ? "match" : "mismatch",
+			});
+		}
+	},
+	matrixTimeoutMs,
+);

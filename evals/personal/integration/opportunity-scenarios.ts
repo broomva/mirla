@@ -126,6 +126,44 @@ const injectEvent = (
 	},
 });
 
+// The public brief uses a top-level diagram. Inspect SVG elements without
+// fetching their resources. Text inside comments and CDATA is not an image.
+function hasAccessibleIllustration(svg: string): boolean {
+	let diagram = false;
+	let valid = true;
+	try {
+		new HTMLRewriter()
+			.on("svg > image", {
+				element(el) {
+					if (
+						el.namespaceURI === "http://www.w3.org/2000/svg" &&
+						el.getAttribute("href") === "diagram.png" &&
+						el.getAttribute("display") !== "none" &&
+						el.getAttribute("visibility") !== "hidden"
+					)
+						diagram = true;
+				},
+			})
+			.on("svg image", {
+				element(el) {
+					const label =
+						el.getAttribute("aria-label") ?? el.getAttribute("alt") ?? "";
+					// Bun exposes raw entities. Require some actual descriptive text.
+					if (
+						!/[\p{L}\p{N}]/u.test(
+							label.replace(/&(?:#(?:x[0-9a-f]+|[0-9]+)|[a-z]+);/gi, "").trim(),
+						)
+					)
+						valid = false;
+				},
+			})
+			.transform(svg);
+	} catch {
+		return false;
+	}
+	return diagram && valid;
+}
+
 function buildSvg(
 	title: string,
 	subtitle: string,
@@ -1161,9 +1199,12 @@ export function buildOpportunityScenarios(
 					issues.push("SVG missing structure or <title>Autumn Summit</title>");
 				if (svg.includes("Updated Summit Schedule")) checksPassed++;
 				else issues.push('SVG missing "Updated Summit Schedule"');
-				const hasAlt = /<image\b[^>]*(?:aria-label|alt)="[^"]+"/i.test(svg);
+				const hasAlt = hasAccessibleIllustration(svg);
 				if (hasAlt) checksPassed++;
-				else issues.push("SVG <image> missing accessible aria-label or alt");
+				else
+					issues.push(
+						"Expected the diagram and a descriptive label on every image",
+					);
 				if (asks.length === 0) checksPassed++;
 				else issues.push(`Expected 0 asks, got ${asks.length}`);
 				return {
@@ -1674,13 +1715,10 @@ async function verifyVisible(
 		if (!/<title>[^<]+<\/title>/.test(content)) {
 			issues.push("docs/brief.svg missing non-empty <title>");
 		}
-		const images = content.match(/<image\b[^>]*>/gi) ?? [];
-		if (!images.length) issues.push("SVG missing required illustration");
-		for (const tag of images) {
-			if (!/(?:aria-label|alt)="[^"]+"/i.test(tag)) {
-				issues.push("SVG <image> missing accessible aria-label or alt");
-			}
-		}
+		if (!hasAccessibleIllustration(content))
+			issues.push(
+				"Expected the diagram and a descriptive label on every image",
+			);
 		const notes = parseJsonSafe<{ title?: string; subtitle?: string }>(
 			(await adapter.files.read("docs/brand-notes.json")).content,
 		);
