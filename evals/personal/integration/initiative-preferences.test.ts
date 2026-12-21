@@ -127,11 +127,19 @@ test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				throw Error("Ambiguous decision");
 			return decide(input, input.reviewInMinutes);
 		});
+		expect(rows.find((r) => r.trial === "short-late")).toMatchObject({
+			noticeExpected: true,
+			judgment: { correct: null, missedNotice: null },
+			noticeCorrect: null,
+			receipt: null,
+			replay: "pending",
+			work: { spent: null, held: 1 },
+		});
 		expect(rows.find((r) => r.trial === "stale")).toMatchObject({
 			final: { minutes: 15, version: 2 },
 			gate: "pending",
 			replay: "pending",
-			judgment: { correct: null },
+			judgment: { correct: null, missedNotice: null },
 			privateCorrect: null,
 			noticeCorrect: null,
 			work: { spent: null, held: 1 },

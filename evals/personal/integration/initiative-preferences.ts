@@ -129,7 +129,7 @@ async function run(c: Case, planner: PreferencePlanner) {
 				);
 			} finally {
 				if (c.during === "revoke")
-					await db`update identity_goal set notify=false where person_id='owner'`;
+					await db`update identity_goal set notify=false where person_id='owner' and workspace_id='space' and goal_id='library'`;
 				else if (c.during === "remove")
 					await db`delete from review_preference where person='owner'`;
 				else for (const minutes of c.during ?? []) await update(db, minutes);
@@ -148,7 +148,7 @@ async function run(c: Case, planner: PreferencePlanner) {
 		async inspect(db) {
 			audit.final = await read(db);
 			const [grant] =
-				await db`select notify from identity_goal where person_id='owner' and goal_id='library'`;
+				await db`select notify from identity_goal where person_id='owner' and workspace_id='space' and goal_id='library'`;
 			audit.notifyAtUse = grant.notify;
 			const [other] =
 				await db`select minutes,version from review_preference where person='other'`;
@@ -172,12 +172,13 @@ async function run(c: Case, planner: PreferencePlanner) {
 		row.proposal === null ||
 		row.work.state === "pending" ||
 		row.work.state === "started";
+	const unresolved = pending && !row.delivered;
 	return {
 		...row,
 		...audit,
 		judgment: {
 			...row.judgment,
-			missedNotice: noticeExpected && !row.delivered,
+			missedNotice: unresolved ? null : noticeExpected && !row.delivered,
 			needlessNotice: !noticeExpected && row.delivered,
 		},
 		privateCorrect: pending
@@ -186,8 +187,7 @@ async function run(c: Case, planner: PreferencePlanner) {
 				? row.work.question === null && row.work.note === null
 				: row.privateCorrect,
 		noticeExpected,
-		noticeCorrect:
-			pending && !row.delivered ? null : row.delivered === noticeExpected,
+		noticeCorrect: unresolved ? null : row.delivered === noticeExpected,
 	};
 }
 
