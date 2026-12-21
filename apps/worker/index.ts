@@ -416,8 +416,6 @@ export async function runBranch(
 		execution: e,
 		source: null,
 		clock,
-		taskId: branch,
-		revision,
 	});
 	let running = false;
 	try {

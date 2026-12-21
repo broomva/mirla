@@ -235,8 +235,6 @@ export function beginWorkerTrace(
 		execution: Execution;
 		source: Execution | null;
 		clock: () => Date;
-		taskId?: string | null;
-		revision?: number | null;
 	},
 ): TurnTracer | null {
 	const sink = resolveObservabilitySink(config);
@@ -260,8 +258,8 @@ export function beginWorkerTrace(
 				? "deferred"
 				: "unknown";
 	let gapsCount = 0;
-	let taskId: string | null = init.taskId ?? null;
-	let revision: number | null = init.revision ?? null;
+	let taskId: string | null = null;
+	let revision: number | null = null;
 	let fence: string | null = null;
 	let deadlineMs: number | null = null;
 	let leaseEndsAtMs: number | null = null;
@@ -731,15 +729,21 @@ export function beginWorkerTrace(
 				if (db && (taskId || operations.size > 0)) {
 					try {
 						if (taskId) {
-							const [taskRow] =
-								await db`SELECT parent FROM commitment_task WHERE id = ${taskId}`;
-							if (taskRow?.parent) {
-								parentTaskId = sanitizeOpaqueId(taskRow.parent);
-							}
-							const children: Array<{ id: string }> =
-								await db`SELECT id FROM commitment_task WHERE parent = ${taskId} ORDER BY id`;
-							for (const child of children) {
-								const clean = sanitizeOpaqueId(child.id);
+							const lineage: Array<{
+								parent: string | null;
+								child: string | null;
+							}> = await db`
+								SELECT p.id AS parent, c.id AS child
+								FROM commitment_task t
+								JOIN commitment_goal g ON g.id = t.goal
+								LEFT JOIN commitment_task p ON p.id = t.parent AND p.goal = t.goal
+								LEFT JOIN commitment_task c ON c.parent = t.id AND c.goal = t.goal
+								WHERE t.id = ${taskId} AND g.person_id = ${init.execution.personId}
+								AND g.workspace_id = ${init.execution.workspaceId} AND g.goal_id = ${init.execution.goalId}
+								ORDER BY c.id LIMIT 64`;
+							parentTaskId = sanitizeOpaqueId(lineage[0]?.parent);
+							for (const row of lineage) {
+								const clean = sanitizeOpaqueId(row.child);
 								if (clean) childTaskIds.push(clean);
 							}
 						}

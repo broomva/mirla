@@ -643,6 +643,25 @@ describe.skipIf(!socket)("PA-11/12 worker opt-in evlog observability", () => {
 						await teamDb`select t.id, g.revision, ev.id as cause from commitment_task t join commitment_goal g on g.id = t.goal join agent_event ev on ev.branch = t.id and ev.cause is null where t.parent = ${task}`;
 					expect(child?.id).toBeTruthy();
 					causeEventId = child.cause;
+					const deniedSink = createLocalTraceSink({
+						enabled: true,
+						sink: { kind: "memory" },
+					});
+					expect(
+						await runBranch(
+							{ ...host, observability: deniedSink },
+							peer,
+							child.id,
+							child.revision + 1,
+							signal,
+						),
+					).toBe("idle");
+					const [idle] = await deniedSink.read();
+					expect(idle.lineage.parentTaskId).toBeNull();
+					expect(idle.lineage.taskId).toBeNull();
+					expect(idle.lineage.revision).toBeNull();
+					expect(idle.lineage.childTaskIds).toEqual([]);
+					expect(idle.effects.ledgerReadStatus).toBe("skipped");
 
 					const branchResult = await runBranch(
 						tracedHost,

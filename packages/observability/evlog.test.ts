@@ -186,6 +186,27 @@ describe("PA-11/12 opt-in evlog allowlist and local sinks", () => {
 		}
 	});
 
+	test("invalid rotation limits fail before writing local events", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "mirla-rotation-"));
+		try {
+			for (const limits of [
+				{ maxFiles: 0 },
+				{ maxSizePerFile: 0 },
+				{ maxFiles: -1 },
+				{ maxSizePerFile: 0.5 },
+			]) {
+				const sink = createLocalTraceSink({
+					enabled: true,
+					sink: { kind: "fs", dir, ...limits },
+				});
+				expect(await sink.emit(samplePayload())).toBeNull();
+				expect(sink.failures()).toBe(1);
+			}
+			expect(readdirSync(dir)).toEqual([]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 	test("network drain URLs are rejected for local fs sink and reader", async () => {
 		expect(() =>
 			createLocalTraceSink({
@@ -563,6 +584,19 @@ describe.skipIf(!socket)(
 					maximum: 1,
 				});
 				await ledger.cancel(principal);
+				const contradictory = structuredClone(reopened[0]);
+				const [settled, pending] = contradictory.effects.operations;
+				settled.effectStatus = "undispatched";
+				settled.reportedActual = null;
+				pending.effectStatus = "verified";
+				pending.reportedActual = 4;
+				const conflicts = await reconcileTracesWithLedger(db, principal, [
+					contradictory,
+				]);
+				expect(conflicts.mismatches.map((op) => op.operationId)).toEqual([
+					"op-settled",
+					"op-pending",
+				]);
 				for (const [effectStatus, reportedActual, mismatch] of [
 					["cancelled", null, false],
 					["cancelled", 0, false],

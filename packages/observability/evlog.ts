@@ -962,11 +962,15 @@ export function createLocalTraceSink(
 				};
 				if (config.sink.kind === "fs") {
 					const dir = requireLocalDirectory(config.sink.dir);
+					const { maxFiles = 7, maxSizePerFile = 10 * 1024 * 1024 } =
+						config.sink;
+					if (!nonNegativeInt(maxFiles) || !nonNegativeInt(maxSizePerFile)) {
+						throw new Error("Trace rotation requires positive integer limits");
+					}
 					await writeToFs(event, {
 						dir,
-						maxFiles: nonNegativeInt(config.sink.maxFiles) ?? 7,
-						maxSizePerFile:
-							nonNegativeInt(config.sink.maxSizePerFile) ?? 10 * 1024 * 1024,
+						maxFiles,
+						maxSizePerFile,
 						pretty: false,
 					});
 				} else if (config.sink.kind === "memory") {
@@ -1121,15 +1125,24 @@ export async function reconcileTracesWithLedger(
 			missingInLedger.push(operationId);
 			continue;
 		}
-		const chargeMatches =
-			!row.invalid &&
-			(row.state === "cancelled"
-				? traceOp.effectStatus === "cancelled" &&
-					(traceOp.reportedActual === null || traceOp.reportedActual === 0)
-				: traceOp.effectStatus !== "cancelled" &&
-					(row.state !== "settled" ||
-						traceOp.reportedActual === null ||
-						traceOp.reportedActual === row.spent));
+		const actual = traceOp.reportedActual;
+		let chargeMatches = !row.invalid;
+		if (row.state === "cancelled") {
+			chargeMatches &&=
+				traceOp.effectStatus === "cancelled" &&
+				(actual === null || actual === 0);
+		} else {
+			chargeMatches &&= traceOp.effectStatus !== "cancelled";
+			if (traceOp.effectStatus === "verified") {
+				chargeMatches &&=
+					row.state === "settled" && row.spent !== null && row.evidencePresent;
+			}
+			if (traceOp.effectStatus === "undispatched") {
+				chargeMatches &&= row.state === "settled" && row.spent === 0;
+			}
+			if (row.state === "settled" && actual !== null)
+				chargeMatches &&= actual === row.spent;
+		}
 		const entry: ReconciledOperation = {
 			operationId,
 			parentId: row.parentId,
