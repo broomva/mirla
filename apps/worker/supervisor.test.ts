@@ -1880,3 +1880,123 @@ for (const result of ["uncertain", "unavailable", "fatal", "denied"] as const)
 			await host.stop();
 		}
 	});
+
+test("child loss exhausts queued requests before slow close", async () => {
+	const entered = Promise.withResolvers<void>(),
+		release = Promise.withResolvers<void>(),
+		closing = Promise.withResolvers<void>(),
+		finish = Promise.withResolvers<void>();
+	const host = createSupervisor({ enabled: true, maxRestarts: 0 });
+	host.register({
+		id: "lost",
+		open: () => ({
+			async dispatch(_, mode) {
+				if (mode !== "request") return { status: "idle" };
+				entered.resolve();
+				await release.promise;
+				throw new SupervisorChildLostError("lost", "dispatch");
+			},
+			async next() {
+				return [];
+			},
+			async close() {
+				closing.resolve();
+				await finish.promise;
+			},
+		}),
+	});
+	await host.start();
+	try {
+		await host.waitFor((s) => s.active === 0 && s.dispatches === 1, 1000);
+		const first = host.request("lost");
+		await entered.promise;
+		const queued = host.request("lost");
+		release.resolve();
+		await closing.promise;
+		expect(host.snapshot().mandates.lost).toMatchObject({
+			state: "exhausted",
+			cleanupPending: true,
+			restarts: 0,
+		});
+		const requests = await Promise.all([first, queued, host.request("lost")]);
+		expect(requests.map((r) => r.status)).toEqual([
+			"exhausted",
+			"exhausted",
+			"exhausted",
+		]);
+		expect(
+			(await host.receive("lost", signedChange(1), new Uint8Array())).status,
+		).toBe("ignored");
+	} finally {
+		release.resolve();
+		finish.resolve();
+		await host.stop();
+	}
+});
+
+test("intake cannot replace a lost child during idle lease recovery", async () => {
+	const closing = Promise.withResolvers<void>(),
+		finish = Promise.withResolvers<void>(),
+		fallback = Promise.withResolvers<void>(),
+		release = Promise.withResolvers<void>();
+	const host = createSupervisor({
+		enabled: true,
+		maxRestarts: 1,
+		baseBackoffMs: 10,
+	});
+	let dispatches = 0,
+		probes = 0;
+	host.register({
+		id: "probe",
+		async nextRecoveryAt() {
+			fallback.resolve();
+			await release.promise;
+			return null;
+		},
+		open: () => ({
+			async dispatch() {
+				return { status: ++dispatches === 1 ? "unavailable" : "idle" };
+			},
+			async nextRecoveryAt() {
+				if (++probes === 1) return null;
+				throw new SupervisorChildLostError("lost", "next");
+			},
+			async receive() {
+				return { wakes: ["unexpected"], gaps: [] };
+			},
+			async next() {
+				return [];
+			},
+			async close() {
+				closing.resolve();
+				await finish.promise;
+			},
+		}),
+	});
+	await host.start();
+	try {
+		const receive = () =>
+			host.receive("probe", signedChange(1), new Uint8Array());
+		await closing.promise;
+		const duringClose = await receive();
+		finish.resolve();
+		await fallback.promise;
+		const duringFallback = await receive();
+		expect([duringClose.status, duringFallback.status]).toEqual([
+			"ignored",
+			"ignored",
+		]);
+		expect(host.snapshot().spawns).toBe(1);
+		release.resolve();
+		const done = await host.waitFor(
+			(s) =>
+				s.active === 0 && s.spawns === 2 && s.mandates.probe.state === "idle",
+			1000,
+		);
+		expect(done.dispatches).toBe(2);
+	} finally {
+		release.resolve();
+		finish.resolve();
+		await host.stop();
+	}
+});

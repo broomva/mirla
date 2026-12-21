@@ -496,12 +496,6 @@ export function createSupervisor(options: SupervisorOptions) {
 			(m.state !== "idle" && m.state !== "running")
 		)
 			return;
-		// Claim this failure before yielding. Intake and dispatch can share a lost child.
-		m.state = "backoff";
-		m.nextRetryAt = null;
-		m.recoveryMode = mode;
-		if (kind === "child_lost") await closeSession(m);
-		if (m.shutdown || status !== "running" || stateOf(m) !== "backoff") return;
 		m.consecutiveFailures++;
 		if (m.consecutiveFailures > maxRestarts) {
 			await park(
@@ -515,6 +509,12 @@ export function createSupervisor(options: SupervisorOptions) {
 			);
 			return;
 		}
+		// Claim this failure before yielding. Intake and dispatch can share a lost child.
+		m.state = "backoff";
+		m.nextRetryAt = null;
+		m.recoveryMode = mode;
+		if (kind === "child_lost") await closeSession(m);
+		if (m.shutdown || status !== "running" || stateOf(m) !== "backoff") return;
 		const exp = Math.min(
 			maxBackoffMs,
 			baseBackoffMs * 2 ** (m.consecutiveFailures - 1),
@@ -900,6 +900,11 @@ export function createSupervisor(options: SupervisorOptions) {
 		if (!enabled) throw Error("Supervisor is disabled");
 		if (status !== "running") throw Error("Supervisor is not running");
 		const m = requireMandate(mandateId);
+		// A running turn owns its session until it finishes inspecting the lease.
+		// If the child disappears, only recovery may open its replacement.
+		if (m.state === "running" && !m.session && !m.opening) {
+			return { status: "ignored", reason: "backoff", wakes: [], gaps: [] };
+		}
 		if (m.state === "backoff" || isTerminal(m)) {
 			return { status: "ignored", reason: m.state, wakes: [], gaps: [] };
 		}
