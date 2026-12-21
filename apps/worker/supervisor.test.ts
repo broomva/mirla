@@ -1327,3 +1327,110 @@ test("child timeouts must fit platform timers before spawn", async () => {
 		}
 	}
 });
+
+test("intake loss during provider backoff replaces the child on the scheduled retry", async () => {
+	const entered = Promise.withResolvers<void>(),
+		intake = Promise.withResolvers<void>(),
+		backoff = Promise.withResolvers<void>();
+	let dead = false;
+	const calls: string[] = [];
+	const host = createSupervisor({
+		enabled: true,
+		maxRestarts: 1,
+		baseBackoffMs: 50,
+		onEvent: (e) => {
+			if (e.type === "backoff") backoff.resolve();
+		},
+	});
+	host.register({
+		id: "mixed",
+		open: (attempt) => ({
+			async dispatch(_, mode) {
+				calls.push(`${attempt}:${mode}`);
+				if (attempt === 1 && dead)
+					throw new SupervisorChildLostError("dead", "dispatch");
+				if (attempt === 1 && mode === "request") {
+					entered.resolve();
+					await intake.promise;
+					throw new ProviderUnavailableError("busy");
+				}
+				return { status: mode === "request" ? "complete" : "idle" };
+			},
+			async next() {
+				return [];
+			},
+			async receive() {
+				intake.resolve();
+				await backoff.promise;
+				dead = true;
+				throw new SupervisorChildLostError("lost", "receive");
+			},
+		}),
+	});
+	await host.start();
+	try {
+		await host.waitFor((s) => s.dispatches === 1 && s.active === 0, 1000);
+		const request = host.request("mixed");
+		await entered.promise;
+		expect(
+			(await host.receive("mixed", signedChange(1), new Uint8Array())).status,
+		).toBe("child_lost");
+		expect((await request).status).toBe("complete");
+		await host.waitFor((s) => s.dispatches === 4 && s.active === 0, 1000);
+		expect(calls).toEqual(["1:wake", "1:request", "2:request", "2:wake"]);
+		expect(host.snapshot().mandates.mixed).toMatchObject({
+			spawns: 2,
+			providerRetries: 1,
+			backoffWaits: [50],
+		});
+	} finally {
+		await host.stop();
+	}
+});
+
+for (const status of ["unavailable", "uncertain"] as const)
+	test(`terminal ${status} closes the session and declines late intake`, async () => {
+		const entered = Promise.withResolvers<void>(),
+			intake = Promise.withResolvers<void>(),
+			release = Promise.withResolvers<void>();
+		let closes = 0;
+		const host = createSupervisor({ enabled: true, maxRestarts: 0 });
+		host.register({
+			id: "terminal",
+			open: () => ({
+				async dispatch() {
+					entered.resolve();
+					await intake.promise;
+					return { status };
+				},
+				async receive() {
+					intake.resolve();
+					await release.promise;
+					return { wakes: ["late"], gaps: [] };
+				},
+				async next() {
+					return [];
+				},
+				async close() {
+					closes++;
+				},
+			}),
+		});
+		await host.start();
+		try {
+			await entered.promise;
+			const pending = host.receive(
+				"terminal",
+				signedChange(1),
+				new Uint8Array(),
+			);
+			await host.waitFor((s) => s.active === 0, 1000);
+			release.resolve();
+			expect((await pending).status).toBe("ignored");
+			expect(closes).toBe(1);
+			expect(host.snapshot().mandates.terminal.wakes).toBe(0);
+		} finally {
+			release.resolve();
+			await host.stop();
+		}
+	});

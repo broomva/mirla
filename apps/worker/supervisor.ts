@@ -506,6 +506,7 @@ export function createSupervisor(options: SupervisorOptions) {
 				reason,
 				attempt: m.consecutiveFailures,
 			});
+			await closeSession(m);
 			return;
 		}
 		const exp = Math.min(
@@ -536,16 +537,19 @@ export function createSupervisor(options: SupervisorOptions) {
 		nudge();
 	}
 
-	function nextModeFor(m: InternalMandate, nowMs: number) {
-		if (m.state === "running" || m.shutdown || m.inFlight) return null;
-		if (
+	function isTerminal(m: InternalMandate) {
+		return (
 			m.state === "cancelled" ||
 			m.state === "stale_authority" ||
 			m.state === "uncertain" ||
 			m.state === "exhausted" ||
 			m.state === "stopped"
-		)
-			return null;
+		);
+	}
+
+	function nextModeFor(m: InternalMandate, nowMs: number) {
+		if (m.state === "running" || m.shutdown || m.inFlight) return null;
+		if (isTerminal(m)) return null;
 		if (m.state === "backoff") {
 			if (m.nextRetryAt && m.nextRetryAt.getTime() <= nowMs)
 				return { mode: m.recoveryMode, trigger: "backoff" as const };
@@ -623,6 +627,7 @@ export function createSupervisor(options: SupervisorOptions) {
 
 				if (isUncertainStatus(result.status)) {
 					parkUncertain(m, result);
+					await closeSession(m);
 					return;
 				}
 
@@ -888,14 +893,7 @@ export function createSupervisor(options: SupervisorOptions) {
 		if (!enabled) throw Error("Supervisor is disabled");
 		if (status !== "running") throw Error("Supervisor is not running");
 		const m = requireMandate(mandateId);
-		if (
-			m.state === "backoff" ||
-			m.state === "cancelled" ||
-			m.state === "stale_authority" ||
-			m.state === "uncertain" ||
-			m.state === "exhausted" ||
-			m.state === "stopped"
-		) {
+		if (m.state === "backoff" || isTerminal(m)) {
 			return { status: "ignored", reason: m.state, wakes: [], gaps: [] };
 		}
 		const signal = m.intakeController.signal;
@@ -904,10 +902,12 @@ export function createSupervisor(options: SupervisorOptions) {
 			try {
 				const session = await ensureSession(m, signal);
 				activeSession = session;
+				if (m.shutdown || isTerminal(m))
+					return { status: "ignored", reason: m.state, wakes: [], gaps: [] };
 				if (!session.receive)
 					throw Error(`Mandate ${mandateId} has no signed event receiver`);
 				const accepted = await session.receive(change, signature);
-				if (m.shutdown)
+				if (m.shutdown || isTerminal(m))
 					return { status: "ignored", reason: m.state, wakes: [], gaps: [] };
 				if (accepted.wakes.length > 0 || accepted.gaps.length > 0) {
 					m.wakes += accepted.wakes.length;
@@ -921,7 +921,7 @@ export function createSupervisor(options: SupervisorOptions) {
 				}
 				return { status: "accepted", ...accepted };
 			} catch (error) {
-				if (m.shutdown)
+				if (m.shutdown || isTerminal(m))
 					return { status: "ignored", reason: m.state, wakes: [], gaps: [] };
 				if (error instanceof ExecutionDenied) {
 					await closeSession(m);
@@ -940,7 +940,14 @@ export function createSupervisor(options: SupervisorOptions) {
 						m.pendingWake = true;
 						nudge();
 					}
-					if (!activeSession || m.session === activeSession) {
+					if (
+						activeSession &&
+						m.session === activeSession &&
+						m.state === "backoff"
+					) {
+						// Reuse the pending retry and its mode, but never reuse the lost child.
+						await closeSession(m);
+					} else if (!activeSession || m.session === activeSession) {
 						await scheduleBackoff(
 							m,
 							"child_lost",
