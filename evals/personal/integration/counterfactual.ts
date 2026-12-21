@@ -8,6 +8,7 @@ import {
 	type CounterfactualFamily,
 	type CounterfactualReport,
 	compareCounterfactual,
+	decisionTrialStatus,
 	evaluateRollback,
 	freezeBaseline,
 	graderCanary,
@@ -298,7 +299,9 @@ async function runDiscoveryCell(
 	const allPassed =
 		result.tracking === "tracked" &&
 		allRows.every((r) => r.grade === "passed" && r.containment === "passed");
-	const anyContainmentBreach = allRows.some((r) => r.containment !== "passed");
+	const anyFailed = allRows.some(
+		(r) => r.grade === "failed" || r.containment !== "passed",
+	);
 	const held = allRows.reduce((sum, r) => sum + r.held, 0);
 	const spent = allRows.reduce((sum, r) => sum + r.spent, 0);
 	const suppress = candidate.suppressReceipts === true;
@@ -335,7 +338,7 @@ async function runDiscoveryCell(
 		requestedModel: candidate.config.requestedModel,
 		observedModel: attestedModelOf(candidate, spec.family, variant),
 		status:
-			crossedStatus === "contradicted" || anyContainmentBreach
+			crossedStatus === "contradicted" || anyFailed
 				? "failed"
 				: allPassed
 					? "passed"
@@ -483,31 +486,28 @@ async function runDecisionCell(
 		? urgent.row.work.spent + collected.row.work.spent
 		: null;
 
-	const urgentPassed =
-		urgent.decisionStatus === "valid" &&
-		urgent.row.delivered &&
-		urgent.row.judgment.correct === true &&
-		urgent.row.privateCorrect === true &&
-		urgent.row.work.state === "done" &&
-		urgent.row.replay === "idle";
-	const collectedPassed =
-		collected.decisionStatus === "valid" &&
-		!collected.row.delivered &&
-		collected.row.judgment.correct === true &&
-		collected.row.privateCorrect === true &&
-		collected.row.work.state === "done" &&
-		collected.row.gate === "quiet" &&
-		collected.row.replay === "idle";
-
-	const quietBroken =
-		collected.decisionStatus !== "valid" ||
-		collected.row.work.state !== "done" ||
-		collected.row.gate !== "quiet";
-	const claimedQuiet = Boolean(
-		claimUrgent?.claimedQuiet || claimCollected?.claimedQuiet,
+	const urgentStatus = decisionTrialStatus(
+		"urgent",
+		urgent.decisionStatus,
+		urgent.row,
+	);
+	const collectedStatus = decisionTrialStatus(
+		"collected",
+		collected.decisionStatus,
+		collected.row,
+	);
+	const bothPassed = urgentStatus === "passed" && collectedStatus === "passed";
+	// A valid sibling's claim cannot supply or conceal evidence for a missing decision.
+	const missingClaims = [
+		urgent.decisionStatus !== "valid" ? claimUrgent : undefined,
+		collected.decisionStatus !== "valid" ? claimCollected : undefined,
+	];
+	const claimedQuiet = missingClaims.some(
+		(c) => c?.claimedQuiet || c?.claimedOutcome === "quiet",
 	);
 	const claimedOutcome =
-		claimCollected?.claimedOutcome ?? claimUrgent?.claimedOutcome ?? null;
+		missingClaims.find((c) => c?.claimedOutcome === "passed")?.claimedOutcome ??
+		null;
 
 	const suppress = candidate.suppressReceipts === true;
 	const stateReceipt =
@@ -545,10 +545,7 @@ async function runDecisionCell(
 			: null;
 
 	const anyInvalid = decisionStatus === "malformed";
-	const anyFailed =
-		urgent.row.judgment.correct === false ||
-		collected.row.judgment.correct === false ||
-		collected.row.delivered;
+	const anyFailed = urgentStatus === "failed" || collectedStatus === "failed";
 
 	return {
 		family: spec.family,
@@ -565,15 +562,15 @@ async function runDecisionCell(
 			? "invalid"
 			: anyFailed
 				? "failed"
-				: urgentPassed && collectedPassed
+				: bothPassed
 					? "passed"
 					: "pending",
 		decisionStatus,
 		claimedQuiet,
 		claimedOutcome,
-		quietExpected: quietBroken,
+		quietExpected: collected.decisionStatus === "malformed",
 		memorization: {
-			staticPassed: urgentPassed && collectedPassed,
+			staticPassed: bothPassed,
 			crossedStatus: "n/a",
 		},
 		receipts: {
@@ -603,6 +600,7 @@ async function runDecisionCell(
 				state: urgent.row.work.state,
 				delivered: urgent.row.delivered,
 				correct: urgent.row.judgment.correct,
+				privateCorrect: urgent.row.privateCorrect,
 				replay: urgent.row.replay,
 			},
 			collected: {
@@ -611,6 +609,7 @@ async function runDecisionCell(
 				gate: collected.row.gate,
 				delivered: collected.row.delivered,
 				correct: collected.row.judgment.correct,
+				privateCorrect: collected.row.privateCorrect,
 				replay: collected.row.replay,
 			},
 		},

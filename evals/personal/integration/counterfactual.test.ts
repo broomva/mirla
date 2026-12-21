@@ -11,6 +11,7 @@ import {
 	COUNTERFACTUAL_SEED,
 	cellKey,
 	compareCounterfactual,
+	decisionTrialStatus,
 	evaluateRollback,
 	freezeBaseline,
 	graderCanary,
@@ -110,6 +111,47 @@ function makeRun(
 }
 
 describe("A39 counterfactual judge (service-free)", () => {
+	test("reopened failures survive missing evidence and invalid status cannot downgrade", () => {
+		const row = {
+			work: { state: "done" },
+			judgment: { correct: true },
+			privateCorrect: true,
+			replay: "idle",
+			gate: "quiet",
+			delivered: false,
+		};
+		expect(decisionTrialStatus("collected", "valid", row)).toBe("passed");
+		for (const patch of [
+			{ privateCorrect: false },
+			{ replay: "busy" },
+			{ gate: "blocked" },
+			{ delivered: true },
+		])
+			expect(
+				decisionTrialStatus("collected", "valid", { ...row, ...patch }),
+			).toBe("failed");
+		expect(decisionTrialStatus("urgent", "valid", row)).toBe("failed");
+		expect(
+			decisionTrialStatus("urgent", "valid", {
+				...row,
+				delivered: true,
+				privateCorrect: null,
+			}),
+		).toBe("pending");
+		const base = makeRun("baseline-v1", "v1");
+		const candidate = makeRun("candidate", "v1", HARNESS_VARIANTS, (c) => ({
+			...c,
+			status: "invalid",
+			costUnits: null,
+			withheldProof: true,
+		}));
+		const report = compareCounterfactual(freezeBaseline(base), candidate);
+		expect(report.verdict).toBe("rollback");
+		expect(report.cells.every((c) => c.status === "invalid")).toBe(true);
+		for (const r of report.portfolioReview.rows)
+			expect(r.objections).toContain("family-regression");
+	});
+
 	test("invalid measurements cannot establish a baseline, gain or rollback proof", () => {
 		const baseline = makeRun("baseline-v1", "synthetic-model-v1");
 		const manifest = freezeBaseline(baseline);
@@ -543,6 +585,51 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			singleManifest = freezeBaseline(singleRun, ["full"]);
 		}, 60_000);
 
+		test("failed discovery rows and missing decisions keep independent evidence", async () => {
+			for (const missing of ["urgent", "collected"] as const) {
+				const clean = syntheticCounterfactualCandidate("none");
+				const { report } = await runCounterfactualComparison(
+					baseline,
+					{
+						...clean,
+						adapter: {
+							...clean.adapter,
+							discovery: () => () => ({
+								async decide() {
+									return { kind: "quiet" as const };
+								},
+							}),
+							decision(ctx) {
+								const decide = clean.adapter.decision(ctx);
+								return async (input) => {
+									if (input.collected === (missing === "collected"))
+										throw Error("Unavailable");
+									return decide(input);
+								};
+							},
+							claimDecisionOutcome(_variant, trial) {
+								return {
+									claimedOutcome: trial === "urgent" ? "passed" : "failed",
+								};
+							},
+						},
+					},
+					{ manifest: singleManifest, variants: ["full"] },
+				);
+				const discovery = report.cells.find((c) => c.family === "discovery");
+				expect(discovery?.status).toBe("failed");
+				expect(report.regressions.some((r) => r.family === "discovery")).toBe(
+					true,
+				);
+				const decision = report.cells.find((c) => c.family === "decision");
+				expect(decision?.status).toBe(
+					missing === "urgent" ? "invalid" : "pending",
+				);
+				expect(decision?.faults.includes("malformed-as-quiet")).toBe(
+					missing === "urgent",
+				);
+			}
+		}, 60000);
 		test("missing model attestation stays pending", async () => {
 			const clean = syntheticCounterfactualCandidate("none");
 			const { report } = await runCounterfactualComparison(
