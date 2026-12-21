@@ -433,40 +433,32 @@ export function createSupervisor(options: SupervisorOptions) {
 		return opened;
 	}
 
-	async function parkStaleAuthority(m: InternalMandate, reason: string) {
-		if (m.shutdown || status !== "running") return;
-		m.state = "stale_authority";
-		m.pendingWake = false;
-		m.pendingRequest = false;
-		m.nextTimerAt = null;
-		m.nextRetryAt = null;
-		m.lastStatus = "denied";
-		settleWaiters(m, { status: "denied", reason });
-		m.controller?.abort(new ExecutionDenied(reason));
-		const cleanup = closeSession(m);
-		emit({
-			type: "stale_authority",
-			mandateId: m.spec.id,
-			status: "denied",
-			reason,
-		});
-		await cleanup;
-	}
-
-	function parkUncertain(m: InternalMandate, result: SupervisorDispatchResult) {
-		m.state = "uncertain";
+	async function park(
+		m: InternalMandate,
+		state: "stale_authority" | "uncertain" | "exhausted",
+		result: SupervisorDispatchResult,
+		attempt?: number,
+	) {
+		if (m.shutdown || status !== "running" || isTerminal(m)) return;
+		m.state = state;
 		m.pendingWake = false;
 		m.pendingRequest = false;
 		m.nextTimerAt = null;
 		m.nextRetryAt = null;
 		m.lastStatus = result.status;
 		settleWaiters(m, result);
+		if (state === "stale_authority")
+			m.controller?.abort(new ExecutionDenied(result.reason ?? "denied"));
+		// Publish terminal state only once cleanup is visible to synchronous observers.
+		const cleanup = closeSession(m);
 		emit({
-			type: "uncertain",
+			type: state,
 			mandateId: m.spec.id,
 			status: result.status,
 			reason: result.reason,
+			...(attempt === undefined ? {} : { attempt }),
 		});
+		await cleanup;
 	}
 
 	async function probeRecoveryAt(m: InternalMandate): Promise<Date | null> {
@@ -512,21 +504,15 @@ export function createSupervisor(options: SupervisorOptions) {
 		if (m.shutdown || status !== "running" || stateOf(m) !== "backoff") return;
 		m.consecutiveFailures++;
 		if (m.consecutiveFailures > maxRestarts) {
-			m.state = "exhausted";
-			m.pendingWake = false;
-			m.pendingRequest = false;
-			m.nextRetryAt = null;
-			m.nextTimerAt = null;
-			m.lastStatus = kind === "unavailable" ? "unavailable" : "exhausted";
-			settleWaiters(m, { status: m.lastStatus, reason });
-			emit({
-				type: "exhausted",
-				mandateId: m.spec.id,
-				status: m.lastStatus,
-				reason,
-				attempt: m.consecutiveFailures,
-			});
-			await closeSession(m);
+			await park(
+				m,
+				"exhausted",
+				{
+					status: kind === "unavailable" ? "unavailable" : "exhausted",
+					reason,
+				},
+				m.consecutiveFailures,
+			);
 			return;
 		}
 		const exp = Math.min(
@@ -641,13 +627,15 @@ export function createSupervisor(options: SupervisorOptions) {
 
 				m.lastStatus = result.status;
 				if (isStaleAuthorityStatus(result.status)) {
-					await parkStaleAuthority(m, result.reason ?? result.status);
+					await park(m, "stale_authority", {
+						status: "denied",
+						reason: result.reason ?? result.status,
+					});
 					return;
 				}
 
 				if (isUncertainStatus(result.status)) {
-					parkUncertain(m, result);
-					await closeSession(m);
+					await park(m, "uncertain", result);
 					return;
 				}
 
@@ -723,7 +711,10 @@ export function createSupervisor(options: SupervisorOptions) {
 			)
 				return;
 			if (error instanceof ExecutionDenied) {
-				await parkStaleAuthority(m, error.message);
+				await park(m, "stale_authority", {
+					status: "denied",
+					reason: error.message,
+				});
 				return;
 			}
 			if (error instanceof SupervisorChildLostError) {
@@ -735,21 +726,10 @@ export function createSupervisor(options: SupervisorOptions) {
 				return;
 			}
 			// Unexpected fatal error parks the mandate without busy-looping.
-			m.state = "exhausted";
-			m.pendingWake = false;
-			m.pendingRequest = false;
-			m.nextTimerAt = null;
-			m.nextRetryAt = null;
-			m.lastStatus = "error";
-			const reason = error instanceof Error ? error.message : String(error);
-			settleWaiters(m, { status: "error", reason });
-			emit({
-				type: "exhausted",
-				mandateId: m.spec.id,
+			await park(m, "exhausted", {
 				status: "error",
-				reason,
+				reason: error instanceof Error ? error.message : String(error),
 			});
-			await closeSession(m);
 		} finally {
 			rootController?.signal.removeEventListener("abort", onRootAbort);
 			m.controller = null;
@@ -955,7 +935,10 @@ export function createSupervisor(options: SupervisorOptions) {
 				if (m.shutdown || isTerminal(m))
 					return { status: "ignored", reason: m.state, wakes: [], gaps: [] };
 				if (error instanceof ExecutionDenied) {
-					await parkStaleAuthority(m, error.message);
+					await park(m, "stale_authority", {
+						status: "denied",
+						reason: error.message,
+					});
 					return { status: "denied", wakes: [], gaps: [] };
 				}
 				if (error instanceof SupervisorChildLostError) {

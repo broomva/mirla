@@ -1832,3 +1832,51 @@ test("lost lease probe uses the host deadline and replaces the child on the pend
 		await host.stop();
 	}
 });
+
+for (const result of ["uncertain", "unavailable", "fatal", "denied"] as const)
+	test(`terminal ${result} observers see cleanup pending through close`, async () => {
+		const finish = Promise.withResolvers<void>();
+		const pending: boolean[] = [];
+		const host = createSupervisor({
+			enabled: true,
+			maxRestarts: 0,
+			onEvent(event) {
+				if (["uncertain", "exhausted", "stale_authority"].includes(event.type))
+					pending.push(host.snapshot().mandates.lane.cleanupPending);
+			},
+		});
+		host.register({
+			id: "lane",
+			open: () => ({
+				async dispatch() {
+					if (result === "fatal") throw Error("failed");
+					return { status: result };
+				},
+				async next() {
+					return [];
+				},
+				async close() {
+					await finish.promise;
+				},
+			}),
+		});
+		const terminal = (s: ReturnType<typeof host.snapshot>) =>
+			["uncertain", "exhausted", "stale_authority"].includes(
+				s.mandates.lane.state,
+			);
+		try {
+			await host.start();
+			await host.waitFor(terminal, 1000);
+			expect(pending).toEqual([true]);
+			expect(host.snapshot().mandates.lane.cleanupPending).toBe(true);
+			const cleaned = host.waitFor(
+				(s) => terminal(s) && !s.mandates.lane.cleanupPending,
+				1000,
+			);
+			finish.resolve();
+			expect((await cleaned).mandates.lane.cleanupPending).toBe(false);
+		} finally {
+			finish.resolve();
+			await host.stop();
+		}
+	});
