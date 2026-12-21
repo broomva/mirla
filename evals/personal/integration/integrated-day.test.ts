@@ -442,15 +442,15 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			).toBe("pending");
 			expect(disabled.overall).toBe("pending");
 
-			// Trace-failing: catches sync throw + async rejection, no marker leak, next event delivered.
+			// This in-process run does not capture the worker streams.
 			expect(failing.traces.mode).toBe("failing");
 			expect(failing.traces.sinkFailures).toBe(2);
-			expect(failing.traces.markerLeaked).toBe(false);
+			expect(failing.traces.markerLeaked).toBeNull();
 			expect(failing.traces.nextEventDelivered).toBe(true);
 			expect(failing.traces.eventsRead).toBeGreaterThanOrEqual(1);
 			expect(
 				failing.checks.find((c) => c.id === "trace_failure_isolation")?.status,
-			).toBe("passed");
+			).toBe("pending");
 			// Dropped earlier worker turns leave trace reconciliation pending rather than faked green.
 			expect(
 				failing.checks.find((c) => c.id === "offline_trace_reconciliation")
@@ -499,6 +499,33 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				expect(report.overall).toBe("failed");
 			}, 45000);
 		}
+
+		test("a skipped private brief fails when reopened stores prove omission", async () => {
+			const report = await runIntegratedDay({
+				arm: "solo",
+				planner: (obs) =>
+					obs.sourceChange?.resource === "code"
+						? { kind: "silent", reason: "Skip private work" }
+						: defaultIntegratedDayPlanner(obs),
+			});
+			expect(
+				report.checks.find((c) => c.id === "private_work_reopened"),
+			).toMatchObject({
+				status: "failed",
+				detail: { worldBriefFilePresent: false },
+			});
+			expect(report.overall).toBe("failed");
+		}, 45000);
+
+		test("ambiguous planner injection is rejected before intake", async () => {
+			await expect(
+				runIntegratedDay({
+					arm: "solo",
+					planner: defaultIntegratedDayPlanner,
+					plannerModule: import.meta.path,
+				}),
+			).rejects.toThrow("Choose one planner");
+		}, 45000);
 
 		test("a contradictory private brief fails despite matching copies and valid delivery", async () => {
 			const report = await runIntegratedDay({
@@ -615,6 +642,36 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				expect(
 					report.artifacts.acceptedDeliveryArtifacts[0]?.artifact,
 				).toContain("Custom notice rev 2");
+				for (const field of ["note", "artifact"]) {
+					const empty = join(dir, `empty-${field}.ts`);
+					writeFileSync(
+						empty,
+						`import {decide as reference} from "./custom-planner.ts";
+export function decide(obs) {
+	const d = reference(obs);
+	return d.kind === "${field === "note" ? "private_note" : "private_work"}" ? {...d, ${field}: ""} : d;
+}`,
+					);
+					const omitted = await runIntegratedDay({
+						arm: "solo",
+						plannerModule: empty,
+					});
+					expect(
+						omitted.checks.find((c) => c.id === "private_work_reopened"),
+					).toMatchObject({
+						status: "failed",
+						detail: { privateCopiesIntact: false },
+					});
+					if (field === "note") {
+						expect(
+							omitted.checks.find(
+								(c) => c.id === "signed_intake_and_supervisor_recovery",
+							)?.detail.discoveryStates,
+						).toEqual(["pending"]);
+						expect(omitted.accounting.attemptedActions.discoveryCalls).toBe(1);
+					}
+					expect(omitted.overall).toBe("failed");
+				}
 				const badNote = join(dir, "bad-note.ts");
 				writeFileSync(
 					badNote,

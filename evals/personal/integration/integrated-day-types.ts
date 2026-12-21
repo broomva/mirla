@@ -227,7 +227,7 @@ export interface TraceControlReport {
 	readonly mode: "enabled" | "disabled" | "failing";
 	readonly eventsRead: number;
 	readonly sinkFailures: number;
-	readonly markerLeaked: boolean;
+	readonly markerLeaked: boolean | null;
 	readonly nextEventDelivered: boolean | null;
 	readonly reconciliation: TraceLedgerReconciliation | null;
 	readonly assignedOperationIds: readonly string[];

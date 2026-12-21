@@ -68,7 +68,7 @@ export function evaluateSilenceCheck(
 export interface TraceReconciliationEvaluationInput {
 	readonly mode: "enabled" | "disabled" | "failing";
 	readonly eventsRead: number;
-	readonly markerLeaked: boolean;
+	readonly markerLeaked: boolean | null;
 	readonly reconciliation: TraceLedgerReconciliation | null;
 }
 
@@ -486,15 +486,12 @@ export async function observeIntegratedDay(
 		const markerInFiles = marker
 			? scanDirectoryForMarker(input.traceDir, marker)
 			: false;
-		const markerInStdout =
-			marker && input.capturedStreams
-				? input.capturedStreams.stdout.includes(marker)
-				: false;
-		const markerInStderr =
-			marker && input.capturedStreams
-				? input.capturedStreams.stderr.includes(marker)
-				: false;
-		const markerLeaked = markerInFiles || markerInStdout || markerInStderr;
+		const markerLeaked = markerInFiles
+			? true
+			: marker && input.capturedStreams
+				? input.capturedStreams.stdout.includes(marker) ||
+					input.capturedStreams.stderr.includes(marker)
+				: null;
 
 		const reconciliation =
 			input.traceMode === "disabled"
@@ -670,6 +667,7 @@ export async function observeIntegratedDay(
 				restarts: input.supervisor.restarts,
 				backoffWaits: input.supervisor.backoffWaits,
 				discoveryLogCount: discoveryLog.length,
+				discoveryStates: discoveryRows.map((d) => d.state),
 				discoveryInferencePid: discoveryLog[0]?.pid ?? null,
 				discoveryNotes: accounting.acceptedEffects.discoveryNotes,
 				ownerDecisionRequests: ownerDecisions.length,
@@ -726,9 +724,11 @@ export async function observeIntegratedDay(
 				(canCitePeer &&
 					privateBriefArtifact === `${brief} ${expectedReview}`) ||
 				privateBriefArtifact === `Custom brief buffer=${buffer} room=${room}`);
-		const privateWorkOk =
-			venueNoteHasRoom &&
-			briefHasBuffer &&
+		// Missing reference facts cannot hide an observed omission or inconsistent copies.
+		const privateCopiesIntact =
+			discoveryNotes.length === 1 &&
+			!!discoveryNotes[0]?.trim() &&
+			!!privateBriefArtifact?.trim() &&
 			worldVenueNote?.body === discoveryNotes[0] &&
 			worldBriefFile?.content === privateBriefArtifact &&
 			mainWorld.integrity.diskMatchesManifest &&
@@ -736,17 +736,15 @@ export async function observeIntegratedDay(
 		checks.push({
 			id: "private_work_reopened",
 			area: "private_work",
-			status:
-				!factsAvailable ||
-				!worldVenueNote ||
-				!worldBriefFile ||
-				!privateBriefArtifact ||
-				!discoveryNotes.length
+			status: !privateCopiesIntact
+				? "failed"
+				: !factsAvailable
 					? "pending"
-					: privateWorkOk
+					: venueNoteHasRoom && briefHasBuffer
 						? "passed"
 						: "failed",
 			detail: {
+				privateCopiesIntact,
 				venueNoteHasRoom,
 				briefHasBuffer,
 				worldVenueNotePresent: worldVenueNote !== undefined,
@@ -754,7 +752,7 @@ export async function observeIntegratedDay(
 			},
 		});
 
-		// 6. Correction fences stale revision and preserves original world branch.
+		// 6. Observe non-release of the old draft, not rejection of a stale submission.
 		const goalRevision = goalRows[0]?.revision ?? 0;
 		const correctionOk =
 			goalRevision === 2 &&
@@ -762,7 +760,7 @@ export async function observeIntegratedDay(
 			!staleAccepted &&
 			originalDeadlinePreserved;
 		checks.push({
-			id: "correction_fences_stale_effect",
+			id: "correction_preserves_unreleased_draft",
 			area: "correction",
 			status: correctionOk ? "passed" : "failed",
 			detail: {
@@ -903,7 +901,11 @@ export async function observeIntegratedDay(
 			checks.push({
 				id: "trace_failure_isolation",
 				area: "traces",
-				status: isolationOk ? "passed" : "failed",
+				status: !isolationOk
+					? "failed"
+					: markerLeaked === null
+						? "pending"
+						: "passed",
 				detail: {
 					sinkFailures: input.sinkFailures,
 					markerLeaked,

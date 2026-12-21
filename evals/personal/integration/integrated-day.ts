@@ -121,6 +121,10 @@ async function resolvePlanner(options: IntegratedDayOptions): Promise<{
 	planner: IntegratedDayPlanner;
 	source: "default-scripted" | "injected-fn" | "injected-module";
 }> {
+	assert(
+		!(options.planner && options.plannerModule !== undefined),
+		"Choose one planner or plannerModule",
+	);
 	if (options.planner) {
 		return { planner: options.planner, source: "injected-fn" };
 	}
@@ -700,12 +704,12 @@ export async function runIntegratedDay(
 			const recovered = await waitForCondition(async () => {
 				if (!db) return false;
 				const [row] = await db<{ n: number }[]>`
-					select count(*)::int as n from worker_discovery where state='done'`;
+					select count(*)::int as n from worker_discovery where state in ('done','pending','withheld')`;
 				return (row?.n ?? 0) >= 1;
 			}, 12_000);
 			assert(
 				recovered,
-				"Supervisor did not autonomously complete discovery after post-intake crash",
+				"Supervisor did not record discovery outcome after post-intake crash",
 			);
 
 			const [savedNote] = await db<{ note: string | null }[]>`
@@ -1135,7 +1139,7 @@ export async function runIntegratedDay(
 			"Signed deadline checkpoint must wake assigned watch",
 		);
 
-		// Stage 4a: Draft saved at revision 1 (will be fenced as stale by correction).
+		// Stage 4a: Save a revision 1 draft without submitting it to Delivery.
 		activeStage = "stale_draft";
 		activeSourceChange = {
 			eventId: evt04.change.id,
