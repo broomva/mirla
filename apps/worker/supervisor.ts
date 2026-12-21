@@ -396,6 +396,7 @@ export function createSupervisor(options: SupervisorOptions) {
 			m.closeFailed = true;
 		} finally {
 			m.sessionClosing = false;
+			notifyWaiters();
 			if (m.state === "backoff" && m.nextRetryAt) nudge();
 		}
 	}
@@ -441,13 +442,15 @@ export function createSupervisor(options: SupervisorOptions) {
 		m.nextRetryAt = null;
 		m.lastStatus = "denied";
 		settleWaiters(m, { status: "denied", reason });
+		m.controller?.abort(new ExecutionDenied(reason));
+		const cleanup = closeSession(m);
 		emit({
 			type: "stale_authority",
 			mandateId: m.spec.id,
 			status: "denied",
 			reason,
 		});
-		await closeSession(m);
+		await cleanup;
 	}
 
 	function parkUncertain(m: InternalMandate, result: SupervisorDispatchResult) {

@@ -1502,7 +1502,13 @@ for (const denial of ["result", "dispatch", "intake"])
 				spawns: 1,
 				dispatches: 1,
 			});
+			expect(host.snapshot().mandates.grant.cleanupPending).toBe(true);
+			const cleaned = host.waitFor(
+				(s) => !s.mandates.grant.cleanupPending,
+				1000,
+			);
 			finish.resolve();
+			await cleaned;
 			if (denied) expect((await denied).status).toBe("denied");
 			await host.waitFor((s) => s.active === 0, 1000);
 			expect(closes).toBe(1);
@@ -1543,5 +1549,58 @@ test("shutdown leaves time to reap a child ignoring shutdown and SIGTERM", async
 	} finally {
 		await host.stop();
 		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("intake denial aborts cooperative dispatch and frees capacity without a close hook", async () => {
+	const host = createSupervisor({ enabled: true, maxConcurrent: 1 });
+	const started = Promise.withResolvers<AbortSignal>();
+	host.register({
+		id: "busy",
+		open: () => ({
+			async dispatch(signal) {
+				started.resolve(signal);
+				await new Promise<void>((resolve) =>
+					signal.addEventListener("abort", () => resolve(), { once: true }),
+				);
+				return { status: "complete" };
+			},
+			async receive() {
+				throw new ExecutionDenied("expired");
+			},
+			async next() {
+				return [];
+			},
+		}),
+	});
+	host.register({
+		id: "other",
+		open: () => ({
+			async dispatch() {
+				return { status: "idle" };
+			},
+			async next() {
+				return [];
+			},
+		}),
+	});
+	await host.start();
+	try {
+		const signal = await started.promise;
+		expect(
+			(await host.receive("busy", signedChange(1), new Uint8Array())).status,
+		).toBe("denied");
+		expect(signal.aborted).toBe(true);
+		const done = await host.waitFor(
+			(s) => s.active === 0 && s.mandates.other.dispatches === 1,
+			1000,
+		);
+		expect(done.mandates.busy).toMatchObject({
+			state: "stale_authority",
+			lastStatus: "denied",
+			dispatches: 1,
+		});
+	} finally {
+		await host.stop();
 	}
 });
