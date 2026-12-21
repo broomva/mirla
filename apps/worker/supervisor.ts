@@ -449,6 +449,8 @@ export function createSupervisor(options: SupervisorOptions) {
 		settleWaiters(m, result);
 		if (state === "stale_authority")
 			m.controller?.abort(new ExecutionDenied(result.reason ?? "denied"));
+		else if (state === "exhausted")
+			m.controller?.abort(Error("Supervisor retries exhausted"));
 		// Publish terminal state only once cleanup is visible to synchronous observers.
 		const cleanup = closeSession(m);
 		emit({
@@ -471,14 +473,10 @@ export function createSupervisor(options: SupervisorOptions) {
 					? value
 					: null;
 			} catch (error) {
-				if (
-					!(error instanceof SupervisorChildLostError) ||
-					owner !== session ||
-					m.session !== session
-				)
+				if (!(error instanceof SupervisorChildLostError) || owner !== session)
 					return null;
-				await closeSession(m);
-				if (m.shutdown || isTerminal(m)) return null;
+				if (m.session === session) await closeSession(m);
+				if (m.shutdown || isTerminal(m) || m.session !== null) return null;
 			}
 		}
 		return null;

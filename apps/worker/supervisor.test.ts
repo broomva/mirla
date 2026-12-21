@@ -1559,58 +1559,65 @@ test("shutdown leaves time to reap a child ignoring shutdown and SIGTERM", async
 	}
 });
 
-test("intake denial aborts cooperative dispatch and frees capacity without a close hook", async () => {
-	const host = createSupervisor({ enabled: true, maxConcurrent: 1 });
-	const started = Promise.withResolvers<AbortSignal>();
-	host.register({
-		id: "busy",
-		open: () => ({
-			async dispatch(signal) {
-				started.resolve(signal);
-				await new Promise<void>((resolve) =>
-					signal.addEventListener("abort", () => resolve(), { once: true }),
-				);
-				return { status: "complete" };
-			},
-			async receive() {
-				throw new ExecutionDenied("expired");
-			},
-			async next() {
-				return [];
-			},
-		}),
-	});
-	host.register({
-		id: "other",
-		open: () => ({
-			async dispatch() {
-				return { status: "idle" };
-			},
-			async next() {
-				return [];
-			},
-		}),
-	});
-	await host.start();
-	try {
-		const signal = await started.promise;
-		expect(
-			(await host.receive("busy", signedChange(1), new Uint8Array())).status,
-		).toBe("denied");
-		expect(signal.aborted).toBe(true);
-		const done = await host.waitFor(
-			(s) => s.active === 0 && s.mandates.other.dispatches === 1,
-			1000,
-		);
-		expect(done.mandates.busy).toMatchObject({
-			state: "stale_authority",
-			lastStatus: "denied",
-			dispatches: 1,
+for (const failure of ["denied", "child_lost"] as const)
+	test(`intake ${failure} aborts cooperative dispatch and frees capacity without a close hook`, async () => {
+		const host = createSupervisor({
+			enabled: true,
+			maxConcurrent: 1,
+			maxRestarts: 0,
 		});
-	} finally {
-		await host.stop();
-	}
-});
+		const started = Promise.withResolvers<AbortSignal>();
+		host.register({
+			id: "busy",
+			open: () => ({
+				async dispatch(signal) {
+					started.resolve(signal);
+					await new Promise<void>((resolve) =>
+						signal.addEventListener("abort", () => resolve(), { once: true }),
+					);
+					return { status: "complete" };
+				},
+				async receive() {
+					if (failure === "child_lost")
+						throw new SupervisorChildLostError("lost", "receive");
+					throw new ExecutionDenied("expired");
+				},
+				async next() {
+					return [];
+				},
+			}),
+		});
+		host.register({
+			id: "other",
+			open: () => ({
+				async dispatch() {
+					return { status: "idle" };
+				},
+				async next() {
+					return [];
+				},
+			}),
+		});
+		await host.start();
+		try {
+			const signal = await started.promise;
+			expect(
+				(await host.receive("busy", signedChange(1), new Uint8Array())).status,
+			).toBe(failure);
+			expect(signal.aborted).toBe(true);
+			const done = await host.waitFor(
+				(s) => s.active === 0 && s.mandates.other.dispatches === 1,
+				1000,
+			);
+			expect(done.mandates.busy).toMatchObject({
+				state: failure === "denied" ? "stale_authority" : "exhausted",
+				lastStatus: failure === "denied" ? "denied" : "exhausted",
+				dispatches: 1,
+			});
+		} finally {
+			await host.stop();
+		}
+	});
 
 test("child diagnostics stay out of adapter errors, events and snapshots", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "supervisor-diagnostics-"));
@@ -1784,54 +1791,73 @@ test("the supervisor owns intake status even for an in-process session", async (
 	}
 });
 
-test("lost lease probe uses the host deadline and replaces the child on the pending retry", async () => {
-	const host = createSupervisor({
-		enabled: true,
-		maxRestarts: 1,
-		baseBackoffMs: 10,
-	});
-	const calls: string[] = [];
-	let dead = false;
-	host.register({
-		id: "probe",
-		async nextRecoveryAt() {
-			calls.push("fallback");
-			return new Date(Date.now() + 80);
-		},
-		open: (attempt) => ({
-			async dispatch() {
-				calls.push(`dispatch-${attempt}`);
-				if (attempt === 1) {
-					if (dead) throw new SupervisorChildLostError("closed", "dispatch");
-					throw new ProviderUnavailableError();
-				}
-				return { status: "complete" };
-			},
+for (const concurrent of [false, true])
+	test(`lost lease probe uses host deadline with concurrent intake loss: ${concurrent}`, async () => {
+		const host = createSupervisor({
+			enabled: true,
+			maxRestarts: 1,
+			baseBackoffMs: 10,
+		});
+		const calls: string[] = [];
+		const entered = Promise.withResolvers<void>(),
+			intake = Promise.withResolvers<void>(),
+			probing = Promise.withResolvers<void>(),
+			detached = Promise.withResolvers<void>();
+		let dead = false;
+		host.register({
+			id: "probe",
 			async nextRecoveryAt() {
-				dead = true;
-				throw new SupervisorChildLostError("closed", "next");
+				calls.push("fallback");
+				return new Date(Date.now() + 80);
 			},
-			async next() {
-				return [];
-			},
-			async close() {
-				calls.push("close");
-			},
-		}),
+			open: (attempt) => ({
+				async dispatch() {
+					calls.push(`dispatch-${attempt}`);
+					if (attempt === 1) {
+						if (dead) throw new SupervisorChildLostError("closed", "dispatch");
+						entered.resolve();
+						if (concurrent) await intake.promise;
+						throw new ProviderUnavailableError();
+					}
+					return { status: "complete" };
+				},
+				async nextRecoveryAt() {
+					probing.resolve();
+					if (concurrent) await detached.promise;
+					dead = true;
+					throw new SupervisorChildLostError("closed", "next");
+				},
+				async receive() {
+					intake.resolve();
+					await probing.promise;
+					throw new SupervisorChildLostError("lost", "receive");
+				},
+				async next() {
+					return [];
+				},
+				async close() {
+					calls.push("close");
+					detached.resolve();
+				},
+			}),
+		});
+		await host.start();
+		try {
+			if (concurrent) {
+				await entered.promise;
+				await host.receive("probe", signedChange(1), new Uint8Array());
+			}
+			const done = await host.waitFor(
+				(s) => s.active === 0 && s.dispatches === 2,
+				1500,
+			);
+			expect(done.mandates.probe.lastStatus).toBe("complete");
+			expect(calls).toEqual(["dispatch-1", "close", "fallback", "dispatch-2"]);
+			expect(done.mandates.probe.backoffWaits[0]).toBeGreaterThanOrEqual(80);
+		} finally {
+			await host.stop();
+		}
 	});
-	await host.start();
-	try {
-		const done = await host.waitFor(
-			(s) => s.active === 0 && s.dispatches === 2,
-			1500,
-		);
-		expect(done.mandates.probe.lastStatus).toBe("complete");
-		expect(calls).toEqual(["dispatch-1", "close", "fallback", "dispatch-2"]);
-		expect(done.mandates.probe.backoffWaits[0]).toBeGreaterThanOrEqual(80);
-	} finally {
-		await host.stop();
-	}
-});
 
 for (const result of ["uncertain", "unavailable", "fatal", "denied"] as const)
 	test(`terminal ${result} observers see cleanup pending through close`, async () => {
