@@ -1133,7 +1133,14 @@ for (const fault of ["timeout", "malformed"])
 				requestTimeoutMs: 50,
 			});
 			try {
-				await expect(session.next()).rejects.toThrow(SupervisorChildLostError);
+				const failure = await session.next().catch((error: unknown) => error);
+				expect(failure).toBeInstanceOf(SupervisorChildLostError);
+				if (failure instanceof SupervisorChildLostError) {
+					expect(failure.message).toContain(
+						fault === "timeout" ? "timed out" : "malformed response",
+					);
+					expect(failure.message).not.toContain("bad frame");
+				}
 				expect(() => process.kill(session.pid, 0)).toThrow();
 				await expect(session.next()).rejects.toThrow(SupervisorChildLostError);
 			} finally {

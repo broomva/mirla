@@ -178,6 +178,8 @@ export async function spawnSupervisorChild(
 			}
 			callSignal?.throwIfAborted();
 			let framed = false;
+			let malformed = false;
+			const timeoutMessage = `Child ${phase} timed out`;
 			let onAbort: (() => void) | undefined;
 			const abortPromise = callSignal
 				? new Promise<never>((_, reject) => {
@@ -198,7 +200,7 @@ export async function spawnSupervisorChild(
 				const entry = await waitWithTimeout(
 					abortPromise ? Promise.race([nextLine, abortPromise]) : nextLine,
 					requestTimeoutMs,
-					`Child ${phase} timed out`,
+					timeoutMessage,
 				);
 				if (entry.done) {
 					await terminate(500);
@@ -210,9 +212,11 @@ export async function spawnSupervisorChild(
 						child.signalCode,
 					);
 				}
+				malformed = true;
 				const response = JSON.parse(entry.value) as ChildWireResponse;
 				if (typeof response?.ok !== "boolean")
 					throw Error("Malformed child response");
+				malformed = false;
 				framed = true;
 				if (response.ok) return response.result;
 				if (response.error === "denied")
@@ -230,11 +234,19 @@ export async function spawnSupervisorChild(
 					throw error;
 				// Discard the stream after timeout or invalid JSON. A late line must
 				// never become the response to a subsequent operation.
+				// Parser exceptions may include child output. Retain only the failure category.
+				const diagnostic = malformed
+					? `Child sent malformed response during ${phase}`
+					: !framed &&
+							error instanceof Error &&
+							error.message === timeoutMessage
+						? timeoutMessage
+						: `Child lost during ${phase}`;
 				if (!framed) await terminate();
 				if (child.exitCode !== null || child.signalCode !== null) {
 					const code = await child.exited;
 					throw new SupervisorChildLostError(
-						`Child lost during ${phase} (code=${code}, signal=${child.signalCode})`,
+						`${diagnostic} (code=${code}, signal=${child.signalCode})`,
 						phase,
 						code,
 						child.signalCode,
