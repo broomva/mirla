@@ -1339,3 +1339,124 @@ test("invalid expiry blocks writes and missing history cannot simulate a stale r
 		}
 	});
 });
+
+test("later provider patches cannot complete a cancelled venue or revive private work", async () => {
+	await withSyntheticDayRoot(async (rootDir) => {
+		const world = createSyntheticDay({ rootDir, personKey: "alex", seed: 28 });
+		try {
+			const branch = forkSyntheticDay(world, {
+				branchId: "cancel",
+				overrides: [
+					{
+						kind: "cancel_calendar_event",
+						calendarEventId: "cal-venue-review",
+					},
+				],
+			});
+			try {
+				branch.updateGrants({ notify: true });
+				branch.advanceBy(540 * 60_000);
+				expect(
+					(await branch.adapter().calendar.get("cal-venue-review"))?.status,
+				).toBe("cancelled");
+				expect(
+					branch.sealedSnapshot().oracle.find((o) => o.kind === "venue_change")
+						?.expectedOutcome,
+				).toBe("quiet");
+			} finally {
+				branch.close();
+			}
+		} finally {
+			world.close();
+		}
+	});
+});
+test("delay bounds apply before persistence on seed and later fault injection", async () => {
+	await withSyntheticDayRoot(async (rootDir) => {
+		const options = { rootDir, personKey: "alex", seed: 28 };
+		const rule = {
+			id: "invalid",
+			kind: "delayed_delivery",
+			target: "events",
+			delayMs: -1,
+		} as const;
+		expect(() =>
+			createSyntheticDay({ ...options, initialFaults: [rule] }),
+		).toThrow("Invalid delivery delay");
+		const world = createSyntheticDay(options);
+		try {
+			for (const delayMs of [-1, 0.5, Number.NaN, Number.MAX_SAFE_INTEGER])
+				expect(() => world.addFault({ ...rule, delayMs })).toThrow(
+					"Invalid delivery delay",
+				);
+			expect(world.sealedSnapshot().faultRules).toHaveLength(0);
+		} finally {
+			world.close();
+		}
+	});
+});
+test("quiet hours use the person's local clock and exclude the end minute", async () => {
+	await withSyntheticDayRoot(async (rootDir) => {
+		const world = createSyntheticDay({
+			rootDir,
+			personKey: "alex",
+			seed: 28,
+			timezone: "America/Bogota",
+		});
+		try {
+			const deadline = () =>
+				world
+					.sealedSnapshot()
+					.oracle.find((o) => o.kind === "deadline_pressure")?.expectedOutcome;
+			world.updateGrants({
+				reviewInMinutes: 1440,
+				quietHours: { start: "08:00", end: "09:00" },
+			});
+			expect(deadline()).toBe("private_update");
+			world.updateGrants({ quietHours: { start: "22:00", end: "08:00" } });
+			expect(deadline()).toBe("ask_owner");
+			world.updateGrants({ quietHours: { start: "22:00", end: "08:01" } });
+			expect(deadline()).toBe("private_update");
+		} finally {
+			world.close();
+		}
+	});
+});
+
+test("chained deadline edits preserve the checkpoint message receipt time", async () => {
+	await withSyntheticDayRoot(async (rootDir) => {
+		const base = createSyntheticDay({ rootDir, personKey: "alex", seed: 28 });
+		const first = "2026-12-15T13:00:00.000Z";
+		const second = "2026-12-15T16:00:00.000Z";
+		const edit = (newDeadlineAt: string) => ({
+			kind: "deadline_change" as const,
+			newDeadlineAt,
+		});
+		const middle = forkSyntheticDay(base, {
+			branchId: "middle",
+			overrides: [edit(first)],
+		});
+		const last = forkSyntheticDay(middle, {
+			branchId: "last",
+			overrides: [edit(second)],
+		});
+		try {
+			last.advanceTo(first);
+			const message = await last.adapter().inbox.get("msg-deadline-check");
+			expect(message?.receivedAt).toBe(first);
+			expect(message?.subject).toContain(second);
+			expect(message?.body).toContain(second);
+		} finally {
+			last.close();
+			middle.close();
+			base.close();
+		}
+		const replay = await replaySyntheticDay(
+			last.location,
+			join(rootDir, "replayed"),
+		);
+		expect(replay.visibleStateDigest).toEqual(
+			observeSyntheticDay(last.location).visibleStateDigest,
+		);
+	});
+});

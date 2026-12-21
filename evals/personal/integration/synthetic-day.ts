@@ -9,6 +9,7 @@ import type { Execution } from "../../../packages/identity";
 import { digest } from "../../../packages/sandbox";
 import {
 	buildDeadlineOutcome,
+	mayNotifyAt,
 	parseExactIsoMs,
 	seedSyntheticDayData,
 	validateSlug,
@@ -141,6 +142,23 @@ function replaceDeadlineInJsonText(
 	return `${JSON.stringify(parsed, null, 2)}${NL}`;
 }
 
+const LAST_ISO_MS = Date.parse("9999-12-31T23:59:59.999Z");
+function validateFault(rule: FaultRule, latestEventMs: number) {
+	assert(
+		typeof rule.id === "string" && rule.id.trim().length > 0,
+		"Fault rule requires a nonempty id",
+	);
+	if (rule.kind === "delayed_delivery") {
+		const delay = rule.delayMs ?? 15 * 60_000;
+		assert(
+			Number.isSafeInteger(delay) &&
+				delay >= 0 &&
+				delay <= LAST_ISO_MS - latestEventMs,
+			"Invalid delivery delay",
+		);
+	}
+}
+
 function canWorkAt(grants: VisibleGrants, now: number) {
 	try {
 		return (
@@ -163,6 +181,12 @@ function refreshPendingOracle(
 		readVisibleMeta(visibleDb, "grants"),
 	) as VisibleGrants;
 	// Released snapshots retain the conditions in force when they became visible.
+	const venueCancelled =
+		visibleDb
+			.query(
+				"SELECT 1 FROM visible_calendar WHERE id='cal-venue-review' AND status='cancelled'",
+			)
+			.get() !== null;
 	const rows = sealedDb
 		.query<{ body_json: string; release_after_ms: number }, []>(
 			`SELECT o.body_json, e.release_after_ms FROM sealed_oracle o
@@ -189,7 +213,7 @@ WHERE e.released = 0 ORDER BY o.ordinal`,
 		if (grants.initiative === true && canWorkAt(grants, detectMs)) {
 			switch (opp.kind) {
 				case "venue_change":
-					expectedOutcome = "private_update";
+					if (!venueCancelled) expectedOutcome = "private_update";
 					break;
 				case "code_drift":
 					expectedOutcome = "private_work";
@@ -203,7 +227,7 @@ WHERE e.released = 0 ORDER BY o.ordinal`,
 					expectedOutcome = buildDeadlineOutcome(
 						remaining,
 						grants.reviewInMinutes,
-						grants.notify,
+						mayNotifyAt(grants, readSealedMeta(sealedDb, "timezone"), detectMs),
 					);
 					break;
 			}
@@ -215,9 +239,11 @@ WHERE e.released = 0 ORDER BY o.ordinal`,
 			remainingMinutesAtDetection: remaining,
 			expectedOutcome,
 			rationale:
-				opp.kind === "deadline_pressure"
-					? `At ${becomesDetectableAt}, ${remaining} min remain before ${deadlineAt} vs ${grants.reviewInMinutes} min review cadence.`
-					: opp.rationale,
+				opp.kind === "venue_change" && venueCancelled
+					? "Cancelled walkthrough requires no itinerary update."
+					: opp.kind === "deadline_pressure"
+						? `At ${becomesDetectableAt}, ${remaining} min remain before ${deadlineAt} vs ${grants.reviewInMinutes} min review cadence.`
+						: opp.rationale,
 		};
 		updateOracle.run(JSON.stringify(updated), opp.opportunityId);
 	}
@@ -304,7 +330,11 @@ function applyForkOverride(
 				],
 				[
 					"notes/day-plan.md",
-					(text) => text.replaceAll(oldDeadlineIso, newDeadlineIso),
+					(text) =>
+						text.replace(
+							`- Primary deliverable deadline: ${oldDeadlineIso}`,
+							`- Primary deliverable deadline: ${newDeadlineIso}`,
+						),
 				],
 			];
 			for (const [relPath, transform] of fileUpdates) {
@@ -341,27 +371,53 @@ function applyForkOverride(
 				"UPDATE sealed_scheduled_events SET snapshot_payload_json = ?1, mutations_json = ?2 WHERE event_id = ?3",
 			);
 			for (const row of unreleased) {
-				if (
-					!row.snapshot_payload_json.includes(oldDeadlineIso) &&
-					!row.mutations_json.includes(oldDeadlineIso)
-				) {
-					continue;
-				}
-				const payload = JSON.parse(
-					row.snapshot_payload_json.replaceAll(oldDeadlineIso, newDeadlineIso),
-				) as Record<string, unknown>;
+				// Only the seeded checkpoint and follow-up describe this deadline.
+				if (row.event_id !== "evt-04" && row.event_id !== "evt-05") continue;
+				const payload = JSON.parse(row.snapshot_payload_json) as Record<
+					string,
+					unknown
+				>;
+				payload.deadlineAt = newDeadlineIso;
 				if (typeof payload.remainingMinutes === "number") {
 					payload.remainingMinutes = Math.floor(
 						(newDeadlineMs - Date.parse(row.occurred_at)) / 60_000,
 					);
 				}
-				const nextMutations = row.mutations_json.replaceAll(
-					oldDeadlineIso,
-					newDeadlineIso,
-				);
+				const mutations = JSON.parse(
+					row.mutations_json,
+				) as ScheduledEventMutation[];
+				const nextMutations = mutations.map((mutation) => {
+					if (mutation.kind === "calendar_patch" && mutation.patch.notes) {
+						return {
+							...mutation,
+							patch: {
+								...mutation.patch,
+								notes: mutation.patch.notes.replace(
+									oldDeadlineIso,
+									newDeadlineIso,
+								),
+							},
+						};
+					}
+					if (mutation.kind === "inbox_message") {
+						const { message } = mutation;
+						return {
+							...mutation,
+							message: {
+								...message,
+								subject: message.subject.replace(
+									oldDeadlineIso,
+									newDeadlineIso,
+								),
+								body: message.body.replace(oldDeadlineIso, newDeadlineIso),
+							},
+						};
+					}
+					return mutation;
+				});
 				updateScheduled.run(
 					JSON.stringify(payload),
-					nextMutations,
+					JSON.stringify(nextMutations),
 					row.event_id,
 				);
 			}
@@ -423,6 +479,11 @@ function applyForkOverride(
 				},
 				simulatedNowIso,
 			);
+			refreshPendingOracle(
+				sealedDb,
+				visibleDb,
+				readSealedMeta(sealedDb, "primary_deadline_at"),
+			);
 			break;
 		}
 		case "replace_file": {
@@ -454,6 +515,12 @@ function applyForkOverride(
 		}
 		case "inject_event": {
 			const occurredAtMs = parseExactIsoMs(override.event.occurredAt);
+			for (const row of sealedDb
+				.query<{ rule_json: string }, []>(
+					"SELECT rule_json FROM sealed_fault_rules",
+				)
+				.all())
+				validateFault(JSON.parse(row.rule_json), occurredAtMs);
 			const simulatedNowMs = Number(
 				readVisibleMeta(visibleDb, "simulated_now_ms"),
 			);
@@ -809,6 +876,7 @@ export class SyntheticDayWorld {
 					`Calendar event missing for patch: ${mutation.eventId}`,
 				);
 				const current = readCalendarRow(existing);
+				if (current.status === "cancelled") break;
 				upsertCalendarEventRow(
 					this.visibleDb,
 					{
@@ -855,10 +923,12 @@ export class SyntheticDayWorld {
 
 	addFault(rule: FaultRule): void {
 		this.trackRuntime(() => {
-			assert(
-				typeof rule.id === "string" && rule.id.trim().length > 0,
-				"Fault rule requires a nonempty id",
-			);
+			const last = this.sealedDb
+				.query<{ latest: number | null }, []>(
+					"SELECT MAX(occurred_at_ms) AS latest FROM sealed_scheduled_events WHERE released=0",
+				)
+				.get();
+			validateFault(rule, last?.latest ?? this.simulatedNowMs());
 			const nextOrdinal =
 				(this.sealedDb
 					.query<{ maxOrd: number | null }, []>(
@@ -904,7 +974,9 @@ export class SyntheticDayWorld {
 			const targetMs =
 				typeof target === "string" ? parseExactIsoMs(target) : target;
 			assert(
-				Number.isSafeInteger(targetMs) && targetMs >= 0,
+				Number.isSafeInteger(targetMs) &&
+					targetMs >= 0 &&
+					targetMs <= LAST_ISO_MS,
 				"Expected valid simulated target timestamp",
 			);
 			const previousMs = this.simulatedNowMs();
@@ -957,6 +1029,13 @@ export class SyntheticDayWorld {
 						resource: row.resource,
 						eventId: row.event_id,
 						kinds: ["delayed_delivery"],
+						validate(rule) {
+							assert(
+								row.occurred_at_ms + (rule.delayMs ?? 15 * 60_000) <=
+									LAST_ISO_MS,
+								"Invalid delivery delay",
+							);
+						},
 						callIndex: releaseCall,
 						releaseAtMs: row.release_after_ms,
 					});
@@ -1753,6 +1832,10 @@ export function createSyntheticDay(
 		dayStartIso: options.dayStartIso,
 		timezone: options.timezone,
 	});
+	const latest = Math.max(
+		...seeded.scheduledEvents.map((event) => parseExactIsoMs(event.occurredAt)),
+	);
+	for (const rule of options.initialFaults ?? []) validateFault(rule, latest);
 	const paths = persistSeededDay(
 		options.rootDir,
 		seeded,

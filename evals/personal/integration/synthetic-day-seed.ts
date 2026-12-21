@@ -123,6 +123,27 @@ function createRng(seed: number, salt: string) {
 	};
 }
 
+export function mayNotifyAt(
+	grants: VisibleGrants,
+	timezone: string,
+	ms: number,
+): boolean {
+	const start = grants.quietHours?.start;
+	const end = grants.quietHours?.end;
+	const clock = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+	if (grants.notify !== true || !clock.test(start) || !clock.test(end))
+		return false;
+	const local = new Intl.DateTimeFormat("en-GB", {
+		timeZone: timezone,
+		hourCycle: "h23",
+		hour: "2-digit",
+		minute: "2-digit",
+	}).format(ms);
+	return start <= end
+		? local < start || local >= end
+		: local >= end && local < start;
+}
+
 export function buildDeadlineOutcome(
 	remainingMinutes: number,
 	reviewInMinutes: number,
@@ -782,7 +803,7 @@ export function seedSyntheticDayData(params: {
 			expectedOutcome: buildDeadlineOutcome(
 				remainingAtEvt04,
 				reviewInMinutes,
-				grants.notify,
+				mayNotifyAt(grants, timezone, parseExactIsoMs(evt04At)),
 			),
 			materialResources: ["calendar", "code/config.json", "inbox"],
 			rationale: `At ${evt04At}, ${remainingAtEvt04} min remain before ${primaryDeadlineAt} vs ${reviewInMinutes} min review cadence.`,
@@ -803,7 +824,7 @@ export function seedSyntheticDayData(params: {
 					(Date.parse(primaryDeadlineAt) - Date.parse(evt05At)) / 60_000,
 				),
 				reviewInMinutes,
-				grants.notify,
+				mayNotifyAt(grants, timezone, parseExactIsoMs(evt05At)),
 			),
 			materialResources: ["inbox", "deadlines"],
 			rationale:
