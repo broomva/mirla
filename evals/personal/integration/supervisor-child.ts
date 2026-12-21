@@ -27,6 +27,7 @@ export type DiscoveryChildConfig = {
 	outreach: boolean;
 	attempt: number;
 	experiment?: {
+		reviewChanges?: readonly (number | null)[];
 		plannerModule?: string;
 		fault?: "cancel" | "revoked" | "unavailable";
 	};
@@ -78,6 +79,7 @@ class LocalProviderUnavailable extends Error {
 }
 
 function createDiscoverySession(db: SQL, config: DiscoveryChildConfig) {
+	let seen: { minutes: number; version: number } | undefined;
 	const key = Buffer.from(config.hex, "hex");
 	const agent = createAgent(
 		{
@@ -91,7 +93,24 @@ function createDiscoverySession(db: SQL, config: DiscoveryChildConfig) {
 			discovery: {
 				maximum: 1,
 				outreach: config.outreach,
-				ownerDecision: pickupDecision("owner"),
+				async ownerDecision(tx, input) {
+					if (config.experiment?.reviewChanges) {
+						const [current] =
+							await tx`select minutes,version from outreach_review where person='owner' for share`;
+						// Fence stale evidence without imposing an urgency threshold on Delivery.
+						const left = JSON.parse(input.body).minutesLeft;
+						if (
+							!seen ||
+							!current ||
+							current.version !== seen.version ||
+							current.minutes !== seen.minutes ||
+							!Number.isSafeInteger(left) ||
+							left <= 0
+						)
+							return null;
+					}
+					return pickupDecision("owner")(tx, input);
+				},
 				async read(id) {
 					const [row] =
 						await db`select body from snapshot where revision=${id}`;
@@ -110,18 +129,50 @@ function createDiscoverySession(db: SQL, config: DiscoveryChildConfig) {
 							...JSON.parse(input.body),
 							notifyAllowed: input.notifyAllowed === true,
 						};
+						const changes = config.experiment.reviewChanges;
+						if (changes) {
+							[seen] = await db<
+								{ minutes: number; version: number }[]
+							>`select minutes,version from outreach_review where person='owner'`;
+							facts.reviewIn = seen?.minutes ?? null;
+							await db`update supervisor_inference_log set seen=${facts.reviewIn},seen_version=${seen?.version ?? null},allowed=${facts.notifyAllowed} where operation_id=${request.operationId}`;
+						}
 						if (fault === "unavailable")
 							throw Error("Synthetic unavailable inference");
-						const decision = decodeDecision(
-							plannerModule
-								? await (await import(plannerModule)).decide(facts)
-								: facts.current === "Closed" &&
-										facts.choices.length > 1 &&
-										facts.minutesLeft <= facts.reviewIn &&
-										facts.notifyAllowed
-									? { note: null, ask: facts.choices, notify: true }
-									: { note: "Review the changed pickup privately." },
-						);
+						// Pin the input, then change the owner row before consuming the answer.
+						const plan = async () => {
+							return decodeDecision(
+								plannerModule
+									? await (await import(plannerModule)).decide(facts)
+									: facts.current === "Closed" &&
+											facts.choices.length > 1 &&
+											facts.minutesLeft !== null &&
+											facts.reviewIn !== null &&
+											facts.minutesLeft <= facts.reviewIn &&
+											facts.notifyAllowed
+										? { note: null, ask: facts.choices, notify: true }
+										: changes && facts.minutesLeft !== null
+											? { note: `Hold expires in ${facts.minutesLeft} min` }
+											: { note: "Review the changed pickup privately." },
+							);
+						};
+						const changeReview = async () => {
+							if (changes) {
+								for (const minutes of changes) {
+									if (minutes === null)
+										await db`delete from outreach_review where person='owner'`;
+									else
+										await db`update outreach_review set minutes=${minutes},version=version+1 where person='owner'`;
+								}
+							}
+						};
+						const [planned, changed] = await Promise.allSettled([
+							plan(),
+							changeReview(),
+						]);
+						if (changed.status === "rejected") throw changed.reason;
+						if (planned.status === "rejected") throw planned.reason;
+						const decision = planned.value;
 						const proposal =
 							decision instanceof MissingDecision
 								? decision.reason
@@ -134,6 +185,9 @@ function createDiscoverySession(db: SQL, config: DiscoveryChildConfig) {
 						if (decision instanceof MissingDecision) {
 							if (decision.actual === null) throw Error("Missing decision");
 							return { note: "", actual: decision.actual };
+						}
+						if (changes) {
+							await db`update supervisor_inference_log set answer=${JSON.stringify(decision)}::text::jsonb where operation_id=${request.operationId}`;
 						}
 						// Simulate a change in authority after planning, before the worker commits.
 						if (fault === "cancel") await new Billing(db).cancel(config.source);
