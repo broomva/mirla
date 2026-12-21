@@ -267,6 +267,8 @@ async function runDiscoveryChild(config: IntegratedDiscoveryChildConfig) {
 					assertCleanObservation(observation);
 					const plan = await planner(observation);
 					if (plan.kind === "private_note") {
+						if (typeof plan.note !== "string")
+							throw Error("Missing discovery note");
 						return { note: plan.note, actual: 1 };
 					}
 					if (plan.kind === "deliver") {
@@ -277,6 +279,8 @@ async function runDiscoveryChild(config: IntegratedDiscoveryChildConfig) {
 							actual: 1,
 						};
 					}
+					if (plan.kind !== "silent")
+						throw Error("Unsupported discovery decision");
 					return { note: null, actual: 1 };
 				},
 			},

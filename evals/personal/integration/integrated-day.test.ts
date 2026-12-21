@@ -324,6 +324,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(solo.accounting.acceptedEffects.peerCompletedEvents).toBe(0);
 
 			for (const report of [solo, team]) {
+				expect(report.discovery.outcome).toBe("noted");
 				expect(report.overall).toBe("passed");
 				expect(
 					report.checks.find((c) => c.id === "noise_subscription_filter")
@@ -390,6 +391,103 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				).toBe(true);
 			}
 		}, 60_000);
+
+		for (const arm of ["solo", "team"] as const) {
+			test(`${arm} separates absent wake, deliberate quiet and unavailable inference`, async () => {
+				const dir = mkdtempSync(join(tmpdir(), "mirla-intday-discovery-"));
+				try {
+					for (const mode of [
+						"no_wake",
+						"quiet",
+						"unavailable",
+						"null_note",
+						"wrong_notice",
+					] as const) {
+						const plannerModule = join(dir, `${mode}.ts`);
+						writeFileSync(
+							plannerModule,
+							`import {decide as reference} from ${JSON.stringify(join(import.meta.dir, "integrated-day-planner.ts"))};
+export async function decide(obs) {
+	const plan = await reference(obs);
+	if (plan.kind === "private_note") {
+ if (${mode === "null_note"}) return {...plan,note:null};
+		${mode === "quiet" ? 'return {kind:"silent", reason:"Skip venue update"};' : 'throw Error("Synthetic discovery unavailable");'}
+	}
+	if (${mode === "wrong_notice"} && plan.kind === "deliver") return {...plan, artifact:"Cancelled. "+plan.artifact};
+	return plan;
+}`,
+						);
+						const report = await runIntegratedDay({
+							arm,
+							plannerModule,
+							control: mode === "no_wake" ? "no-subscription" : "normal",
+						});
+						const { discovery, accounting } = report;
+						const lost =
+							mode === "unavailable" ||
+							mode === "null_note" ||
+							mode === "wrong_notice";
+						expect(discovery.outcome).toBe(lost ? "unavailable" : mode);
+						expect(discovery.ownerRequests).toBe(0);
+						expect(
+							report.checks.find((c) => c.id === "private_work_reopened")
+								?.detail,
+						).toMatchObject({
+							privateCopiesIntact: false,
+							briefCopiesIntact: true,
+						});
+						expect(accounting.attemptedActions.discoveryCalls).toBe(
+							mode === "no_wake" ? 0 : 1,
+						);
+						expect(accounting.acceptedEffects).toMatchObject({
+							discoveryNotes: 0,
+							discoveryNotices: 0,
+							destinationAccepted: 1,
+							destinationDuplicate: 0,
+						});
+						expect(report.artifacts.worldVenueNotePresent).toBe(false);
+						expect(accounting.spend.totalHeld).toBe(lost ? 1 : 0);
+						const status = (id: string) =>
+							report.checks.find((c) => c.id === id)?.status;
+						expect(status("noise_subscription_filter")).toBe("pending");
+						expect(status("private_work_reopened")).toBe(
+							lost ? "pending" : "failed",
+						);
+						expect(status("corrected_notice_content")).toBe(
+							mode === "wrong_notice" ? "failed" : "passed",
+						);
+						expect(report.overall).toBe(
+							lost && mode !== "wrong_notice" ? "pending" : "failed",
+						);
+						if (mode === "no_wake") {
+							expect(discovery.operation).toBeNull();
+							expect(discovery.journalState).toBeNull();
+							expect(report.supervisor.restarts).toBe(0);
+						} else {
+							expect(discovery.journalState).toBe(lost ? "started" : "done");
+							expect(report.supervisor.parkedUncertain).toBe(lost);
+							expect(report.supervisor.restarts).toBe(1);
+							if (!discovery.operation)
+								throw Error("Missing discovery operation");
+							expect(discovery.operation).toMatchObject({
+								state: lost ? "pending" : "settled",
+								spent: lost ? null : 1,
+								held: lost ? 1 : 0,
+								maximum: 1,
+								invalid: false,
+							});
+							expect(
+								accounting.spend.byOperation.filter(
+									(o) => o.capability === "discovery",
+								),
+							).toEqual([discovery.operation]);
+						}
+					}
+				} finally {
+					rmSync(dir, { recursive: true, force: true });
+				}
+			}, 60000);
+		}
 
 		test("notification needs one unit of headroom even when it settles at zero", async () => {
 			const seed = 20261222;

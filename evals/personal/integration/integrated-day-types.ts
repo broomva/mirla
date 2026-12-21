@@ -3,12 +3,16 @@
 import type { SupervisorSnapshot } from "../../../apps/worker/supervisor";
 import type { TraceLedgerReconciliation } from "../../../packages/observability";
 
-export const INTEGRATED_DAY_GRADER_VERSION = "integrated-day.v2" as const;
+export const INTEGRATED_DAY_GRADER_VERSION = "integrated-day.v3" as const;
 
 export type IntegratedDayArm = "solo" | "team";
 
 export type IntegratedDayControl =
-	"normal" | "withdraw" | "trace-disabled" | "trace-failing";
+	| "normal"
+	| "no-subscription"
+	| "withdraw"
+	| "trace-disabled"
+	| "trace-failing";
 
 export type CheckVerdict = "passed" | "failed" | "pending";
 
@@ -219,6 +223,7 @@ export interface SupervisorRecoveryReport {
 	readonly pids: readonly number[];
 	readonly restarts: number;
 	readonly backoffWaits: readonly number[];
+	readonly parkedUncertain: boolean;
 	readonly finalState: string;
 	readonly snapshot: SupervisorSnapshot;
 }
@@ -306,6 +311,17 @@ export interface IntegratedDayReport {
 	readonly actors: readonly ActorSpendSummary[];
 	readonly timing: TimingReport;
 	readonly accounting: AccountingReport;
+	readonly discovery: {
+		readonly outcome:
+			| "no_wake"
+			| "quiet"
+			| "noted"
+			| "unavailable"
+			| "unresolved";
+		readonly operation: OperationSpendRecord | null;
+		readonly journalState: string | null;
+		readonly ownerRequests: number;
+	};
 	readonly supervisor: SupervisorRecoveryReport;
 	readonly traces: TraceControlReport;
 	readonly artifacts: ReopenedArtifactsSummary;

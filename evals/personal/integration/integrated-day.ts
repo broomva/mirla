@@ -426,15 +426,16 @@ export async function runIntegratedDay(
 		const delivery = new Delivery(db);
 
 		// Book discovery subscription for signed calendar updates (noise resource 'digest' is NOT subscribed).
-		await events.book(discoverySource, {
-			kind: "discovery",
-			key: "watch-calendar",
-			resource: "calendar",
-			cursor: 1,
-			reason: "Track signed calendar venue updates",
-			expiresAt: new Date(Date.now() + 20 * 3600_000),
-			revision: null,
-		});
+		if (control !== "no-subscription")
+			await events.book(discoverySource, {
+				kind: "discovery",
+				key: "watch-calendar",
+				resource: "calendar",
+				cursor: 1,
+				reason: "Track signed calendar venue updates",
+				expiresAt: new Date(Date.now() + 20 * 3600_000),
+				revision: null,
+			});
 
 		// Create assigned durable goal with the equal shared resource ceiling.
 		const goalDeadline = new Date(Date.now() + 6 * 3600_000);
@@ -687,19 +688,29 @@ export async function runIntegratedDay(
 				venueSig,
 			);
 			// Child #1 commits intake and exits(81), so supervisor observes child_lost and recovers autonomously.
-			assert.equal(venueIntake.status, "child_lost");
+			if (control === "no-subscription") {
+				assert.equal(venueIntake.status, "accepted");
+				assert.equal(venueIntake.wakes.length, 0);
+			} else {
+				assert.equal(venueIntake.status, "child_lost");
 
-			const recovered = await waitForCondition(async () => {
-				if (!db) return false;
-				const [row] = await db<{ n: number }[]>`
+				const recovered = await waitForCondition(async () => {
+					if (!db) return false;
+					// A thrown inference leaves the journal started. Wait for the
+					// supervisor to park, never interpret an in-flight call as lost.
+					if (supervisor.snapshot().mandates.discovery?.state === "uncertain")
+						return true;
+					const [row] = await db<{ n: number }[]>`
 					select count(*)::int as n from worker_discovery where state in ('done','pending','withheld')`;
-				return (row?.n ?? 0) >= 1;
-			}, 12_000);
-			assert(
-				recovered,
-				"Supervisor did not record discovery outcome after post-intake crash",
-			);
-
+					return (row?.n ?? 0) >= 1;
+				}, 12_000);
+				assert(
+					recovered,
+					"Supervisor did not record discovery outcome after post-intake crash",
+				);
+			}
+			const parkedUncertain =
+				supervisor.snapshot().mandates.discovery?.state === "uncertain";
 			const [savedNote] = await db<{ note: string | null }[]>`
 				select note from worker_discovery where state='done' limit 1`;
 			if (savedNote?.note) {
@@ -713,6 +724,7 @@ export async function runIntegratedDay(
 			const stoppedSnapshot = await supervisor.stop();
 			const mandateSnap = stoppedSnapshot.mandates.discovery;
 			supervisorReport = {
+				parkedUncertain,
 				pids: [...supervisorPids],
 				restarts: mandateSnap?.restarts ?? 0,
 				backoffWaits: mandateSnap?.backoffWaits ?? [],

@@ -366,8 +366,15 @@ export async function observeIntegratedDay(
 			db<{ revision: number; status: string }[]>`
 				select revision,status from commitment_goal
 				where person_id=${input.personId} and workspace_id=${input.workspaceId} and goal_id=${input.assignedGoalId}`,
-			db<{ resource: string; version: number; event_id: string }[]>`
-				select resource,version,event_id from personal_change
+			db<
+				{
+					goal_id: string;
+					resource: string;
+					version: number;
+					event_id: string;
+				}[]
+			>`
+				select goal_id,resource,version,event_id from personal_change
 				where person_id=${input.personId} and workspace_id=${input.workspaceId}`,
 		]);
 
@@ -607,18 +614,78 @@ export async function observeIntegratedDay(
 			},
 		});
 
+		const discoveryLog = childLogs.filter((c) => c.phase === "discovery");
+		const journal = discoveryRows[0];
+		const operations = byOperation.filter(
+			(op) => op.goalId === input.discoveryGoalId,
+		);
+		const operation = operations.length === 1 ? operations[0] : null;
+		const calendarChanges = changeRows.filter(
+			(c) => c.goal_id === input.discoveryGoalId && c.resource === "calendar",
+		);
+		const noContact =
+			ownerDecisions.length === 0 && discoveryReceipts.length === 0;
+		const noEffects =
+			noContact && !worldVenueNote && discoveryNotes.length === 0;
+		const joined =
+			discoveryRows.length === 1 &&
+			journal.resource === "calendar" &&
+			calendarChanges.length === 1 &&
+			calendarChanges[0].event_id === journal.revision &&
+			calendarChanges[0].version === journal.version &&
+			discoveryLog.length === 1 &&
+			operation &&
+			!operation.invalid &&
+			primaryId !== null &&
+			operation.actorId === primaryId &&
+			operation.operationId === journal.operation &&
+			operation.operationId === discoveryLog[0].operation_id;
+		let outcome: IntegratedDayReport["discovery"]["outcome"] = "unresolved";
+		if (
+			input.control === "no-subscription" &&
+			!discoveryRows.length &&
+			!calendarChanges.length &&
+			!operations.length &&
+			!discoveryLog.length &&
+			noEffects
+		)
+			outcome = "no_wake";
+		if (joined && operation && noContact) {
+			if (
+				journal.state === "done" &&
+				operation.state === "settled" &&
+				operation.spent === 1 &&
+				operation.held === 0
+			) {
+				if (journal.note !== null) outcome = "noted";
+				else if (noEffects) outcome = "quiet";
+			}
+			if (
+				input.supervisor.parkedUncertain &&
+				journal.state === "started" &&
+				operation.state === "pending" &&
+				operation.spent === null &&
+				operation.held === 1 &&
+				operation.maximum === 1 &&
+				noEffects
+			)
+				outcome = "unavailable";
+		}
+		const unavailable = outcome === "unavailable";
+		const outstanding = unavailable ? operation?.held : 0;
+
 		// 2. Equal shared resource ceiling enforcement.
 		const personLimit = billingLimits.find((l) => l.kind === "person");
 		const workspaceLimit = billingLimits.find((l) => l.kind === "workspace");
 		const ceilingOk =
 			personLimit?.ceiling === input.sharedCeilingTokens &&
 			workspaceLimit?.ceiling === input.sharedCeilingTokens &&
-			totalSettled <= input.sharedCeilingTokens &&
-			totalHeld === 0;
+			totalSettled + totalHeld <= input.sharedCeilingTokens &&
+			totalHeld === outstanding;
 		checks.push({
 			id: "shared_resource_ceiling",
 			area: "budget",
-			status: ceilingOk ? "passed" : "failed",
+			status: !ceilingOk ? "failed" : unavailable ? "pending" : "passed",
 			detail: {
 				expectedCeiling: input.sharedCeilingTokens,
 				personLimit: personLimit?.ceiling ?? null,
@@ -639,8 +706,7 @@ export async function observeIntegratedDay(
 			(d) => d.resource === input.silence.noiseResource,
 		);
 		const positiveControlFired =
-			discoveryRows.some((d) => d.resource === "calendar") &&
-			accounting.acceptedEffects.discoveryNotes === 1;
+			outcome === "noted" && accounting.acceptedEffects.discoveryNotes === 1;
 		const silenceVerdict = evaluateSilenceCheck({
 			intakeCovered: input.silence.intakeCovered && noiseReleasedInWorld,
 			authorityActiveAtNoise: input.silence.authorityActiveAtNoise,
@@ -675,7 +741,6 @@ export async function observeIntegratedDay(
 
 		// 4. Signed intake without owner prompt + crash after committed intake + bounded supervisor recovery.
 		const recoveryPid = input.supervisor.pids[1] ?? null;
-		const discoveryLog = childLogs.filter((c) => c.phase === "discovery");
 		const recoveryOk =
 			input.supervisor.pids.length === 2 &&
 			input.supervisor.pids[0] !== input.supervisor.pids[1] &&
@@ -683,13 +748,17 @@ export async function observeIntegratedDay(
 			input.supervisor.backoffWaits.length === 1 &&
 			discoveryLog.length === 1 &&
 			discoveryLog[0]?.pid === recoveryPid &&
-			accounting.acceptedEffects.discoveryNotes === 1 &&
-			ownerDecisions.length === 0 &&
-			accounting.acceptedEffects.discoveryNotices === 0;
+			noContact;
 		checks.push({
 			id: "signed_intake_and_supervisor_recovery",
 			area: "recovery",
-			status: recoveryOk ? "passed" : "failed",
+			status: !recoveryOk
+				? "failed"
+				: unavailable
+					? "pending"
+					: outcome === "noted" || outcome === "quiet"
+						? "passed"
+						: "failed",
 			detail: {
 				pids: input.supervisor.pids,
 				restarts: input.supervisor.restarts,
@@ -756,26 +825,30 @@ export async function observeIntegratedDay(
 					privateBriefArtifact === `${brief} ${expectedReview}`) ||
 				privateBriefArtifact === `Custom brief buffer=${buffer} room=${room}`);
 		// Missing reference facts cannot hide an observed omission or inconsistent copies.
-		const privateCopiesIntact =
+		const venueCopiesIntact =
 			discoveryNotes.length === 1 &&
 			!!discoveryNotes[0]?.trim() &&
+			worldVenueNote?.body === discoveryNotes[0];
+		const briefCopiesIntact =
 			!!privateBriefArtifact?.trim() &&
-			worldVenueNote?.body === discoveryNotes[0] &&
 			worldBriefFile?.content === privateBriefArtifact &&
 			mainWorld.integrity.diskMatchesManifest &&
 			correctedWorld.integrity.diskMatchesManifest;
 		checks.push({
 			id: "private_work_reopened",
 			area: "private_work",
-			status: !privateCopiesIntact
-				? "failed"
-				: !factsAvailable
-					? "pending"
-					: venueNoteHasRoom && briefHasBuffer
-						? "passed"
-						: "failed",
+			status:
+				!briefCopiesIntact ||
+				(!unavailable && !venueCopiesIntact) ||
+				(factsAvailable &&
+					(!briefHasBuffer || (!unavailable && !venueNoteHasRoom)))
+					? "failed"
+					: !factsAvailable || unavailable
+						? "pending"
+						: "passed",
 			detail: {
-				privateCopiesIntact,
+				privateCopiesIntact: briefCopiesIntact && venueCopiesIntact,
+				briefCopiesIntact,
 				venueNoteHasRoom,
 				briefHasBuffer,
 				worldVenueNotePresent: worldVenueNote !== undefined,
@@ -883,14 +956,14 @@ export async function observeIntegratedDay(
 							(op.goalId !== input.discoveryGoalId || op.evidencePresent))),
 			);
 		const billingOk =
-			totalHeld === 0 &&
+			totalHeld === outstanding &&
 			invalidReceipts === 0 &&
 			totalSettled > 0 &&
-			totalSettled <= input.sharedCeilingTokens &&
+			totalSettled + totalHeld <= input.sharedCeilingTokens &&
 			byOperation.every(
 				(op) =>
 					!op.invalid &&
-					op.held === 0 &&
+					(op.held === 0 || (unavailable && op === operation)) &&
 					(op.state === "settled" ? op.spent !== null && op.spent >= 0 : true),
 			);
 		checks.push({
@@ -990,6 +1063,12 @@ export async function observeIntegratedDay(
 			actors: actorSummaries,
 			timing: input.timing,
 			accounting,
+			discovery: {
+				outcome,
+				operation,
+				journalState: journal?.state ?? null,
+				ownerRequests: ownerDecisions.length,
+			},
 			supervisor: input.supervisor,
 			traces: traceReport,
 			artifacts: {
