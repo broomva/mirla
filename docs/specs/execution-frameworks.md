@@ -20,6 +20,8 @@ Use the same [integrated autonomy contract](personal-agent.md#integrated-autonom
 4. Reopen the destination, private results and [billing receipts](../../packages/observability/README.md#receipts) independently. Join allowlisted local evlog events by opaque operation and parent identifiers. A trace can locate an attempt. Only destination evidence establishes acceptance and only the ledger establishes spend. Check the emitted event after serialization. Record usage status explicitly because a null field can disappear. Distinguish a missing event, unknown usage with an outstanding hold, and measured zero. Repeat with logging disabled or failing. Exclude message text, model inputs, tool payloads and raw errors. Leave network export off.
 5. Change one deadline, preference or grant and replay the fork. Compare each family and horizon against the frozen control under matched resources. Restore the original configuration and verify rollback. Keep real elapsed measurements separate from simulated advances.
 
+Test the local drain in a child process. Catch failures inside the drain around `await sink(event)` so both a synchronous throw and a rejected promise produce only a failure count. With a fresh synthetic marker in the error message, check stdout, stderr and stored events for leaks. Require the next event to reach the sink and compare the worker result and charge with logging disabled. Silent mode alone is insufficient.
+
 This protocol requires no installed daemon, external delivery or provider account. A synthetic exercise cannot establish production readiness.
 
 ## One turn, one execution owner
