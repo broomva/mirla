@@ -489,6 +489,7 @@ export function createSupervisor(options: SupervisorOptions) {
 		kind: "child_lost" | "unavailable",
 		mode: "wake" | "request" | "inspect",
 		reason: string,
+		knownLeaseEnd?: Date,
 	) {
 		if (
 			m.shutdown ||
@@ -521,7 +522,8 @@ export function createSupervisor(options: SupervisorOptions) {
 		);
 		const nowMs = clock().getTime();
 		let targetMs = nowMs + exp;
-		const leaseEnd = mode === "inspect" ? null : await probeRecoveryAt(m);
+		const leaseEnd =
+			mode === "inspect" ? null : (knownLeaseEnd ?? (await probeRecoveryAt(m)));
 		if (m.shutdown || status !== "running" || stateOf(m) !== "backoff") return;
 		if (leaseEnd && leaseEnd.getTime() > nowMs) {
 			targetMs = Math.max(targetMs, leaseEnd.getTime() + timerMarginMs);
@@ -655,6 +657,21 @@ export function createSupervisor(options: SupervisorOptions) {
 					const leaseEnd = await probeRecoveryAt(m);
 					if (m.shutdown || status !== "running" || stateOf(m) !== "running")
 						return;
+					if (
+						leaseEnd &&
+						leaseEnd.getTime() > clock().getTime() &&
+						m.session !== session
+					) {
+						// A lost replacement consumes a restart, even if the host still sees a live lease.
+						await scheduleBackoff(
+							m,
+							"child_lost",
+							mode,
+							"Lost child during lease probe",
+							leaseEnd,
+						);
+						return;
+					}
 					if (
 						leaseEnd &&
 						leaseEnd.getTime() > clock().getTime() &&

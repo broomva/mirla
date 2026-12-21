@@ -2000,3 +2000,107 @@ test("intake cannot replace a lost child during idle lease recovery", async () =
 		await host.stop();
 	}
 });
+
+for (const maxRestarts of [1, 2])
+	test(`replacement lost during lease probe respects ${maxRestarts} restart limit`, async () => {
+		const host = createSupervisor({
+			enabled: true,
+			maxRestarts,
+			baseBackoffMs: 10,
+		});
+		let probes = 0;
+		host.register({
+			id: "lease",
+			async nextRecoveryAt() {
+				return ++probes === 1 ? null : new Date(Date.now() + 80);
+			},
+			open: (attempt) => ({
+				async dispatch() {
+					if (attempt === 1)
+						throw new SupervisorChildLostError("lost", "dispatch");
+					return { status: attempt === 2 ? "idle" : "complete" };
+				},
+				async nextRecoveryAt() {
+					throw new SupervisorChildLostError("lost", "next");
+				},
+				async next() {
+					return [];
+				},
+			}),
+		});
+		await host.start();
+		try {
+			const done = await host.waitFor(
+				(s) =>
+					s.active === 0 &&
+					["exhausted", "complete"].includes(s.mandates.lease.lastStatus ?? ""),
+				1500,
+			);
+			const lane = done.mandates.lease;
+			expect(lane.lastStatus).toBe(
+				maxRestarts === 1 ? "exhausted" : "complete",
+			);
+			expect(lane.spawns).toBe(1 + maxRestarts);
+			expect(lane.restarts).toBe(maxRestarts);
+			expect(lane.backoffWaits).toHaveLength(maxRestarts);
+			expect(probes).toBe(2);
+			if (maxRestarts === 2)
+				expect(lane.backoffWaits[1]).toBeGreaterThanOrEqual(75);
+		} finally {
+			await host.stop();
+		}
+	});
+
+test("child schedule and recovery timestamps must use the local ISO wire format", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "supervisor-dates-"));
+	const entry = join(dir, "child.ts");
+	const stamp = "2030-01-02T00:00:00.000Z";
+	const item = { id: "watch", at: null, expiresAt: stamp, reason: "private" };
+	const invalid = [
+		{},
+		[null],
+		[{ ...item, id: "" }],
+		[{ ...item, at: 0 }],
+		[{ ...item, expiresAt: 123 }],
+		[{ ...item, at: "bad" }],
+	];
+	const badDates = [1, "", {}, "2030-02-30T00:00:00.000Z"];
+	writeFileSync(
+		entry,
+		`
+ console.log(JSON.stringify({ready:true,pid:process.pid}));
+ const schedule=${JSON.stringify([...invalid, [item]])};
+ const recovery=${JSON.stringify([...badDates, null, stamp])};
+ for await(const line of console){
+ const {op}=JSON.parse(line);
+ if(op==="shutdown")break;
+ console.log(JSON.stringify({ok:true,result:op==="next"?schedule.shift():recovery.shift()}));
+ }`,
+	);
+	try {
+		const child = await spawnSupervisorChild({ entry, env: {} });
+		try {
+			for (let i = 0; i < invalid.length; i++)
+				await expect(child.next()).rejects.toThrow("Invalid child schedule");
+			expect(await child.next()).toEqual([
+				{
+					id: "watch",
+					at: null,
+					expiresAt: new Date(stamp),
+					reason: "scheduled",
+				},
+			]);
+			if (!child.nextRecoveryAt) throw Error("No recovery probe");
+			for (let i = 0; i < badDates.length; i++)
+				await expect(child.nextRecoveryAt()).rejects.toThrow(
+					"Invalid child recovery",
+				);
+			expect(await child.nextRecoveryAt()).toBeNull();
+			expect(await child.nextRecoveryAt()).toEqual(new Date(stamp));
+		} finally {
+			await child.close?.();
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

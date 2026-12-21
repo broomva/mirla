@@ -63,6 +63,15 @@ const dispatchStatuses = new Set([
 	"unavailable",
 ]);
 
+function wireDate(value: unknown, field: "schedule" | "recovery"): Date {
+	if (typeof value === "string") {
+		const date = new Date(value);
+		if (Number.isFinite(date.getTime()) && date.toISOString() === value)
+			return date;
+	}
+	throw Error(`Invalid child ${field} timestamp`);
+}
+
 function isId(value: unknown): value is string {
 	return typeof value === "string" && value.trim().length > 0;
 }
@@ -346,22 +355,21 @@ export async function spawnSupervisorChild(
 			};
 		},
 		async next(): Promise<SupervisorScheduleItem[]> {
-			const raw = (await rpc("next", { op: "next" })) as Array<{
-				id: string;
-				at: string | null;
-				expiresAt: string;
-				reason: string;
-			}>;
-			return raw.map((item) => ({
-				id: item.id,
-				at: item.at ? new Date(item.at) : null,
-				expiresAt: new Date(item.expiresAt),
-				reason: item.reason,
-			}));
+			const raw = await rpc("next", { op: "next" });
+			if (!Array.isArray(raw)) throw Error("Invalid child schedule");
+			return raw.map((item) => {
+				if (!isId(item?.id)) throw Error("Invalid child schedule item");
+				return {
+					id: item.id,
+					at: item.at === null ? null : wireDate(item.at, "schedule"),
+					expiresAt: wireDate(item.expiresAt, "schedule"),
+					reason: "scheduled",
+				};
+			});
 		},
 		async nextRecoveryAt() {
-			const raw = (await rpc("next", { op: "recovery" })) as string | null;
-			return raw ? new Date(raw) : null;
+			const raw = await rpc("next", { op: "recovery" });
+			return raw === null ? null : wireDate(raw, "recovery");
 		},
 		close: terminate,
 	};

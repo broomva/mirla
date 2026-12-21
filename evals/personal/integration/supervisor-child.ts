@@ -446,7 +446,6 @@ async function main() {
 								id: item.id,
 								at: item.at ? item.at.toISOString() : null,
 								expiresAt: item.expiresAt.toISOString(),
-								reason: item.reason,
 							})),
 						});
 					} else if (request.op === "recovery") {
