@@ -2481,3 +2481,71 @@ for (const action of ["stop", "cancel"] as const) {
 			}
 		});
 }
+
+for (const maxRestarts of [1, 2]) {
+	test(`intake loss during lease wait respects ${maxRestarts} restart limit`, async () => {
+		const host = createSupervisor({
+			enabled: true,
+			maxRestarts,
+			baseBackoffMs: 10,
+		});
+		const opened = Promise.withResolvers<void>(),
+			receiving = Promise.withResolvers<void>(),
+			lose = Promise.withResolvers<void>();
+		let leaseEnd = 0;
+		host.register({
+			id: "lease",
+			open: (attempt) => ({
+				async dispatch() {
+					if (attempt === 1)
+						throw new SupervisorChildLostError("lost", "dispatch");
+					if (attempt === 2) {
+						opened.resolve();
+						await receiving.promise;
+						return { status: "idle" };
+					}
+					expect(Date.now()).toBeGreaterThanOrEqual(leaseEnd);
+					return { status: "complete" };
+				},
+				async nextRecoveryAt() {
+					leaseEnd = Date.now() + 150;
+					return new Date(leaseEnd);
+				},
+				async receive() {
+					receiving.resolve();
+					await lose.promise;
+					throw new SupervisorChildLostError("lost", "receive");
+				},
+				async next() {
+					return [];
+				},
+			}),
+		});
+		await host.start();
+		try {
+			await opened.promise;
+			const intake = host.receive("lease", signedChange(1), new Uint8Array());
+			await host.waitFor(
+				(s) => s.active === 0 && s.mandates.lease.state === "backoff",
+				1000,
+			);
+			lose.resolve();
+			expect((await intake).status).toBe("child_lost");
+			const done = await host.waitFor(
+				(s) =>
+					s.active === 0 &&
+					["complete", "exhausted"].includes(s.mandates.lease.lastStatus ?? ""),
+				1500,
+			);
+			expect(done.mandates.lease).toMatchObject({
+				lastStatus: maxRestarts === 1 ? "exhausted" : "complete",
+				spawns: maxRestarts + 1,
+				restarts: maxRestarts,
+			});
+		} finally {
+			lose.resolve();
+			receiving.resolve();
+			await host.stop();
+		}
+	});
+}

@@ -181,6 +181,7 @@ type InternalMandate = {
 	requestWaiters: PendingRequest[];
 	recoveryMode: "wake" | "request" | "inspect";
 	leaseRetryCount: number;
+	leaseWaitEnd: Date | null;
 	nextTimerAt: Date | null;
 	nextRetryAt: Date | null;
 	spawns: number;
@@ -501,9 +502,12 @@ export function createSupervisor(options: SupervisorOptions) {
 		if (
 			m.shutdown ||
 			status !== "running" ||
-			(m.state !== "idle" && m.state !== "running")
+			(m.state !== "idle" &&
+				m.state !== "running" &&
+				!(m.state === "backoff" && m.leaseWaitEnd && kind === "child_lost"))
 		)
 			return;
+		m.leaseWaitEnd = null;
 		m.consecutiveFailures++;
 		if (m.consecutiveFailures > maxRestarts) {
 			await park(
@@ -616,7 +620,10 @@ export function createSupervisor(options: SupervisorOptions) {
 			m.timerWakes++;
 			m.nextTimerAt = null;
 		}
-		if (trigger === "backoff") m.nextRetryAt = null;
+		if (trigger === "backoff") {
+			m.nextRetryAt = null;
+			m.leaseWaitEnd = null;
+		}
 
 		active++;
 		let activeSession: SupervisorSession | null = null;
@@ -692,6 +699,7 @@ export function createSupervisor(options: SupervisorOptions) {
 						m.leaseRetryCount < 1
 					) {
 						m.leaseRetryCount++;
+						m.leaseWaitEnd = new Date(leaseEnd.getTime());
 						m.state = "backoff";
 						m.nextRetryAt = new Date(leaseEnd.getTime() + timerMarginMs);
 						nudge();
@@ -891,6 +899,7 @@ export function createSupervisor(options: SupervisorOptions) {
 			requestWaiters: [],
 			recoveryMode: "wake",
 			leaseRetryCount: 0,
+			leaseWaitEnd: null,
 			nextTimerAt: null,
 			nextRetryAt: null,
 			spawns: 0,
@@ -1011,8 +1020,18 @@ export function createSupervisor(options: SupervisorOptions) {
 						m.session === activeSession &&
 						m.state === "backoff"
 					) {
-						// Reuse the pending retry and its mode, but never reuse the lost child.
-						await closeSession(m);
+						// Provider retries already consumed an allowance. A lease wait did not.
+						if (m.leaseWaitEnd) {
+							await scheduleBackoff(
+								m,
+								"child_lost",
+								m.recoveryMode,
+								error.message,
+								m.leaseWaitEnd,
+							);
+						} else {
+							await closeSession(m);
+						}
 					} else if (!activeSession || m.session === activeSession) {
 						await scheduleBackoff(
 							m,
