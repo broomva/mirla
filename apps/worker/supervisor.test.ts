@@ -1624,6 +1624,7 @@ test("child diagnostics stay out of adapter errors, events and snapshots", async
  for await(const line of console){
  if(JSON.parse(line).op==="shutdown")break;
  console.log(JSON.stringify(MODE==="result"||MODE==="status"?{ok:true,result:{status:MODE==="result"?"denied":MARKER,reason:MARKER}}:{ok:false,error:MODE,message:MARKER}));
+ if(MODE==="error")break;
  }`,
 	);
 	try {
@@ -1656,6 +1657,8 @@ test("child diagnostics stay out of adapter errors, events and snapshots", async
 									? ProviderUnavailableError
 									: Error,
 						);
+						if (MODE === "error")
+							expect(String(error)).toBe("Error: Child operation failed");
 						expect(String(error)).not.toContain("PRIVATE_DIAGNOSTIC");
 					}
 				} finally {
@@ -1776,6 +1779,55 @@ test("the supervisor owns intake status even for an in-process session", async (
 		expect(
 			await host.receive("local", signedChange(1), new Uint8Array()),
 		).toEqual({ status: "accepted", wakes: [], gaps: [] });
+	} finally {
+		await host.stop();
+	}
+});
+
+test("lost lease probe uses the host deadline and replaces the child on the pending retry", async () => {
+	const host = createSupervisor({
+		enabled: true,
+		maxRestarts: 1,
+		baseBackoffMs: 10,
+	});
+	const calls: string[] = [];
+	let dead = false;
+	host.register({
+		id: "probe",
+		async nextRecoveryAt() {
+			calls.push("fallback");
+			return new Date(Date.now() + 80);
+		},
+		open: (attempt) => ({
+			async dispatch() {
+				calls.push(`dispatch-${attempt}`);
+				if (attempt === 1) {
+					if (dead) throw new SupervisorChildLostError("closed", "dispatch");
+					throw new ProviderUnavailableError();
+				}
+				return { status: "complete" };
+			},
+			async nextRecoveryAt() {
+				dead = true;
+				throw new SupervisorChildLostError("closed", "next");
+			},
+			async next() {
+				return [];
+			},
+			async close() {
+				calls.push("close");
+			},
+		}),
+	});
+	await host.start();
+	try {
+		const done = await host.waitFor(
+			(s) => s.active === 0 && s.dispatches === 2,
+			1500,
+		);
+		expect(done.mandates.probe.lastStatus).toBe("complete");
+		expect(calls).toEqual(["dispatch-1", "close", "fallback", "dispatch-2"]);
+		expect(done.mandates.probe.backoffWaits[0]).toBeGreaterThanOrEqual(80);
 	} finally {
 		await host.stop();
 	}

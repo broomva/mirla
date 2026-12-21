@@ -470,15 +470,26 @@ export function createSupervisor(options: SupervisorOptions) {
 	}
 
 	async function probeRecoveryAt(m: InternalMandate): Promise<Date | null> {
-		const owner = m.session?.nextRecoveryAt ? m.session : m.spec;
-		try {
-			const value = await owner.nextRecoveryAt?.();
-			return value instanceof Date && Number.isFinite(value.getTime())
-				? value
-				: null;
-		} catch {
-			return null;
+		const session = m.session;
+		for (const owner of [session, m.spec]) {
+			if (!owner?.nextRecoveryAt) continue;
+			try {
+				const value = await owner.nextRecoveryAt();
+				return value instanceof Date && Number.isFinite(value.getTime())
+					? value
+					: null;
+			} catch (error) {
+				if (
+					!(error instanceof SupervisorChildLostError) ||
+					owner !== session ||
+					m.session !== session
+				)
+					return null;
+				await closeSession(m);
+				if (m.shutdown || isTerminal(m)) return null;
+			}
 		}
+		return null;
 	}
 
 	async function scheduleBackoff(
@@ -680,6 +691,16 @@ export function createSupervisor(options: SupervisorOptions) {
 				m.consecutiveFailures = 0;
 				m.leaseRetryCount = 0;
 				m.recoveryMode = "inspect";
+			}
+			if (m.session !== session) {
+				// A lease probe lost the child after an idle dispatch. Only inspection remains.
+				await scheduleBackoff(
+					m,
+					"child_lost",
+					"inspect",
+					"Lost child during lease probe",
+				);
+				return;
 			}
 			const items = await session.next();
 			if (m.shutdown || m.session !== session || stateOf(m) !== "running")

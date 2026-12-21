@@ -272,23 +272,16 @@ export async function spawnSupervisorChild(
 				throw Error("Child operation failed");
 			} catch (error) {
 				if (callSignal?.aborted) throw callSignal.reason ?? Error("Aborted");
-				if (
-					error instanceof SupervisorChildLostError ||
-					error instanceof ExecutionDenied ||
-					error instanceof ProviderUnavailableError
-				)
-					throw error;
+				if (framed || error instanceof SupervisorChildLostError) throw error;
 				// Discard the stream after timeout or invalid JSON. A late line must
 				// never become the response to a subsequent operation.
 				// Parser exceptions may include child output. Retain only the failure category.
 				const diagnostic = malformed
 					? `Child sent malformed response during ${phase}`
-					: !framed &&
-							error instanceof Error &&
-							error.message === timeoutMessage
+					: error instanceof Error && error.message === timeoutMessage
 						? timeoutMessage
 						: `Child lost during ${phase}`;
-				if (!framed) await terminate();
+				await terminate();
 				if (child.exitCode !== null || child.signalCode !== null) {
 					const code = await child.exited;
 					throw new SupervisorChildLostError(
