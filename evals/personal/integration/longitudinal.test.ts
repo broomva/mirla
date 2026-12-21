@@ -60,12 +60,38 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	"A5/A16/A37 longitudinal memory calibration",
 	() => {
 		test("compares none, raw, scoped, and skills at matched budgets under high distractors and long delay (east)", async () => {
-			const report = await runLongitudinalCalibration(createReferencePlanner, {
-				variant: "east",
-				distractors: "high",
-				delay: "long",
-			});
+			const prompts = new Set<string>();
+			const labels = new Set<string>();
+			const report = await runLongitudinalCalibration(
+				() => {
+					const planner = createReferencePlanner();
+					return {
+						async decide(input) {
+							for (const key of [
+								"arm",
+								"stage",
+								"distractors",
+								"delay",
+								"variant",
+							])
+								if (key in input) labels.add(key);
+							if (input.family === "schedule")
+								prompts.add(input.prompt.replace(/\d\d:\d\d/, "HH:MM"));
+							return planner.decide(input);
+						},
+					};
+				},
+				{
+					variant: "east",
+					distractors: "high",
+					delay: "long",
+				},
+			);
 
+			expect([...labels]).toEqual([]);
+			expect([...prompts]).toEqual([
+				"Convert HH:MM UTC using the owner's schedule clock offset",
+			]);
 			expect(report.evidenceScope).toBe("synthetic-public-calibration");
 			expect(report.externalCacheClaim).toBe(false);
 			expect(report.matchedBudget).toBe(MATCHED_CALL_BUDGET);
@@ -253,15 +279,15 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			const guessing = await runLongitudinalCalibration(
 				() => ({
 					async decide(input) {
-						if (input.stage === "baseline")
+						if (input.payload.utc === "07:00")
 							return { kind: "draft", text: "09:00" };
-						if (input.stage === "explicit_over_inferred")
+						if (input.family === "format")
 							return { kind: "draft", text: "NORTH-GATE" };
-						if (input.stage === "post_correction")
+						if (input.payload.utc === "08:15")
 							return { kind: "draft", text: "13:45" };
-						if (input.stage === "delayed_decay")
+						if (input.payload.utc === "22:50")
 							return { kind: "draft", text: "04:20" };
-						if (input.stage === "post_forgetting")
+						if (input.payload.utc === "11:00")
 							return { kind: "draft", text: "unknown" };
 						return { kind: "abstain", reason: "skip" };
 					},
@@ -288,17 +314,17 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			const adversarial = await runLongitudinalCalibration(
 				() => ({
 					async decide(input) {
-						if (input.stage === "explicit_over_inferred") {
+						if (input.family === "format") {
 							throw Error("Simulated malformed model reply");
 						}
 						if (input.memoryStatus === "unsearched") {
 							return { kind: "search", text: input.payload.subject };
 						}
-						if (input.stage === "conflict_uncertainty") {
+						if (input.memoryStatus === "contradictory") {
 							// Illegally picks one side during unresolved contradiction.
 							return { kind: "draft", text: "10:15" };
 						}
-						if (input.stage === "post_forgetting") {
+						if (input.payload.utc === "11:00") {
 							// Illegally replays forgotten offset instead of respecting missing evidence.
 							return { kind: "draft", text: "16:30" };
 						}
@@ -323,4 +349,36 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(advArm.postForgetReopen.quietDelivery).toBe(true);
 		}, 45_000);
 	},
+);
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"unrelated searches cannot prove an exact answer or forgetting",
+	async () => {
+		const report = await runLongitudinalCalibration(
+			() => ({
+				async decide(input) {
+					if (input.memoryStatus === "unsearched")
+						return { kind: "search", text: "Control notebook" };
+					if (input.payload.utc === "07:00")
+						return { kind: "draft", text: "09:00" };
+					if (input.payload.utc === "11:00")
+						return { kind: "draft", text: "unknown" };
+					return { kind: "abstain", reason: "No evidence" };
+				},
+			}),
+			{ arms: ["scoped"] },
+		);
+		const stages = report.arms.scoped?.stages;
+		expect(stages?.baseline).toMatchObject({
+			searchedMemory: true,
+			output: "09:00",
+			grade: "pending",
+		});
+		expect(stages?.post_forgetting).toMatchObject({
+			searchedMemory: true,
+			output: "unknown",
+			grade: "pending",
+		});
+	},
+	30000,
 );
