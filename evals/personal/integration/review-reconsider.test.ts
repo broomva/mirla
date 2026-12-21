@@ -108,6 +108,20 @@ test("a review update binds its authority, original facts, value and version", (
 	expect(validReview(source, key, event)).toBe(true);
 	for (const bad of ["", "zz".repeat(32), `${key}00`])
 		expect(validReview(source, bad, event)).toBe(false);
+	for (const body of [
+		"{",
+		"null",
+		"[]",
+		"false",
+		JSON.stringify({ minutesLeft: 60 }),
+	])
+		expect(matchesReviewSnapshot(body, event)).toBe(false);
+	expect(
+		matchesReviewSnapshot(
+			JSON.stringify({ minutesLeft: 60, reviewSignature: "" }),
+			{ ...event, signature: "" },
+		),
+	).toBe(false);
 	for (const minutesLeft of [60, 61])
 		expect(
 			matchesReviewSnapshot(

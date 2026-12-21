@@ -69,7 +69,16 @@ export async function applyReview(
 }
 
 export function matchesReviewSnapshot(body: string, review: ReviewUpdate) {
-	const { reviewSignature, ...facts } = JSON.parse(body);
+	if (!hex32(review.signature)) return false;
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(body);
+	} catch {
+		return false;
+	}
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+		return false;
+	const { reviewSignature, ...facts } = parsed as Record<string, unknown>;
 	return (
 		reviewSignature === review.signature &&
 		digest(JSON.stringify(facts)) === review.base

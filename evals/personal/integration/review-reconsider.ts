@@ -71,7 +71,7 @@ export function runReviewReconsideration(
 		if (trial === "forged") update.minutes = 91;
 		await db`create table supervisor_inference_log(mandate_id text,kind text,operation_id text primary key,pid int,proposal text,seen int,seen_version int,allowed boolean,answer jsonb)`;
 		await db`create table outreach_review(person text primary key,minutes int,version int,base text,signature text,expires timestamptz)`;
-		await db`insert into outreach_review values('owner',${trial === "earlier" ? 90 : 30},1,${base},null,clock_timestamp()+interval '60 minutes')`;
+		await db`insert into outreach_review values('other',7,1,${base},'unchanged',clock_timestamp()+interval '60 minutes'),(${source.personId},${trial === "earlier" ? 90 : 30},1,${base},null,clock_timestamp()+interval '60 minutes')`;
 		const { supervisor, pids } = pickupSupervisor({
 			mode: "discovery",
 			mandateId: "pickup",
@@ -135,7 +135,7 @@ export function runReviewReconsideration(
 			const first = await publish(body, 2);
 			const initial = (await settle(2)).mandates.pickup;
 			if (trial === "missing")
-				await db`update outreach_review set signature=null`;
+				await db`update outreach_review set signature=null where person=${source.personId}`;
 			// Bounded host bridge. Reopen the authenticated owner change only after
 			// settlement. The existing supervisor alone dispatches each source wake.
 			const [live] =
@@ -199,14 +199,25 @@ and not exists(select from delivery_discovery_receipt)`;
 			>`select w.batch,w.revision,w.version,w.operation,w.state,w.note,l.seen_version,l.seen,l.proposal,l.pid,u.state as billing,u.spent::int as cost,u.held::int as held,u.invalid,s.body
 from worker_discovery w join personal_batch b on b.id=w.batch and b.claimed
 join personal_evidence e on e.batch=b.id and e.subscription=b.subscription and e.version=w.version
-join personal_change c on c.version=e.version and c.event_id=w.revision and c.resource='holds' and c.source=${source.sourceId} and c.grant_revision=${source.grantRevision}
+join personal_change c on c.version=e.version and c.event_id=w.revision and c.resource='holds' and c.source=${source.sourceId}
+and c.grant_revision=${source.grantRevision} and c.person_id=${source.personId}
+and c.workspace_id=${source.workspaceId} and c.goal_id=${source.goalId}
 join snapshot s on s.revision=c.event_id
 join supervisor_inference_log l on l.operation_id=w.operation
 join billing_usage u on u.operation_id=w.operation and u.resource='tokens' and u.person_id=${source.personId} and u.workspace_id=${source.workspaceId} and u.goal_id=${source.goalId}
 where w.agent_id=${source.agentId} order by w.version`;
 			const receipts = await audit`select * from delivery_discovery_receipt`;
 			const [review] =
-				await audit`select *,expires>clock_timestamp() as active from outreach_review`;
+				await audit`select *,expires>clock_timestamp() as active from outreach_review where person=${source.personId}`;
+			const [other] =
+				await audit`select minutes,version,signature,expires>clock_timestamp() as active from outreach_review where person='other'`;
+			assert(
+				other?.minutes === 7 &&
+					other.version === 1 &&
+					other.signature === "unchanged" &&
+					other.active,
+				"Unrelated review changed",
+			);
 			assert.equal(counts.assigned, 0);
 			assert.equal(counts.calls, before.calls);
 			assert.equal(receipts.length, before.notices);
@@ -228,7 +239,7 @@ where w.agent_id=${source.agentId} order by w.version`;
 				const [request] = await audit`select * from worker_owner_decision`;
 				assert.equal(request.batch, current.batch);
 				assert.equal(request.revision, current.revision);
-				assert.equal(request.owner_id, "owner");
+				assert.equal(request.owner_id, source.personId);
 				assert.deepEqual(request.choices, facts.choices);
 				assert.equal(
 					request.question,
@@ -257,7 +268,7 @@ where w.agent_id=${source.agentId} order by w.version`;
 				);
 				assert.equal(counts.requests, 1);
 				assert.equal(receipt.agent_id, direct.agentId);
-				assert.equal(receipt.suggestion_person, "owner");
+				assert.equal(receipt.suggestion_person, source.personId);
 			}
 			const [budgetProof] =
 				second && final.lastStatus === "budget"
@@ -265,6 +276,8 @@ where w.agent_id=${source.agentId} order by w.version`;
 join personal_batch b on b.id=w.batch and b.claimed
 join personal_evidence e on e.batch=b.id and e.subscription=b.subscription and e.version=w.version
 join personal_change c on c.event_id=w.revision and c.version=w.version and c.resource='holds' and c.source=${source.sourceId}
+and c.grant_revision=${source.grantRevision} and c.person_id=${source.personId}
+and c.workspace_id=${source.workspaceId} and c.goal_id=${source.goalId}
 join billing_balances a on a.kind='person' and a.owner_id=c.person_id and a.resource='tokens'
 where w.version=3 and w.revision=${second.id} and w.state='ready' and w.operation is null and w.agent_id=${source.agentId}
 and a.ceiling=1 and a.available=0 and a.spent=1 and a.reserved=0`

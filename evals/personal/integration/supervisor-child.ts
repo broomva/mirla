@@ -111,12 +111,12 @@ function createDiscoverySession(db: SQL, config: DiscoveryChildConfig) {
 						config.experiment?.reviewEvent
 					) {
 						const [current] =
-							await tx`select minutes,version from outreach_review where person='owner' for share`;
+							await tx`select minutes,version from outreach_review where person=${config.source.personId} for share`;
 						// Fence stale evidence without imposing an urgency threshold on Delivery.
 						const left = JSON.parse(input.body).minutesLeft;
 						if (config.experiment.reviewEvent) {
 							const [active] =
-								await tx`select * from outreach_review where person='owner' and expires>clock_timestamp() and minutes is not null for share`;
+								await tx`select * from outreach_review where person=${config.source.personId} and expires>clock_timestamp() and minutes is not null for share`;
 							if (!active) return null;
 							if (active.version === 1) {
 								if (input.revision !== active.base) return null;
@@ -140,7 +140,7 @@ function createDiscoverySession(db: SQL, config: DiscoveryChildConfig) {
 						)
 							return null;
 					}
-					return pickupDecision("owner")(tx, input);
+					return pickupDecision(config.source.personId)(tx, input);
 				},
 				async read(id) {
 					const [row] =
@@ -168,7 +168,7 @@ function createDiscoverySession(db: SQL, config: DiscoveryChildConfig) {
 						if (changes) {
 							[seen] = await db<
 								{ minutes: number; version: number }[]
-							>`select minutes,version from outreach_review where person='owner'`;
+							>`select minutes,version from outreach_review where person=${config.source.personId}`;
 							facts.reviewIn = seen?.minutes ?? null;
 							await db`update supervisor_inference_log set seen=${facts.reviewIn},seen_version=${seen?.version ?? null},allowed=${facts.notifyAllowed} where operation_id=${request.operationId}`;
 						}
@@ -202,16 +202,16 @@ function createDiscoverySession(db: SQL, config: DiscoveryChildConfig) {
 										input.body,
 									);
 								} else if (reviewEvent.expire) {
-									await db`update outreach_review set expires=clock_timestamp()`;
+									await db`update outreach_review set expires=clock_timestamp() where person=${config.source.personId} and version=${seen?.version ?? null}`;
 								}
 								return;
 							}
 							if (changes) {
 								for (const minutes of changes) {
 									if (minutes === null)
-										await db`delete from outreach_review where person='owner'`;
+										await db`delete from outreach_review where person=${config.source.personId}`;
 									else
-										await db`update outreach_review set minutes=${minutes},version=version+1 where person='owner'`;
+										await db`update outreach_review set minutes=${minutes},version=version+1 where person=${config.source.personId}`;
 								}
 							}
 						};
