@@ -138,7 +138,7 @@ function createDiscoverySession(db: SQL, config: DiscoveryChildConfig) {
 						// Simulate a change in authority after planning, before the worker commits.
 						if (fault === "cancel") await new Billing(db).cancel(config.source);
 						if (fault === "revoked")
-							await db`update identity_goal set notify=false`;
+							await db`update identity_goal set notify=false where person_id=${config.source.personId} and workspace_id=${config.source.workspaceId} and goal_id=${config.source.goalId}`;
 						return { ...decision, actual: 1 };
 					}
 					const parsed = JSON.parse(input.body) as {

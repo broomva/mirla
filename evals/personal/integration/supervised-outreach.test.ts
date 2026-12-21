@@ -2,7 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runSupervisedOutreach } from "./supervised-outreach";
+import {
+	matchesDiscoveryOutcome,
+	runSupervisedOutreach,
+} from "./supervised-outreach";
 
 describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	"A38/A31 supervised standing outreach",
@@ -108,3 +111,34 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			}, 25000);
 	},
 );
+
+test("inconsistent proposal, gate and reopened effects cannot complete evidence", () => {
+	const quiet = {
+		proposal: "silent",
+		gate: "quiet",
+		state: "done",
+		note: null,
+		request: false,
+		receipt: false,
+	};
+	const note = { ...quiet, proposal: "note", gate: "noted", note: "Private" };
+	const ask = {
+		...quiet,
+		proposal: "ask",
+		gate: "notified",
+		request: true,
+		receipt: true,
+	};
+	for (const row of [quiet, note, ask])
+		expect(matchesDiscoveryOutcome(row)).toBe(true);
+	for (const row of [
+		{ ...quiet, request: true },
+		{ ...note, request: true },
+		{ ...note, gate: "quiet" },
+		{ ...quiet, proposal: "note" },
+		{ ...ask, receipt: false },
+		{ ...ask, request: false },
+		{ ...ask, gate: "withheld" },
+	])
+		expect(matchesDiscoveryOutcome(row)).toBe(false);
+});

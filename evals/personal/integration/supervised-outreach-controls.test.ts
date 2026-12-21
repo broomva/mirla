@@ -49,6 +49,11 @@ function expectSettledUsage(
 ) {
 	expect(result.held).toBe(0);
 	expect(result.spent).toBe(1);
+	expect(result).toMatchObject({
+		billingState: "settled",
+		evidence: "complete",
+		requests: 0,
+	});
 }
 describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	"A38/A31 supervised outreach injectable planner controls",
@@ -65,6 +70,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(result.replayWakes).toBe(0);
 			expect(result.state).toBe("done");
 			expect(result.proposal).toBe("silent");
+			expect(result.gate).toBe("quiet");
 		}, 30_000);
 
 		test("urgent throwing planner keeps unknown hold", async () => {
@@ -76,13 +82,17 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(result.notices).toEqual([]);
 			expect(result.assigned).toBe(0);
 			expect(result.spent).toBeNull();
-			expect(result.held).toBeGreaterThan(0);
-			expect(result.proposal).toBeNull();
-			expect(result.replayWakes === null || result.replayWakes === 0).toBe(
-				true,
-			);
-			expect(result.state).toBe("started");
-			expect(result.proposal).toBe(null);
+			expect(result).toMatchObject({
+				held: 1,
+				proposal: null,
+				state: "started",
+				gate: "pending",
+				billingState: "pending",
+				evidence: "pending",
+				requests: 0,
+				replayStatus: "ignored",
+				replayWakes: null,
+			});
 		}, 30_000);
 
 		test("urgent private note withholds delivery", async () => {
@@ -101,6 +111,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(result.privateNote).toBe("Hold expires in 30 min");
 			expect(result.state).toBe("done");
 			expect(result.proposal).toBe("note");
+			expect(result.gate).toBe("noted");
 		}, 30_000);
 
 		test("urgent invalid choices withholds delivery", async () => {
@@ -120,6 +131,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(result.replayWakes).toBe(0);
 			expect(result.state).toBe("withheld");
 			expect(result.proposal).toBe("ask");
+			expect(result.gate).toBe("withheld");
 		}, 30_000);
 	},
 );

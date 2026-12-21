@@ -248,17 +248,16 @@ export function runSupervisedOutreach(
 					evidence:
 						ignored ||
 						(known &&
-							["done", "withheld"].includes(w.state) &&
-							["ask", "silent", "note"].includes(calls[0].proposal) &&
-							["notified", "noted", "quiet", "withheld", "denied"].includes(
-								gate ?? "",
-							) &&
-							(calls[0].proposal !== "ask" ||
-								w.state !== "done" ||
-								validRequest) &&
-							(gate === "notified" ? accepted : !receipt) &&
 							(!request || validRequest) &&
-							(gate !== "noted" || !!w.note))
+							(!receipt || accepted) &&
+							matchesDiscoveryOutcome({
+								proposal: calls[0].proposal,
+								gate,
+								state: w.state,
+								note: w.note,
+								request: !!request,
+								receipt: !!receipt,
+							}))
 							? "complete"
 							: "pending",
 				};
@@ -267,4 +266,46 @@ export function runSupervisedOutreach(
 			}
 		},
 	);
+}
+
+export function matchesDiscoveryOutcome({
+	proposal,
+	gate,
+	state,
+	note,
+	request,
+	receipt,
+}: {
+	proposal: string | null;
+	gate: string | null;
+	state: string;
+	note: string | null;
+	request: boolean;
+	receipt: boolean;
+}) {
+	if (state === "withheld")
+		return (
+			(proposal === "ask" || proposal === "silent" || proposal === "note") &&
+			(gate === "withheld" || gate === "denied") &&
+			!request &&
+			!receipt &&
+			note === null
+		);
+	if (state !== "done") return false;
+	switch (proposal) {
+		case "ask":
+			return (
+				request &&
+				note === null &&
+				(receipt
+					? gate === "notified"
+					: gate === "withheld" || gate === "denied")
+			);
+		case "note":
+			return gate === "noted" && !!note?.trim() && !request && !receipt;
+		case "silent":
+			return gate === "quiet" && note === null && !request && !receipt;
+		default:
+			return false;
+	}
 }
