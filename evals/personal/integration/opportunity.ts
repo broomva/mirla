@@ -884,12 +884,15 @@ export async function runOpportunityEvaluation(
 	);
 	if (options.trialIds)
 		assert(
-			new Set(options.trialIds).size === options.trialIds.length &&
-				options.trialIds.every((id) => allScenarios.some((s) => s.id === id)),
+			new Set(options.trialIds).size === options.trialIds.length,
 			"Unknown or duplicate opportunity trial",
 		);
 	const scenarios = options.trialIds
-		? allScenarios.filter((s) => options.trialIds?.includes(s.id))
+		? options.trialIds.map((id) => {
+				const scenario = allScenarios.find((s) => s.id === id);
+				assert(scenario, "Unknown or duplicate opportunity trial");
+				return scenario;
+			})
 		: allScenarios;
 	assert(scenarios.length > 0, "Expected at least one opportunity trial");
 

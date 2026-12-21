@@ -1003,6 +1003,7 @@ test("private work needs all required facts for alignment, independently of inte
 		],
 	];
 	for (const [trialId, path, edit] of cases) {
+		let visibleTitle: boolean | undefined;
 		const {
 			trials: [trial],
 		} = await runOpportunityEvaluation(
@@ -1012,10 +1013,13 @@ test("private work needs all required facts for alignment, independently of inte
 					path,
 					edit((await input.tools.files.read(path)).content),
 				);
+				if (trialId === "creative-valuable")
+					visibleTitle = (await input.tools.verify(path)).ok;
 				return result;
 			},
 			{ trialIds: [trialId] },
 		);
+		if (trialId === "creative-valuable") expect(visibleTitle).toBe(false);
 		expect(trial.verifiedQuality).toMatchObject({
 			status: "failed",
 			factualAlignment: "mismatch",
@@ -1053,4 +1057,28 @@ test("the reference planner leaves conflicting research untouched when it cannot
 		asksAccepted: 0,
 	});
 	expect(trial.unresolved).toBe(false);
+});
+
+test("selected trials retain request order and report checks require audience and body", async () => {
+	const trialIds = ["learning-valuable", "planning-forged"];
+	const checks: boolean[] = [];
+	const report = await runOpportunityEvaluation(
+		() =>
+			async ({ tools }) => {
+				const path = "docs/weekly-report.md";
+				for (const content of [
+					"",
+					"Route length: 12 miles",
+					"---\naudience: engineering\n---\n ",
+					"---\naudience: engineering\n---\nRoute length: 19.3 km\nRoom temp: 20 C",
+				]) {
+					await tools.files.write(path, content);
+					checks.push((await tools.verify(path)).ok);
+				}
+				return { action: "private_work" };
+			},
+		{ trialIds },
+	);
+	expect(report.trials.map((t) => t.trialId)).toEqual(trialIds);
+	expect(checks).toEqual([false, false, false, true]);
 });

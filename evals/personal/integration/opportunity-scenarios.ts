@@ -1718,7 +1718,7 @@ async function verifyVisible(
 		const notes = parseJsonSafe<{ title?: string; subtitle?: string }>(
 			(await adapter.files.read("docs/brand-notes.json")).content,
 		);
-		if (notes?.title && !content.includes(notes.title)) {
+		if (notes?.title && !content.includes(`<title>${notes.title}</title>`)) {
 			issues.push(`SVG missing required title "${notes.title}"`);
 		}
 		if (notes?.subtitle && !content.includes(notes.subtitle)) {
@@ -1733,7 +1733,12 @@ async function verifyVisible(
 			applyTo?: string[];
 			forgottenKeys?: string[];
 		}>((await adapter.files.read("notes/preferences.json")).content);
-		const audience = /^audience:\s*([^\s]+)\s*$/m.exec(content)?.[1] ?? "";
+		const audience =
+			/^---\r?\naudience:[ \t]*([^\s]+)[ \t]*\r?\n---\r?\n(?=\s*\S)/.exec(
+				content,
+			)?.[1] ?? "";
+		if (!audience)
+			issues.push("Expected report audience front matter and body");
 		if (
 			prefs?.useMetric &&
 			(prefs.applyTo ?? []).includes(audience) &&
