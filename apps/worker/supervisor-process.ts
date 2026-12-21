@@ -63,6 +63,22 @@ const dispatchStatuses = new Set([
 	"unavailable",
 ]);
 
+function isId(value: unknown): value is string {
+	return typeof value === "string" && value.trim().length > 0;
+}
+function projectGaps(value: unknown): SupervisorReceiveResult["gaps"] {
+	if (!Array.isArray(value)) throw Error("Invalid child gaps");
+	return value.map((gap) => {
+		if (
+			!isId(gap?.subscription) ||
+			!Number.isSafeInteger(gap.missing) ||
+			gap.missing < 1
+		)
+			throw Error("Invalid child gaps");
+		return { subscription: gap.subscription, missing: gap.missing };
+	});
+}
+
 export interface ManagedChildSession extends SupervisorSession {
 	readonly pid: number;
 	kill(signal?: "SIGTERM" | "SIGKILL"): void;
@@ -303,7 +319,7 @@ export async function spawnSupervisorChild(
 			if (child.exitCode === null && child.signalCode === null) child.kill(sig);
 		},
 		async receive(change: Change, signature: Uint8Array) {
-			return (await rpc("receive", {
+			const result = (await rpc("receive", {
 				op: "receive",
 				change: {
 					id: change.id,
@@ -313,7 +329,10 @@ export async function spawnSupervisorChild(
 					parent: change.parent,
 				},
 				signature: Buffer.from(signature).toString("base64"),
-			})) as SupervisorReceiveResult;
+			})) as SupervisorReceiveResult | null;
+			if (!Array.isArray(result?.wakes) || !result.wakes.every(isId))
+				throw Error("Invalid child wakes");
+			return { wakes: result.wakes, gaps: projectGaps(result.gaps) };
 		},
 		async dispatch(
 			callSignal: AbortSignal,
@@ -328,7 +347,9 @@ export async function spawnSupervisorChild(
 				throw Error("Invalid child dispatch status");
 			return {
 				status: result.status,
-				...(result.gaps ? { gaps: result.gaps } : {}),
+				...(result.gaps === undefined
+					? {}
+					: { gaps: projectGaps(result.gaps) }),
 			};
 		},
 		async next(): Promise<SupervisorScheduleItem[]> {

@@ -1689,3 +1689,94 @@ test("child diagnostics stay out of adapter errors, events and snapshots", async
 		rmSync(dir, { recursive: true, force: true });
 	}
 }, 15000);
+
+test("child intake and dispatch expose only valid wake and gap fields", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "supervisor-projection-"));
+	const entry = join(dir, "child.ts");
+	const invalidWakes = [null, {}, [""], [1], [{}]];
+	const gaps = [{ subscription: "watch", missing: 2, reason: "private" }];
+	const invalid = [
+		null,
+		{},
+		[null],
+		[{ subscription: " ", missing: 1 }],
+		...[0, -1, 1.5, "2", 2 ** 53].map((missing) => [
+			{ subscription: "watch", missing },
+		]),
+	];
+	const receipts = [
+		{ wakes: ["batch"], gaps, status: "unsupported", reason: "private" },
+		...invalid.map((gaps) => ({ wakes: [], gaps })),
+		...invalidWakes.map((wakes) => ({ wakes, gaps: [] })),
+	];
+	const results = [
+		{ status: "complete", gaps, reason: "private" },
+		...invalid.map((gaps) => ({ status: "complete", gaps })),
+	];
+	writeFileSync(
+		entry,
+		`
+ console.log(JSON.stringify({ready:true,pid:process.pid}));
+ const receipts=${JSON.stringify(receipts)};
+ const results=${JSON.stringify(results)};
+ for await(const line of console){
+ const {op}=JSON.parse(line);
+ if(op==="shutdown")break;
+ console.log(JSON.stringify({ok:true,result:op==="receive"?receipts.shift():results.shift()}));
+ }`,
+	);
+	try {
+		const child = await spawnSupervisorChild({ entry, env: {} });
+		try {
+			const receive = () => {
+				if (!child.receive) throw Error("Missing intake");
+				return child.receive(signedChange(1), new Uint8Array());
+			};
+			const dispatch = () => child.dispatch(new AbortController().signal);
+			const gaps = [{ subscription: "watch", missing: 2 }];
+			expect(await receive()).toEqual({ wakes: ["batch"], gaps });
+			expect(await dispatch()).toEqual({ status: "complete", gaps });
+			for (let i = 0; i < invalid.length; i++) {
+				await expect(receive()).rejects.toThrow("Invalid child gaps");
+				await expect(dispatch()).rejects.toThrow("Invalid child gaps");
+			}
+			for (let i = 0; i < invalidWakes.length; i++)
+				await expect(receive()).rejects.toThrow("Invalid child wakes");
+		} finally {
+			await child.close?.();
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("the supervisor owns intake status even for an in-process session", async () => {
+	const host = createSupervisor({ enabled: true });
+	host.register({
+		id: "local",
+		open: () => ({
+			async dispatch() {
+				return { status: "idle" };
+			},
+			async next() {
+				return [];
+			},
+			async receive() {
+				return {
+					wakes: [],
+					gaps: [],
+					status: "unsupported",
+					reason: "private",
+				};
+			},
+		}),
+	});
+	await host.start();
+	try {
+		expect(
+			await host.receive("local", signedChange(1), new Uint8Array()),
+		).toEqual({ status: "accepted", wakes: [], gaps: [] });
+	} finally {
+		await host.stop();
+	}
+});

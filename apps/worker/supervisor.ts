@@ -925,7 +925,11 @@ export function createSupervisor(options: SupervisorOptions) {
 					});
 					nudge();
 				}
-				return { status: "accepted", ...accepted };
+				return {
+					status: "accepted",
+					wakes: accepted.wakes,
+					gaps: accepted.gaps,
+				};
 			} catch (error) {
 				if (m.shutdown || isTerminal(m))
 					return { status: "ignored", reason: m.state, wakes: [], gaps: [] };
