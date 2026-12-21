@@ -245,7 +245,7 @@ export interface ArmEconomicsReport {
 		childSettledCost: number;
 		unattributedSettledCost: number;
 		costPerVerifiedOutcome: number | null;
-		withinCeiling: boolean;
+		withinCeiling: boolean | null;
 		byResource: Partial<Record<Resource, ResourceCostBreakdown>>;
 		byOperation: ReconciledOperationEconomics[];
 		doubleCountCheck: {
@@ -717,6 +717,8 @@ export function buildArmEconomicsReport(
 	).length;
 	if (
 		missingDetails > additionalRows ||
+		(missingDetails > 0 &&
+			!balances.some((b) => b.resource === conditions.resource)) ||
 		!ledgerRows.some(
 			(row) => row.resource === conditions.resource && !isPoolState(row.state),
 		)
@@ -817,7 +819,11 @@ export function buildArmEconomicsReport(
 			: null;
 
 	const withinCeiling =
-		primaryBucket.knownSettledCost + primaryBucket.held <= conditions.budget;
+		primaryBucket.knownSettledCost + primaryBucket.held > conditions.budget
+			? false
+			: primaryBucket.status === "known"
+				? true
+				: null;
 
 	const reconciledCleanly =
 		traces.length > 0 &&
@@ -1007,8 +1013,9 @@ function computeDelta(
 	const gains: string[] = [];
 	const regressions: string[] = [];
 	const gaps: string[] = [];
-	if (!solo.costs.withinCeiling) gaps.push("solo_budget_exceeded");
-	if (!arm.costs.withinCeiling) regressions.push("strategy_budget_exceeded");
+	if (solo.costs.withinCeiling === false) gaps.push("solo_budget_exceeded");
+	if (arm.costs.withinCeiling === false)
+		regressions.push("strategy_budget_exceeded");
 	if (
 		solo.verifiedOutcome.grade === "pending" ||
 		arm.verifiedOutcome.grade === "pending"

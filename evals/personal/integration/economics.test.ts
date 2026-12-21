@@ -9,6 +9,7 @@ import {
 	buildArmEconomicsReport,
 	compareEconomicsArms,
 	DEFAULT_UNSUPPORTED_PATHS,
+	defaultModelFactory,
 	ECONOMICS_COMPARISON_SCHEMA,
 	ECONOMICS_STRATEGIES,
 	type EconomicsStrategy,
@@ -285,12 +286,41 @@ describe("economics accounting and comparison invariants (service-free)", () => 
 			if (!event) throw Error("Expected local event");
 			expect(event.effects.attempted).toBe(n);
 			expect(event.effects.operations).toHaveLength(Math.min(n, 64));
+			if (n === 65) {
+				const unrelated = buildArmEconomicsReport({
+					strategy: "temporary_worker",
+					conditions,
+					rootTaskId: "task-root",
+					traces: [event],
+					ledgerRows: [
+						...operations
+							.slice(0, 64)
+							.map(({ operationId }) => makeLedgerRow({ operationId })),
+						makeLedgerRow({ operationId: "unrelated", taskId: "another-task" }),
+					],
+					verifiedOutcome: solo.verifiedOutcome,
+				});
+				expect(unrelated.costs.knownSettledCost).toBe(65);
+				expect(unrelated.costs.totalCost).toBeNull();
+				expect(unrelated.costs.withinCeiling).toBeNull();
+				expect(unrelated.recovery.reconciledCleanly).toBe(false);
+			}
 			for (const count of new Set([n, 64].filter((k) => k <= n))) {
 				const arm = buildArmEconomicsReport({
 					strategy: "temporary_worker",
 					conditions,
 					rootTaskId: "task-root",
 					traces: [event],
+					balances: [
+						{
+							kind: "person",
+							resource: "tokens",
+							ceiling: 100,
+							spent: n,
+							reserved: 0,
+							available: 100 - n,
+						},
+					],
 					ledgerRows: operations
 						.slice(0, count)
 						.map(({ operationId }) => makeLedgerRow({ operationId })),
@@ -655,6 +685,7 @@ describe("economics accounting and comparison invariants (service-free)", () => 
 			},
 		});
 		expect(pending.costs.totalCost).toBeNull();
+		expect(pending.costs.withinCeiling).toBeNull();
 		expect(pending.recovery.reconciledCleanly).toBe(false);
 		for (const state of ["pool", "closed"] as const) {
 			const onlyPool = buildArmEconomicsReport({
@@ -1035,13 +1066,20 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 		}, 30_000);
 
 		test("reports tool failures, policy denials, duplicate work, and injected cache telemetry", async () => {
-			const report = await runEconomicsArm("solo", {
+			const { arms } = await runEconomicsComparison({
 				variant: "tool_failure_duplicate_work",
 				budget: 16,
 				cacheMode: "synthetic_telemetry",
 			});
 
-			expect(report.verifiedOutcome.verified).toBe(true);
+			for (const arm of Object.values(arms)) {
+				expect(arm.verifiedOutcome.verified).toBe(true);
+				expect(arm.costs.status).toBe("known");
+				expect(arm.recovery.reconciledCleanly).toBe(true);
+				expect(arm.toolFailures.policyDenials).toBeGreaterThan(0);
+				expect(arm.duplicateWork.repeatedCalls).toBeGreaterThan(0);
+			}
+			const report = arms.solo;
 			expect(report.toolFailures.totalFailures).toBe(
 				report.toolFailures.failed,
 			);
@@ -1056,8 +1094,30 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(report.costs.doubleCountCheck.balanceSpentMatchesLedger).toBe(
 				true,
 			);
-		}, 15_000);
+		}, 30_000);
 
+		test("a resumed root cannot hide child uncertainty or budget exhaustion", async () => {
+			for (const mode of ["uncertain", "budget"]) {
+				const arm = await runEconomicsArm("temporary_worker", {
+					modelFactory(req) {
+						if (req.role !== "temporary_worker_child")
+							return defaultModelFactory(req);
+						if (mode === "budget")
+							return {
+								...defaultModelFactory(req),
+								levels: new Map([["default", req.childShare + 1]]),
+							};
+						return scripted(() => {
+							throw Error("lost child reply");
+						});
+					},
+				});
+				expect(arm.verifiedOutcome.grade).toBe(
+					mode === "uncertain" ? "pending" : "failed",
+				);
+				expect(arm.verifiedOutcome.reason).toContain(mode);
+			}
+		}, 30000);
 		test("supports custom model injection contract without modifying shared runtime files", async () => {
 			const seenRoles: string[] = [];
 			const arm = await runEconomicsArm("solo", {

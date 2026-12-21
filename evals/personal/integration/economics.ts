@@ -304,7 +304,7 @@ async function verifyPublishedDecision(
 	};
 }
 
-function defaultModelFactory(request: EconomicsModelRequest): EveModel {
+export function defaultModelFactory(request: EconomicsModelRequest): EveModel {
 	const { strategy, role, variant, childShare } = request;
 	const injectFailuresAndDuplicates = variant === "tool_failure_duplicate_work";
 
@@ -929,7 +929,7 @@ export async function runEconomicsArm(
 		});
 
 		const first = await createWorker(host, root).dispatch(signal, "request");
-		let finalStatus: string = first.status;
+		const statuses: string[] = [first.status];
 
 		if (
 			strategy === "temporary_worker" ||
@@ -944,15 +944,21 @@ export async function runEconomicsArm(
 
 			for (const req of requests) {
 				const actor = strategy === "persistent_specialist" ? peer : root;
-				await runBranch(host, actor, req.branch, 1, signal);
+				statuses.push(await runBranch(host, actor, req.branch, 1, signal));
 			}
 
 			if (requests.length > 0) {
 				const resumed = await createWorker(host, root).dispatch(signal);
-				finalStatus = resumed.status;
+				statuses.push(resumed.status);
 			}
 		}
 
+		// A waiting primary cannot resolve an earlier uncertain operation.
+		const finalStatus = statuses.includes("uncertain")
+			? "uncertain"
+			: statuses.includes("budget")
+				? "budget"
+				: (statuses.at(-1) ?? first.status);
 		// Independently reopen traces from local evlog/fs JSONL files AND billing from PostgreSQL.
 		const traces = await readLocalTraces({ dir });
 		const reconciliation = await reconcileTracesWithLedger(db, root, traces);
