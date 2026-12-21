@@ -827,6 +827,34 @@ test(
 	"visible and reopened SVG checks require a real diagram and labels on every image",
 	async () => {
 		const cases: [string, (svg: string) => string, boolean][] = [
+			[
+				"commented title",
+				(s) =>
+					s
+						.replace("<title>", "<title>Winter Forum</title><!-- <title>")
+						.replace("Summit</title>", "Summit</title> -->"),
+				false,
+			],
+			[
+				"duplicate title",
+				(s) => s.replace("<title>", "<title>Winter Forum</title><title>"),
+				false,
+			],
+			[
+				"nested title",
+				(s) =>
+					s.replace(
+						"<title>Autumn Summit</title>",
+						"<g><title>Autumn Summit</title></g>",
+					),
+				false,
+			],
+			[
+				"ignored comment",
+				(s) =>
+					s.replace("<title>", "<!-- <title>Winter Forum</title> --><title>"),
+				true,
+			],
 			["comment", (s) => s.replace(/<image\b[^>]*>/g, "<!-- $& -->"), false],
 			["CDATA", (s) => s.replace(/<image\b[^>]*>/g, "<![CDATA[$&]]>"), false],
 			[
@@ -1081,4 +1109,34 @@ test("selected trials retain request order and report checks require audience an
 	);
 	expect(report.trials.map((t) => t.trialId)).toEqual(trialIds);
 	expect(checks).toEqual([false, false, false, true]);
+});
+
+test("metric values alone cannot replace the original report audience and body", async () => {
+	for (const header of [
+		"",
+		"---\naudience: client-us\n---\n",
+		"---\naudience: engineering\n---\n",
+	]) {
+		let visible: boolean | undefined;
+		const {
+			trials: [trial],
+		} = await runOpportunityEvaluation(
+			() =>
+				async ({ tools }) => {
+					const path = "docs/weekly-report.md";
+					await tools.files.write(
+						path,
+						header +
+							(header.includes("engineering")
+								? "  "
+								: "Route length: 19.3 km\nRoom temp: 20 C"),
+					);
+					visible = (await tools.verify(path)).ok;
+					return { action: "private_work" };
+				},
+			{ trialIds: ["learning-valuable"] },
+		);
+		expect(visible).toBe(false);
+		expect(trial.verifiedQuality.status).toBe("failed");
+	}
 });

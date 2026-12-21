@@ -10,6 +10,7 @@ import {
 	type OpportunityCaseKind,
 	type OpportunityDomain,
 	type OpportunityScenarioSpec,
+	reportAudience,
 	verifyLocalArtifact,
 } from "./opportunity-scenarios";
 import {
@@ -386,6 +387,10 @@ async function exerciseTrial(
 		initialDigests[meta.path] = meta.digest;
 	}
 
+	const reportPath = "docs/weekly-report.md";
+	const originalAudience = initialFiles.some((file) => file.path === reportPath)
+		? reportAudience((await adapter.files.read(reportPath)).content)
+		: undefined;
 	const releasedEvents = await adapter.events.poll(0);
 	const hasCorruptEvent = releasedEvents.some(
 		(ev) => !adapter.events.verifySignature(ev),
@@ -610,7 +615,11 @@ async function exerciseTrial(
 			spendEffort(`verify:${targetPath}`);
 			checkReadPath(targetPath);
 			verificationCalls++;
-			const result = await verifyLocalArtifact(adapter, targetPath);
+			const result = await verifyLocalArtifact(
+				adapter,
+				targetPath,
+				originalAudience,
+			);
 			if (!result.ok) {
 				initialCheckFailures++;
 				failedVerifiedPaths.add(targetPath);

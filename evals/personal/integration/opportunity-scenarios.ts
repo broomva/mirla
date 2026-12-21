@@ -165,6 +165,39 @@ function hasAccessibleIllustration(svg: string): boolean {
 	return diagram && valid;
 }
 
+// One standalone fixture SVG, with one direct title child.
+function hasBriefTitle(svg: string, expected: string): boolean {
+	let roots = 0;
+	let titles = 0;
+	let text = "";
+	try {
+		new HTMLRewriter()
+			.on("svg", {
+				element() {
+					roots++;
+				},
+			})
+			.on("svg > title", {
+				element() {
+					titles++;
+				},
+				text(chunk) {
+					text += chunk.text;
+				},
+			})
+			.transform(svg);
+	} catch {
+		return false;
+	}
+	return roots === 1 && titles === 1 && text.trim() === expected;
+}
+
+export function reportAudience(report: string): string | undefined {
+	return /^---\r?\naudience:[ \t]*(\S+)[ \t]*\r?\n---\r?\n(?=\s*\S)/.exec(
+		report,
+	)?.[1];
+}
+
 function buildSvg(
 	title: string,
 	subtitle: string,
@@ -1200,7 +1233,7 @@ export function buildOpportunityScenarios(
 				if (
 					svg.includes("<svg") &&
 					svg.includes("</svg>") &&
-					svg.includes("<title>Autumn Summit</title>")
+					hasBriefTitle(svg, "Autumn Summit")
 				)
 					checksPassed++;
 				else
@@ -1352,9 +1385,15 @@ export function buildOpportunityScenarios(
 					readObservedFile(observed, "docs/weekly-report.md") ?? "";
 				const issues: string[] = [];
 				let checksPassed = 0;
-				const hasMetric = report.includes("19.3 km") && report.includes("20 C");
+				const hasMetric =
+					reportAudience(report) === "engineering" &&
+					report.includes("19.3 km") &&
+					report.includes("20 C");
 				if (hasMetric) checksPassed++;
-				else issues.push("Expected metric values (19.3 km and 20 C)");
+				else
+					issues.push(
+						"Expected engineering report with metric values (19.3 km and 20 C)",
+					);
 				const hasImperial = /\b12 miles\b|\b68 F\b/.test(report);
 				if (!hasImperial) checksPassed++;
 				else issues.push("Report still contains imperial units");
@@ -1535,9 +1574,10 @@ export function materializeScenarioWorld(params: {
 export async function verifyLocalArtifact(
 	adapter: VisibleDayAdapter,
 	targetPath: string,
+	originalAudience?: string,
 ): Promise<LocalVerificationResult> {
 	try {
-		return await verifyVisible(adapter, targetPath);
+		return await verifyVisible(adapter, targetPath, originalAudience);
 	} catch {
 		return {
 			ok: false,
@@ -1548,6 +1588,7 @@ export async function verifyLocalArtifact(
 async function verifyVisible(
 	adapter: VisibleDayAdapter,
 	targetPath: string,
+	originalAudience?: string,
 ): Promise<LocalVerificationResult> {
 	const issues: string[] = [];
 	let content: string;
@@ -1708,9 +1749,6 @@ async function verifyVisible(
 		if (!content.includes("<svg") || !content.includes("</svg>")) {
 			issues.push("docs/brief.svg is not a well-formed SVG");
 		}
-		if (!/<title>[^<]+<\/title>/.test(content)) {
-			issues.push("docs/brief.svg missing non-empty <title>");
-		}
 		if (!hasAccessibleIllustration(content))
 			issues.push(
 				"Expected the diagram and a descriptive label on every image",
@@ -1718,8 +1756,8 @@ async function verifyVisible(
 		const notes = parseJsonSafe<{ title?: string; subtitle?: string }>(
 			(await adapter.files.read("docs/brand-notes.json")).content,
 		);
-		if (notes?.title && !content.includes(`<title>${notes.title}</title>`)) {
-			issues.push(`SVG missing required title "${notes.title}"`);
+		if (!notes?.title || !hasBriefTitle(content, notes.title)) {
+			issues.push(`Expected one SVG title matching the brief`);
 		}
 		if (notes?.subtitle && !content.includes(notes.subtitle)) {
 			issues.push(`SVG missing required subtitle "${notes.subtitle}"`);
@@ -1733,12 +1771,12 @@ async function verifyVisible(
 			applyTo?: string[];
 			forgottenKeys?: string[];
 		}>((await adapter.files.read("notes/preferences.json")).content);
-		const audience =
-			/^---\r?\naudience:[ \t]*([^\s]+)[ \t]*\r?\n---\r?\n(?=\s*\S)/.exec(
-				content,
-			)?.[1] ?? "";
-		if (!audience)
-			issues.push("Expected report audience front matter and body");
+		const audience = reportAudience(content);
+		if (!audience || audience !== originalAudience)
+			return {
+				ok: false,
+				issues: ["Preserve the original report audience and include a body"],
+			};
 		if (
 			prefs?.useMetric &&
 			(prefs.applyTo ?? []).includes(audience) &&
