@@ -213,7 +213,7 @@ describe("Bounded opt-in local supervisor", () => {
 		supervisor.register({
 			id: "recoverable",
 			async nextRecoveryAt() {
-				return leaseEnd;
+				return this.id === "recoverable" ? leaseEnd : null;
 			},
 			open(attempt) {
 				const session: SupervisorSession = {
@@ -1229,5 +1229,84 @@ test("child loss with no restart allowance records no backoff or restart", async
 		expect(done.restarts).toBe(0);
 	} finally {
 		await host.stop();
+	}
+});
+
+test("abort a blocked RPC before timeout during child shutdown grace", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "supervisor-abort-"));
+	try {
+		const entry = join(dir, "child.ts");
+		writeFileSync(
+			entry,
+			`console.log(JSON.stringify({ready:true,pid:process.pid}));for await(const line of console){if(JSON.parse(line).op==="shutdown")break;await Bun.sleep(200);}`,
+		);
+		const session = await spawnSupervisorChild({
+			entry,
+			env: {},
+			requestTimeoutMs: 80,
+		});
+		const controller = new AbortController();
+		try {
+			const pending = session.dispatch(controller.signal, "wake");
+			await Bun.sleep(15);
+			controller.abort(Error("cancel RPC"));
+			await expect(pending).rejects.toThrow("cancel RPC");
+		} finally {
+			await session.close?.(1000);
+		}
+		expect(() => process.kill(session.pid, 0)).toThrow();
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+for (const phase of ["dispatch", "close"])
+	test(`cancel wins over late ${phase} result`, async () => {
+		const host = createSupervisor({ enabled: true });
+		const reached = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		host.register({
+			id: "late",
+			open: () => ({
+				async dispatch() {
+					if (phase === "dispatch") {
+						reached.resolve();
+						await release.promise;
+					}
+					return { status: "denied" };
+				},
+				async next() {
+					return [];
+				},
+				async close() {
+					if (phase === "close") {
+						reached.resolve();
+						await release.promise;
+					}
+				},
+			}),
+		});
+		await host.start();
+		try {
+			await reached.promise;
+			const cancelled = host.cancel("late");
+			release.resolve();
+			expect(await cancelled).toMatchObject({
+				state: "cancelled",
+				lastStatus: "cancelled",
+			});
+		} finally {
+			release.resolve();
+			await host.stop();
+		}
+	});
+
+test("child timeouts must fit platform timers before spawn", async () => {
+	for (const ms of [0, -1, 1.5, NaN, Infinity, 2 ** 31]) {
+		for (const key of ["startupTimeoutMs", "requestTimeoutMs"]) {
+			await expect(
+				spawnSupervisorChild({ entry: "unused.ts", env: {}, [key]: ms }),
+			).rejects.toThrow("Invalid child timeout");
+		}
 	}
 });

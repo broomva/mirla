@@ -428,6 +428,7 @@ export function createSupervisor(options: SupervisorOptions) {
 	}
 
 	function parkStaleAuthority(m: InternalMandate, reason: string) {
+		if (m.shutdown || status !== "running") return;
 		m.state = "stale_authority";
 		m.pendingWake = false;
 		m.pendingRequest = false;
@@ -460,10 +461,9 @@ export function createSupervisor(options: SupervisorOptions) {
 	}
 
 	async function probeRecoveryAt(m: InternalMandate): Promise<Date | null> {
-		const probe = m.session?.nextRecoveryAt ?? m.spec.nextRecoveryAt;
-		if (!probe) return null;
+		const owner = m.session?.nextRecoveryAt ? m.session : m.spec;
 		try {
-			const value = await probe();
+			const value = await owner.nextRecoveryAt?.();
 			return value instanceof Date && Number.isFinite(value.getTime())
 				? value
 				: null;
@@ -608,14 +608,13 @@ export function createSupervisor(options: SupervisorOptions) {
 			if (mode !== "inspect") {
 				m.dispatches++;
 				const result = await session.dispatch(controller.signal, mode);
-				m.lastStatus = result.status;
-
 				if (stateOf(m) !== "running" || controller.signal.aborted) {
 					if (stateOf(m) === "cancelled")
 						settleWaiters(m, { status: "cancelled" }, requestCount);
 					return;
 				}
 
+				m.lastStatus = result.status;
 				if (isStaleAuthorityStatus(result.status)) {
 					await closeSession(m);
 					parkStaleAuthority(m, result.reason ?? result.status);

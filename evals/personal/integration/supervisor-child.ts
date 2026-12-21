@@ -402,7 +402,11 @@ async function main() {
 			: createAssignedSession(db, config);
 
 	const shutdown = new AbortController();
-	const onSignal = () => shutdown.abort(Error("Terminated"));
+	const lines = createInterface({ input: process.stdin });
+	const onSignal = () => {
+		shutdown.abort(Error("Terminated"));
+		lines.close();
+	};
 	process.on("SIGTERM", onSignal);
 	process.on("SIGINT", onSignal);
 
@@ -410,9 +414,10 @@ async function main() {
 		process.stdout.write(
 			`${JSON.stringify({ ready: true, pid: process.pid })}\n`,
 		);
-		const lines = createInterface({ input: process.stdin });
+
 		try {
 			for await (const line of lines) {
+				if (shutdown.signal.aborted) break;
 				if (!line.trim()) continue;
 				const request = JSON.parse(line) as ChildWireRequest;
 				if (request.op === "shutdown") {

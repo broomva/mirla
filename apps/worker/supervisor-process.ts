@@ -72,6 +72,10 @@ export async function spawnSupervisorChild(
 	signal?.throwIfAborted();
 	const startupTimeoutMs = options.startupTimeoutMs ?? 8_000;
 	const requestTimeoutMs = options.requestTimeoutMs ?? 12_000;
+	for (const ms of [startupTimeoutMs, requestTimeoutMs]) {
+		if (!Number.isInteger(ms) || ms < 1 || ms > 2147483647)
+			throw new RangeError("Invalid child timeout");
+	}
 	const child = Bun.spawn([process.execPath, "--no-env-file", options.entry], {
 		env: options.env,
 		stdin: "pipe",
@@ -188,14 +192,12 @@ export async function spawnSupervisorChild(
 
 			try {
 				child.stdin.write(`${JSON.stringify(payload)}\n`);
-				const nextLine = waitWithTimeout(
-					lines.next(),
+				const nextLine = lines.next();
+				const entry = await waitWithTimeout(
+					abortPromise ? Promise.race([nextLine, abortPromise]) : nextLine,
 					requestTimeoutMs,
 					`Child ${phase} timed out`,
 				);
-				const entry = abortPromise
-					? await Promise.race([nextLine, abortPromise])
-					: await nextLine;
 				if (entry.done) {
 					await terminate(500);
 					const code = await child.exited;
