@@ -22,7 +22,7 @@ Run bun test packages/observability with MIRLA_TEST_SOCKET pointing to the dispo
 
 [evlog.ts](evlog.ts) uses `evlog` 2.40.1 for local worker events (`mirla.worker.trace.v1`). At integration, 2.41.0 was younger than the seven-day release threshold. Set `enabled: true` on `Host.observability` to opt in. The default emits nothing.
 
-Read `model.usage.status` before using the reported amount. A known zero is a measurement. Unknown usage remains unresolved and a missing event provides no measurement. The local sink receives a second allowlist projection after emission so deployment variables cannot add fields. Run `bun run check packages/observability apps/worker/observability.test.ts` to check emitted usage, child output on sink failures and ledger parity.
+Read `model.usage.status` before using the reported amount. A known zero is a measurement. Unknown usage remains unresolved and a missing event provides no measurement. Mirla constructs the event from allowlisted fields with a fixed local environment. Run `bun run check packages/observability apps/worker/observability.test.ts` to check emitted usage, child output on sink failures and ledger parity.
 
 ### Bun and direct Gateway usage
 
@@ -49,7 +49,7 @@ const observability = createLocalTraceSink({
 });
 ```
 
-- `evlog` runs in silent JSON mode (`silent: true`, `pretty: false`, `redact: true`) with no console output and no network drain. `createLocalTraceSink` and `readLocalTraces` reject URL-like directory paths (`http:`, `https:`, `://`, etc.).
+- Mirla calls `evlog/fs` directly for local reads and writes. It never initializes or emits through the process-wide logger. Other host drains and configuration stay separate. `createLocalTraceSink` and `readLocalTraces` reject URL-like directory paths (`http:`, `https:`, `://`, etc.).
 - Direct Gateway model wrappers keep `EveModel.stream` returning only `{ decision, actual }`. Record optional allowlisted metadata (`provider`, `modelVersion`, and disjoint non-negative integer `cache: { uncached, read, written }` counts) per opaque `dispatch.id` and expose it through `readModelTelemetry(operationId)`. Never attach prompts, responses, headers, gateway URLs or API keys. Unsupplied or invalid telemetry stays marked `"unknown"`.
 - Operational wide events supplement but never replace `Billing` ledger receipts or `Usage.attach`.
 
@@ -91,5 +91,8 @@ const report = await reconcileTracesWithLedger(db, principal, traces);
 
 ### Opt-in failure and retention
 
-- **Failure isolation:** Disabled sinks do no work. When enabled, logger construction, `evlog/fs` writes, custom sink callbacks, ledger reads and `onFailure` hooks all catch errors locally, increment `sink.failures()` and return `null`. Telemetry failure never throws into the worker, never retries an effect and never changes billing charges or holds.
+A local write waits up to 100 ms. A worker waits up to 200 ms for the whole trace, including ledger inspection. [Each stage](trace-limit.ts) admits up to 16 outstanding operations per process, including timed-out work. The same cap applies separately to failure hooks. Excess work drops without queuing or retrying. A late write may still land. Rejections are handled even after timeout. Local write failures, timeouts and capacity drops count once in `sink.failures()`. A skipped worker trace may leave no sink record. Use the billing ledger for actual charges and holds.
+
+Use trusted, nonblocking local callbacks only. A timer cannot preempt synchronous code or cancel arbitrary in-process work. Run the coexistence and saturation tests in [evlog.test.ts](evlog.test.ts) to check both logger directions and late rejection.
+
 - **Retention:** Local `fs` sinks write compact NDJSON (`.jsonl`) files with rotation controlled by `maxFiles` (default `7`) and `maxSizePerFile` (default `10 MiB`), and `memory` sinks enforce a FIFO `maxEvents` cap (default `500`). Point `dir` at an ignored or disposable local directory. Operational traces store allowlisted metadata only and remain separate from `protected_replay` encrypted conversation retention.

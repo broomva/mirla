@@ -971,6 +971,22 @@ describe.skipIf(!socket)("PA-11/12 worker opt-in evlog observability", () => {
 				},
 			});
 			const failedCustom = await runVariant(failingCustom);
+			const stalled = Promise.withResolvers<never>();
+			let attempts = 0;
+			try {
+				const blocked = await runVariant({
+					...failingCustom,
+					async emit() {
+						attempts++;
+						return stalled.promise;
+					},
+				});
+				expect(blocked).toEqual(baseline);
+			} finally {
+				stalled.reject(Error("Late failure"));
+			}
+			await Bun.sleep(1);
+			expect(attempts).toBe(1);
 			const failingFs = createLocalTraceSink({
 				enabled: true,
 				sink: { kind: "fs", dir: blocker },

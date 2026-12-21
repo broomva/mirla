@@ -1,5 +1,5 @@
 import type { SQL } from "bun";
-import { createLogger, initLogger, type LogLevel, type WideEvent } from "evlog";
+import type { LogLevel, WideEvent } from "evlog";
 import { readFsLogs, writeToFs } from "evlog/fs";
 import {
 	isResource,
@@ -7,6 +7,7 @@ import {
 	type Receipt,
 	type Resource,
 } from "../billing";
+import { traceLimit } from "./trace-limit";
 
 export const WORKER_TRACE_SCHEMA = "mirla.worker.trace.v1" as const;
 
@@ -860,20 +861,8 @@ export function sanitizeWorkerTrace(
 	};
 }
 
-let initializedService: string | null = null;
-
-function ensureEvlogInitialized(service: string) {
-	if (initializedService === service) return;
-	initLogger({
-		enabled: true,
-		silent: true,
-		pretty: false,
-		redact: true,
-		drain: () => {},
-		env: { service },
-	});
-	initializedService = service;
-}
+const writeTrace = traceLimit(100);
+const notifyFailure = traceLimit(100);
 
 function isWorkerWideEvent(event: WideEvent): event is WorkerWideEvent {
 	return (
@@ -898,11 +887,7 @@ export function createLocalTraceSink(
 
 	function recordFailure() {
 		failureCount++;
-		try {
-			void Promise.resolve(config.onFailure?.()).catch(() => {});
-		} catch {
-			// Telemetry failure hooks must never affect caller execution.
-		}
+		if (config.onFailure) void notifyFailure(async () => config.onFailure?.());
 	}
 
 	if (enabled && config.sink.kind === "fs") {
@@ -929,33 +914,13 @@ export function createLocalTraceSink(
 			level: "info" | "warn" | "error" = "info",
 		): Promise<WorkerWideEvent | null> {
 			if (!enabled) return null;
-			try {
-				const sanitized = sanitizeWorkerTrace(payload);
-				ensureEvlogInitialized(service);
-				const logger = createLogger({ schema: sanitized.schema });
-				logger.set({
-					operation: sanitized.operation,
-					trigger: sanitized.trigger,
-					lineage: sanitized.lineage,
-					context: sanitized.context,
-					decision: sanitized.decision,
-					model: sanitized.model,
-					timing: sanitized.timing,
-					cache: sanitized.cache,
-					retries: sanitized.retries,
-					tools: sanitized.tools,
-					effects: sanitized.effects,
-					errorCategory: sanitized.errorCategory,
-				});
-				logger.setLevel(level);
-				const emitted = logger.emit();
-				if (!emitted) return null;
-				// evlog adds ambient deployment metadata after logger.set().
-				// Project again before passing anything to the local sink.
+			const result = await writeTrace(async () => {
+				// Use evlog's local file adapter directly. Its global emitter would
+				// also deliver these fields to any drains configured by the host.
 				const event: WorkerWideEvent = {
-					...sanitizeWorkerTrace(emitted as WorkerWideEvent),
-					timestamp: emitted.timestamp,
-					level: emitted.level,
+					...sanitizeWorkerTrace(payload),
+					timestamp: new Date().toISOString(),
+					level,
 					service,
 					environment: "local",
 				};
@@ -977,10 +942,9 @@ export function createLocalTraceSink(
 					throw new Error("Unsupported local trace sink");
 				}
 				return event;
-			} catch {
-				recordFailure();
-				return null;
-			}
+			});
+			if (!result) recordFailure();
+			return result;
 		},
 		async read(): Promise<WorkerWideEvent[]> {
 			if (!enabled) return [];

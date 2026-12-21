@@ -636,3 +636,86 @@ test("local sink failures stay private and emitted unknown usage differs from me
 		});
 	}
 });
+
+test("Mirla and host evlog sinks remain independent across host reconfiguration", async () => {
+	const child = Bun.spawn(
+		[
+			process.execPath,
+			"--no-env-file",
+			"-e",
+			`
+ import {createLogger,initLogger} from "evlog";
+ import {createLocalTraceSink} from "./evlog.ts";
+ const payload=JSON.parse(await Bun.stdin.text());
+ const local=createLocalTraceSink({enabled:true,sink:{kind:"memory"}});
+ const host=[];
+ for(const service of ["first","second"]){
+ initLogger({silent:true,pretty:false,env:{service},drain:({event})=>host.push([event.service,event.operation])});
+ createLogger({operation:"before"}).emit();
+ await local.emit(payload);
+ createLogger({operation:"after"}).emit();
+ }
+ await Bun.sleep(20);
+ console.log(JSON.stringify({host,local:(await local.read()).map(e=>e.operation)}));
+ `,
+		],
+		{
+			cwd: import.meta.dir,
+			env: {},
+			stdin: new Blob([JSON.stringify(samplePayload())]),
+			stdout: "pipe",
+			stderr: "pipe",
+		},
+	);
+	const [code, out, err] = await Promise.all([
+		child.exited,
+		new Response(child.stdout).text(),
+		new Response(child.stderr).text(),
+	]);
+	expect(err).toBe("");
+	expect(code).toBe(0);
+	expect(JSON.parse(out)).toEqual({
+		host: [
+			["first", "before"],
+			["first", "after"],
+			["second", "before"],
+			["second", "after"],
+		],
+		local: ["turn-001", "turn-001"],
+	});
+});
+
+test("unresolved local writes retain capacity after timeout and never retry", async () => {
+	const held = Promise.withResolvers<void>();
+	let writes = 0;
+	const sink = createLocalTraceSink({
+		enabled: true,
+		sink: {
+			kind: "custom",
+			write() {
+				writes++;
+				return held.promise;
+			},
+		},
+	});
+	try {
+		const results = await Promise.all(
+			Array.from({ length: 24 }, () => sink.emit(samplePayload())),
+		);
+		expect(results).toEqual(Array(24).fill(null));
+		expect(writes).toBe(16);
+		expect(await sink.emit(samplePayload())).toBeNull();
+		expect(writes).toBe(16);
+		expect(sink.failures()).toBe(25);
+	} finally {
+		held.reject(Error("Late local failure"));
+	}
+	await Bun.sleep(1);
+	expect(writes).toBe(16);
+	expect(sink.failures()).toBe(25);
+	const healthy = createLocalTraceSink({
+		enabled: true,
+		sink: { kind: "memory" },
+	});
+	expect(await healthy.emit(samplePayload())).not.toBeNull();
+});

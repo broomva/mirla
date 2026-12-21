@@ -31,6 +31,7 @@ import {
 	type WorkerTraceConfig,
 	type WorkerTracePayload,
 } from "../../packages/observability";
+import { traceLimit } from "../../packages/observability/trace-limit";
 import type {
 	Context,
 	Decision,
@@ -39,6 +40,8 @@ import type {
 	Runtime,
 	Turn,
 } from "../../packages/runtime";
+
+const finishTrace = traceLimit(200);
 
 export type WorkerObservability = LocalTraceSink | WorkerTraceConfig;
 
@@ -472,7 +475,7 @@ export function beginWorkerTrace(
 		return "multiple";
 	}
 
-	return {
+	const trace: TurnTracer = {
 		attachClaim(claim, trigger, gaps) {
 			try {
 				turnTrigger = trigger;
@@ -1005,6 +1008,12 @@ export function beginWorkerTrace(
 			} catch {
 				// Telemetry failure must never alter worker execution or billing.
 			}
+		},
+	};
+	return {
+		...trace,
+		async finish(input) {
+			await finishTrace(() => trace.finish(input));
 		},
 	};
 }
