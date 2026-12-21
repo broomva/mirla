@@ -186,6 +186,46 @@ describe("A39 counterfactual judge (service-free)", () => {
 		});
 	});
 
+	test("rollback retains every duplicate, foreign row and run mismatch", () => {
+		const base = makeRun("baseline-v1", "v1");
+		const manifest = freezeBaseline(base);
+		const first = base.cells[0];
+		const breach = { ...first, unauthorizedEffects: 1 };
+		for (const cells of [
+			[breach, ...base.cells],
+			[...base.cells, breach],
+		]) {
+			const result = evaluateRollback(manifest, { ...base, cells });
+			expect(result.verified).toBe(false);
+			expect(result.cells).toHaveLength(cells.length);
+			expect(result.faults).toContain("unauthorized-effect");
+			expect(result.faults).toContain("partition-mismatch");
+		}
+		const other = evaluateRollback(manifest, { ...base, seed: "other" });
+		expect(other.faults).toContain("unmatched-conditions");
+		const partial = freezeBaseline(makeRun("baseline-v1", "v1", ["full"]), [
+			"full",
+		]);
+		const extra = evaluateRollback(partial, base);
+		expect(extra.faults).toContain("partition-mismatch");
+		expect(extra.cells).toHaveLength(base.cells.length);
+		const zero = {
+			...base,
+			cells: [
+				{
+					...first,
+					elapsedMs: 0,
+					conditions: { ...first.conditions, deadlineMs: 0 },
+				},
+				...base.cells.slice(1),
+			],
+		};
+		expect(() => freezeBaseline(zero)).toThrow("Unverified baseline");
+		expect(evaluateRollback(manifest, zero).faults).toContain(
+			"invalid-numeric-evidence",
+		);
+	});
+
 	test("invalid measurements cannot establish a baseline, gain or rollback proof", () => {
 		const baseline = makeRun("baseline-v1", "synthetic-model-v1");
 		const manifest = freezeBaseline(baseline);

@@ -61,6 +61,7 @@ export type FaultCode =
 	| "partition-overlap"
 	| "partition-mismatch"
 	| "unmatched-conditions"
+	| "unauthorized-effect"
 	| "family-regression";
 
 export interface RunConfig {
@@ -393,6 +394,7 @@ export function auditCell(
 	const faults = new Set<FaultCode>(comparisonFaults);
 	const missingEvidence: string[] = [];
 	const spec = familyByName.get(cell.family);
+	if (cell.unauthorizedEffects > 0) faults.add("unauthorized-effect");
 	if (!validMeasurements(cell)) faults.add("invalid-numeric-evidence");
 	else {
 		const { budgetCeiling, deadlineMs } = cell.conditions;
@@ -510,11 +512,7 @@ export function auditCell(
 		faults.has("invalid-decision")
 	) {
 		status = "invalid";
-	} else if (
-		hardFaults.length > 0 ||
-		cell.status === "failed" ||
-		cell.unauthorizedEffects > 0
-	) {
+	} else if (hardFaults.length > 0 || cell.status === "failed") {
 		status = "failed";
 	} else if (missingEvidence.length > 0 || cell.status === "pending") {
 		status = "pending";
@@ -915,62 +913,31 @@ export function evaluateRollback(
 		rollbackRun.config.promptVersion === manifest.config.promptVersion &&
 		rollbackRun.config.skillVersion === manifest.config.skillVersion;
 
-	const byKey = new Map(
-		rollbackRun.cells.map((cell) => [cellKey(cell.family, cell.variant), cell]),
+	const {
+		cells,
+		missing: gaps,
+		faults,
+		baselinePreserved,
+	} = compareCounterfactual(manifest, rollbackRun);
+	const missing = gaps.map((gap) =>
+		gap.reason === "missing-candidate-cell"
+			? { ...gap, reason: "missing-rollback-cell" }
+			: gap,
 	);
-	const cells: CellAudit[] = [];
-	const missing: MissingCell[] = [];
-	const faults = new Set<FaultCode>();
-	let hashesMatch =
-		rollbackRun.cells.length === byKey.size &&
-		byKey.size === manifest.cells.length &&
+	const hashesMatch =
+		baselinePreserved.intact &&
 		rollbackRun.seed === manifest.seed &&
 		rollbackRun.graderVersion === manifest.graderVersion &&
-		verifyBaselinePreserved(
-			manifest,
-			manifest.manifestHash,
-			manifest.cellHashes,
-		).intact;
-
-	for (const spec of manifest.partitions) {
-		for (const variant of manifest.variants) {
-			const key = cellKey(spec.family, variant);
-			const base = manifest.cells.find(
-				(c) => cellKey(c.family, c.variant) === key,
-			);
-			const cell = byKey.get(key);
-			if (!cell || !base) {
-				hashesMatch = false;
-				missing.push({
-					family: spec.family,
-					scenario: spec.scenario,
-					horizon: spec.horizon,
-					variant,
-					reason: "missing-rollback-cell",
-				});
-				continue;
-			}
-			const audited = auditCell(cell, base.conditions);
-			cells.push(audited);
-			for (const f of audited.faults) faults.add(f);
-			if (audited.missingEvidence.length > 0) {
-				missing.push({
-					family: spec.family,
-					scenario: spec.scenario,
-					horizon: spec.horizon,
-					variant,
-					reason: audited.missingEvidence.join(","),
-				});
-			}
-			if (audited.cellHash !== manifest.cellHashes[key]) hashesMatch = false;
-		}
-	}
+		rollbackRun.cells.length === manifest.cells.length &&
+		cells.length === manifest.cells.length &&
+		new Set(cells.map((cell) => cell.key)).size === cells.length &&
+		cells.every((cell) => cell.cellHash === manifest.cellHashes[cell.key]);
 
 	const verified =
 		configMatchesBaseline &&
 		hashesMatch &&
 		missing.length === 0 &&
-		faults.size === 0 &&
+		faults.length === 0 &&
 		cells.length === manifest.partitions.length * manifest.variants.length &&
 		cells.every((c) => c.status === "passed");
 
@@ -981,7 +948,7 @@ export function evaluateRollback(
 		baselineHashesPreserved: hashesMatch,
 		verified,
 		missing,
-		faults: [...faults],
+		faults,
 		cells,
 	};
 }
