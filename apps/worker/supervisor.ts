@@ -829,7 +829,11 @@ export function createSupervisor(options: SupervisorOptions) {
 				const next = nextModeFor(m, nowMs);
 				if (!next) continue;
 				startedAny = true;
-				m.inFlight = executeMandate(m, next.mode, next.trigger);
+				// A factory or dispatch observer can synchronously request shutdown.
+				// Publish the turn before invoking either callback.
+				const turn = Promise.withResolvers<void>();
+				m.inFlight = turn.promise;
+				turn.resolve(executeMandate(m, next.mode, next.trigger));
 			}
 			if (startedAny) {
 				// Yield so started tasks register their state before inspecting deadlines.
