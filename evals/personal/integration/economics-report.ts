@@ -726,9 +726,10 @@ export function buildArmEconomicsReport(
 		primaryBucket.status = "unknown";
 		primaryBucket.unknownOperationIds.push(missingOpId);
 	}
-	// Any model operation whose trace reported unknown usage and was NOT settled in the ledger stays unknown.
+	// Any model operation whose trace reported unknown usage and was neither settled nor cancelled in the ledger stays unknown.
 	for (const opId of traceUnknownModelOps) {
 		const row = ledgerByOp.get(opId);
+		if (row?.state === "cancelled" && !row.invalid) continue;
 		if (row?.state !== "settled" || row.spent === null || row.invalid) {
 			const bucket = ensureResource(row?.resource ?? conditions.resource);
 			bucket.status = "unknown";
@@ -751,6 +752,7 @@ export function buildArmEconomicsReport(
 	let recoveryCostSum = 0;
 	for (const opId of recoveredOps) {
 		const row = ledgerByOp.get(opId);
+		if (row?.state === "cancelled" && !row.invalid) continue;
 		if (row?.state !== "settled" || row.spent === null || row.invalid) {
 			recoveryCostKnown = false;
 		} else {

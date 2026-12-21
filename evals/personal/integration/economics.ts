@@ -364,6 +364,7 @@ function defaultModelFactory(request: EconomicsModelRequest): EveModel {
 
 	if (strategy === "temporary_worker") {
 		let rootStep = 0;
+		let citation: string | undefined;
 		let published = false;
 		return scripted((c: Context) => {
 			rootStep++;
@@ -379,12 +380,19 @@ function defaultModelFactory(request: EconomicsModelRequest): EveModel {
 			const completed = inbox.find(
 				(m: { kind?: string }) => m.kind === "work.completed",
 			);
-			if (completed && !published) {
+			if (completed && !citation) {
+				citation = completed.version ?? report;
+				return call("report.read", { report: citation });
+			}
+			if (citation && !published) {
+				const read = JSON.parse(c.evidence.at(-1) ?? "{}");
+				if (
+					read.version !== citation ||
+					read.payload?.assertion !== FACT_ASSERTION
+				)
+					return wait;
 				published = true;
-				return call("publish", {
-					citation: completed.version ?? report,
-					assertion: FACT_ASSERTION,
-				});
+				return call("publish", { citation, assertion: read.payload.assertion });
 			}
 			if (published) return wait;
 
@@ -421,6 +429,7 @@ function defaultModelFactory(request: EconomicsModelRequest): EveModel {
 
 	if (strategy === "persistent_specialist") {
 		let rootStep = 0;
+		let citation: string | undefined;
 		let published = false;
 		return scripted((c: Context) => {
 			rootStep++;
@@ -436,12 +445,19 @@ function defaultModelFactory(request: EconomicsModelRequest): EveModel {
 			const completed = inbox.find(
 				(m: { kind?: string }) => m.kind === "work.completed",
 			);
-			if (completed && !published) {
+			if (completed && !citation) {
+				citation = completed.version ?? report;
+				return call("report.read", { report: citation });
+			}
+			if (citation && !published) {
+				const read = JSON.parse(c.evidence.at(-1) ?? "{}");
+				if (
+					read.version !== citation ||
+					read.payload?.assertion !== FACT_ASSERTION
+				)
+					return wait;
 				published = true;
-				return call("publish", {
-					citation: completed.version ?? report,
-					assertion: FACT_ASSERTION,
-				});
+				return call("publish", { citation, assertion: read.payload.assertion });
 			}
 			if (published) return wait;
 

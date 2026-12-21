@@ -503,6 +503,65 @@ describe("economics accounting and comparison invariants (service-free)", () => 
 		expect(report.duplicateWork.repeatedOperationsInTraces).toBe(1);
 	});
 
+	test("a verified cancellation releases the reserve without a charge", () => {
+		const operationId = "cancelled";
+		for (const invalid of [false, true]) {
+			const report = buildArmEconomicsReport({
+				strategy: "solo",
+				conditions: BASE_CONDITIONS,
+				rootTaskId: "task-root",
+				traces: [
+					makeTrace({
+						recovery: true,
+						lookups: [
+							{ operationId, status: "verified", actual: 0, durationMs: 1 },
+						],
+						operations: [
+							{
+								operationId,
+								parentOperationId: null,
+								kind: "model",
+								attempted: true,
+								guardPassed: "yes",
+								reportedActual: null,
+								ledgerResource: "tokens",
+								ledgerState: "pending",
+								ledgerMaximum: 1,
+								ledgerSpent: null,
+								ledgerHeld: 1,
+								ledgerReleased: 0,
+								ledgerInvalid: false,
+								evidencePresent: false,
+								effectStatus: "pending_unknown",
+							},
+						],
+					}),
+				],
+				ledgerRows: [
+					makeLedgerRow({
+						operationId,
+						state: "cancelled",
+						spent: null,
+						released: 1,
+						invalid,
+					}),
+				],
+				verifiedOutcome: {
+					verified: false,
+					grade: "failed",
+					usefulArtifacts: 0,
+					artifactVersion: null,
+					reason: "cancelled",
+				},
+			});
+			expect(report.costs.totalCost).toBe(invalid ? null : 0);
+			expect(report.recovery.recoveryCost).toBe(invalid ? null : 0);
+			expect(report.costs.unknownOperationIds).toEqual(
+				invalid ? [operationId] : [],
+			);
+		}
+	});
+
 	test("unknown cost stays unknown for pending, started, invalid, or missing-ledger operations", () => {
 		const report = buildArmEconomicsReport({
 			strategy: "solo",
@@ -896,21 +955,31 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				expect(arm.latency.summedTurnMs).toBeGreaterThanOrEqual(0);
 			}
 
+			for (const arm of [
+				comparison.arms.solo,
+				comparison.arms.temporary_worker,
+				comparison.arms.persistent_specialist,
+			]) {
+				expect(arm.toolFailures.byTool["report.read"]).toMatchObject({
+					total: 1,
+					succeeded: 1,
+				});
+			}
 			// Verify parent/child cost attribution without double counting.
 			expect(comparison.arms.solo.costs.parentSettledCost).toBe(5);
 			expect(comparison.arms.solo.costs.childSettledCost).toBe(0);
 
-			expect(comparison.arms.temporary_worker.costs.parentSettledCost).toBe(5);
+			expect(comparison.arms.temporary_worker.costs.parentSettledCost).toBe(7);
 			expect(comparison.arms.temporary_worker.costs.childSettledCost).toBe(1);
-			expect(comparison.arms.temporary_worker.costs.totalCost).toBe(6);
+			expect(comparison.arms.temporary_worker.costs.totalCost).toBe(8);
 
 			expect(
 				comparison.arms.persistent_specialist.costs.parentSettledCost,
-			).toBe(6);
+			).toBe(8);
 			expect(comparison.arms.persistent_specialist.costs.childSettledCost).toBe(
 				1,
 			);
-			expect(comparison.arms.persistent_specialist.costs.totalCost).toBe(7);
+			expect(comparison.arms.persistent_specialist.costs.totalCost).toBe(9);
 
 			expect(comparison.arms.shared_context.costs.parentSettledCost).toBe(6);
 			expect(comparison.arms.shared_context.costs.childSettledCost).toBe(0);
@@ -921,12 +990,12 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(comparison.deltas.temporary_worker.delegationHurt).toBe(true);
 			expect(
 				comparison.deltas.temporary_worker.costPerVerifiedOutcomeDelta,
-			).toBe(1);
+			).toBe(3);
 			expect(comparison.deltas.persistent_specialist.impact).toBe("hurt");
 			expect(comparison.deltas.persistent_specialist.delegationHurt).toBe(true);
 			expect(
 				comparison.deltas.persistent_specialist.costPerVerifiedOutcomeDelta,
-			).toBe(2);
+			).toBe(4);
 
 			// Unsupported paths are explicitly marked pending.
 			expect(comparison.unsupportedPaths.length).toBeGreaterThan(0);
