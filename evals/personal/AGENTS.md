@@ -97,7 +97,7 @@ Follow the [changing-day contract](../../docs/specs/personal-agent.md#integrated
 | Supervision | [Supervisor replay](integration/supervisor.test.ts)           | Recover unattended after intake and during work. Check a concurrent reply, bounded retries, cancellation and idle costs.                           |
 | Environment | [Synthetic day](integration/synthetic-day.test.ts)            | Repeat a seed, fork one deadline and reopen state for each person. Verify future facts stay hidden.                                                |
 | Opportunity | [Matched initiative](integration/initiative-judgment.test.ts) | Count missed wakes, unnecessary work, blocked attempts, actual contact and useful private results against the same independent timeline.           |
-| Memory      | [Longitudinal memory](integration/longitudinal.test.ts)        | Extend the [private review](integration/initiative-memory.test.ts) and matched memory controls to a changing day.                                  |
+| Memory      | [Longitudinal memory](integration/longitudinal.test.ts)       | Extend the [private review](integration/initiative-memory.test.ts) and matched memory controls to a changing day.                                  |
 | Economics   | [Solo and team offers](integration/attention-team.test.ts)    | Match permissions and ceilings. Separate shared costs, duplicate work, latency and useful outcomes. Include a case where delegation hurts.         |
 | Regression  | [Public portfolio](portfolio.test.ts)                         | Fork a fault or missing receipt, isolate a family regression, check fallback identity and replay rollback. Keep sealed inputs outside development. |
 
