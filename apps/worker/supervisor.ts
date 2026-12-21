@@ -603,8 +603,12 @@ export function createSupervisor(options: SupervisorOptions) {
 		m.state = "running";
 		m.recoveryMode = mode;
 		const requestCount = mode === "request" ? m.requestWaiters.length : 0;
-		if (trigger === "startup") m.startupDone = true;
-		if (mode === "wake") m.pendingWake = false;
+		if (mode === "wake") {
+			// Intake may lose a child before the first dispatch gets capacity.
+			// Its recovery wake drains the same durable work as startup.
+			m.startupDone = true;
+			m.pendingWake = false;
+		}
 		if (mode === "request") m.pendingRequest = false;
 		if (trigger === "timer") {
 			m.timerWakes++;
@@ -613,12 +617,12 @@ export function createSupervisor(options: SupervisorOptions) {
 		if (trigger === "backoff") m.nextRetryAt = null;
 
 		active++;
-		if (mode !== "inspect")
-			emit({ type: "dispatch_start", mandateId: m.spec.id, reason: trigger });
-
 		let activeSession: SupervisorSession | null = null;
 		try {
-			const session = await ensureSession(m, controller.signal);
+			const opening = ensureSession(m, controller.signal);
+			if (mode !== "inspect")
+				emit({ type: "dispatch_start", mandateId: m.spec.id, reason: trigger });
+			const session = await opening;
 			activeSession = session;
 			if (
 				controller.signal.aborted ||

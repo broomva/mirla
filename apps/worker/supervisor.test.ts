@@ -2327,3 +2327,86 @@ test("concurrent stops observe one stopped event and reject later registration",
 		}),
 	).toThrow("stopped");
 });
+
+test("a recovery wake also drains startup when intake lost the first child before capacity was available", async () => {
+	const host = createSupervisor({
+		enabled: true,
+		maxConcurrent: 1,
+		baseBackoffMs: 10,
+	});
+	const held = Promise.withResolvers<void>();
+	host.register({
+		id: "busy",
+		open: () => ({
+			async dispatch() {
+				await held.promise;
+				return { status: "idle" };
+			},
+			async next() {
+				return [];
+			},
+		}),
+	});
+	host.register({
+		id: "later",
+		open: (attempt) => {
+			if (attempt === 1) throw new SupervisorChildLostError("lost", "startup");
+			return {
+				async dispatch() {
+					return { status: "idle" };
+				},
+				async next() {
+					return [];
+				},
+			};
+		},
+	});
+	await host.start();
+	try {
+		expect(
+			(await host.receive("later", signedChange(1), new Uint8Array())).status,
+		).toBe("child_lost");
+		held.resolve();
+		await host.waitFor(
+			(s) => s.active === 0 && s.mandates.later.dispatches >= 1,
+			1000,
+		);
+		await Bun.sleep(0);
+		expect(host.snapshot().mandates.later.dispatches).toBe(1);
+	} finally {
+		held.resolve();
+		await host.stop();
+	}
+});
+
+test("intake from the dispatch observer shares the opening session", async () => {
+	let intake: Promise<{ status: string }> | undefined;
+	const host = createSupervisor({
+		enabled: true,
+		onEvent(event) {
+			if (event.type === "dispatch_start")
+				intake ??= host.receive("opened", signedChange(1), new Uint8Array());
+		},
+	});
+	host.register({
+		id: "opened",
+		open: () => ({
+			async dispatch() {
+				return { status: "idle" };
+			},
+			async next() {
+				return [];
+			},
+			async receive() {
+				return { wakes: [], gaps: [] };
+			},
+		}),
+	});
+	await host.start();
+	try {
+		expect((await intake)?.status).toBe("accepted");
+		expect(host.snapshot().spawns).toBe(1);
+	} finally {
+		await host.stop();
+	}
+});
