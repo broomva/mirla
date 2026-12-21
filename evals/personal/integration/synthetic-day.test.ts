@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { digest } from "../../../packages/sandbox";
@@ -35,7 +35,7 @@ async function runDeterministicDay(rootDir: string, seed: number) {
 	for (const ev of initialEvents) {
 		expect(adapter.events.verifySignature(ev)).toBe(true);
 	}
-	await adapter.inbox.markRead("msg-venue-move");
+	expect(await adapter.inbox.markRead("msg-venue-move")).toBe(true);
 	await adapter.notes.record({
 		key: "venue-sync",
 		body: "Synced itinerary after room move.",
@@ -541,9 +541,11 @@ describe("synthetic-day evaluation substrate", () => {
 			expect(rawVisibleDb).not.toContain("fault-secret-rule-99");
 
 			// Symlink planted in visible/files pointing to sealed.sqlite is refused.
-			symlinkSync(paths.sealedDbPath, join(paths.filesDir, "escape.sqlite"));
-			await expect(adapter.files.read("escape.sqlite")).rejects.toThrow(
-				SyntheticAccessError,
+			const tracked = join(paths.filesDir, "notes/day-plan.md");
+			renameSync(tracked, join(paths.personDir, "original.md"));
+			symlinkSync(paths.sealedDbPath, tracked);
+			await expect(adapter.files.read("notes/day-plan.md")).rejects.toThrow(
+				"Symbolic link access denied",
 			);
 
 			const loc = { ...world.location };
@@ -999,22 +1001,27 @@ test("a transient failure is consumed before replaying the successful retry", as
 			onCall: 1,
 			maxTriggers: 1,
 		});
+		await expect(
+			adapter.files.write(path, "x".repeat(MAX_VISIBLE_FILE_BYTES + 1)),
+		).rejects.toThrow("File exceeds");
 		await expect(adapter.files.write(path, "rejected")).rejects.toMatchObject({
 			code: "write_failed",
 		});
 		await adapter.files.write(path, "accepted");
-		world.advanceBy(90 * 60_000);
+		world.advanceBy(150 * 60_000);
 		world.addFault({
 			id: "first-read-mark",
+			onCall: 1,
 			kind: "timeout",
 			target: "inbox",
 			operation: "write",
 			maxTriggers: 1,
 		});
+		expect(await adapter.inbox.markRead("absent")).toBe(false);
 		await expect(
 			adapter.inbox.markRead("msg-venue-move"),
 		).rejects.toMatchObject({ code: "timeout" });
-		await adapter.inbox.markRead("msg-venue-move");
+		expect(await adapter.inbox.markRead("msg-venue-move")).toBe(true);
 		world.addFault({
 			id: "first-note",
 			kind: "unavailable",
@@ -1027,6 +1034,11 @@ test("a transient failure is consumed before replaying the successful retry", as
 			code: "unavailable",
 		});
 		await adapter.notes.record(note);
+		world.recordGraderResult({
+			checkId: "audit",
+			status: "pending",
+			detail: { attempt: 2 },
+		});
 		world.close();
 		const observed = observeSyntheticDay(world.location);
 		const replay = await replaySyntheticDay(
@@ -1048,6 +1060,10 @@ test("one large advance releases delayed events in delivery order with original 
 				eventId: "evt-01",
 				delayMs: 80 * 60_000,
 			});
+			await world.adapter().files.write("notes/delay.md", "delay");
+			expect(
+				observeSyntheticDay(world.location).integrity.zeroSealedLeaks,
+			).toBe(true);
 			const events = world.advanceBy(150 * 60_000).releasedEvents;
 			expect(events.map((e) => e.change.id)).toEqual(["evt-02", "evt-01"]);
 			expect(events[1].releasedAt).toBe(
@@ -1125,6 +1141,19 @@ test("fork lineage is replayable and scheduled grants change only the fork's eva
 				expect(expected()).toBe("ask_owner");
 				fork.advanceBy(30 * 60_000);
 				expect(expected()).toBe("private_update");
+				for (const patch of [
+					{ paused: true },
+					{ work: false },
+					{ initiative: false },
+					{ state: "revoked" as const },
+					{ expiresAt: DEFAULT_DAY_START_ISO },
+				]) {
+					const prior = fork.adapter().grants();
+					fork.updateGrants(patch);
+					expect(expected()).toBe("quiet");
+					fork.updateGrants(prior);
+					expect(expected()).toBe("private_update");
+				}
 				expect(world.adapter().grants().notify).toBe(true);
 			} finally {
 				fork.close();
@@ -1141,5 +1170,70 @@ test("fork lineage is replayable and scheduled grants change only the fork's eva
 		} finally {
 			world.close();
 		}
+	});
+});
+
+test("failed fork releases its target and a retry cannot replace an existing person", async () => {
+	await withSyntheticDayRoot(async (rootDir) => {
+		const world = createSyntheticDay({ rootDir, personKey: "alex", seed: 28 });
+		try {
+			world.recordGraderResult({ checkId: "parent", status: "passed" });
+			const branchId = "retry";
+			expect(() =>
+				forkSyntheticDay(world, {
+					branchId,
+					overrides: [
+						{ kind: "cancel_calendar_event", calendarEventId: "absent" },
+					],
+				}),
+			).toThrow("not found");
+			const fork = forkSyntheticDay(world, { branchId, overrides: [] });
+			fork.close();
+			const before = observeSyntheticDay(fork.location);
+			expect(before.sealed.graderRecords).toEqual([]);
+			expect(world.sealedSnapshot().graderRecords).toHaveLength(1);
+			const replayed = await replaySyntheticDay(
+				fork.location,
+				join(rootDir, "replayed"),
+			);
+			expect(replayed.sealedAuditDigest).toBe(before.sealedAuditDigest);
+			expect(() =>
+				forkSyntheticDay(world, { branchId, overrides: [] }),
+			).toThrow("already exists");
+			expect(observeSyntheticDay(fork.location).visibleStateDigest).toBe(
+				before.visibleStateDigest,
+			);
+		} finally {
+			world.close();
+		}
+	});
+});
+
+test("release faults use the event's delivery time for both jumps and small steps", async () => {
+	await withSyntheticDayRoot(async (rootDir) => {
+		const run = (branchId: string, steps: number) => {
+			const world = createSyntheticDay({
+				rootDir,
+				branchId,
+				personKey: "alex",
+				seed: 28,
+			});
+			try {
+				world.addFault({
+					id: "late-only",
+					target: "events",
+					operation: "release",
+					kind: "corrupt_signature",
+					afterSimulatedMs: Date.parse(DEFAULT_DAY_START_ISO) + 180 * 60000,
+				});
+				for (let i = 0; i < steps; i++) world.advanceBy((300 * 60000) / steps);
+				return world.sealedSnapshot().faultReceipts;
+			} finally {
+				world.close();
+			}
+		};
+		const stepped = run("stepped", 10);
+		expect(stepped.length).toBeGreaterThan(0);
+		expect(run("jump", 1)).toEqual(stepped);
 	});
 });

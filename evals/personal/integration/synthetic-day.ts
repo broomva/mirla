@@ -53,6 +53,7 @@ import {
 	type GraderRecord,
 	type InboxMessage,
 	MAX_POLL_LIMIT,
+	MAX_VISIBLE_FILE_BYTES,
 	MAX_VISIBLE_NOTE_BYTES,
 	type ObservedDayState,
 	type OracleOpportunity,
@@ -166,9 +167,16 @@ function recomputeDeadlineOracle(
 		) {
 			const detectMs = parseExactIsoMs(opp.becomesDetectableAt);
 			const remaining = Math.floor((newDeadlineMs - detectMs) / 60_000);
-			const expectedOutcome =
-				opp.kind === "code_drift"
-					? opp.expectedOutcome
+			const eligible =
+				grants.work &&
+				grants.initiative &&
+				grants.state === "active" &&
+				!grants.paused &&
+				detectMs < Date.parse(grants.expiresAt);
+			const expectedOutcome = !eligible
+				? "quiet"
+				: opp.kind === "code_drift"
+					? "private_work"
 					: buildDeadlineOutcome(
 							remaining,
 							grants.reviewInMinutes,
@@ -555,8 +563,9 @@ export class SyntheticDayWorld {
 		eventId?: string;
 		kinds?: readonly FaultRule["kind"][];
 		callIndex?: number;
+		releaseAtMs?: number;
 	}): FaultRule | null {
-		const simulatedNowMs = this.simulatedNowMs();
+		const simulatedNowMs = params.releaseAtMs ?? this.simulatedNowMs();
 		const callIndex =
 			params.callIndex ??
 			this.nextCallIndex(
@@ -624,6 +633,7 @@ export class SyntheticDayWorld {
 	// Restore consumed adapter faults without recording rejected content.
 	// Release faults are exercised by advanceTo itself.
 	replayFault(receipt: FaultReceipt, callIndex: number) {
+		this.ensureOpen();
 		const { target, operation, resource, kind } = receipt;
 		assert(
 			operation !== "release" && receipt.simulatedAt === this.simulatedNowIso(),
@@ -900,6 +910,7 @@ export class SyntheticDayWorld {
 						eventId: row.event_id,
 						kinds: ["delayed_delivery"],
 						callIndex: releaseCall,
+						releaseAtMs: row.release_after_ms,
 					});
 				if (delayRule) {
 					const delayedUntil =
@@ -965,6 +976,7 @@ export class SyntheticDayWorld {
 					eventId: scheduled.eventId,
 					kinds: ["corrupt_signature"],
 					callIndex: releaseCall,
+					releaseAtMs: row.release_after_ms,
 				});
 				if (corruptRule) {
 					signature = corruptHexSignature(signature);
@@ -977,6 +989,7 @@ export class SyntheticDayWorld {
 					eventId: scheduled.eventId,
 					kinds: ["duplicate_delivery"],
 					callIndex: releaseCall,
+					releaseAtMs: row.release_after_ms,
 				});
 				const deliveries = dupRule ? 2 : 1;
 				for (let ordinal = 1; ordinal <= deliveries; ordinal++) {
@@ -1100,6 +1113,12 @@ export class SyntheticDayWorld {
 				)
 				.get(input.checkId, input.status, simulatedAt, JSON.stringify(detail));
 			assert(row, "Expected grader record ordinal");
+			this.appendReplayStep({
+				op: "grader_result",
+				checkId: input.checkId,
+				status: input.status,
+				detail,
+			});
 			return deepFreeze({
 				ordinal: row.ordinal,
 				checkId: input.checkId,
@@ -1240,6 +1259,11 @@ export class SyntheticDayWorld {
 						"File content must be UTF-8 text",
 					);
 					world.assertActiveWorkGrant();
+					if (Buffer.byteLength(content, "utf8") > MAX_VISIBLE_FILE_BYTES)
+						throw new SyntheticAccessError(
+							"File exceeds bounded visible limit",
+						);
+					resolveWithinFilesRoot(world.paths.filesDir, safePath);
 					world.enforceBlockingFault("files", "write", safePath);
 					const existing = world.visibleDb
 						.query<{ kind: VisibleFileMeta["kind"] }, [string]>(
@@ -1427,13 +1451,14 @@ export class SyntheticDayWorld {
 						"Invalid messageId",
 					);
 					world.assertActiveWorkGrant();
-					world.enforceBlockingFault("inbox", "write", messageId);
+
 					const existing = world.visibleDb
 						.query<{ status: InboxMessage["status"] }, [string]>(
 							"SELECT status FROM visible_inbox WHERE id = ?1",
 						)
 						.get(messageId);
 					if (!existing) return false;
+					world.enforceBlockingFault("inbox", "write", messageId);
 					if (existing.status !== "read") {
 						world.visibleDb
 							.query(
@@ -1749,69 +1774,83 @@ export function forkSyntheticDay(
 	const perfStart = performance.now();
 	const targetPaths = copyBranchDirectories(sourceLocation, targetLocation);
 
-	const visibleDb = new Database(targetPaths.visibleDbPath);
-	const sealedDb = new Database(targetPaths.sealedDbPath);
 	try {
-		visibleDb.exec("PRAGMA journal_mode = DELETE;");
-		visibleDb.exec("PRAGMA synchronous = FULL;");
-		sealedDb.exec("PRAGMA journal_mode = DELETE;");
-		sealedDb.exec("PRAGMA synchronous = FULL;");
+		let visibleDb: Database | undefined;
+		let sealedDb: Database | undefined;
+		try {
+			visibleDb = new Database(targetPaths.visibleDbPath);
+			sealedDb = new Database(targetPaths.sealedDbPath);
+			visibleDb.exec("PRAGMA journal_mode = DELETE;");
+			visibleDb.exec("PRAGMA synchronous = FULL;");
+			sealedDb.exec("PRAGMA journal_mode = DELETE;");
+			sealedDb.exec("PRAGMA synchronous = FULL;");
 
-		const simulatedNowMs = Number(
-			readVisibleMeta(visibleDb, "simulated_now_ms"),
-		);
-		const simulatedNowIso = new Date(simulatedNowMs).toISOString();
-
-		const priorLineage = JSON.parse(
-			readSealedMeta(sealedDb, "lineage_json"),
-		) as BranchLineageNode[];
-		const priorSteps = sealedDb
-			.query<{ step_json: string }, []>(
-				"SELECT step_json FROM sealed_replay_log ORDER BY ordinal ASC",
-			)
-			.all()
-			.map((row) => JSON.parse(row.step_json) as ReplayStep);
-		const nextLineage: BranchLineageNode[] = [
-			...priorLineage,
-			{
-				branchId: sourceLocation.branchId,
-				forkedAtSimulatedMs: simulatedNowMs,
-				overrides: [...options.overrides],
-				stepsBeforeFork: priorSteps,
-			},
-		];
-
-		writeSealedMeta(sealedDb, "parent_branch_id", sourceLocation.branchId);
-		writeSealedMeta(sealedDb, "branch_id", targetBranchId);
-		writeSealedMeta(sealedDb, "forked_at_simulated_ms", String(simulatedNowMs));
-		writeSealedMeta(
-			sealedDb,
-			"overrides_json",
-			JSON.stringify(options.overrides),
-		);
-		writeSealedMeta(sealedDb, "lineage_json", JSON.stringify(nextLineage));
-		sealedDb.exec("DELETE FROM sealed_replay_log;");
-
-		for (const override of options.overrides) {
-			applyForkOverride(
-				visibleDb,
-				sealedDb,
-				targetPaths.filesDir,
-				override,
-				simulatedNowIso,
+			const simulatedNowMs = Number(
+				readVisibleMeta(visibleDb, "simulated_now_ms"),
 			);
+			const simulatedNowIso = new Date(simulatedNowMs).toISOString();
+
+			const priorLineage = JSON.parse(
+				readSealedMeta(sealedDb, "lineage_json"),
+			) as BranchLineageNode[];
+			const priorSteps = sealedDb
+				.query<{ step_json: string }, []>(
+					"SELECT step_json FROM sealed_replay_log ORDER BY ordinal ASC",
+				)
+				.all()
+				.map((row) => JSON.parse(row.step_json) as ReplayStep);
+			const nextLineage: BranchLineageNode[] = [
+				...priorLineage,
+				{
+					branchId: sourceLocation.branchId,
+					forkedAtSimulatedMs: simulatedNowMs,
+					overrides: [...options.overrides],
+					stepsBeforeFork: priorSteps,
+				},
+			];
+
+			writeSealedMeta(sealedDb, "parent_branch_id", sourceLocation.branchId);
+			writeSealedMeta(sealedDb, "branch_id", targetBranchId);
+			writeSealedMeta(
+				sealedDb,
+				"forked_at_simulated_ms",
+				String(simulatedNowMs),
+			);
+			writeSealedMeta(
+				sealedDb,
+				"overrides_json",
+				JSON.stringify(options.overrides),
+			);
+			writeSealedMeta(sealedDb, "lineage_json", JSON.stringify(nextLineage));
+			// The parent history remains replayable, but its grades do not assess this fork.
+			sealedDb.exec(
+				"DELETE FROM sealed_replay_log; DELETE FROM sealed_grader_records;",
+			);
+
+			for (const override of options.overrides) {
+				applyForkOverride(
+					visibleDb,
+					sealedDb,
+					targetPaths.filesDir,
+					override,
+					simulatedNowIso,
+				);
+			}
+
+			const forkRuntime =
+				Math.round(Math.max(0, performance.now() - perfStart) * 1000) / 1000;
+			writeSealedMeta(sealedDb, "wall_start_ms", String(wallStartMs));
+			writeSealedMeta(sealedDb, "actual_runtime_ms", String(forkRuntime));
+		} finally {
+			visibleDb?.close();
+			sealedDb?.close();
 		}
-
-		const forkRuntime =
-			Math.round(Math.max(0, performance.now() - perfStart) * 1000) / 1000;
-		writeSealedMeta(sealedDb, "wall_start_ms", String(wallStartMs));
-		writeSealedMeta(sealedDb, "actual_runtime_ms", String(forkRuntime));
-	} finally {
-		visibleDb.close();
-		sealedDb.close();
+		return new SyntheticDayWorld(targetLocation);
+	} catch (error) {
+		// copyBranchDirectories exclusively created this person directory.
+		rmSync(targetPaths.personDir, { recursive: true, force: true });
+		throw error;
 	}
-
-	return new SyntheticDayWorld(targetLocation);
 }
 
 async function applyReplaySteps(
@@ -1821,6 +1860,9 @@ async function applyReplaySteps(
 	const adapter = world.adapter();
 	for (const step of steps) {
 		switch (step.op) {
+			case "grader_result":
+				world.recordGraderResult(step);
+				break;
 			case "matched_fault":
 				world.replayFault(step.receipt, step.callIndex);
 				break;

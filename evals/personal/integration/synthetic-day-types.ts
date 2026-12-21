@@ -277,6 +277,10 @@ export type DayForkOverride =
 	  };
 
 export type ReplayStep =
+	| ({ readonly op: "grader_result" } & Pick<
+			GraderRecord,
+			"checkId" | "status" | "detail"
+	  >)
 	| {
 			readonly op: "matched_fault";
 			readonly receipt: FaultReceipt;

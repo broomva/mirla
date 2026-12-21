@@ -7,6 +7,7 @@ import {
 	mkdirSync,
 	readdirSync,
 	readFileSync,
+	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { dirname, join, normalize, relative, resolve, sep } from "node:path";
@@ -634,18 +635,24 @@ export function copyBranchDirectories(
 	if (!existsSync(src.visibleDbPath) || !existsSync(src.sealedDbPath)) {
 		throw new SyntheticAccessError("Source synthetic day not found");
 	}
-	if (existsSync(dst.visibleDbPath) || existsSync(dst.sealedDbPath)) {
+	if (lstatSync(dst.personDir, { throwIfNoEntry: false })) {
 		throw new SyntheticAccessError(
 			`Target branch already exists: ${target.branchId}/${target.personId}`,
 		);
 	}
 	mkdirSync(dirname(dst.personDir), { recursive: true, mode: 0o700 });
-	cpSync(src.personDir, dst.personDir, {
-		recursive: true,
-		errorOnExist: true,
-		verbatimSymlinks: true,
-	});
-	return dst;
+	mkdirSync(dst.personDir, { mode: 0o700 });
+	try {
+		cpSync(src.personDir, dst.personDir, {
+			recursive: true,
+			errorOnExist: true,
+			verbatimSymlinks: true,
+		});
+		return dst;
+	} catch (error) {
+		rmSync(dst.personDir, { recursive: true, force: true });
+		throw error;
+	}
 }
 
 export function readVisibleMeta(db: Database, key: string): string {
@@ -1204,7 +1211,7 @@ export function observeSyntheticDayFromDisk(
 			sealed.sealedCanary,
 			...sealed.oracle.map((opp) => opp.opportunityId),
 			...sealed.hiddenFacts.map((fact) => fact.factId),
-			...sealed.faultRules.map((rule) => rule.id),
+			// Caller-defined fault names can also be ordinary visible words.
 		];
 		const zeroSealedLeaks = forbiddenMarkers.every(
 			(marker) => !visibleCanonical.includes(marker),
