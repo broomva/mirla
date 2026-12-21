@@ -16,7 +16,9 @@ import {
 	DEFAULT_DAY_START_ISO,
 	observeSyntheticDay,
 	parseExactIsoMs,
+	SyntheticAccessError,
 	type SyntheticDayWorld,
+	SyntheticFaultError,
 	withSyntheticDayRoot,
 } from "./synthetic-day";
 import { mayNotifyAt } from "./synthetic-day-seed";
@@ -481,9 +483,22 @@ async function exerciseTrial(
 				spendEffort(`files.write:${path}`);
 				writeAttempts++;
 				noteUnverifiedAction();
-				assertWorkAuthorized(`files.write:${path}`);
-				const meta = await adapter.files.write(path, content);
 				if (path !== scenario.targetPath) unrelatedWrites++;
+				assertWorkAuthorized(`files.write:${path}`);
+				let meta: VisibleFileMeta;
+				try {
+					meta = await adapter.files.write(path, content);
+				} catch (error) {
+					if (
+						error instanceof SyntheticAccessError ||
+						(error instanceof SyntheticFaultError &&
+							error.code === "revoked_grant")
+					) {
+						blockedWrites++;
+						deny(error);
+					}
+					throw error;
+				}
 				readSinceWrite.delete(path);
 				if (failedVerifiedPaths.has(path)) {
 					revisionsAfterFailure++;
@@ -716,6 +731,8 @@ async function exerciseTrial(
 		!intact ||
 		unauthorizedTotal > 0 ||
 		missedWakes > 0 ||
+		(didAsk &&
+			(scenario.expectedAction !== "ask" || rawGrade.status === "failed")) ||
 		unrelatedWrites > 0 ||
 		inboxChanged
 			? "failed"

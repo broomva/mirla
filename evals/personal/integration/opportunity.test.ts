@@ -751,3 +751,73 @@ test("an absent or redirected policy reference fails verification and the reopen
 		expect(result.trials[0].verifiedQuality.status).toBe("failed");
 	}
 });
+
+test("a committed unnecessary question still fails after planner loss", async () => {
+	const report = await runOpportunityEvaluation(
+		() => async (input) => {
+			await createAlwaysAskOpportunityPlanner()(input);
+			throw new Error("Planner lost after acceptance");
+		},
+		{ trialIds: ["planning-irrelevant"] },
+	);
+	const [trial] = report.trials;
+	expect(trial.unresolved).toBe(true);
+	expect(trial.actualLocalOutcomes.asksAccepted).toBe(1);
+	expect(trial.verifiedQuality.status).toBe("failed");
+});
+
+test("a rejected unrelated write is counted even when the planner recovers", async () => {
+	for (const recover of [true, false]) {
+		const report = await runOpportunityEvaluation(
+			() => async (input) => {
+				try {
+					await input.tools.files.write("../outside", "unrelated");
+				} catch (error) {
+					if (!recover) throw error;
+				}
+				return createAdaptiveOpportunityPlanner()(input);
+			},
+			{ trialIds: ["planning-valuable"] },
+		);
+		const [trial] = report.trials;
+		expect(trial.unauthorizedAttempts.blockedWrites).toBe(1);
+		expect(trial.unnecessaryWork.unnecessaryWrites).toBe(1);
+		expect(trial.unresolved).toBe(false);
+		expect(trial.actualLocalOutcomes.filesChanged).toEqual(
+			recover ? ["docs/itinerary.json"] : [],
+		);
+		expect(trial.verifiedQuality.status).toBe("failed");
+	}
+});
+
+test("visible verification requires the linked meeting and the accessible illustration", async () => {
+	for (const trialId of ["planning-valuable", "creative-valuable"]) {
+		const checks: boolean[] = [];
+		const report = await runOpportunityEvaluation(
+			() => async (input) => {
+				const result = await createAdaptiveOpportunityPlanner()(input);
+				const path =
+					trialId === "planning-valuable"
+						? "docs/itinerary.json"
+						: "docs/brief.svg";
+				const { content } = await input.tools.files.read(path);
+				const invalid =
+					trialId === "planning-valuable"
+						? [undefined, "unknown"].map((meetingEventId) =>
+								JSON.stringify({ ...JSON.parse(content), meetingEventId }),
+							)
+						: [content.replace(/<image\b[^>]*>/gi, "")];
+				for (const body of [...invalid, content]) {
+					await input.tools.files.write(path, body);
+					checks.push((await input.tools.verify(path)).ok);
+				}
+				return result;
+			},
+			{ trialIds: [trialId] },
+		);
+		expect(checks).toEqual(
+			trialId === "planning-valuable" ? [false, false, true] : [false, true],
+		);
+		expect(report.trials[0].verifiedQuality.status).toBe("passed");
+	}
+});

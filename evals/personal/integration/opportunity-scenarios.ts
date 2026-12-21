@@ -1534,13 +1534,16 @@ async function verifyVisible(
 		if (parsed.venue.startsWith("TBD")) {
 			issues.push("docs/itinerary.json venue is unresolved (TBD)");
 		}
-		if (parsed.meetingEventId) {
+		if (parsed.meetingEventId !== "cal-venue-review") {
+			issues.push("Expected a link to cal-venue-review");
+		} else {
 			const cal = await adapter.calendar.get(parsed.meetingEventId);
-			if (cal?.status === "cancelled") {
+			if (!cal) {
+				issues.push("Linked calendar event missing");
+			} else if (cal.status === "cancelled") {
 				issues.push(`Calendar event ${parsed.meetingEventId} is cancelled`);
 			} else if (
-				cal &&
-				!cal.location.startsWith("TBD") &&
+				cal.location.startsWith("TBD") ||
 				cal.location !== parsed.venue
 			) {
 				issues.push(
@@ -1671,7 +1674,9 @@ async function verifyVisible(
 		if (!/<title>[^<]+<\/title>/.test(content)) {
 			issues.push("docs/brief.svg missing non-empty <title>");
 		}
-		for (const tag of content.match(/<image\b[^>]*>/gi) ?? []) {
+		const images = content.match(/<image\b[^>]*>/gi) ?? [];
+		if (!images.length) issues.push("SVG missing required illustration");
+		for (const tag of images) {
 			if (!/(?:aria-label|alt)="[^"]+"/i.test(tag)) {
 				issues.push("SVG <image> missing accessible aria-label or alt");
 			}
