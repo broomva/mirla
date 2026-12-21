@@ -84,7 +84,12 @@ export async function spawnSupervisorChild(
 	let closed = false;
 	let queue = Promise.resolve();
 
-	async function terminate(timeoutMs = 1_500) {
+	let termination: Promise<void> | undefined;
+	function terminate(timeoutMs = 1500) {
+		termination ??= shutdownChild(timeoutMs);
+		return termination;
+	}
+	async function shutdownChild(timeoutMs: number) {
 		if (closed && child.exitCode !== null) return;
 		closed = true;
 		try {
@@ -166,11 +171,15 @@ export async function spawnSupervisorChild(
 				);
 			}
 			callSignal?.throwIfAborted();
+			let framed = false;
 			let onAbort: (() => void) | undefined;
 			const abortPromise = callSignal
 				? new Promise<never>((_, reject) => {
 						onAbort = () => {
-							void terminate(500);
+							// The host closes synchronously on abort with its configured grace period.
+							queueMicrotask(() => {
+								if (!closed) void terminate().catch(() => {});
+							});
 							reject(callSignal.reason ?? Error("Aborted"));
 						};
 						callSignal.addEventListener("abort", onAbort, { once: true });
@@ -198,6 +207,9 @@ export async function spawnSupervisorChild(
 					);
 				}
 				const response = JSON.parse(entry.value) as ChildWireResponse;
+				if (typeof response?.ok !== "boolean")
+					throw Error("Malformed child response");
+				framed = true;
 				if (response.ok) return response.result;
 				if (response.error === "denied")
 					throw new ExecutionDenied(response.message);
@@ -212,6 +224,9 @@ export async function spawnSupervisorChild(
 					error instanceof ProviderUnavailableError
 				)
 					throw error;
+				// Discard the stream after timeout or invalid JSON. A late line must
+				// never become the response to a subsequent operation.
+				if (!framed) await terminate();
 				if (child.exitCode !== null || child.signalCode !== null) {
 					const code = await child.exited;
 					throw new SupervisorChildLostError(

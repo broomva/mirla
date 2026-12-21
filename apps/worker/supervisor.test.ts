@@ -896,3 +896,310 @@ test("failed session close remains unverified", async () => {
 	await host.waitFor((s) => s.active === 0 && s.dispatches === 1, 1000);
 	expect((await host.stop()).mandates.session.cleanupPending).toBe(true);
 });
+
+test("fatal startup settles every queued request", async () => {
+	const host = createSupervisor({ enabled: true });
+	const start = Promise.withResolvers<void>();
+	host.register({
+		id: "fatal",
+		async open() {
+			await start.promise;
+			throw Error("broken startup");
+		},
+	});
+	await host.start();
+	try {
+		const requests = Promise.all([
+			host.request("fatal"),
+			host.request("fatal"),
+		]);
+		start.resolve();
+		await host.waitFor((s) => s.mandates.fatal.state === "exhausted", 1000);
+		expect(await Promise.race([requests, Bun.sleep(50)])).toEqual([
+			{ status: "error", reason: "broken startup" },
+			{ status: "error", reason: "broken startup" },
+		]);
+	} finally {
+		await host.stop();
+	}
+});
+
+for (const failure of ["lost", "unavailable"] as const)
+	test(`retries timer inspection after ${failure} without repeating a settled request`, async () => {
+		const host = createSupervisor({ enabled: true, maxRestarts: 1 });
+		const modes: string[] = [];
+		let reads = 0;
+		host.register({
+			id: "timers",
+			open: () => ({
+				async dispatch(_, mode) {
+					modes.push(String(mode));
+					return { status: "complete" };
+				},
+				async next() {
+					reads++;
+					if (reads === 2)
+						throw failure === "lost"
+							? new SupervisorChildLostError("lost", "next")
+							: new ProviderUnavailableError();
+					if (reads === 3)
+						return [
+							{
+								id: "due",
+								at: new Date(),
+								expiresAt: new Date(Date.now() + 60000),
+								reason: "due",
+							},
+						];
+					return [];
+				},
+			}),
+		});
+		await host.start();
+		try {
+			await host.waitFor((s) => s.dispatches === 1 && s.active === 0, 1000);
+			expect((await host.request("timers")).status).toBe("complete");
+			await host.waitFor((s) => s.timerWakes === 1 && s.active === 0, 1000);
+			expect(modes).toEqual(["wake", "request", "wake"]);
+			expect(reads).toBe(4);
+		} finally {
+			await host.stop();
+		}
+	});
+
+test("one shared startup failure consumes one restart and intake respects backoff", async () => {
+	const host = createSupervisor({
+		enabled: true,
+		maxRestarts: 1,
+		baseBackoffMs: 100,
+	});
+	const opening = Promise.withResolvers<void>();
+	host.register({
+		id: "shared",
+		async open(attempt) {
+			if (attempt === 1) {
+				await opening.promise;
+				throw new SupervisorChildLostError("lost", "startup");
+			}
+			return {
+				async receive() {
+					return { wakes: [], gaps: [] };
+				},
+				async dispatch() {
+					return { status: "idle" };
+				},
+				async next() {
+					return [];
+				},
+			};
+		},
+	});
+	await host.start();
+	try {
+		const intake = () =>
+			host.receive("shared", signedChange(1), new Uint8Array());
+		const first = intake();
+		opening.resolve();
+		await first;
+		await host.waitFor((s) => s.active === 0, 1000);
+		expect(host.snapshot().restarts).toBe(1);
+		expect(await intake()).toMatchObject({
+			status: "ignored",
+			reason: "backoff",
+		});
+		expect(host.snapshot().spawns).toBe(1);
+		await host.waitFor((s) => s.spawns === 2 && s.active === 0, 1000);
+	} finally {
+		await host.stop();
+	}
+});
+
+for (const first of ["dispatch", "intake"])
+	test(`concurrent loss with ${first} failing first preserves request recovery and a durable wake`, async () => {
+		const closed = Promise.withResolvers<void>();
+		const host = createSupervisor({
+			enabled: true,
+			baseBackoffMs: 10,
+			maxRestarts: 1,
+		});
+		const entered = Promise.withResolvers<void>(),
+			release = Promise.withResolvers<void>();
+		const modes: string[] = [];
+		host.register({
+			id: "both",
+			open: (attempt) => ({
+				async dispatch(_, mode) {
+					modes.push(String(mode));
+					if (attempt === 1 && mode === "request") {
+						entered.resolve();
+						await release.promise;
+						throw new SupervisorChildLostError("lost", "dispatch");
+					}
+					return { status: mode === "request" ? "complete" : "idle" };
+				},
+				async next() {
+					return [];
+				},
+				async receive() {
+					if (first === "dispatch") {
+						release.resolve();
+						await closed.promise;
+					}
+					throw new SupervisorChildLostError("lost", "receive");
+				},
+				async close() {
+					closed.resolve();
+					release.resolve();
+				},
+			}),
+		});
+		await host.start();
+		try {
+			await host.waitFor((s) => s.active === 0 && s.dispatches === 1, 1000);
+			const request = host.request("both");
+			await entered.promise;
+			await host.receive("both", signedChange(1), new Uint8Array());
+			expect(await Promise.race([request, Bun.sleep(1000)])).toMatchObject({
+				status: "complete",
+			});
+			await host.waitFor((s) => s.active === 0 && s.dispatches === 4, 1000);
+			expect(modes).toEqual(["wake", "request", "request", "wake"]);
+			expect(host.snapshot().restarts).toBe(1);
+		} finally {
+			release.resolve();
+			await host.stop();
+		}
+	});
+
+test("lease clock margin does not consume a second restart", async () => {
+	const host = createSupervisor({
+		enabled: true,
+		baseBackoffMs: 5,
+		maxRestarts: 1,
+	});
+	let attempts = 0;
+	host.register({
+		id: "lease",
+		open: () => ({
+			async dispatch() {
+				attempts++;
+				if (attempts === 1)
+					throw new SupervisorChildLostError("lost", "dispatch");
+				return { status: attempts === 2 ? "idle" : "complete" };
+			},
+			async next() {
+				return [];
+			},
+			async nextRecoveryAt() {
+				return new Date(Date.now() + 30);
+			},
+		}),
+	});
+	await host.start();
+	try {
+		const done = await host.waitFor(
+			(s) => s.active === 0 && s.dispatches === 3,
+			1000,
+		);
+		expect(done.restarts).toBe(1);
+		expect(done.spawns).toBe(2);
+	} finally {
+		await host.stop();
+	}
+});
+
+for (const fault of ["timeout", "malformed"])
+	test(`discard child stream after ${fault}`, async () => {
+		const dir = mkdtempSync(join(tmpdir(), "supervisor-wire-"));
+		try {
+			const entry = join(dir, "child.ts");
+			writeFileSync(
+				entry,
+				`console.log(JSON.stringify({ready:true,pid:process.pid}));for await(const line of console){if(JSON.parse(line).op==="shutdown")break;${fault === "timeout" ? "await Bun.sleep(150);console.log(JSON.stringify({ok:true,result:[]}));" : 'console.log("bad frame");'}}`,
+			);
+			const session = await spawnSupervisorChild({
+				entry,
+				env: {},
+				requestTimeoutMs: 50,
+			});
+			try {
+				await expect(session.next()).rejects.toThrow(SupervisorChildLostError);
+				expect(() => process.kill(session.pid, 0)).toThrow();
+				await expect(session.next()).rejects.toThrow(SupervisorChildLostError);
+			} finally {
+				await session.close?.();
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+test("a timer beyond the platform delay limit stays idle", async () => {
+	const host = createSupervisor({ enabled: true, maxCycles: 8 });
+	const at = new Date(Date.now() + 30 * 86400000);
+	host.register({
+		id: "future",
+		open: () => ({
+			async dispatch() {
+				return { status: "idle" };
+			},
+			async next() {
+				return [
+					{
+						id: "later",
+						at,
+						expiresAt: new Date(at.getTime() + 60000),
+						reason: "future",
+					},
+				];
+			},
+		}),
+	});
+	await host.start();
+	try {
+		await host.waitFor((s) => s.dispatches === 1 && s.active === 0, 1000);
+		await Bun.sleep(60);
+		expect(host.snapshot()).toMatchObject({
+			status: "running",
+			dispatches: 1,
+			timerWakes: 0,
+		});
+		expect(host.snapshot().cycles).toBeLessThan(4);
+	} finally {
+		await host.stop();
+	}
+});
+
+test("request backoff drains queued callers without a third request turn", async () => {
+	const host = createSupervisor({ enabled: true, baseBackoffMs: 50 });
+	let requests = 0;
+	host.register({
+		id: "batch",
+		open: () => ({
+			async dispatch(_, mode) {
+				if (mode !== "request") return { status: "idle" };
+				requests++;
+				return { status: requests === 1 ? "unavailable" : "complete" };
+			},
+			async next() {
+				return [];
+			},
+		}),
+	});
+	await host.start();
+	try {
+		await host.waitFor((s) => s.active === 0 && s.dispatches === 1, 1000);
+		const first = host.request("batch");
+		await host.waitFor(
+			(s) => s.mandates.batch.state === "backoff" && s.active === 0,
+			1000,
+		);
+		const results = await Promise.all([first, host.request("batch")]);
+		expect(results.map((r) => r.status)).toEqual(["complete", "complete"]);
+		await host.waitFor((s) => s.active === 0, 1000);
+		await Bun.sleep(20);
+		expect(requests).toBe(2);
+	} finally {
+		await host.stop();
+	}
+});

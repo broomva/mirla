@@ -179,7 +179,7 @@ type InternalMandate = {
 	pendingWake: boolean;
 	pendingRequest: boolean;
 	requestWaiters: PendingRequest[];
-	recoveryMode: "wake" | "request";
+	recoveryMode: "wake" | "request" | "inspect";
 	leaseRetryCount: number;
 	nextTimerAt: Date | null;
 	nextRetryAt: Date | null;
@@ -475,10 +475,21 @@ export function createSupervisor(options: SupervisorOptions) {
 	async function scheduleBackoff(
 		m: InternalMandate,
 		kind: "child_lost" | "unavailable",
-		mode: "wake" | "request",
+		mode: "wake" | "request" | "inspect",
 		reason: string,
 	) {
-		if (m.state === "cancelled" || status !== "running") return;
+		if (
+			m.shutdown ||
+			status !== "running" ||
+			(m.state !== "idle" && m.state !== "running")
+		)
+			return;
+		// Claim this failure before yielding. Intake and dispatch can share a lost child.
+		m.state = "backoff";
+		m.nextRetryAt = null;
+		m.recoveryMode = mode;
+		if (kind === "child_lost") await closeSession(m);
+		if (m.shutdown || status !== "running" || stateOf(m) !== "backoff") return;
 		m.consecutiveFailures++;
 		if (kind === "child_lost") m.restarts++;
 		else m.providerRetries++;
@@ -505,16 +516,14 @@ export function createSupervisor(options: SupervisorOptions) {
 		);
 		const nowMs = clock().getTime();
 		let targetMs = nowMs + exp;
-		const leaseEnd = await probeRecoveryAt(m);
-		if (m.shutdown || status !== "running") return;
+		const leaseEnd = mode === "inspect" ? null : await probeRecoveryAt(m);
+		if (m.shutdown || status !== "running" || stateOf(m) !== "backoff") return;
 		if (leaseEnd && leaseEnd.getTime() > nowMs) {
 			targetMs = Math.max(targetMs, leaseEnd.getTime() + timerMarginMs);
 		}
 		const delayMs = Math.max(1, targetMs - nowMs);
 		m.backoffWaits.push(delayMs);
-		m.recoveryMode = mode;
 		m.nextRetryAt = new Date(targetMs);
-		m.state = "backoff";
 		m.lastStatus = kind;
 		emit({
 			type: "backoff",
@@ -525,24 +534,6 @@ export function createSupervisor(options: SupervisorOptions) {
 			attempt: m.consecutiveFailures,
 		});
 		nudge();
-	}
-
-	async function refreshTimers(m: InternalMandate, session: SupervisorSession) {
-		try {
-			const items = await session.next();
-			if (!m.shutdown) m.nextTimerAt = earliestTimer(items);
-		} catch (error) {
-			if (error instanceof ExecutionDenied) {
-				parkStaleAuthority(m, error.message);
-				return;
-			}
-			if (error instanceof SupervisorChildLostError) {
-				await closeSession(m);
-				return;
-			}
-			if (error instanceof ProviderUnavailableError) return;
-			// Non-fatal timer inspection failure leaves existing schedule unchanged.
-		}
 	}
 
 	function nextModeFor(m: InternalMandate, nowMs: number) {
@@ -577,7 +568,7 @@ export function createSupervisor(options: SupervisorOptions) {
 
 	async function executeMandate(
 		m: InternalMandate,
-		mode: "wake" | "request",
+		mode: "wake" | "request" | "inspect",
 		trigger: "startup" | "wake" | "request" | "timer" | "backoff",
 	) {
 		const controller = new AbortController();
@@ -589,10 +580,11 @@ export function createSupervisor(options: SupervisorOptions) {
 
 		m.controller = controller;
 		m.state = "running";
+		m.recoveryMode = mode;
 		const requestCount = mode === "request" ? m.requestWaiters.length : 0;
 		if (trigger === "startup") m.startupDone = true;
 		if (mode === "wake") m.pendingWake = false;
-		if (trigger === "request") m.pendingRequest = false;
+		if (mode === "request") m.pendingRequest = false;
 		if (trigger === "timer") {
 			m.timerWakes++;
 			m.nextTimerAt = null;
@@ -600,64 +592,71 @@ export function createSupervisor(options: SupervisorOptions) {
 		if (trigger === "backoff") m.nextRetryAt = null;
 
 		active++;
-		emit({ type: "dispatch_start", mandateId: m.spec.id, reason: trigger });
+		if (mode !== "inspect")
+			emit({ type: "dispatch_start", mandateId: m.spec.id, reason: trigger });
 
 		let activeSession: SupervisorSession | null = null;
 		try {
 			const session = await ensureSession(m, controller.signal);
 			activeSession = session;
-			m.dispatches++;
-			const result = await session.dispatch(controller.signal, mode);
-			m.lastStatus = result.status;
-
-			if (stateOf(m) !== "running" || controller.signal.aborted) {
-				if (stateOf(m) === "cancelled")
-					settleWaiters(m, { status: "cancelled" }, requestCount);
+			if (
+				controller.signal.aborted ||
+				m.session !== session ||
+				stateOf(m) !== "running"
+			)
 				return;
-			}
+			if (mode !== "inspect") {
+				m.dispatches++;
+				const result = await session.dispatch(controller.signal, mode);
+				m.lastStatus = result.status;
 
-			if (isStaleAuthorityStatus(result.status)) {
-				await closeSession(m);
-				parkStaleAuthority(m, result.reason ?? result.status);
-				return;
-			}
-
-			if (isUncertainStatus(result.status)) {
-				parkUncertain(m, result);
-				return;
-			}
-
-			if (isUnavailableStatus(result.status)) {
-				await scheduleBackoff(
-					m,
-					"unavailable",
-					mode,
-					result.reason ?? "Provider unavailable",
-				);
-				return;
-			}
-
-			// If recovery woke slightly before DB clock_timestamp() crossed lease_end,
-			// wait once until the exact lease expiry instead of dropping recovery.
-			if (trigger === "backoff" && result.status === "idle") {
-				const leaseEnd = await probeRecoveryAt(m);
-				if (m.shutdown || status !== "running") return;
-				if (
-					leaseEnd &&
-					leaseEnd.getTime() > clock().getTime() &&
-					m.leaseRetryCount < 1
-				) {
-					m.leaseRetryCount++;
-					await scheduleBackoff(m, "child_lost", mode, "Lease still active");
+				if (stateOf(m) !== "running" || controller.signal.aborted) {
+					if (stateOf(m) === "cancelled")
+						settleWaiters(m, { status: "cancelled" }, requestCount);
 					return;
 				}
-			}
 
-			m.consecutiveFailures = 0;
-			m.leaseRetryCount = 0;
-			m.state = "idle";
-			await refreshTimers(m, session);
-			if (m.state === "idle" && !m.shutdown) {
+				if (isStaleAuthorityStatus(result.status)) {
+					await closeSession(m);
+					parkStaleAuthority(m, result.reason ?? result.status);
+					return;
+				}
+
+				if (isUncertainStatus(result.status)) {
+					parkUncertain(m, result);
+					return;
+				}
+
+				if (isUnavailableStatus(result.status)) {
+					await scheduleBackoff(
+						m,
+						"unavailable",
+						mode,
+						result.reason ?? "Provider unavailable",
+					);
+					return;
+				}
+
+				// If recovery woke slightly before DB clock_timestamp() crossed lease_end,
+				// wait once until the exact lease expiry instead of dropping recovery.
+				if (trigger === "backoff" && result.status === "idle") {
+					const leaseEnd = await probeRecoveryAt(m);
+					if (m.shutdown || status !== "running" || stateOf(m) !== "running")
+						return;
+					if (
+						leaseEnd &&
+						leaseEnd.getTime() > clock().getTime() &&
+						m.leaseRetryCount < 1
+					) {
+						m.leaseRetryCount++;
+						m.state = "backoff";
+						m.nextRetryAt = new Date(leaseEnd.getTime() + timerMarginMs);
+						nudge();
+						return;
+					}
+				}
+
+				// The dispatch is settled. Retry only the timer read if its child disappears.
 				settleWaiters(m, result, requestCount);
 				emit({
 					type: "dispatch_done",
@@ -665,7 +664,16 @@ export function createSupervisor(options: SupervisorOptions) {
 					status: result.status,
 					reason: trigger,
 				});
+				m.consecutiveFailures = 0;
+				m.leaseRetryCount = 0;
+				m.recoveryMode = "inspect";
 			}
+			const items = await session.next();
+			if (m.shutdown || m.session !== session || stateOf(m) !== "running")
+				return;
+			m.nextTimerAt = earliestTimer(items);
+			m.consecutiveFailures = 0;
+			m.state = "idle";
 		} catch (error) {
 			if (stateOf(m) === "cancelled" || status !== "running") {
 				settleWaiters(
@@ -675,27 +683,34 @@ export function createSupervisor(options: SupervisorOptions) {
 				);
 				return;
 			}
+			if (
+				stateOf(m) !== "running" ||
+				(activeSession && m.session !== activeSession)
+			)
+				return;
 			if (error instanceof ExecutionDenied) {
 				await closeSession(m);
 				parkStaleAuthority(m, error.message);
 				return;
 			}
 			if (error instanceof SupervisorChildLostError) {
-				if (activeSession && m.session !== activeSession) return;
-				await closeSession(m);
-				await scheduleBackoff(m, "child_lost", mode, error.message);
+				await scheduleBackoff(m, "child_lost", m.recoveryMode, error.message);
 				return;
 			}
 			if (error instanceof ProviderUnavailableError) {
-				await scheduleBackoff(m, "unavailable", mode, error.message);
+				await scheduleBackoff(m, "unavailable", m.recoveryMode, error.message);
 				return;
 			}
 			// Unexpected fatal error parks the mandate without busy-looping.
-			await closeSession(m);
 			m.state = "exhausted";
+			m.pendingWake = false;
+			m.pendingRequest = false;
+			m.nextTimerAt = null;
+			m.nextRetryAt = null;
 			m.lastStatus = "error";
 			const reason = error instanceof Error ? error.message : String(error);
-			settleWaiters(m, { status: "error", reason }, requestCount);
+			settleWaiters(m, { status: "error", reason });
+			await closeSession(m);
 			emit({
 				type: "exhausted",
 				mandateId: m.spec.id,
@@ -726,6 +741,7 @@ export function createSupervisor(options: SupervisorOptions) {
 		let earliest: number | null = null;
 		for (const m of mandates.values()) {
 			if (
+				m.inFlight ||
 				m.state === "running" ||
 				m.state === "cancelled" ||
 				m.state === "stale_authority" ||
@@ -748,7 +764,8 @@ export function createSupervisor(options: SupervisorOptions) {
 	function waitForNextEvent(delayMs: number | null): Promise<void> {
 		return new Promise((resolve) => {
 			wakeResolver = resolve;
-			if (delayMs !== null) {
+			// The host stops independently. Longer waits can overflow platform timers.
+			if (delayMs !== null && delayMs <= maxDurationMs) {
 				wakeTimer = setTimeout(() => {
 					wakeTimer = null;
 					const done = wakeResolver;
@@ -873,6 +890,7 @@ export function createSupervisor(options: SupervisorOptions) {
 		if (status !== "running") throw Error("Supervisor is not running");
 		const m = requireMandate(mandateId);
 		if (
+			m.state === "backoff" ||
 			m.state === "cancelled" ||
 			m.state === "stale_authority" ||
 			m.state === "uncertain" ||
@@ -910,10 +928,24 @@ export function createSupervisor(options: SupervisorOptions) {
 					return { status: "denied", wakes: [], gaps: [] };
 				}
 				if (error instanceof SupervisorChildLostError) {
+					// Dispatch may already have claimed the loss and detached this session.
+					// Drain possibly committed intake without changing the request retry mode.
+					if (
+						activeSession &&
+						!m.shutdown &&
+						["running", "backoff", "idle"].includes(m.state) &&
+						m.recoveryMode !== "wake"
+					) {
+						m.pendingWake = true;
+						nudge();
+					}
 					if (!activeSession || m.session === activeSession) {
-						await closeSession(m);
-						// Post-intake child loss: schedule autonomous startup recovery.
-						await scheduleBackoff(m, "child_lost", "wake", error.message);
+						await scheduleBackoff(
+							m,
+							"child_lost",
+							m.state === "running" ? m.recoveryMode : "wake",
+							error.message,
+						);
 					}
 					return { status: "child_lost", wakes: [], gaps: [] };
 				}
