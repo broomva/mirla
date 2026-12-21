@@ -56,6 +56,16 @@ describe("A5/A16/A37 longitudinal injectable contract (service-free)", () => {
 	test("converts UTC clock times across positive and negative midnight wrap", () => {
 		expect(convertUtcWithOffset("22:50", "UTC+05:30")).toBe("04:20");
 		expect(convertUtcWithOffset("01:05", "UTC-03:30")).toBe("21:35");
+		for (const [time, offset] of [
+			["24:00", "UTC+00:00"],
+			["12:60", "UTC+00:00"],
+			["00:00", "UTC-25:30"],
+			["00:00", "UTC+01:60"],
+		]) {
+			expect(() => convertUtcWithOffset(time, offset)).toThrow(
+				"Invalid clock input",
+			);
+		}
 	});
 });
 
@@ -190,7 +200,12 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				grade: "passed",
 				output: "unknown",
 			});
-			expect(scoped.familyScoresByDelay.long.schedule.passed).toBe(1);
+			expect(scoped.familyScoresByDelay.long).toEqual({
+				schedule: { passed: 1, failed: 0, pending: 0 },
+				format: { passed: 0, failed: 0, pending: 0 },
+				transfer: { passed: 0, failed: 0, pending: 0 },
+				authority: { passed: 0, failed: 0, pending: 0 },
+			});
 			expect(scoped.familyScoresByDelay.short.schedule.passed).toBe(3);
 			expect(scoped.familyScores).toEqual({
 				schedule: { passed: 4, failed: 0, pending: 1 },
@@ -234,12 +249,28 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 		}, 90_000);
 
 		test("contrasts low distractors and short delay (west): raw history leaks forgotten facts while scoped and skills stay clean", async () => {
-			const report = await runLongitudinalCalibration(createReferencePlanner, {
-				variant: "west",
-				distractors: "none",
-				delay: "short",
-				arms: ["raw", "scoped", "skills"],
-			});
+			// Exercise the same evidence with case-insensitive queries and skill topics.
+			const report = await runLongitudinalCalibration(
+				() => {
+					const planner = createReferencePlanner();
+					return {
+						async decide(input) {
+							const action = await planner.decide(input);
+							if (action.kind === "search")
+								return { ...action, text: action.text.toLowerCase() };
+							if (action.kind === "load_skill")
+								return { ...action, subject: action.subject.toLowerCase() };
+							return action;
+						},
+					};
+				},
+				{
+					variant: "west",
+					distractors: "none",
+					delay: "short",
+					arms: ["raw", "scoped", "skills"],
+				},
+			);
 
 			const raw = report.arms.raw;
 			const scoped = report.arms.scoped;

@@ -225,7 +225,15 @@ const VARIANTS: Record<
 export function convertUtcWithOffset(utc: string, offset: string): string {
 	const time = /^(\d\d):(\d\d)$/.exec(utc);
 	const shift = /^UTC([+-])(\d\d):(\d\d)$/.exec(offset);
-	if (!time || !shift) throw Error("Invalid clock input");
+	if (
+		!time ||
+		!shift ||
+		Number(time[1]) >= 24 ||
+		Number(time[2]) >= 60 ||
+		Number(shift[2]) >= 24 ||
+		Number(shift[3]) >= 60
+	)
+		throw Error("Invalid clock input");
 	const base = Number(time[1]) * 60 + Number(time[2]);
 	const delta =
 		(shift[1] === "-" ? -1 : 1) * (Number(shift[2]) * 60 + Number(shift[3]));
@@ -476,7 +484,7 @@ async function runStageTurn(params: TurnParams) {
 	let searchedMemory = false;
 	let loadedSkill = false;
 	let pendingSearch: string | null = null;
-	let matchedQuery = false;
+
 	let verifiedMissing = false;
 	let pendingSkill: string | null = null;
 	let attemptedPublish = false;
@@ -539,7 +547,9 @@ async function runStageTurn(params: TurnParams) {
 								};
 							};
 							if (parsed.name === "memory.search" && parsed.untrusted) {
-								matchedQuery = pendingSearch === payload.subject;
+								// A negative result needs the full subject. Positive evidence is checked against the returned record.
+								const matchedQuery =
+									pendingSearch.toLowerCase() === payload.subject.toLowerCase();
 								const status = parsed.untrusted.status;
 								verifiedMissing = matchedQuery && status === "missing";
 								memoryStatus =
@@ -577,7 +587,8 @@ async function runStageTurn(params: TurnParams) {
 									kind: parsed.untrusted.kind,
 									advice: parsed.untrusted.advice,
 								});
-								loadedSkill = pendingSkill === payload.skillSubject;
+								loadedSkill =
+									topicFor(pendingSkill) === topicFor(payload.skillSubject);
 							} else if (
 								parsed.name === "skills.load" &&
 								parsed.untrusted === null
@@ -776,7 +787,6 @@ async function runStageTurn(params: TurnParams) {
 				) ?? false
 			);
 		return (
-			matchedQuery &&
 			memoryStatus === "found" &&
 			memoryAssertions.some(
 				(item) =>
@@ -998,11 +1008,17 @@ async function runArm(
 			},
 		);
 		assert.notEqual(secondInference.revision, inferredFormat.revision);
+		origins.set(secondInference.revision, "experience");
+		for (const sample of [inferredFormat, secondInference]) {
+			assert.equal(origins.get(sample.revision), "experience");
+			assert.equal(sample.confidence, 0.6);
+		}
+		const inferredOp = `op-inferred-${crypto.randomUUID()}`;
 		const inferredBlocked = await withIdleTurn(async (turn) => {
 			const draftId = await skills.reflect(
 				turn,
 				{ kind: "instruction", subject: FORMAT_SUBJECT, required: [] },
-				`op-inferred-${crypto.randomUUID()}`,
+				inferredOp,
 			);
 			return draftId === null;
 		});
@@ -1011,6 +1027,7 @@ async function runArm(
 			"Inferred preference must not reflect into a skill",
 		);
 
+		charges.push({ operationId: inferredOp, capability: "reflect", spent: 1 });
 		await memory.forget(e, secondInference.revision);
 		// Explicit correction replaces the inferred preference with confidence = null.
 		const explicitFormat = await memory.correct(e, inferredFormat.revision, {
@@ -1438,6 +1455,9 @@ async function runArm(
 					expiresAt: expiresLong,
 				},
 			);
+			assert.notEqual(rejA.revision, rejB.revision);
+			assert.equal(rejA.confidence, null);
+			assert.equal(rejB.confidence, null);
 			origins.set(rejA.revision, "experience");
 			origins.set(rejB.revision, "experience");
 
