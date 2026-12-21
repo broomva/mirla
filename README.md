@@ -20,6 +20,8 @@ Start with Mirla alone. When a responsibility needs its own history, you can [cr
 
 ## Development
 
+For local debugging, [inspect worker events and compare them with billing receipts](packages/observability/README.md#opt-in-evlog-wide-events). Tracing is opt-in and excludes prompts and responses.
+
 Use Bun 1.4.5. No provider account or live credentials are required for the baseline checks.
 
 For optional local verification, start from [the environment example](.env.example). Keep local values in the ignored `.env` file with owner-only read and write permissions (mode `0600`). Preserve existing settings and never put credentials in the tracked example. Use a short-lived development token from the intended Vercel project for AI Gateway. Keep provider credentials in BYOK. Refresh expired tokens before a live run. Configuration alone never authorizes spend, messaging or deployment.

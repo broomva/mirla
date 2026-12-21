@@ -12,6 +12,7 @@
 		"@mirla/delivery": "workspace:*",
 		"@mirla/identity": "workspace:*",
 		"@mirla/memory": "workspace:*",
+		"@mirla/observability": "workspace:*",
 		"@mirla/runtime": "workspace:*"
 	},
 	"devDependencies": {

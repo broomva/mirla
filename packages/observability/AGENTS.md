@@ -2,6 +2,8 @@
 
 Follow the [receipt contract](README.md) from [usage recording](index.ts) to [billing](../billing/AGENTS.md). Keep replay keys server-side and raw capture off by default. Keep audit access separate from worker access.
 
-Use synthetic receipts in the [replay tests](index.test.ts). Deliver a receipt twice, then change its usage under the same identifier. Check both the recorded charge and the conflict outcome.
+For opt-in local worker wide events, follow [evlog wide events](README.md#opt-in-evlog-wide-events) in [evlog.ts](evlog.ts). Emit allowlisted metadata only, keep network drains disallowed, mark unobserved cache/usage/evidence as unknown and ensure sink failures never alter worker outcomes or billing charges.
+
+Use synthetic receipts in the [replay tests](index.test.ts) and [evlog tests](evlog.test.ts). Deliver a receipt twice, then change its usage under the same identifier. Check both the recorded charge and the conflict outcome. Inject a failing sink, hostile credential strings and missing evidence to verify zero leakage and unchanged billing. Reconfigure the host logger between writes and verify neither sink sees the other’s events. A stalled write retains its slot in the [bounded telemetry limit](trace-limit.ts) until settlement.
 
 From the [repository root](../../AGENTS.md) run `bun run check packages/observability`.
