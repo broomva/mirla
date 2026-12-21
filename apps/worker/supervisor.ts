@@ -414,7 +414,7 @@ export function createSupervisor(options: SupervisorOptions) {
 		m.spawns++;
 		const attempt = m.spawns;
 		const opened = await m.spec.open(attempt, signal);
-		if (signal.aborted || m.state === "cancelled" || status !== "running") {
+		if (signal.aborted || isTerminal(m) || status !== "running") {
 			try {
 				await opened.close?.(shutdownTimeoutMs);
 			} catch {
@@ -427,7 +427,7 @@ export function createSupervisor(options: SupervisorOptions) {
 		return opened;
 	}
 
-	function parkStaleAuthority(m: InternalMandate, reason: string) {
+	async function parkStaleAuthority(m: InternalMandate, reason: string) {
 		if (m.shutdown || status !== "running") return;
 		m.state = "stale_authority";
 		m.pendingWake = false;
@@ -442,6 +442,7 @@ export function createSupervisor(options: SupervisorOptions) {
 			status: "denied",
 			reason,
 		});
+		await closeSession(m);
 	}
 
 	function parkUncertain(m: InternalMandate, result: SupervisorDispatchResult) {
@@ -620,8 +621,7 @@ export function createSupervisor(options: SupervisorOptions) {
 
 				m.lastStatus = result.status;
 				if (isStaleAuthorityStatus(result.status)) {
-					await closeSession(m);
-					parkStaleAuthority(m, result.reason ?? result.status);
+					await parkStaleAuthority(m, result.reason ?? result.status);
 					return;
 				}
 
@@ -693,8 +693,7 @@ export function createSupervisor(options: SupervisorOptions) {
 			)
 				return;
 			if (error instanceof ExecutionDenied) {
-				await closeSession(m);
-				parkStaleAuthority(m, error.message);
+				await parkStaleAuthority(m, error.message);
 				return;
 			}
 			if (error instanceof SupervisorChildLostError) {
@@ -924,8 +923,7 @@ export function createSupervisor(options: SupervisorOptions) {
 				if (m.shutdown || isTerminal(m))
 					return { status: "ignored", reason: m.state, wakes: [], gaps: [] };
 				if (error instanceof ExecutionDenied) {
-					await closeSession(m);
-					parkStaleAuthority(m, error.message);
+					await parkStaleAuthority(m, error.message);
 					return { status: "denied", wakes: [], gaps: [] };
 				}
 				if (error instanceof SupervisorChildLostError) {
@@ -978,13 +976,7 @@ export function createSupervisor(options: SupervisorOptions) {
 		if (!enabled) throw Error("Supervisor is disabled");
 		if (status !== "running") throw Error("Supervisor is not running");
 		const m = requireMandate(mandateId);
-		if (
-			m.state === "cancelled" ||
-			m.state === "stale_authority" ||
-			m.state === "uncertain" ||
-			m.state === "exhausted" ||
-			m.state === "stopped"
-		) {
+		if (isTerminal(m)) {
 			return { status: m.state };
 		}
 		return new Promise<SupervisorDispatchResult>((resolve, reject) => {

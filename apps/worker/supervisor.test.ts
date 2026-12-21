@@ -1434,3 +1434,69 @@ for (const status of ["unavailable", "uncertain"] as const)
 			await host.stop();
 		}
 	});
+
+for (const denial of ["result", "dispatch", "intake"])
+	test(`authority denial from ${denial} parks before asynchronous close`, async () => {
+		const entered = Promise.withResolvers<void>(),
+			closing = Promise.withResolvers<void>(),
+			finish = Promise.withResolvers<void>(),
+			late = Promise.withResolvers<void>();
+		let closes = 0;
+		const host = createSupervisor({ enabled: true });
+		host.register({
+			id: "grant",
+			open: () => ({
+				async dispatch() {
+					if (denial === "intake") return { status: "idle" };
+					await entered.promise;
+					if (denial === "dispatch") throw new ExecutionDenied("expired");
+					return { status: "denied" };
+				},
+				async receive(change) {
+					if (change.version === 2) throw new ExecutionDenied("expired");
+					entered.resolve();
+					await late.promise;
+					return { wakes: ["late"], gaps: [] };
+				},
+				async next() {
+					return [];
+				},
+				async close() {
+					closes++;
+					closing.resolve();
+					await finish.promise;
+				},
+			}),
+		});
+		await host.start();
+		try {
+			if (denial === "intake")
+				await host.waitFor((s) => s.active === 0 && s.dispatches === 1, 1000);
+			const receive = (version: number) =>
+				host.receive("grant", signedChange(version), new Uint8Array());
+			const pending = receive(1);
+			await entered.promise;
+			const denied = denial === "intake" ? receive(2) : null;
+			await closing.promise;
+			late.resolve();
+			const next = receive(3);
+			const request = host.request("grant");
+			const results = await Promise.all([pending, next]);
+			expect(results.map((r) => r.status)).toEqual(["ignored", "ignored"]);
+			expect((await request).status).toBe("stale_authority");
+			expect(host.snapshot().mandates.grant).toMatchObject({
+				state: "stale_authority",
+				wakes: 0,
+				spawns: 1,
+				dispatches: 1,
+			});
+			finish.resolve();
+			if (denied) expect((await denied).status).toBe("denied");
+			await host.waitFor((s) => s.active === 0, 1000);
+			expect(closes).toBe(1);
+		} finally {
+			finish.resolve();
+			late.resolve();
+			await host.stop();
+		}
+	});
