@@ -321,6 +321,7 @@ describe("PA-11/12 opt-in evlog allowlist and local sinks", () => {
 		});
 		expect(sanitizeOpaqueId("ai-gateway/v1")).toBe("ai-gateway/v1");
 		expect(sanitizeOpaqueId("sk-12345")).toBeNull();
+		expect(sanitizeOpaqueId("provider/sk-synthetic")).toBeNull();
 		for (const path of ["/private", "/etc/passwd", "dir/file/other", "dir/"])
 			expect(sanitizeOpaqueId(path)).toBeNull();
 		const partial = sanitizeWorkerTrace({} as WorkerTracePayload);
@@ -562,6 +563,37 @@ describe.skipIf(!socket)(
 					maximum: 1,
 				});
 				await ledger.cancel(principal);
+				for (const [effectStatus, reportedActual, mismatch] of [
+					["cancelled", null, false],
+					["cancelled", 0, false],
+					["verified", null, true],
+					["cancelled", 1, true],
+				] as const) {
+					const event = structuredClone(reopened[0]);
+					event.effects.operations = [
+						{
+							...event.effects.operations[0],
+							operationId: "op-cancelled",
+							ledgerState: "cancelled",
+							ledgerSpent: null,
+							ledgerHeld: 0,
+							evidencePresent: false,
+							effectStatus,
+							reportedActual,
+						},
+					];
+					const checked = await reconcileTracesWithLedger(db, principal, [
+						event,
+					]);
+					expect(checked.mismatches.map((row) => row.operationId)).toEqual(
+						mismatch ? ["op-cancelled"] : [],
+					);
+					expect(
+						checked.unknownUsage.some(
+							(row) => row.operationId === "op-cancelled",
+						),
+					).toBe(false);
+				}
 				const foreign = ["personId", "workspaceId", "goalId"].map((field) => ({
 					...reopened[0],
 					lineage: { ...reopened[0].lineage, [field]: "other" },

@@ -511,7 +511,7 @@ export function sanitizeOpaqueId(value: unknown): string | null {
 	if (typeof value !== "string") return null;
 	if (!OPAQUE_ID.test(value)) return null;
 	if (value.includes("//") || value.includes("..")) return null;
-	if (SECRET_PREFIX.test(value)) return null;
+	if (value.split("/").some((part) => SECRET_PREFIX.test(part))) return null;
 	return value;
 }
 
@@ -1123,9 +1123,13 @@ export async function reconcileTracesWithLedger(
 		}
 		const chargeMatches =
 			!row.invalid &&
-			(row.state !== "settled" ||
-				traceOp.reportedActual === null ||
-				traceOp.reportedActual === row.spent);
+			(row.state === "cancelled"
+				? traceOp.effectStatus === "cancelled" &&
+					(traceOp.reportedActual === null || traceOp.reportedActual === 0)
+				: traceOp.effectStatus !== "cancelled" &&
+					(row.state !== "settled" ||
+						traceOp.reportedActual === null ||
+						traceOp.reportedActual === row.spent));
 		const entry: ReconciledOperation = {
 			operationId,
 			parentId: row.parentId,

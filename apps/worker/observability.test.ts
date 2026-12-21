@@ -529,6 +529,43 @@ describe.skipIf(!socket)("PA-11/12 worker opt-in evlog observability", () => {
 			expect(reconciled.unknownUsage).toEqual([]);
 			expect(reconciled.totals.settledSpent).toBe(10); // 3 + 2 + 4 + 1
 			expect(reconciled.totals.held).toBe(0);
+			// Reuse a real settled ID across each mismatched principal dimension.
+			for (const field of ["personId", "workspaceId", "goalId"] as const) {
+				const isolated = createLocalTraceSink({
+					enabled: true,
+					sink: { kind: "memory" },
+				});
+				const observer = beginWorkerTrace(isolated, {
+					mode: "request",
+					execution: { ...direct, [field]: "unrelated" },
+					source: null,
+					clock: () => now,
+				});
+				if (!observer) throw Error("Expected observer");
+				const runtime = observer.wrapRuntime({
+					tools: new Map(),
+					delivery: { maximum: 1 },
+					model: {
+						async *stream() {
+							yield* [];
+							return { actual: 1, decision: { kind: "yield" } };
+						},
+					},
+				} as unknown as Runtime);
+				await runtime.model
+					.stream({} as Context, {
+						id: trace.lineage.operationIds[0],
+						maximum: 10,
+						signal,
+						async guard() {},
+					})
+					.next();
+				await observer.finish({ status: "waiting", db });
+				const [other] = await isolated.read();
+				expect(other.effects.ledgerReadStatus).toBe("verified");
+				expect(other.effects.operations[0].ledgerSpent).toBeNull();
+				expect(other.effects.operations[0].evidencePresent).toBeNull();
+			}
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

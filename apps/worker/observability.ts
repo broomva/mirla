@@ -771,6 +771,9 @@ export function beginWorkerTrace(
 								FROM billing_usage b
 								LEFT JOIN commitment_effect f USING (operation_id)
 								WHERE b.operation_id IN ${db(observedIds)}
+								  AND b.person_id = ${init.execution.personId}
+								  AND b.workspace_id = ${init.execution.workspaceId}
+								  AND b.goal_id = ${init.execution.goalId}
 								ORDER BY b.operation_id`;
 							for (const row of rows) {
 								ledgerByOp.set(row.operationId, row);
