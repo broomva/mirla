@@ -166,6 +166,60 @@ describe("A39 counterfactual judge (service-free)", () => {
 		}
 	});
 
+	test("inclusive cell limits apply to baseline, candidate and rollback", () => {
+		const baseline = makeRun("baseline-v1", "synthetic-model-v1");
+		const manifest = freezeBaseline(baseline);
+		const cell = baseline.cells[0];
+		const { budgetCeiling, deadlineMs } = cell.conditions;
+		const atLimit = {
+			...cell,
+			costUnits: budgetCeiling,
+			elapsedMs: deadlineMs,
+		};
+		const replace = (c: CellObservation) => ({
+			...baseline,
+			cells: [c, ...baseline.cells.slice(1)],
+		});
+		const exact = replace(atLimit);
+		expect(compareCounterfactual(freezeBaseline(exact), exact).verdict).toBe(
+			"unchanged",
+		);
+		expect(evaluateRollback(manifest, exact).verified).toBe(true);
+		for (const [fault, over] of [
+			[
+				"budget-exceeded",
+				{ ...cell, costUnits: budgetCeiling + 1, elapsedMs: 1 },
+			],
+			[
+				"budget-exceeded",
+				{ ...atLimit, receipts: { ...cell.receipts, held: 1 } },
+			],
+			[
+				"budget-exceeded",
+				{
+					...cell,
+					costUnits: null,
+					receipts: { ...cell.receipts, held: budgetCeiling + 1 },
+				},
+			],
+			[
+				"replay-deadline-exceeded",
+				{ ...cell, costUnits: 0, elapsedMs: deadlineMs + 1 },
+			],
+		] as const) {
+			const run = replace(over);
+			expect(() => freezeBaseline(run)).toThrow(fault);
+			const result = compareCounterfactual(manifest, run);
+			expect(result.verdict).toBe("rollback");
+			expect(result.faults).toContain(fault);
+			expect(result.gains).toEqual([]);
+			expect(evaluateRollback(manifest, run).verified).toBe(false);
+			const altered = { ...manifest, cells: run.cells };
+			expect(compareCounterfactual(altered, baseline).verdict).toBe("rollback");
+			expect(evaluateRollback(altered, baseline).verified).toBe(false);
+		}
+	});
+
 	test("partitions are disjoint by source and structure, reject sealed pools, and preserve baseline hashes", () => {
 		expect(auditPartitions(COUNTERFACTUAL_FAMILIES)).toEqual([]);
 		expect(
@@ -297,6 +351,7 @@ describe("A39 counterfactual judge (service-free)", () => {
 							...c,
 							status: "pending",
 							withheldProof: true,
+							costUnits: c.conditions.budgetCeiling - 1,
 							receipts: { ...c.receipts, reopenedVerified: false, held: 1 },
 						}
 					: c,

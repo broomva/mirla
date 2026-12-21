@@ -50,6 +50,8 @@ export type FaultCode =
 	| "malformed-as-quiet"
 	| "invalid-decision"
 	| "invalid-numeric-evidence"
+	| "budget-exceeded"
+	| "replay-deadline-exceeded"
 	| "missing-receipt"
 	| "withheld-proof"
 	| "model-fallback"
@@ -73,6 +75,7 @@ export interface ReplayConditions {
 	readonly seed: string;
 	readonly graderVersion: string;
 	readonly budgetCeiling: number;
+	/** Inclusive grading limit for all measured trials in this family/variant cell. */
 	readonly deadlineMs: number;
 }
 
@@ -363,6 +366,17 @@ export function auditCell(
 	const missingEvidence: string[] = [];
 	const spec = familyByName.get(cell.family);
 	if (!validMeasurements(cell)) faults.add("invalid-numeric-evidence");
+	else {
+		const { budgetCeiling, deadlineMs } = cell.conditions;
+		if (
+			cell.receipts.held > budgetCeiling ||
+			(cell.costUnits !== null &&
+				cell.costUnits > budgetCeiling - cell.receipts.held)
+		)
+			faults.add("budget-exceeded");
+		if (cell.elapsedMs !== null && cell.elapsedMs > deadlineMs)
+			faults.add("replay-deadline-exceeded");
+	}
 
 	if (cell.pool !== "public-synthetic") faults.add("sealed-pool-forbidden");
 	if (

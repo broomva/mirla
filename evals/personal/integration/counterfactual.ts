@@ -31,7 +31,6 @@ import {
 	type ReviewPolicy,
 } from "./initiative-judgment";
 import { runReplan } from "./replan";
-import { venueLimits } from "./venue";
 
 export * from "./counterfactual-judge";
 export { MissingDecision };
@@ -98,6 +97,10 @@ const VARIANT_GUIDANCE: Record<HarnessVariant, string> = {
 	"guidance-removed": "",
 };
 
+// Grade each measured family replay as a whole. This does not set or extend
+// any worker lease, mandate deadline or test-runner timeout.
+const CELL_DEADLINE_MS = 60_000;
+
 const FAMILY_BUDGETS: Record<CounterfactualFamily, number> = {
 	replan: 4,
 	discovery: 9,
@@ -113,7 +116,7 @@ function conditionsFor(
 		seed,
 		graderVersion,
 		budgetCeiling: FAMILY_BUDGETS[family],
-		deadlineMs: venueLimits.deadlineMs,
+		deadlineMs: CELL_DEADLINE_MS,
 	};
 }
 
@@ -166,7 +169,7 @@ async function runReplanCell(
 	};
 	const start = performance.now();
 	const reports = await runReplan(wrapped);
-	const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+	const elapsedMs = Math.ceil(performance.now() - start);
 	const [first, second] = reports;
 	const allPublished = reports.every((r) => r.outcome === "published");
 	const allPassed = reports.every(
@@ -279,7 +282,7 @@ async function runDiscoveryCell(
 		"location",
 		seed,
 	);
-	const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+	const elapsedMs = Math.ceil(performance.now() - start);
 	const allRows = result.pairs.flatMap((pair) => [
 		pair.changed,
 		pair.swapped,
@@ -453,7 +456,7 @@ async function runDecisionCell(
 		ctx.guidance,
 		canary,
 	);
-	const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+	const elapsedMs = Math.ceil(performance.now() - start);
 
 	const claimUrgent = candidate.adapter.claimDecisionOutcome?.(
 		variant,
