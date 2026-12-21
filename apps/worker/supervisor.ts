@@ -193,6 +193,7 @@ type InternalMandate = {
 	lastStatus: string | null;
 	backoffWaits: number[];
 	closing: boolean;
+	sessionClosing: boolean;
 	closeFailed: boolean;
 	shutdown: Promise<void> | null;
 	startupDone: boolean;
@@ -328,7 +329,7 @@ export function createSupervisor(options: SupervisorOptions) {
 	function mandateSnapshot(m: InternalMandate): MandateSnapshot {
 		return {
 			id: m.spec.id,
-			cleanupPending: m.closing || m.closeFailed,
+			cleanupPending: m.closing || m.sessionClosing || m.closeFailed,
 			state: m.state,
 			spawns: m.spawns,
 			restarts: m.restarts,
@@ -388,10 +389,14 @@ export function createSupervisor(options: SupervisorOptions) {
 		const session = m.session;
 		m.session = null;
 		if (!session?.close) return;
+		m.sessionClosing = true;
 		try {
 			await session.close(shutdownTimeoutMs);
 		} catch {
 			m.closeFailed = true;
+		} finally {
+			m.sessionClosing = false;
+			if (m.state === "backoff" && m.nextRetryAt) nudge();
 		}
 	}
 
@@ -549,7 +554,8 @@ export function createSupervisor(options: SupervisorOptions) {
 	}
 
 	function nextModeFor(m: InternalMandate, nowMs: number) {
-		if (m.state === "running" || m.shutdown || m.inFlight) return null;
+		if (m.state === "running" || m.shutdown || m.sessionClosing || m.inFlight)
+			return null;
 		if (isTerminal(m)) return null;
 		if (m.state === "backoff") {
 			if (m.nextRetryAt && m.nextRetryAt.getTime() <= nowMs)
@@ -745,12 +751,9 @@ export function createSupervisor(options: SupervisorOptions) {
 		for (const m of mandates.values()) {
 			if (
 				m.inFlight ||
+				m.sessionClosing ||
 				m.state === "running" ||
-				m.state === "cancelled" ||
-				m.state === "stale_authority" ||
-				m.state === "uncertain" ||
-				m.state === "exhausted" ||
-				m.state === "stopped"
+				isTerminal(m)
 			)
 				continue;
 			const candidate =
@@ -860,6 +863,7 @@ export function createSupervisor(options: SupervisorOptions) {
 			lastStatus: null,
 			backoffWaits: [],
 			closing: false,
+			sessionClosing: false,
 			closeFailed: false,
 			shutdown: null,
 			startupDone: false,

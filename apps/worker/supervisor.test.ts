@@ -1359,6 +1359,12 @@ test("intake loss during provider backoff replaces the child on the scheduled re
 			async next() {
 				return [];
 			},
+			async close() {
+				if (attempt === 1) {
+					await Bun.sleep(110);
+					calls.push("closed");
+				}
+			},
 			async receive() {
 				intake.resolve();
 				await backoff.promise;
@@ -1377,7 +1383,13 @@ test("intake loss during provider backoff replaces the child on the scheduled re
 		).toBe("child_lost");
 		expect((await request).status).toBe("complete");
 		await host.waitFor((s) => s.dispatches === 4 && s.active === 0, 1000);
-		expect(calls).toEqual(["1:wake", "1:request", "2:request", "2:wake"]);
+		expect(calls).toEqual([
+			"1:wake",
+			"1:request",
+			"closed",
+			"2:request",
+			"2:wake",
+		]);
 		expect(host.snapshot().mandates.mixed).toMatchObject({
 			spawns: 2,
 			providerRetries: 1,
@@ -1500,3 +1512,36 @@ for (const denial of ["result", "dispatch", "intake"])
 			await host.stop();
 		}
 	});
+
+test("shutdown leaves time to reap a child ignoring shutdown and SIGTERM", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "supervisor-reap-"));
+	const entry = join(dir, "stall.ts");
+	writeFileSync(
+		entry,
+		`process.on("SIGTERM",()=>{});console.log(JSON.stringify({ready:true,pid:process.pid}));await Bun.sleep(8000)`,
+	);
+	const host = createSupervisor({ enabled: true, shutdownTimeoutMs: 600 });
+	let pid = 0;
+	const opened = Promise.withResolvers<void>();
+	host.register({
+		id: "unresponsive",
+		async open(_, signal) {
+			const child = await spawnSupervisorChild({ entry, env: {} }, signal);
+			pid = child.pid;
+			opened.resolve();
+			return child;
+		},
+	});
+	try {
+		await host.start();
+		await opened.promise;
+		await Bun.sleep(10);
+		const result = await host.cancel("unresponsive");
+		expect(result.cleanupPending).toBe(false);
+		expect(pid).toBeGreaterThan(1);
+		expect(() => process.kill(pid, 0)).toThrow();
+	} finally {
+		await host.stop();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

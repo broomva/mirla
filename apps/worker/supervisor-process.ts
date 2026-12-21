@@ -104,15 +104,16 @@ export async function spawnSupervisorChild(
 		} catch {
 			// Ignore broken pipe on already exited child.
 		}
-		const half = Math.max(1, Math.floor(timeoutMs / 2));
+		// Reserve the final third for forced termination and exit confirmation.
+		const grace = Math.max(1, Math.floor(timeoutMs / 3));
 		if (child.exitCode === null && child.signalCode === null) {
 			try {
-				await waitWithTimeout(child.exited, half, "graceful");
+				await waitWithTimeout(child.exited, grace, "graceful");
 			} catch {
 				if (child.exitCode === null && child.signalCode === null) {
 					child.kill("SIGTERM");
 					try {
-						await waitWithTimeout(child.exited, half, "sigterm");
+						await waitWithTimeout(child.exited, grace, "sigterm");
 					} catch {
 						if (child.exitCode === null && child.signalCode === null)
 							child.kill("SIGKILL");
