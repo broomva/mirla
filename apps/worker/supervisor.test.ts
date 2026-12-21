@@ -1,0 +1,680 @@
+import { describe, expect, test } from "bun:test";
+import { createHmac, randomBytes } from "node:crypto";
+import { SQL } from "bun";
+import { Billing } from "../../packages/billing";
+import {
+	type Change,
+	Events,
+	envelope,
+} from "../../packages/commitments/events";
+import { Goals } from "../../packages/commitments/goals";
+import { type Execution, ExecutionDenied } from "../../packages/identity";
+import type { Decision } from "../../packages/runtime";
+import { createWorker } from "./index";
+import {
+	createSupervisor,
+	ProviderUnavailableError,
+	SupervisorChildLostError,
+	type SupervisorSession,
+} from "./supervisor";
+
+function signedChange(version: number, resource = "folder"): Change {
+	return {
+		id: `event-${version}`,
+		resource,
+		version,
+		occurredAt: new Date("2032-03-01T12:00:00Z"),
+		parent: null,
+	};
+}
+
+describe("Bounded opt-in local supervisor", () => {
+	test("stays disabled unless explicitly opted in and rejects invalid bounds", async () => {
+		let opened = 0;
+		const disabled = createSupervisor({ enabled: false });
+		disabled.register({
+			id: "m1",
+			open() {
+				opened++;
+				return {
+					async dispatch() {
+						return { status: "idle" };
+					},
+					async next() {
+						return [];
+					},
+				};
+			},
+		});
+		const started = await disabled.start();
+		expect(started.status).toBe("disabled");
+		expect(started.cycles).toBe(0);
+		expect(opened).toBe(0);
+		await expect(
+			disabled.receive("m1", signedChange(1), new Uint8Array([1])),
+		).rejects.toThrow("Supervisor is disabled");
+		await expect(disabled.request("m1")).rejects.toThrow(
+			"Supervisor is disabled",
+		);
+		expect((await disabled.stop()).status).toBe("disabled");
+
+		for (const bad of [
+			{ enabled: true, maxConcurrent: 0 },
+			{ enabled: true, maxConcurrent: Number.POSITIVE_INFINITY },
+			{ enabled: true, maxRestarts: -1 },
+			{ enabled: true, baseBackoffMs: 100, maxBackoffMs: 50 },
+			{ enabled: true, maxDurationMs: 10 },
+			{ enabled: true, maxCycles: 0 },
+		]) {
+			expect(() => createSupervisor(bad)).toThrow("Invalid supervisor bound");
+		}
+	});
+
+	test("wakes on due timers without busy looping and measures zero short idle activity", async () => {
+		const dueAt = new Date(Date.now() + 140);
+		let dispatches = 0;
+		const supervisor = createSupervisor({
+			enabled: true,
+			maxRestarts: 2,
+			baseBackoffMs: 20,
+			maxBackoffMs: 100,
+			timerMarginMs: 10,
+		});
+		supervisor.register({
+			id: "timer-lane",
+			open() {
+				return {
+					async dispatch() {
+						dispatches++;
+						return { status: dispatches === 1 ? "idle" : "complete" };
+					},
+					async next() {
+						return dispatches === 1
+							? [
+									{
+										id: "sub-1",
+										at: dueAt,
+										expiresAt: new Date(dueAt.getTime() + 60_000),
+										reason: "Due followup",
+									},
+								]
+							: [];
+					},
+				};
+			},
+		});
+
+		await supervisor.start();
+		const settled = await supervisor.waitFor(
+			(s) => s.mandates["timer-lane"].dispatches === 2 && s.active === 0,
+			5_000,
+		);
+		expect(settled.mandates["timer-lane"].timerWakes).toBe(1);
+		expect(settled.mandates["timer-lane"].lastStatus).toBe("complete");
+		expect(settled.cycles).toBeLessThanOrEqual(6);
+
+		const idle = await supervisor.measureIdle(160);
+		expect(idle.window).toBe("short");
+		expect(idle.elapsedMonoMs).toBeGreaterThanOrEqual(140);
+		expect(idle.cyclesDelta).toBe(0);
+		expect(idle.spawnsDelta).toBe(0);
+		expect(idle.dispatchesDelta).toBe(0);
+		expect(idle.busyLoop).toBe(false);
+
+		const stopped = await supervisor.stop();
+		expect(stopped.status).toBe("stopped");
+	});
+
+	test("answers a concurrent mandate request while another mandate is busy", async () => {
+		const enteredA = Promise.withResolvers<void>();
+		const releaseA = Promise.withResolvers<void>();
+		let aDone = false;
+
+		const supervisor = createSupervisor({
+			enabled: true,
+			maxConcurrent: 2,
+		});
+		supervisor.register({
+			id: "busy-a",
+			open() {
+				let runs = 0;
+				return {
+					async dispatch(_signal, mode) {
+						runs++;
+						if (mode === "wake" && runs === 1) return { status: "idle" };
+						enteredA.resolve();
+						await releaseA.promise;
+						aDone = true;
+						return { status: "complete" };
+					},
+					async next() {
+						return [];
+					},
+				};
+			},
+		});
+		supervisor.register({
+			id: "fast-b",
+			open() {
+				return {
+					async dispatch(_signal, mode) {
+						return { status: mode === "request" ? "complete" : "idle" };
+					},
+					async next() {
+						return [];
+					},
+				};
+			},
+		});
+
+		await supervisor.start();
+		await supervisor.waitFor(
+			(s) =>
+				s.mandates["busy-a"].dispatches === 1 &&
+				s.mandates["fast-b"].dispatches === 1 &&
+				s.active === 0,
+		);
+
+		const pendingA = supervisor.request("busy-a");
+		await enteredA.promise;
+		const replyB = await supervisor.request("fast-b");
+		expect(replyB.status).toBe("complete");
+		expect(aDone).toBe(false);
+
+		releaseA.resolve();
+		expect((await pendingA).status).toBe("complete");
+		expect(aDone).toBe(true);
+		await supervisor.stop();
+	});
+
+	test("recovers autonomously after post-intake child loss and during-work lease loss", async () => {
+		let committedIntake = false;
+		let effects = 0;
+		let leaseEnd: Date | null = null;
+		let closes = 0;
+
+		const supervisor = createSupervisor({
+			enabled: true,
+			maxRestarts: 3,
+			baseBackoffMs: 20,
+			maxBackoffMs: 120,
+			timerMarginMs: 10,
+		});
+		supervisor.register({
+			id: "recoverable",
+			async nextRecoveryAt() {
+				return leaseEnd;
+			},
+			open(attempt) {
+				const session: SupervisorSession = {
+					async receive() {
+						if (attempt === 1) {
+							committedIntake = true;
+							throw new SupervisorChildLostError(
+								"Died right after committing intake",
+								"receive",
+								81,
+							);
+						}
+						return { wakes: ["w1"], gaps: [] };
+					},
+					async dispatch() {
+						if (!committedIntake) return { status: "idle" };
+						if (attempt === 2) {
+							leaseEnd = new Date(Date.now() + 90);
+							throw new SupervisorChildLostError(
+								"Died mid-work while holding lease",
+								"dispatch",
+								82,
+							);
+						}
+						if (leaseEnd && Date.now() < leaseEnd.getTime())
+							return { status: "idle" };
+						leaseEnd = null;
+						effects++;
+						return { status: "complete" };
+					},
+					async next() {
+						return [];
+					},
+					async close() {
+						closes++;
+					},
+				};
+				return session;
+			},
+		});
+
+		await supervisor.start();
+		await supervisor.waitFor(
+			(s) => s.mandates.recoverable.dispatches === 1 && s.active === 0,
+		);
+
+		const intake = await supervisor.receive(
+			"recoverable",
+			signedChange(1),
+			new Uint8Array([1, 2, 3]),
+		);
+		expect(intake.status).toBe("child_lost");
+		expect(committedIntake).toBe(true);
+
+		const done = await supervisor.waitFor(
+			(s) =>
+				s.mandates.recoverable.lastStatus === "complete" &&
+				s.mandates.recoverable.state === "idle",
+			5_000,
+		);
+		expect(effects).toBe(1);
+		expect(done.mandates.recoverable.restarts).toBe(2);
+		expect(done.mandates.recoverable.spawns).toBe(3);
+		expect(done.mandates.recoverable.backoffWaits.length).toBe(2);
+		expect(done.mandates.recoverable.backoffWaits[1]).toBeGreaterThanOrEqual(
+			80,
+		);
+		expect(closes).toBeGreaterThanOrEqual(2);
+		await supervisor.stop();
+	});
+
+	test("handles bounded backoff for unavailable provider, exhaustion, stale authority and uncertain work", async () => {
+		const supervisor = createSupervisor({
+			enabled: true,
+			maxConcurrent: 4,
+			maxRestarts: 2,
+			baseBackoffMs: 20,
+			maxBackoffMs: 60,
+		});
+
+		let flakyCalls = 0;
+		supervisor.register({
+			id: "flaky-provider",
+			open() {
+				return {
+					async dispatch() {
+						flakyCalls++;
+						if (flakyCalls <= 2) throw new ProviderUnavailableError("503");
+						return { status: "complete" };
+					},
+					async next() {
+						return [];
+					},
+				};
+			},
+		});
+
+		let alwaysDownCalls = 0;
+		supervisor.register({
+			id: "down-provider",
+			open() {
+				return {
+					async dispatch() {
+						alwaysDownCalls++;
+						throw new ProviderUnavailableError("503 persistent");
+					},
+					async next() {
+						return [];
+					},
+				};
+			},
+		});
+
+		let staleCalls = 0;
+		supervisor.register({
+			id: "stale-lane",
+			open() {
+				return {
+					async dispatch() {
+						staleCalls++;
+						throw new ExecutionDenied("Authority expired");
+					},
+					async next() {
+						return [];
+					},
+				};
+			},
+		});
+
+		let uncertainCalls = 0;
+		supervisor.register({
+			id: "uncertain-lane",
+			open() {
+				return {
+					async dispatch() {
+						uncertainCalls++;
+						return { status: "uncertain", reason: "Unknown effect" };
+					},
+					async next() {
+						return [];
+					},
+				};
+			},
+		});
+
+		await supervisor.start();
+		const settled = await supervisor.waitFor(
+			(s) =>
+				s.mandates["flaky-provider"].state === "idle" &&
+				s.mandates["down-provider"].state === "exhausted" &&
+				s.mandates["stale-lane"].state === "stale_authority" &&
+				s.mandates["uncertain-lane"].state === "uncertain",
+			5_000,
+		);
+
+		expect(flakyCalls).toBe(3);
+		expect(settled.mandates["flaky-provider"].providerRetries).toBe(2);
+		expect(settled.mandates["flaky-provider"].backoffWaits).toEqual([20, 40]);
+
+		expect(alwaysDownCalls).toBe(3);
+		expect(settled.mandates["down-provider"].lastStatus).toBe("unavailable");
+		expect(settled.mandates["down-provider"].backoffWaits).toEqual([20, 40]);
+
+		expect(staleCalls).toBe(1);
+		expect(uncertainCalls).toBe(1);
+
+		// Confirm parked mandates stay silent and do not busy-loop.
+		const idle = await supervisor.measureIdle(120);
+		expect(idle.busyLoop).toBe(false);
+		expect(staleCalls).toBe(1);
+		expect(uncertainCalls).toBe(1);
+		expect(alwaysDownCalls).toBe(3);
+
+		await supervisor.stop();
+	});
+
+	test("cancels one mandate cleanly without disturbing a sibling mandate", async () => {
+		const startedA = Promise.withResolvers<void>();
+		let abortedA = false;
+		let closedA = false;
+
+		const supervisor = createSupervisor({
+			enabled: true,
+			maxConcurrent: 2,
+		});
+		supervisor.register({
+			id: "cancel-me",
+			open() {
+				let runs = 0;
+				return {
+					async dispatch(signal) {
+						runs++;
+						if (runs === 1) return { status: "idle" };
+						startedA.resolve();
+						return new Promise((_, reject) => {
+							signal.addEventListener("abort", () => {
+								abortedA = true;
+								reject(signal.reason);
+							});
+						});
+					},
+					async next() {
+						return [];
+					},
+					async close() {
+						closedA = true;
+					},
+				};
+			},
+		});
+		supervisor.register({
+			id: "keep-running",
+			open() {
+				return {
+					async dispatch(_signal, mode) {
+						return { status: mode === "request" ? "complete" : "idle" };
+					},
+					async next() {
+						return [];
+					},
+				};
+			},
+		});
+
+		await supervisor.start();
+		await supervisor.waitFor(
+			(s) =>
+				s.mandates["cancel-me"].dispatches === 1 &&
+				s.mandates["keep-running"].dispatches === 1 &&
+				s.active === 0,
+		);
+
+		const reqA = supervisor.request("cancel-me");
+		await startedA.promise;
+		const cancelled = await supervisor.cancel("cancel-me");
+		expect(cancelled.state).toBe("cancelled");
+		expect(abortedA).toBe(true);
+		expect(closedA).toBe(true);
+		expect((await reqA).status).toBe("cancelled");
+
+		expect((await supervisor.request("keep-running")).status).toBe("complete");
+		expect(
+			(
+				await supervisor.receive(
+					"cancel-me",
+					signedChange(1),
+					new Uint8Array([1]),
+				)
+			).status,
+		).toBe("ignored");
+		await supervisor.stop();
+	});
+});
+
+describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"Supervisor over real worker contract",
+	() => {
+		test("drives signed watch events, due timers, and stale authority through createWorker", async () => {
+			const socket = process.env.MIRLA_TEST_SOCKET;
+			if (!socket || !/^\/tmp\/mirla\.[a-zA-Z0-9]+$/.test(socket))
+				throw Error("Disposable local socket required");
+			const database = `supw_${crypto.randomUUID().replaceAll("-", "")}`;
+			const options = { path: socket, username: "synthetic", port: 5432 };
+			const admin = new SQL({ ...options, database: "postgres" });
+			await admin`create database ${admin(database)}`.simple();
+			const db = new SQL({ ...options, database });
+			try {
+				for (const path of [
+					"identity/migrations/001_identity.sql",
+					"billing/migrations/002_billing.sql",
+					"commitments/goals/migrations/005_goals.sql",
+					"commitments/events/migrations/007_events.sql",
+					"commitments/goals/migrations/008_event_order.sql",
+				])
+					await db.file(`${import.meta.dir}/../../packages/${path}`);
+				await db.file(`${import.meta.dir}/migrations/012_worker.sql`);
+
+				await db.unsafe(`
+					insert into "user"(id,name,email,"emailVerified") values('owner','Owner','owner@example.test',true);
+					insert into "session"(id,"expiresAt",token,"updatedAt","userId") values('session',now()+interval '1 day','synthetic',now(),'owner');
+					insert into identity_workspace(workspace_id,work,notify,initiative) values('space',true,true,true);
+					insert into identity_person(person_id,work,notify,initiative) values('owner',true,true,true);
+					insert into identity_member(person_id,workspace_id,role) values('owner','space','owner');
+					insert into identity_goal(person_id,workspace_id,goal_id,work,notify,initiative,expires_at) values('owner','space','g1',true,true,true,now()+interval '1 day');
+					insert into identity_source(person_id,workspace_id,goal_id,source_id) values('owner','space','g1','files');
+				`);
+				const [direct, source]: Execution[] = await db`
+					insert into identity_execution(person_id,workspace_id,goal_id,source_id,grant_revision,session_id)
+					select a.person_id,a.workspace_id,a.goal_id,case when n=2 then s.source_id end,concat_ws('/',a.revision,case when n=2 then s.revision end),'session'
+					from identity_authority a join identity_source s using(person_id,workspace_id,goal_id)
+					cross join generate_series(1,2) n where a.goal_id='g1' order by n
+					returning execution_id as "executionId",person_id as "personId",workspace_id as "workspaceId",goal_id as "goalId",grant_revision as "grantRevision",source_id as "sourceId"`;
+
+				const billing = new Billing(db);
+				await billing.setLimit("person", "owner", "tokens", 50);
+				await billing.setLimit("workspace", "space", "tokens", 50);
+				await new Goals(db).create(
+					direct,
+					{
+						outcome: "Monitor folder",
+						success: "Updated once",
+						stop: "Settled",
+						audience: "owner",
+						capabilities: [
+							"compute",
+							"notify",
+							"initiative",
+							"watch_resource",
+							"schedule_followup",
+						],
+						inputs: {},
+					},
+					new Date(Date.now() + 600_000),
+					"tokens",
+					20,
+				);
+
+				const key = randomBytes(32);
+				const seenEvents: string[][] = [];
+				let wakeCount = 0;
+				const worker = createWorker(
+					{
+						db,
+						clock: () => new Date(),
+						key: () => key,
+						leaseMs: 5_000,
+						start() {
+							return {
+								identity: {
+									async recheck() {
+										const [row] = await db`
+											select work,notify,initiative,expires_at as "expiresAt"
+											from identity_authority where goal_id='g1'`;
+										return row
+											? {
+													role: "owner" as const,
+													state: "active" as const,
+													paused: false,
+													work: row.work,
+													notify: row.notify,
+													initiative: row.initiative,
+													expiresAt: row.expiresAt,
+												}
+											: null;
+									},
+								},
+								profile: "synthetic",
+								model: {
+									profile: "synthetic",
+									levels: new Map([["default", 1]]),
+									async *stream(context) {
+										seenEvents.push([...context.events]);
+										yield "";
+										wakeCount++;
+										if (wakeCount === 1) {
+											const due = new Date(Date.now() + 180).toISOString();
+											const decision: Decision = {
+												kind: "call",
+												name: "watch_resource",
+												input: JSON.stringify({
+													action: "create",
+													key: "watch-1",
+													resource: "folder",
+													cursor: 0,
+													reason: "Watch folder",
+													at: due,
+													expiresAt: new Date(
+														Date.now() + 300_000,
+													).toISOString(),
+												}),
+											};
+											return { decision, actual: 1 };
+										}
+										if (wakeCount === 2) {
+											return {
+												decision: { kind: "yield", question: "Waiting" },
+												actual: 1,
+											};
+										}
+										if (wakeCount === 3) {
+											return {
+												decision: { kind: "yield", question: "After change" },
+												actual: 1,
+											};
+										}
+										return {
+											decision: { kind: "answer", text: "Done" },
+											actual: 1,
+										};
+									},
+								},
+								policy: async () => "allow",
+								lookup: async () => null,
+								tools: new Map(),
+								delivery: {
+									maximum: 1,
+									async run(text, d) {
+										await d.guard();
+										return { actual: 0, evidence: `delivered:${text}` };
+									},
+								},
+							};
+						},
+					},
+					direct,
+					source,
+				);
+
+				const supervisor = createSupervisor({
+					enabled: true,
+					maxConcurrent: 2,
+					timerMarginMs: 15,
+				});
+				supervisor.register({
+					id: "g1",
+					open: () => worker,
+				});
+
+				await supervisor.start();
+				// Wait for initial request + watch registration + due timer wake.
+				const initial = await supervisor.request("g1");
+				expect(initial.status).toBe("waiting");
+
+				// Timer fires autonomously when due, then stays idle.
+				await supervisor.waitFor(
+					(s) => s.mandates.g1.timerWakes === 1 && s.active === 0,
+					5_000,
+				);
+				expect(wakeCount).toBe(3);
+
+				// Feed a real signed change through the supervisor.
+				const change: Change = {
+					id: crypto.randomUUID(),
+					resource: "folder",
+					version: 1,
+					occurredAt: new Date(),
+					parent: null,
+				};
+				const sig = createHmac("sha256", key)
+					.update(envelope(source, change))
+					.digest();
+				const intake = await supervisor.receive("g1", change, sig);
+				expect(intake.status).toBe("accepted");
+				expect(intake.wakes).toHaveLength(1);
+
+				await supervisor.waitFor(
+					(s) => s.mandates.g1.lastStatus === "complete" && s.active === 0,
+					5_000,
+				);
+				expect(wakeCount).toBe(4);
+
+				// Verify durable events processed and zero short idle activity.
+				const [pending] =
+					await db`select count(*)::int as n from commitment_event where not processed`;
+				expect(pending.n).toBe(0);
+				const idle = await supervisor.measureIdle(150);
+				expect(idle.busyLoop).toBe(false);
+
+				// Revoke authority and confirm supervisor parks on stale authority.
+				await db`update identity_goal set expires_at=now()-interval '1 minute' where goal_id='g1'`;
+				const denied = await supervisor.request("g1");
+				expect(denied.status).toBe("denied");
+				expect(supervisor.snapshot().mandates.g1.state).toBe("stale_authority");
+				expect(new Events(db, () => key)).toBeDefined();
+
+				await supervisor.stop();
+			} finally {
+				await db.close();
+				await admin`drop database if exists ${admin(database)} with (force)`.simple();
+				await admin.close();
+			}
+		}, 20_000);
+	},
+);

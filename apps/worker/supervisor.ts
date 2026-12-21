@@ -1,0 +1,1083 @@
+// Bounded, opt-in local supervisor for existing worker and agent contracts.
+// No installed service, background daemon, external transport or live provider.
+import type { Change } from "../../packages/commitments/events";
+import { ExecutionDenied } from "../../packages/identity";
+
+export type SupervisorDispatchMode = "request" | "wake" | "defer";
+export type SupervisorMandateState =
+	| "idle"
+	| "running"
+	| "backoff"
+	| "uncertain"
+	| "stale_authority"
+	| "cancelled"
+	| "exhausted"
+	| "stopped";
+
+export type SupervisorDispatchResult = {
+	status: string;
+	reason?: string;
+	gaps?: readonly { subscription: string; missing: number }[];
+};
+
+export type SupervisorScheduleItem = {
+	id: string;
+	at: Date | null;
+	expiresAt: Date;
+	reason: string;
+};
+
+export type SupervisorReceiveResult = {
+	wakes: string[];
+	gaps: readonly { subscription: string; missing: number }[];
+};
+
+export type SupervisorIntakeResult =
+	| ({ status: "accepted" } & SupervisorReceiveResult)
+	| { status: "child_lost"; wakes: string[]; gaps: readonly [] }
+	| { status: "denied"; wakes: string[]; gaps: readonly [] }
+	| {
+			status: "ignored";
+			reason: SupervisorMandateState;
+			wakes: readonly [];
+			gaps: readonly [];
+	  };
+
+export class SupervisorChildLostError extends Error {
+	constructor(
+		message: string,
+		readonly phase: "startup" | "receive" | "dispatch" | "next",
+		readonly code: number | null = null,
+		readonly signal: string | number | null = null,
+	) {
+		super(message);
+		this.name = "SupervisorChildLostError";
+	}
+}
+
+export class ProviderUnavailableError extends Error {
+	constructor(message = "Provider unavailable") {
+		super(message);
+		this.name = "ProviderUnavailableError";
+	}
+}
+
+// Reuses the existing createWorker / createAgent / listener contract.
+export interface SupervisorSession {
+	receive?(
+		change: Change,
+		signature: Uint8Array,
+	): Promise<SupervisorReceiveResult>;
+	dispatch(
+		signal: AbortSignal,
+		mode?: SupervisorDispatchMode,
+	): Promise<SupervisorDispatchResult>;
+	next(): Promise<SupervisorScheduleItem[]>;
+	nextRecoveryAt?(): Promise<Date | null>;
+	close?(timeoutMs?: number): Promise<void>;
+}
+
+export interface SupervisorMandate {
+	id: string;
+	open(
+		attempt: number,
+		signal: AbortSignal,
+	): Promise<SupervisorSession> | SupervisorSession;
+	nextRecoveryAt?(): Promise<Date | null>;
+}
+
+export interface SupervisorEvent {
+	type:
+		| "started"
+		| "mandate_opened"
+		| "intake"
+		| "dispatch_start"
+		| "dispatch_done"
+		| "backoff"
+		| "stale_authority"
+		| "uncertain"
+		| "exhausted"
+		| "cancelled"
+		| "stopped";
+	mandateId?: string;
+	status?: string;
+	reason?: string;
+	delayMs?: number;
+	attempt?: number;
+	at: number;
+}
+
+export interface SupervisorOptions {
+	enabled: boolean;
+	clock?: () => Date;
+	maxConcurrent?: number;
+	maxCycles?: number;
+	maxRestarts?: number;
+	baseBackoffMs?: number;
+	maxBackoffMs?: number;
+	maxDurationMs?: number;
+	shutdownTimeoutMs?: number;
+	timerMarginMs?: number;
+	onEvent?: (event: SupervisorEvent) => void;
+}
+
+export interface MandateSnapshot {
+	id: string;
+	state: SupervisorMandateState;
+	spawns: number;
+	restarts: number;
+	dispatches: number;
+	wakes: number;
+	timerWakes: number;
+	providerRetries: number;
+	consecutiveFailures: number;
+	lastStatus: string | null;
+	nextTimerAt: number | null;
+	nextRetryAt: number | null;
+	backoffWaits: number[];
+}
+
+export interface SupervisorSnapshot {
+	status: "disabled" | "ready" | "running" | "stopped";
+	cycles: number;
+	active: number;
+	spawns: number;
+	restarts: number;
+	dispatches: number;
+	wakes: number;
+	timerWakes: number;
+	providerRetries: number;
+	mandates: Record<string, MandateSnapshot>;
+}
+
+export interface ShortIdleMeasurement {
+	window: "short";
+	elapsedWallMs: number;
+	elapsedMonoMs: number;
+	cyclesDelta: number;
+	spawnsDelta: number;
+	dispatchesDelta: number;
+	wakesDelta: number;
+	timerWakesDelta: number;
+	restartsDelta: number;
+	busyLoop: boolean;
+}
+
+type PendingRequest = {
+	resolve: (result: SupervisorDispatchResult) => void;
+	reject: (error: unknown) => void;
+};
+
+type InternalMandate = {
+	spec: SupervisorMandate;
+	state: SupervisorMandateState;
+	session: SupervisorSession | null;
+	controller: AbortController | null;
+	pendingWake: boolean;
+	pendingRequest: boolean;
+	requestWaiters: PendingRequest[];
+	recoveryMode: "wake" | "request";
+	leaseRetryCount: number;
+	nextTimerAt: Date | null;
+	nextRetryAt: Date | null;
+	spawns: number;
+	restarts: number;
+	dispatches: number;
+	wakes: number;
+	timerWakes: number;
+	providerRetries: number;
+	consecutiveFailures: number;
+	lastStatus: string | null;
+	backoffWaits: number[];
+	closing: boolean;
+	startupDone: boolean;
+	inFlight: Promise<void> | null;
+	intakeInFlight: Promise<void> | null;
+};
+
+function boundedInt(name: string, value: number, min: number, max: number) {
+	if (!Number.isSafeInteger(value) || value < min || value > max)
+		throw Error(`Invalid supervisor bound: ${name}`);
+	return value;
+}
+
+function validId(id: string) {
+	if (
+		typeof id !== "string" ||
+		!id.trim() ||
+		id.length > 128 ||
+		id.includes("\0")
+	)
+		throw Error("Invalid mandate identifier");
+	return id;
+}
+
+function earliestTimer(items: readonly SupervisorScheduleItem[]): Date | null {
+	let earliest: Date | null = null;
+	for (const item of items) {
+		if (!(item.at instanceof Date) || !Number.isFinite(item.at.getTime()))
+			continue;
+		if (!earliest || item.at.getTime() < earliest.getTime()) earliest = item.at;
+	}
+	return earliest;
+}
+
+function isStaleAuthorityStatus(status: string) {
+	return status === "denied" || status === "reassess";
+}
+
+function isUncertainStatus(status: string) {
+	return status === "uncertain" || status === "pending";
+}
+
+function isUnavailableStatus(status: string) {
+	return status === "unavailable";
+}
+
+export function createSupervisor(options: SupervisorOptions) {
+	if (!options || typeof options.enabled !== "boolean")
+		throw Error("Explicit opt-in boolean required");
+	const enabled = options.enabled;
+	const clock = options.clock ?? (() => new Date());
+	const maxConcurrent = boundedInt(
+		"maxConcurrent",
+		options.maxConcurrent ?? 4,
+		1,
+		64,
+	);
+	const maxCycles = boundedInt(
+		"maxCycles",
+		options.maxCycles ?? 1000,
+		1,
+		100_000,
+	);
+	const maxRestarts = boundedInt(
+		"maxRestarts",
+		options.maxRestarts ?? 3,
+		0,
+		20,
+	);
+	const baseBackoffMs = boundedInt(
+		"baseBackoffMs",
+		options.baseBackoffMs ?? 25,
+		1,
+		60_000,
+	);
+	const maxBackoffMs = boundedInt(
+		"maxBackoffMs",
+		options.maxBackoffMs ?? 500,
+		baseBackoffMs,
+		300_000,
+	);
+	const maxDurationMs = boundedInt(
+		"maxDurationMs",
+		options.maxDurationMs ?? 30_000,
+		100,
+		300_000,
+	);
+	const shutdownTimeoutMs = boundedInt(
+		"shutdownTimeoutMs",
+		options.shutdownTimeoutMs ?? 2_000,
+		10,
+		30_000,
+	);
+	const timerMarginMs = boundedInt(
+		"timerMarginMs",
+		options.timerMarginMs ?? 15,
+		0,
+		5_000,
+	);
+
+	let status: SupervisorSnapshot["status"] = enabled ? "ready" : "disabled";
+	let cycles = 0;
+	let active = 0;
+	let rootController: AbortController | null = null;
+	let wakeTimer: ReturnType<typeof setTimeout> | null = null;
+	let durationTimer: ReturnType<typeof setTimeout> | null = null;
+	let loopPromise: Promise<void> | null = null;
+	let wakeResolver: (() => void) | null = null;
+	let stopPromise: Promise<SupervisorSnapshot> | null = null;
+
+	const mandates = new Map<string, InternalMandate>();
+	const waiters = new Set<() => void>();
+
+	function notifyWaiters() {
+		for (const notify of [...waiters]) notify();
+	}
+
+	function emit(event: Omit<SupervisorEvent, "at">) {
+		options.onEvent?.({ ...event, at: clock().getTime() });
+		notifyWaiters();
+	}
+
+	function nudge() {
+		if (wakeTimer) {
+			clearTimeout(wakeTimer);
+			wakeTimer = null;
+		}
+		const resolve = wakeResolver;
+		wakeResolver = null;
+		resolve?.();
+	}
+
+	function mandateSnapshot(m: InternalMandate): MandateSnapshot {
+		return {
+			id: m.spec.id,
+			state: m.state,
+			spawns: m.spawns,
+			restarts: m.restarts,
+			dispatches: m.dispatches,
+			wakes: m.wakes,
+			timerWakes: m.timerWakes,
+			providerRetries: m.providerRetries,
+			consecutiveFailures: m.consecutiveFailures,
+			lastStatus: m.lastStatus,
+			nextTimerAt: m.nextTimerAt ? m.nextTimerAt.getTime() : null,
+			nextRetryAt: m.nextRetryAt ? m.nextRetryAt.getTime() : null,
+			backoffWaits: [...m.backoffWaits],
+		};
+	}
+
+	function snapshot(): SupervisorSnapshot {
+		let spawns = 0,
+			restarts = 0,
+			dispatches = 0,
+			wakes = 0,
+			timerWakes = 0,
+			providerRetries = 0;
+		const items: Record<string, MandateSnapshot> = {};
+		for (const [id, m] of mandates) {
+			spawns += m.spawns;
+			restarts += m.restarts;
+			dispatches += m.dispatches;
+			wakes += m.wakes;
+			timerWakes += m.timerWakes;
+			providerRetries += m.providerRetries;
+			items[id] = mandateSnapshot(m);
+		}
+		return {
+			status,
+			cycles,
+			active,
+			spawns,
+			restarts,
+			dispatches,
+			wakes,
+			timerWakes,
+			providerRetries,
+			mandates: items,
+		};
+	}
+
+	function settleWaiters(
+		m: InternalMandate,
+		result: SupervisorDispatchResult,
+		count = m.requestWaiters.length,
+	) {
+		const batch = m.requestWaiters.splice(0, count);
+		for (const waiter of batch) waiter.resolve(result);
+	}
+
+	async function closeSession(m: InternalMandate) {
+		const session = m.session;
+		m.session = null;
+		if (!session?.close) return;
+		try {
+			await session.close(shutdownTimeoutMs);
+		} catch {
+			// Best-effort cleanup of already exited or broken child processes.
+		}
+	}
+
+	async function ensureSession(
+		m: InternalMandate,
+		signal: AbortSignal,
+	): Promise<SupervisorSession> {
+		if (m.session) return m.session;
+		signal.throwIfAborted();
+		m.spawns++;
+		const attempt = m.spawns;
+		const opened = await m.spec.open(attempt, signal);
+		if (signal.aborted || m.state === "cancelled" || status !== "running") {
+			await opened.close?.(shutdownTimeoutMs).catch(() => {});
+			throw Error("Supervisor stopped");
+		}
+		m.session = opened;
+		emit({ type: "mandate_opened", mandateId: m.spec.id, attempt });
+		return opened;
+	}
+
+	function parkStaleAuthority(m: InternalMandate, reason: string) {
+		m.state = "stale_authority";
+		m.pendingWake = false;
+		m.pendingRequest = false;
+		m.nextTimerAt = null;
+		m.nextRetryAt = null;
+		m.lastStatus = "denied";
+		settleWaiters(m, { status: "denied", reason });
+		emit({
+			type: "stale_authority",
+			mandateId: m.spec.id,
+			status: "denied",
+			reason,
+		});
+	}
+
+	function parkUncertain(m: InternalMandate, result: SupervisorDispatchResult) {
+		m.state = "uncertain";
+		m.pendingWake = false;
+		m.pendingRequest = false;
+		m.nextTimerAt = null;
+		m.nextRetryAt = null;
+		m.lastStatus = result.status;
+		settleWaiters(m, result);
+		emit({
+			type: "uncertain",
+			mandateId: m.spec.id,
+			status: result.status,
+			reason: result.reason,
+		});
+	}
+
+	async function probeRecoveryAt(m: InternalMandate): Promise<Date | null> {
+		const probe = m.session?.nextRecoveryAt ?? m.spec.nextRecoveryAt;
+		if (!probe) return null;
+		try {
+			const value = await probe();
+			return value instanceof Date && Number.isFinite(value.getTime())
+				? value
+				: null;
+		} catch {
+			return null;
+		}
+	}
+
+	async function scheduleBackoff(
+		m: InternalMandate,
+		kind: "child_lost" | "unavailable",
+		mode: "wake" | "request",
+		reason: string,
+	) {
+		if (m.state === "cancelled" || status !== "running") return;
+		m.consecutiveFailures++;
+		if (kind === "child_lost") m.restarts++;
+		else m.providerRetries++;
+		if (m.consecutiveFailures > maxRestarts) {
+			m.state = "exhausted";
+			m.pendingWake = false;
+			m.pendingRequest = false;
+			m.nextRetryAt = null;
+			m.nextTimerAt = null;
+			m.lastStatus = kind === "unavailable" ? "unavailable" : "exhausted";
+			settleWaiters(m, { status: m.lastStatus, reason });
+			emit({
+				type: "exhausted",
+				mandateId: m.spec.id,
+				status: m.lastStatus,
+				reason,
+				attempt: m.consecutiveFailures,
+			});
+			return;
+		}
+		const exp = Math.min(
+			maxBackoffMs,
+			baseBackoffMs * 2 ** (m.consecutiveFailures - 1),
+		);
+		const nowMs = clock().getTime();
+		let targetMs = nowMs + exp;
+		const leaseEnd = await probeRecoveryAt(m);
+		if (leaseEnd && leaseEnd.getTime() > nowMs) {
+			targetMs = Math.max(targetMs, leaseEnd.getTime() + timerMarginMs);
+		}
+		const delayMs = Math.max(1, targetMs - nowMs);
+		m.backoffWaits.push(delayMs);
+		m.recoveryMode = mode;
+		m.nextRetryAt = new Date(targetMs);
+		m.state = "backoff";
+		m.lastStatus = kind;
+		emit({
+			type: "backoff",
+			mandateId: m.spec.id,
+			status: kind,
+			reason,
+			delayMs,
+			attempt: m.consecutiveFailures,
+		});
+		nudge();
+	}
+
+	async function refreshTimers(m: InternalMandate, session: SupervisorSession) {
+		try {
+			const items = await session.next();
+			m.nextTimerAt = earliestTimer(items);
+		} catch (error) {
+			if (error instanceof ExecutionDenied) {
+				parkStaleAuthority(m, error.message);
+				return;
+			}
+			if (error instanceof SupervisorChildLostError) {
+				await closeSession(m);
+				return;
+			}
+			if (error instanceof ProviderUnavailableError) return;
+			// Non-fatal timer inspection failure leaves existing schedule unchanged.
+		}
+	}
+
+	function nextModeFor(m: InternalMandate, nowMs: number) {
+		if (m.state === "running" || m.closing) return null;
+		if (
+			m.state === "cancelled" ||
+			m.state === "stale_authority" ||
+			m.state === "uncertain" ||
+			m.state === "exhausted" ||
+			m.state === "stopped"
+		)
+			return null;
+		if (m.state === "backoff") {
+			if (m.nextRetryAt && m.nextRetryAt.getTime() <= nowMs)
+				return { mode: m.recoveryMode, trigger: "backoff" as const };
+			return null;
+		}
+		if (m.pendingRequest)
+			return { mode: "request" as const, trigger: "request" as const };
+		if (!m.startupDone)
+			return { mode: "wake" as const, trigger: "startup" as const };
+		if (m.pendingWake)
+			return { mode: "wake" as const, trigger: "wake" as const };
+		if (m.nextTimerAt && m.nextTimerAt.getTime() <= nowMs)
+			return { mode: "wake" as const, trigger: "timer" as const };
+		return null;
+	}
+
+	function stateOf(m: InternalMandate): SupervisorMandateState {
+		return m.state;
+	}
+
+	async function executeMandate(
+		m: InternalMandate,
+		mode: "wake" | "request",
+		trigger: "startup" | "wake" | "request" | "timer" | "backoff",
+	) {
+		const controller = new AbortController();
+		const onRootAbort = () => controller.abort(rootController?.signal.reason);
+		rootController?.signal.addEventListener("abort", onRootAbort, {
+			once: true,
+		});
+		if (rootController?.signal.aborted) onRootAbort();
+
+		m.controller = controller;
+		m.state = "running";
+		const requestCount = mode === "request" ? m.requestWaiters.length : 0;
+		if (trigger === "startup") m.startupDone = true;
+		if (mode === "wake") m.pendingWake = false;
+		if (trigger === "request") m.pendingRequest = false;
+		if (trigger === "timer") {
+			m.timerWakes++;
+			m.nextTimerAt = null;
+		}
+		if (trigger === "backoff") m.nextRetryAt = null;
+
+		active++;
+		emit({ type: "dispatch_start", mandateId: m.spec.id, reason: trigger });
+
+		let activeSession: SupervisorSession | null = null;
+		try {
+			const session = await ensureSession(m, controller.signal);
+			activeSession = session;
+			m.dispatches++;
+			const result = await session.dispatch(controller.signal, mode);
+			m.lastStatus = result.status;
+
+			if (stateOf(m) !== "running" || controller.signal.aborted) {
+				if (stateOf(m) === "cancelled")
+					settleWaiters(m, { status: "cancelled" }, requestCount);
+				return;
+			}
+
+			if (isStaleAuthorityStatus(result.status)) {
+				await closeSession(m);
+				parkStaleAuthority(m, result.reason ?? result.status);
+				return;
+			}
+
+			if (isUncertainStatus(result.status)) {
+				parkUncertain(m, result);
+				return;
+			}
+
+			if (isUnavailableStatus(result.status)) {
+				await scheduleBackoff(
+					m,
+					"unavailable",
+					mode,
+					result.reason ?? "Provider unavailable",
+				);
+				return;
+			}
+
+			// If recovery woke slightly before DB clock_timestamp() crossed lease_end,
+			// wait once until the exact lease expiry instead of dropping recovery.
+			if (trigger === "backoff" && result.status === "idle") {
+				const leaseEnd = await probeRecoveryAt(m);
+				if (
+					leaseEnd &&
+					leaseEnd.getTime() > clock().getTime() &&
+					m.leaseRetryCount < 1
+				) {
+					m.leaseRetryCount++;
+					await scheduleBackoff(m, "child_lost", mode, "Lease still active");
+					return;
+				}
+			}
+
+			m.consecutiveFailures = 0;
+			m.leaseRetryCount = 0;
+			m.state = "idle";
+			await refreshTimers(m, session);
+			if (m.state === "idle") {
+				settleWaiters(m, result, requestCount);
+				emit({
+					type: "dispatch_done",
+					mandateId: m.spec.id,
+					status: result.status,
+					reason: trigger,
+				});
+			}
+		} catch (error) {
+			if (stateOf(m) === "cancelled" || status !== "running") {
+				settleWaiters(
+					m,
+					{ status: stateOf(m) === "cancelled" ? "cancelled" : "stopped" },
+					requestCount,
+				);
+				return;
+			}
+			if (error instanceof ExecutionDenied) {
+				await closeSession(m);
+				parkStaleAuthority(m, error.message);
+				return;
+			}
+			if (error instanceof SupervisorChildLostError) {
+				if (activeSession && m.session !== activeSession) return;
+				await closeSession(m);
+				await scheduleBackoff(m, "child_lost", mode, error.message);
+				return;
+			}
+			if (error instanceof ProviderUnavailableError) {
+				await scheduleBackoff(m, "unavailable", mode, error.message);
+				return;
+			}
+			// Unexpected fatal error parks the mandate without busy-looping.
+			await closeSession(m);
+			m.state = "exhausted";
+			m.lastStatus = "error";
+			const reason = error instanceof Error ? error.message : String(error);
+			settleWaiters(m, { status: "error", reason }, requestCount);
+			emit({
+				type: "exhausted",
+				mandateId: m.spec.id,
+				status: "error",
+				reason,
+			});
+		} finally {
+			rootController?.signal.removeEventListener("abort", onRootAbort);
+			m.controller = null;
+			m.inFlight = null;
+			active--;
+			const nowMs = clock().getTime();
+			let needsLoop = nextDeadlineMs() !== null;
+			if (!needsLoop) {
+				for (const candidate of mandates.values()) {
+					if (nextModeFor(candidate, nowMs)) {
+						needsLoop = true;
+						break;
+					}
+				}
+			}
+			notifyWaiters();
+			if (needsLoop) nudge();
+		}
+	}
+
+	function nextDeadlineMs(): number | null {
+		let earliest: number | null = null;
+		for (const m of mandates.values()) {
+			if (
+				m.state === "running" ||
+				m.state === "cancelled" ||
+				m.state === "stale_authority" ||
+				m.state === "uncertain" ||
+				m.state === "exhausted" ||
+				m.state === "stopped"
+			)
+				continue;
+			const candidate =
+				m.state === "backoff"
+					? m.nextRetryAt?.getTime()
+					: m.nextTimerAt?.getTime();
+			if (candidate !== undefined && candidate !== null) {
+				if (earliest === null || candidate < earliest) earliest = candidate;
+			}
+		}
+		return earliest;
+	}
+
+	function waitForNextEvent(delayMs: number | null): Promise<void> {
+		return new Promise((resolve) => {
+			wakeResolver = resolve;
+			if (delayMs !== null) {
+				wakeTimer = setTimeout(() => {
+					wakeTimer = null;
+					const done = wakeResolver;
+					wakeResolver = null;
+					done?.();
+				}, delayMs);
+			}
+		});
+	}
+
+	async function runLoop() {
+		while (status === "running" && !rootController?.signal.aborted) {
+			if (cycles >= maxCycles) {
+				void stop();
+				return;
+			}
+			cycles++;
+			const nowMs = clock().getTime();
+			let startedAny = false;
+			for (const m of mandates.values()) {
+				if (active >= maxConcurrent) break;
+				const next = nextModeFor(m, nowMs);
+				if (!next) continue;
+				startedAny = true;
+				m.inFlight = executeMandate(m, next.mode, next.trigger);
+			}
+			if (startedAny) {
+				// Yield so started tasks register their state before inspecting deadlines.
+				await Promise.resolve();
+			}
+			if (status !== "running" || rootController?.signal.aborted) break;
+
+			// If work is ready and concurrency is available right now, dispatch immediately.
+			const checkNow = clock().getTime();
+			let readyNow = false;
+			if (active < maxConcurrent) {
+				for (const m of mandates.values()) {
+					if (nextModeFor(m, checkNow)) {
+						readyNow = true;
+						break;
+					}
+				}
+			}
+			if (readyNow) continue;
+
+			const deadline = nextDeadlineMs();
+			const delayMs =
+				deadline === null
+					? null
+					: Math.max(
+							1,
+							deadline - checkNow + (deadline > checkNow ? timerMarginMs : 0),
+						);
+			await waitForNextEvent(delayMs);
+		}
+	}
+
+	function requireMandate(id: string): InternalMandate {
+		const m = mandates.get(id);
+		if (!m) throw Error(`Unknown mandate: ${id}`);
+		return m;
+	}
+
+	function register(spec: SupervisorMandate) {
+		const id = validId(spec.id);
+		if (mandates.has(id)) throw Error(`Duplicate mandate: ${id}`);
+		const entry: InternalMandate = {
+			spec,
+			state: enabled ? "idle" : "stopped",
+			session: null,
+			controller: null,
+			pendingWake: false,
+			pendingRequest: false,
+			requestWaiters: [],
+			recoveryMode: "wake",
+			leaseRetryCount: 0,
+			nextTimerAt: null,
+			nextRetryAt: null,
+			spawns: 0,
+			restarts: 0,
+			dispatches: 0,
+			wakes: 0,
+			timerWakes: 0,
+			providerRetries: 0,
+			consecutiveFailures: 0,
+			lastStatus: null,
+			backoffWaits: [],
+			closing: false,
+			startupDone: false,
+			inFlight: null,
+			intakeInFlight: null,
+		};
+		mandates.set(id, entry);
+		if (status === "running") nudge();
+	}
+
+	async function start(): Promise<SupervisorSnapshot> {
+		if (!enabled) return snapshot();
+		if (status !== "ready")
+			throw Error(`Cannot start supervisor from state: ${status}`);
+		status = "running";
+		rootController = new AbortController();
+		durationTimer = setTimeout(() => {
+			void stop();
+		}, maxDurationMs);
+		emit({ type: "started" });
+		loopPromise = runLoop();
+		return snapshot();
+	}
+
+	async function receive(
+		mandateId: string,
+		change: Change,
+		signature: Uint8Array,
+	): Promise<SupervisorIntakeResult> {
+		if (!enabled) throw Error("Supervisor is disabled");
+		if (status !== "running") throw Error("Supervisor is not running");
+		const m = requireMandate(mandateId);
+		if (
+			m.state === "cancelled" ||
+			m.state === "stale_authority" ||
+			m.state === "uncertain" ||
+			m.state === "exhausted" ||
+			m.state === "stopped"
+		) {
+			return { status: "ignored", reason: m.state, wakes: [], gaps: [] };
+		}
+		const signal = rootController?.signal ?? new AbortController().signal;
+		const intakeWork = (async (): Promise<SupervisorIntakeResult> => {
+			let activeSession: SupervisorSession | null = null;
+			try {
+				const session = await ensureSession(m, signal);
+				activeSession = session;
+				if (!session.receive)
+					throw Error(`Mandate ${mandateId} has no signed event receiver`);
+				const accepted = await session.receive(change, signature);
+				if (accepted.wakes.length > 0 || accepted.gaps.length > 0) {
+					m.wakes += accepted.wakes.length;
+					m.pendingWake = true;
+					emit({
+						type: "intake",
+						mandateId,
+						status: "accepted",
+					});
+					nudge();
+				}
+				return { status: "accepted", ...accepted };
+			} catch (error) {
+				if (error instanceof ExecutionDenied) {
+					await closeSession(m);
+					parkStaleAuthority(m, error.message);
+					return { status: "denied", wakes: [], gaps: [] };
+				}
+				if (error instanceof SupervisorChildLostError) {
+					if (!activeSession || m.session === activeSession) {
+						await closeSession(m);
+						// Post-intake child loss: schedule autonomous startup recovery.
+						await scheduleBackoff(m, "child_lost", "wake", error.message);
+					}
+					return { status: "child_lost", wakes: [], gaps: [] };
+				}
+				throw error;
+			}
+		})();
+		const tracked = intakeWork.then(
+			() => undefined,
+			() => undefined,
+		);
+		m.intakeInFlight = tracked;
+		try {
+			return await intakeWork;
+		} finally {
+			if (m.intakeInFlight === tracked) m.intakeInFlight = null;
+		}
+	}
+
+	async function request(mandateId: string): Promise<SupervisorDispatchResult> {
+		if (!enabled) throw Error("Supervisor is disabled");
+		if (status !== "running") throw Error("Supervisor is not running");
+		const m = requireMandate(mandateId);
+		if (
+			m.state === "cancelled" ||
+			m.state === "stale_authority" ||
+			m.state === "uncertain" ||
+			m.state === "exhausted" ||
+			m.state === "stopped"
+		) {
+			return { status: m.state };
+		}
+		return new Promise<SupervisorDispatchResult>((resolve, reject) => {
+			m.requestWaiters.push({ resolve, reject });
+			m.pendingRequest = true;
+			nudge();
+		});
+	}
+
+	async function cancel(mandateId: string): Promise<MandateSnapshot> {
+		const m = requireMandate(mandateId);
+		if (m.state === "cancelled") return mandateSnapshot(m);
+		m.state = "cancelled";
+		m.closing = true;
+		m.pendingWake = false;
+		m.pendingRequest = false;
+		m.nextTimerAt = null;
+		m.nextRetryAt = null;
+		m.controller?.abort(Error("Mandate cancelled"));
+		await closeSession(m);
+		if (m.inFlight) await m.inFlight.catch(() => {});
+		if (m.intakeInFlight) await m.intakeInFlight.catch(() => {});
+		m.closing = false;
+		m.lastStatus = "cancelled";
+		settleWaiters(m, { status: "cancelled" });
+		emit({ type: "cancelled", mandateId, status: "cancelled" });
+		nudge();
+		return mandateSnapshot(m);
+	}
+
+	async function waitFor(
+		predicate: (snap: SupervisorSnapshot) => boolean,
+		timeoutMs = 15_000,
+	): Promise<SupervisorSnapshot> {
+		const initial = snapshot();
+		if (predicate(initial)) return initial;
+		return new Promise<SupervisorSnapshot>((resolve, reject) => {
+			let timer: ReturnType<typeof setTimeout> | null = null;
+			const check = () => {
+				const current = snapshot();
+				if (predicate(current)) {
+					cleanup();
+					resolve(current);
+				}
+			};
+			const cleanup = () => {
+				waiters.delete(check);
+				if (timer) {
+					clearTimeout(timer);
+					timer = null;
+				}
+			};
+			timer = setTimeout(() => {
+				cleanup();
+				reject(Error("Timed out waiting for supervisor condition"));
+			}, timeoutMs);
+			waiters.add(check);
+		});
+	}
+
+	function notifyClock() {
+		if (status === "running") nudge();
+	}
+
+	async function measureIdle(
+		durationMs: number,
+		signal?: AbortSignal,
+	): Promise<ShortIdleMeasurement> {
+		if (!enabled) throw Error("Supervisor is disabled");
+		if (status !== "running") throw Error("Supervisor is not running");
+		boundedInt("durationMs", durationMs, 50, 10_000);
+		const before = snapshot();
+		const wallStart = Date.now();
+		const monoStart = performance.now();
+		await new Promise<void>((resolve, reject) => {
+			if (signal?.aborted) {
+				reject(signal.reason ?? Error("Aborted"));
+				return;
+			}
+			const onAbort = () => {
+				clearTimeout(timer);
+				reject(signal?.reason ?? Error("Aborted"));
+			};
+			const timer = setTimeout(() => {
+				signal?.removeEventListener("abort", onAbort);
+				resolve();
+			}, durationMs);
+			signal?.addEventListener("abort", onAbort, { once: true });
+		});
+		const monoEnd = performance.now();
+		const wallEnd = Date.now();
+		const after = snapshot();
+		const cyclesDelta = after.cycles - before.cycles;
+		const spawnsDelta = after.spawns - before.spawns;
+		const dispatchesDelta = after.dispatches - before.dispatches;
+		const wakesDelta = after.wakes - before.wakes;
+		const timerWakesDelta = after.timerWakes - before.timerWakes;
+		const restartsDelta = after.restarts - before.restarts;
+		return {
+			window: "short",
+			elapsedWallMs: wallEnd - wallStart,
+			elapsedMonoMs: monoEnd - monoStart,
+			cyclesDelta,
+			spawnsDelta,
+			dispatchesDelta,
+			wakesDelta,
+			timerWakesDelta,
+			restartsDelta,
+			busyLoop: cyclesDelta > 0 || spawnsDelta > 0 || dispatchesDelta > 0,
+		};
+	}
+
+	async function stop(): Promise<SupervisorSnapshot> {
+		if (!enabled) return snapshot();
+		if (stopPromise) return stopPromise;
+		stopPromise = (async () => {
+			if (status === "stopped") return snapshot();
+			status = "stopped";
+			if (durationTimer) {
+				clearTimeout(durationTimer);
+				durationTimer = null;
+			}
+			if (wakeTimer) {
+				clearTimeout(wakeTimer);
+				wakeTimer = null;
+			}
+			rootController?.abort(Error("Supervisor stopped"));
+			nudge();
+			for (const m of mandates.values()) {
+				m.controller?.abort(Error("Supervisor stopped"));
+			}
+			await Promise.allSettled(
+				[...mandates.values()].map(async (m) => {
+					await closeSession(m);
+					if (m.inFlight) await m.inFlight;
+					if (m.intakeInFlight) await m.intakeInFlight;
+					if (
+						m.state === "idle" ||
+						m.state === "running" ||
+						m.state === "backoff"
+					)
+						m.state = "stopped";
+					m.nextTimerAt = null;
+					m.nextRetryAt = null;
+					settleWaiters(m, { status: "stopped" });
+				}),
+			);
+			if (loopPromise) await loopPromise.catch(() => {});
+			emit({ type: "stopped" });
+			return snapshot();
+		})();
+		return stopPromise;
+	}
+
+	return {
+		register,
+		start,
+		receive,
+		request,
+		cancel,
+		waitFor,
+		notifyClock,
+		measureIdle,
+		snapshot,
+		stop,
+	};
+}

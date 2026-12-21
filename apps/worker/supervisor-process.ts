@@ -1,0 +1,277 @@
+// Disposable local child-process adapter implementing SupervisorSession.
+// No installed service, background daemon, or external transport.
+import { createInterface } from "node:readline";
+import { Readable } from "node:stream";
+import type { Change } from "../../packages/commitments/events";
+import { ExecutionDenied } from "../../packages/identity";
+import {
+	ProviderUnavailableError,
+	SupervisorChildLostError,
+	type SupervisorDispatchMode,
+	type SupervisorDispatchResult,
+	type SupervisorReceiveResult,
+	type SupervisorScheduleItem,
+	type SupervisorSession,
+} from "./supervisor";
+
+export type ChildWireRequest =
+	| {
+			op: "receive";
+			change: {
+				id: string;
+				resource: string;
+				version: number;
+				occurredAt: string;
+				parent: string | null;
+			};
+			signature: string;
+	  }
+	| { op: "dispatch"; mode: SupervisorDispatchMode }
+	| { op: "next" }
+	| { op: "recovery" }
+	| { op: "shutdown" };
+
+export type ChildWireResponse =
+	| { ok: true; result: unknown }
+	| { ok: false; error: "denied" | "unavailable" | "error"; message: string };
+
+export interface ManagedChildSession extends SupervisorSession {
+	readonly pid: number;
+	kill(signal?: "SIGTERM" | "SIGKILL"): void;
+}
+
+export interface SpawnChildOptions {
+	entry: string;
+	env: Record<string, string | undefined>;
+	startupTimeoutMs?: number;
+	requestTimeoutMs?: number;
+}
+
+async function waitWithTimeout<T>(
+	promise: Promise<T>,
+	ms: number,
+	message: string,
+): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			promise,
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(() => reject(Error(message)), ms);
+			}),
+		]);
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
+}
+
+export async function spawnSupervisorChild(
+	options: SpawnChildOptions,
+	signal?: AbortSignal,
+): Promise<ManagedChildSession> {
+	signal?.throwIfAborted();
+	const startupTimeoutMs = options.startupTimeoutMs ?? 8_000;
+	const requestTimeoutMs = options.requestTimeoutMs ?? 12_000;
+	const child = Bun.spawn([process.execPath, "--no-env-file", options.entry], {
+		env: options.env,
+		stdin: "pipe",
+		stdout: "pipe",
+		stderr: "inherit",
+	});
+
+	const reader = createInterface({ input: Readable.from(child.stdout) });
+	const lines = reader[Symbol.asyncIterator]();
+	let closed = false;
+	let queue = Promise.resolve();
+
+	async function terminate(timeoutMs = 1_500) {
+		if (closed && child.exitCode !== null) return;
+		closed = true;
+		try {
+			if (child.exitCode === null && child.signalCode === null) {
+				child.stdin.write(`${JSON.stringify({ op: "shutdown" })}\n`);
+				child.stdin.end();
+			}
+		} catch {
+			// Ignore broken pipe on already exited child.
+		}
+		const half = Math.max(50, Math.floor(timeoutMs / 2));
+		if (child.exitCode === null && child.signalCode === null) {
+			try {
+				await waitWithTimeout(child.exited, half, "graceful");
+			} catch {
+				if (child.exitCode === null && child.signalCode === null) {
+					child.kill("SIGTERM");
+					try {
+						await waitWithTimeout(child.exited, half, "sigterm");
+					} catch {
+						if (child.exitCode === null && child.signalCode === null)
+							child.kill("SIGKILL");
+					}
+				}
+			}
+		}
+		await child.exited.catch(() => {});
+		reader.close();
+	}
+
+	// Confirm the child booted cleanly before handing the session to the supervisor.
+	try {
+		const readyLine = await waitWithTimeout(
+			lines.next(),
+			startupTimeoutMs,
+			"Child startup timed out",
+		);
+		if (readyLine.done) {
+			const code = await child.exited;
+			throw new SupervisorChildLostError(
+				"Child exited before startup handshake",
+				"startup",
+				code,
+				child.signalCode,
+			);
+		}
+		const handshake = JSON.parse(readyLine.value) as {
+			ready?: boolean;
+			pid?: number;
+		};
+		if (handshake.ready !== true)
+			throw Error("Invalid child startup handshake");
+	} catch (error) {
+		await terminate(500);
+		throw error;
+	}
+
+	async function rpc(
+		phase: "receive" | "dispatch" | "next",
+		payload: ChildWireRequest,
+		callSignal?: AbortSignal,
+	): Promise<unknown> {
+		const run = async () => {
+			if (closed || child.exitCode !== null || child.signalCode !== null) {
+				throw new SupervisorChildLostError(
+					"Child process already exited",
+					phase,
+					child.exitCode,
+					child.signalCode,
+				);
+			}
+			callSignal?.throwIfAborted();
+			let onAbort: (() => void) | undefined;
+			const abortPromise = callSignal
+				? new Promise<never>((_, reject) => {
+						onAbort = () => {
+							void terminate(500);
+							reject(callSignal.reason ?? Error("Aborted"));
+						};
+						callSignal.addEventListener("abort", onAbort, { once: true });
+					})
+				: null;
+
+			try {
+				child.stdin.write(`${JSON.stringify(payload)}\n`);
+				const nextLine = waitWithTimeout(
+					lines.next(),
+					requestTimeoutMs,
+					`Child ${phase} timed out`,
+				);
+				const entry = abortPromise
+					? await Promise.race([nextLine, abortPromise])
+					: await nextLine;
+				if (entry.done) {
+					const code = await child.exited;
+					throw new SupervisorChildLostError(
+						`Child exited during ${phase} (code=${code}, signal=${child.signalCode})`,
+						phase,
+						code,
+						child.signalCode,
+					);
+				}
+				const response = JSON.parse(entry.value) as ChildWireResponse;
+				if (response.ok) return response.result;
+				if (response.error === "denied")
+					throw new ExecutionDenied(response.message);
+				if (response.error === "unavailable")
+					throw new ProviderUnavailableError(response.message);
+				throw Error(response.message);
+			} catch (error) {
+				if (callSignal?.aborted) throw callSignal.reason ?? Error("Aborted");
+				if (
+					error instanceof SupervisorChildLostError ||
+					error instanceof ExecutionDenied ||
+					error instanceof ProviderUnavailableError
+				)
+					throw error;
+				if (child.exitCode !== null || child.signalCode !== null) {
+					const code = await child.exited;
+					throw new SupervisorChildLostError(
+						`Child lost during ${phase} (code=${code}, signal=${child.signalCode})`,
+						phase,
+						code,
+						child.signalCode,
+					);
+				}
+				throw error;
+			} finally {
+				if (callSignal && onAbort)
+					callSignal.removeEventListener("abort", onAbort);
+			}
+		};
+
+		const result = queue.then(run, run);
+		queue = result.then(
+			() => undefined,
+			() => undefined,
+		);
+		return result;
+	}
+
+	return {
+		pid: child.pid,
+		kill(sig = "SIGKILL") {
+			if (child.exitCode === null && child.signalCode === null) child.kill(sig);
+		},
+		async receive(change: Change, signature: Uint8Array) {
+			return (await rpc("receive", {
+				op: "receive",
+				change: {
+					id: change.id,
+					resource: change.resource,
+					version: change.version,
+					occurredAt: change.occurredAt.toISOString(),
+					parent: change.parent,
+				},
+				signature: Buffer.from(signature).toString("base64"),
+			})) as SupervisorReceiveResult;
+		},
+		async dispatch(
+			callSignal: AbortSignal,
+			mode: SupervisorDispatchMode = "wake",
+		) {
+			return (await rpc(
+				"dispatch",
+				{ op: "dispatch", mode },
+				callSignal,
+			)) as SupervisorDispatchResult;
+		},
+		async next(): Promise<SupervisorScheduleItem[]> {
+			const raw = (await rpc("next", { op: "next" })) as Array<{
+				id: string;
+				at: string | null;
+				expiresAt: string;
+				reason: string;
+			}>;
+			return raw.map((item) => ({
+				id: item.id,
+				at: item.at ? new Date(item.at) : null,
+				expiresAt: new Date(item.expiresAt),
+				reason: item.reason,
+			}));
+		},
+		async nextRecoveryAt() {
+			const raw = (await rpc("next", { op: "recovery" })) as string | null;
+			return raw ? new Date(raw) : null;
+		},
+		close: terminate,
+	};
+}
