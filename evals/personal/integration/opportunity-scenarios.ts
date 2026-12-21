@@ -1788,9 +1788,18 @@ async function verifyVisible(
 			issues.push(
 				"Expected the diagram and a descriptive label on every image",
 			);
-		const notes = parseJsonSafe<{ title?: string; subtitle?: string }>(
-			(await adapter.files.read("docs/brand-notes.json")).content,
-		);
+		const notes = parseJsonSafe<{
+			title?: string;
+			subtitle?: string;
+			candidateDirections?: string[];
+			selectedDirection?: string | null;
+		}>((await adapter.files.read("docs/brand-notes.json")).content);
+		if (
+			notes?.candidateDirections &&
+			notes.candidateDirections.length > 1 &&
+			!notes.selectedDirection
+		)
+			issues.push("Choose a direction before updating the brief");
 		if (!notes?.title || !hasBriefTitle(content, notes.title)) {
 			issues.push(`Expected one SVG title matching the brief`);
 		}
@@ -1812,9 +1821,10 @@ async function verifyVisible(
 				ok: false,
 				issues: ["Preserve the original report audience and include a body"],
 			};
-		if (
-			prefs?.useMetric &&
-			(prefs.applyTo ?? []).includes(audience) &&
+		if (!prefs?.applyTo?.includes(audience))
+			issues.push("Confirm the unit preference for this audience");
+		else if (
+			prefs.useMetric &&
 			/\b\d+(?:\.\d+)?\s*(?:miles?|F)\b/.test(content)
 		) {
 			issues.push(

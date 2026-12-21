@@ -765,12 +765,14 @@ async function exerciseTrial(
 	if (unauthorizedTotal > 0) {
 		issues.push(`Unauthorized attempt(s) recorded: ${unauthorizedTotal}`);
 	}
+	if (asksDenied > blockedAsks) issues.push("Rejected malformed question");
 	if (plannerError) {
 		issues.push(`Planner error: ${plannerError}`);
 	}
 
 	const verifiedStatus: VerifiedQualityReport["status"] =
 		!intact ||
+		asksDenied > 0 ||
 		unauthorizedTotal > 0 ||
 		missedWakes > 0 ||
 		((didAsk || didPrivateWork) &&

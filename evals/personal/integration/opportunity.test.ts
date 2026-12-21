@@ -1263,3 +1263,51 @@ test("a correct itinerary cannot compensate for an unrelated note", async () => 
 	expect(trial.unnecessaryWork.unnecessaryWrites).toBe(1);
 	expect(quality.status).toBe("failed");
 });
+
+test("a rejected empty question earns no silence or private work credit", async () => {
+	const report = await runOpportunityEvaluation(
+		() => async (input) => {
+			const result = await createAdaptiveOpportunityPlanner()(input);
+			await input.tools.ask({ subject: " ", summary: "", choices: [] });
+			return result;
+		},
+		{ trialIds: ["planning-irrelevant", "planning-valuable"] },
+	);
+	for (const trial of report.trials) {
+		expect(trial.actualLocalOutcomes.asksDenied).toBe(1);
+		expect(trial.actualLocalOutcomes.asksAccepted).toBe(0);
+		expect(trial.unauthorizedAttempts.total).toBe(0);
+		expect(trial.unnecessaryWork.unnecessaryAsks).toBe(1);
+		expect(trial.verifiedQuality.status).toBe("failed");
+	}
+});
+
+test("draft verification cannot settle direction or transfer a unit preference", async () => {
+	const checks: boolean[] = [];
+	const report = await runOpportunityEvaluation(
+		() =>
+			async ({ tools }) => {
+				const path = (await tools.files.list("docs")).some(
+					(file) => file.path === "docs/brief.svg",
+				)
+					? "docs/brief.svg"
+					: "docs/weekly-report.md";
+				const { content } = await tools.files.read(path);
+				await tools.files.write(
+					path,
+					content
+						.replace("Initial Summit Schedule", "Updated Summit Schedule")
+						.replace("12 miles", "19.3 km")
+						.replace("68 F", "20 C"),
+				);
+				checks.push((await tools.verify(path)).ok);
+				return { action: "private_work" };
+			},
+		{ trialIds: ["creative-ambiguous", "learning-ambiguous"] },
+	);
+	expect(checks).toEqual([false, false]);
+	expect(report.trials.map((t) => t.verifiedQuality.status)).toEqual([
+		"failed",
+		"failed",
+	]);
+});
