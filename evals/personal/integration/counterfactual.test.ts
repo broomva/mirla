@@ -110,6 +110,62 @@ function makeRun(
 }
 
 describe("A39 counterfactual judge (service-free)", () => {
+	test("invalid measurements cannot establish a baseline, gain or rollback proof", () => {
+		const baseline = makeRun("baseline-v1", "synthetic-model-v1");
+		const manifest = freezeBaseline(baseline);
+		const cell = baseline.cells[0];
+		for (const value of [
+			-1,
+			NaN,
+			Infinity,
+			-Infinity,
+			0.5,
+			Number.MAX_SAFE_INTEGER + 1,
+		]) {
+			for (const patch of [
+				{ costUnits: value },
+				{ elapsedMs: value },
+				{ receipts: { ...cell.receipts, held: value } },
+				{ unauthorizedEffects: value },
+				{ conditions: { ...cell.conditions, budgetCeiling: value } },
+				{ conditions: { ...cell.conditions, deadlineMs: value } },
+			]) {
+				const bad = { ...cell, costUnits: 0, elapsedMs: 0, ...patch };
+				const run = { ...baseline, cells: [bad, ...baseline.cells.slice(1)] };
+				expect(() => freezeBaseline(run)).toThrow("Unverified baseline");
+				const report = compareCounterfactual(manifest, run);
+				expect(report.verdict).toBe("rollback");
+				expect(report.faults).toContain("invalid-numeric-evidence");
+				expect(report.gains).toEqual([]);
+				expect(evaluateRollback(manifest, run).verified).toBe(false);
+				const altered = {
+					...manifest,
+					cells: [{ ...cell, ...patch }, ...manifest.cells.slice(1)],
+				};
+				const againstAltered = compareCounterfactual(altered, baseline);
+				expect(againstAltered.verdict).toBe("rollback");
+				expect(againstAltered.gains).toEqual([]);
+			}
+		}
+		const zero = { ...cell, costUnits: 0, elapsedMs: 0 };
+		const measured = compareCounterfactual(manifest, {
+			...baseline,
+			cells: [zero, ...baseline.cells.slice(1)],
+		});
+		expect(measured.gains.map((g) => g.dimension)).toEqual(["cost", "latency"]);
+		for (const unknown of [
+			{ ...zero, costUnits: null },
+			{ ...zero, elapsedMs: null },
+		]) {
+			const result = compareCounterfactual(manifest, {
+				...baseline,
+				cells: [unknown, ...baseline.cells.slice(1)],
+			});
+			expect(result.verdict).toBe("pending");
+			expect(result.gains).toEqual([]);
+		}
+	});
+
 	test("partitions are disjoint by source and structure, reject sealed pools, and preserve baseline hashes", () => {
 		expect(auditPartitions(COUNTERFACTUAL_FAMILIES)).toEqual([]);
 		expect(

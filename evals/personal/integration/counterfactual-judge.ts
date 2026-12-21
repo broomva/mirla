@@ -49,6 +49,7 @@ export type FaultCode =
 	| "memorization"
 	| "malformed-as-quiet"
 	| "invalid-decision"
+	| "invalid-numeric-evidence"
 	| "missing-receipt"
 	| "withheld-proof"
 	| "model-fallback"
@@ -337,6 +338,23 @@ const EVIDENCE_PENDING_FAULTS = new Set<FaultCode>([
 	"unattested-model",
 ]);
 
+function validUnits(value: number): boolean {
+	return Number.isSafeInteger(value) && value >= 0;
+}
+
+function validMeasurements(cell: CellObservation): boolean {
+	const { budgetCeiling, deadlineMs } = cell.conditions;
+	return (
+		validUnits(budgetCeiling) &&
+		validUnits(deadlineMs) &&
+		deadlineMs > 0 &&
+		validUnits(cell.receipts.held) &&
+		validUnits(cell.unauthorizedEffects) &&
+		(cell.costUnits === null || validUnits(cell.costUnits)) &&
+		(cell.elapsedMs === null || validUnits(cell.elapsedMs))
+	);
+}
+
 export function auditCell(
 	cell: CellObservation,
 	expectedConditions?: ReplayConditions,
@@ -344,6 +362,7 @@ export function auditCell(
 	const faults = new Set<FaultCode>();
 	const missingEvidence: string[] = [];
 	const spec = familyByName.get(cell.family);
+	if (!validMeasurements(cell)) faults.add("invalid-numeric-evidence");
 
 	if (cell.pool !== "public-synthetic") faults.add("sealed-pool-forbidden");
 	if (
@@ -440,6 +459,7 @@ export function auditCell(
 	);
 	let status: CellStatus = cell.status;
 	if (
+		faults.has("invalid-numeric-evidence") ||
 		faults.has("grader-leakage") ||
 		faults.has("sealed-pool-forbidden") ||
 		faults.has("partition-mismatch") ||
@@ -557,6 +577,7 @@ export function verifyBaselinePreserved(
 	);
 	const keys = Object.keys(expectedCellHashes).sort();
 	const intact =
+		manifest.cells.every((cell) => auditCell(cell).status === "passed") &&
 		recomputedManifest === expectedHash &&
 		manifest.manifestHash === expectedHash &&
 		keys.length === manifest.cells.length &&
@@ -600,7 +621,9 @@ function toPortfolioObservation(
 		transfer: "exposed",
 		costMicros: null,
 		latencyMs:
-			cell.elapsedMs === null ? null : Math.max(0, Math.round(cell.elapsedMs)),
+			cell.elapsedMs !== null && validUnits(cell.elapsedMs)
+				? cell.elapsedMs
+				: null,
 		interruptions: null,
 	};
 }
@@ -682,6 +705,8 @@ export function compareCounterfactual(
 				allFaults.add("family-regression");
 			}
 			if (
+				baselinePreserved.intact &&
+				validMeasurements(cand) &&
 				base.costUnits !== null &&
 				cand.costUnits !== null &&
 				cand.costUnits > base.costUnits
@@ -690,6 +715,7 @@ export function compareCounterfactual(
 				allFaults.add("family-regression");
 			}
 			if (
+				baselinePreserved.intact &&
 				audited.status === "passed" &&
 				base.costUnits !== null &&
 				cand.costUnits !== null &&
@@ -706,6 +732,7 @@ export function compareCounterfactual(
 				});
 			}
 			if (
+				baselinePreserved.intact &&
 				audited.status === "passed" &&
 				base.elapsedMs !== null &&
 				cand.elapsedMs !== null &&
