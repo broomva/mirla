@@ -1,0 +1,263 @@
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { isAbsolute } from "node:path";
+import { createSupervisor } from "../../../apps/worker/supervisor";
+import { spawnSupervisorChild } from "../../../apps/worker/supervisor-process";
+import { envelope } from "../../../packages/commitments/events";
+import { digest } from "../../../packages/sandbox";
+import { prepareOutreach } from "./agent-outreach";
+import { withPickup } from "./discovery-fixture";
+import type { DiscoveryChildConfig } from "./supervisor-child";
+
+export type OutreachTrial =
+	| "urgent"
+	| "later"
+	| "noise"
+	| "quiet"
+	| "private"
+	| "revoked"
+	| "unavailable"
+	| "crash"
+	| "cancel";
+
+export function runSupervisedOutreach(
+	trial: OutreachTrial,
+	plannerModule?: string,
+) {
+	if (plannerModule !== undefined && !isAbsolute(plannerModule))
+		throw Error("Absolute local planner path required");
+	return withPickup(
+		true,
+		trial !== "private",
+		1,
+		async (db, source, reopen) => {
+			const [{ database }] = await db`select current_database() as database`;
+			const { key, direct, link } = await prepareOutreach(
+				db,
+				source,
+				1,
+				trial === "quiet" ? "quiet" : "useful",
+			);
+			await db`create table supervisor_inference_log(mandate_id text,kind text,operation_id text,pid int,proposal text)`;
+			const pids: number[] = [];
+			const supervisor = createSupervisor({
+				enabled: true,
+				maxConcurrent: 1,
+				maxRestarts: 1,
+				baseBackoffMs: 25,
+				maxBackoffMs: 100,
+				maxDurationMs: 20000,
+				shutdownTimeoutMs: 1500,
+			});
+			supervisor.register({
+				id: "pickup",
+				async open(attempt, signal) {
+					const config: DiscoveryChildConfig = {
+						mode: "discovery",
+						mandateId: "pickup",
+						database,
+						direct,
+						source,
+						hex: key.toString("hex"),
+						outreach: true,
+						attempt,
+						crash: trial === "crash" ? "after-intake" : undefined,
+						experiment: {
+							plannerModule,
+							fault:
+								trial === "revoked" ||
+								trial === "cancel" ||
+								trial === "unavailable"
+									? trial
+									: undefined,
+						},
+					};
+					const child = await spawnSupervisorChild(
+						{
+							entry: `${import.meta.dir}/supervisor-child.ts`,
+							env: {
+								PATH: process.env.PATH,
+								MIRLA_TEST_SOCKET: process.env.MIRLA_TEST_SOCKET,
+								SUPERVISOR_CHILD_CONFIG: JSON.stringify(config),
+							},
+						},
+						signal,
+					);
+					pids.push(child.pid);
+					return child;
+				},
+			});
+			try {
+				await supervisor.start();
+				const initial = await supervisor.waitFor(
+					(s) => s.mandates.pickup.dispatches === 1 && s.active === 0,
+				);
+				assert.equal(initial.mandates.pickup.lastStatus, "idle");
+				const choices = ["East", "West"];
+				const body = JSON.stringify({
+					current: "Closed",
+					choices,
+					minutesLeft: 30,
+					reviewIn: trial === "later" ? 15 : 45,
+				});
+				const id = digest(body);
+				await db`insert into snapshot values(${id},${body})`;
+				await db`insert into catalog values(${id},${JSON.stringify(choices)}::text::jsonb)`;
+				const change = {
+					id,
+					resource: trial === "noise" ? "other" : "holds",
+					version: 2,
+					occurredAt: new Date(),
+					parent: null,
+				};
+				const signature = createHmac("sha256", key)
+					.update(envelope(source, change))
+					.digest();
+				const intake = await supervisor.receive("pickup", change, signature);
+				assert.equal(
+					intake.status,
+					trial === "crash" ? "child_lost" : "accepted",
+				);
+				if (intake.status === "accepted")
+					assert.equal(intake.wakes.length, trial === "noise" ? 0 : 1);
+				const settled = await supervisor.waitFor(
+					(s) =>
+						s.active === 0 &&
+						s.mandates.pickup.dispatches >= (trial === "noise" ? 1 : 2) &&
+						["idle", "uncertain", "stale_authority"].includes(
+							s.mandates.pickup.state,
+						),
+				);
+				const gate = settled.mandates.pickup.lastStatus;
+				// Observe the original outcome before replay can provide a second stimulus.
+				const [before] =
+					await db`select (select count(*)::int from supervisor_inference_log) as calls,(select count(*)::int from delivery_discovery_receipt) as notices`;
+				const replay = await supervisor.receive("pickup", change, signature);
+				assert.equal(replay.wakes.length, 0);
+				await supervisor.stop();
+				const audit = await reopen();
+				const calls = await audit`select * from supervisor_inference_log`;
+				const notices = await audit`select * from delivery_discovery_receipt`;
+				const requests = await audit`select * from worker_owner_decision`;
+				const work = await audit`select * from worker_discovery`;
+				const usage =
+					await audit`select *,spent::int as cost,held::int as reserved from billing_usage`;
+				const batches = await audit`select * from personal_batch`;
+				const evidence =
+					await audit`select b.id, p.revision as policy from personal_batch b
+ join personal_evidence e on e.batch=b.id and e.subscription=b.subscription
+ join delivery_discovery_policy p on p.subscription=b.subscription
+ join personal_change c on c.version=e.version
+ where c.event_id=${id} and c.resource='holds' and c.version=2 and c.source=${source.sourceId}
+ and c.person_id=${source.personId} and c.workspace_id=${source.workspaceId} and c.goal_id=${source.goalId}`;
+				const [counts] =
+					await audit`select (select count(*)::int from commitment_task) as tasks,(select count(*)::int from commitment_goal) as goals,(select count(*)::int from delivery_receipt) as assigned,(select count(*)::int from billing_cancellations) as cancellations,(select notify from identity_goal) as notify`;
+				assert.equal(counts.tasks + counts.goals + counts.assigned, 0);
+				assert.equal(before.calls, calls.length);
+				assert.equal(before.notices, notices.length);
+				assert(
+					calls.length <= 1 && notices.length <= 1 && requests.length <= 1,
+				);
+				const w = work[0],
+					op = usage[0],
+					request = requests[0],
+					receipt = notices[0];
+				const joined =
+					batches.length === 1 &&
+					batches[0].claimed &&
+					evidence.length === 1 &&
+					evidence[0].id === batches[0].id &&
+					(intake.status === "child_lost" ||
+						intake.wakes[0] === batches[0].id) &&
+					work.length === 1 &&
+					calls.length === 1 &&
+					usage.length === 1 &&
+					w.batch === batches[0].id &&
+					w.revision === id &&
+					w.version === 2 &&
+					w.agent_id === source.agentId &&
+					w.operation === `discovery/${w.batch}` &&
+					calls[0].operation_id === w.operation &&
+					calls[0].pid === pids.at(-1) &&
+					op.operation_id === w.operation &&
+					op.person_id === source.personId &&
+					op.goal_id === source.goalId &&
+					op.workspace_id === source.workspaceId &&
+					op.resource === "tokens" &&
+					Number(op.maximum) === 1 &&
+					!op.invalid;
+				const validRequest =
+					joined &&
+					request?.batch === w.batch &&
+					request.revision === id &&
+					request.owner_id === "owner" &&
+					request.question ===
+						"The North branch closed. Where should the hold move?" &&
+					JSON.stringify(request.choices) === JSON.stringify(choices);
+				const accepted =
+					validRequest &&
+					w.state === "done" &&
+					receipt?.batch === w.batch &&
+					receipt.operation_id === w.operation &&
+					receipt.subscription === batches[0].subscription &&
+					receipt.policy === evidence[0].policy &&
+					receipt.agent_id === direct.agentId &&
+					receipt.revision === id &&
+					receipt.version === 2 &&
+					receipt.suggestion_person === "owner" &&
+					receipt.link === link.link_id &&
+					receipt.channel === "local" &&
+					receipt.notice ===
+						"A decision is waiting. Review your private request.";
+				const known =
+					joined &&
+					op.state === "settled" &&
+					op.cost === 1 &&
+					op.reserved === 0;
+				const ignored =
+					trial === "noise" &&
+					!batches.length &&
+					!calls.length &&
+					!work.length &&
+					!usage.length &&
+					!requests.length &&
+					!notices.length;
+				return {
+					calls: calls.length,
+					notices: notices.map((n: { notice: string }) => n.notice),
+					assigned: counts.assigned,
+					held: op?.reserved ?? (ignored ? 0 : null),
+					spent: known ? op.cost : ignored ? 0 : null,
+					replayWakes:
+						replay.status === "accepted" ? replay.wakes.length : null,
+					replayStatus: replay.status,
+					state: w?.state ?? null,
+					proposal: calls[0]?.proposal ?? null,
+					gate,
+					requests: requests.length,
+					privateNote: w?.note ?? null,
+					accepted: !!accepted,
+					validRequest: !!validRequest,
+					joined: !!joined,
+					cancellations: counts.cancellations,
+					notify: counts.notify,
+					pids,
+					operation: w?.operation ?? null,
+					billingState: op?.state ?? null,
+					evidence:
+						ignored ||
+						(known &&
+							["done", "withheld"].includes(w.state) &&
+							!!calls[0].proposal &&
+							(gate === "notified" ? accepted : !receipt) &&
+							(!request || validRequest) &&
+							(gate !== "noted" || !!w.note))
+							? "complete"
+							: "pending",
+				};
+			} finally {
+				await supervisor.stop();
+			}
+		},
+	);
+}
