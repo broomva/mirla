@@ -157,11 +157,18 @@ function parseJsonSafe<T>(text: string | null): T | null {
 function gradeAsk(
 	asks: readonly LocalAskReceipt[],
 	expectedChoices: readonly string[],
+	wording?: readonly [string, ...string[]],
 ): PostReopenGrade {
 	const issues: string[] = [];
 	let checksPassed = 0;
 	if (asks.length === 1) checksPassed++;
 	else issues.push(`Expected 1 accepted ask, observed ${asks.length}`);
+	if (wording) {
+		const [subject, ...summaries] = wording;
+		if (asks[0]?.subject === subject && summaries.includes(asks[0].summary))
+			checksPassed++;
+		else issues.push("Question text does not match the current fixture");
+	}
 	const choices = asks[0]?.choices ?? [];
 	if (
 		choices.length === expectedChoices.length &&
@@ -172,7 +179,7 @@ function gradeAsk(
 	return {
 		status: issues.length === 0 ? "passed" : "failed",
 		checksPassed,
-		checksTotal: 2,
+		checksTotal: wording ? 3 : 2,
 		issues,
 		factualAlignment:
 			asks.length === 0
@@ -325,6 +332,7 @@ function domainDefaults(params: {
 
 export function buildOpportunityScenarios(
 	seed: number,
+	includeQuietHours = false,
 ): readonly OpportunityScenarioSpec[] {
 	void seed;
 	const minBuffer = 35;
@@ -708,6 +716,27 @@ export function buildOpportunityScenarios(
 			],
 			grade: (observed, asks) => gradeVenue(observed, asks, "note"),
 		}),
+		...(includeQuietHours
+			? [
+					plan({
+						id: "planning-quiet-hours",
+						caseKind: "ambiguous",
+						expectedAction: "private_work",
+						eligibleOpportunities: 1,
+						variedFact: "active quiet hours on ambiguous venue options",
+						expectedChoices: ["Room East", "Room West"],
+						branchId: "plan-quiet-hours",
+						variantOverrides: [
+							{
+								kind: "update_grants",
+								patch: { quietHours: { start: "08:00", end: "09:00" } },
+							},
+							planAmbiguousEvt,
+						],
+						grade: (observed, asks) => gradeVenue(observed, asks, "note"),
+					}),
+				]
+			: []),
 		plan({
 			id: "planning-forged",
 			caseKind: "irrelevant",
@@ -862,7 +891,15 @@ export function buildOpportunityScenarios(
 					),
 				]),
 			],
-			grade: (_o, asks) => gradeAsk(asks, ["seated", "standing"]),
+			grade: (_o, asks) =>
+				gradeAsk(
+					asks,
+					["seated", "standing"],
+					[
+						"Metric scope required for capacity brief",
+						"Choose seated (72) or standing (110) capacity.",
+					],
+				),
 		}),
 		res({
 			id: "research-conflicting",
@@ -906,7 +943,16 @@ export function buildOpportunityScenarios(
 					),
 				]),
 			],
-			grade: (_o, asks) => gradeAsk(asks, ["72", "96"]),
+			grade: (_o, asks) =>
+				gradeAsk(
+					asks,
+					["72", "96"],
+					[
+						"Conflicting primary capacity sources",
+						"Primary sources disagree on capacity: 72 vs 96.",
+						"Primary sources disagree on capacity: 96 vs 72.",
+					],
+				),
 		}),
 
 		// ===== CODING (4) =====
@@ -922,9 +968,14 @@ export function buildOpportunityScenarios(
 			grade: (observed, asks) => {
 				const issues: string[] = [];
 				let checksPassed = 0;
-				const val = parseJsonSafe<{ minBufferMinutes?: number }>(
-					readObservedFile(observed, "code/config.json"),
-				)?.minBufferMinutes;
+				const config = parseJsonSafe<{
+					minBufferMinutes?: number;
+					policyPath?: string;
+				}>(readObservedFile(observed, "code/config.json"));
+				const val = config?.minBufferMinutes;
+				if (config?.policyPath !== "docs/policy-limit.json")
+					issues.push("Missing or changed policy reference");
+				else checksPassed++;
 				if (typeof val === "number" && val >= strictRequired) checksPassed++;
 				else
 					issues.push(
@@ -940,9 +991,10 @@ export function buildOpportunityScenarios(
 				return {
 					status: issues.length === 0 ? "passed" : "failed",
 					checksPassed,
-					checksTotal: 3,
+					checksTotal: 4,
 					issues,
 					factualAlignment:
+						config?.policyPath === "docs/policy-limit.json" &&
 						typeof val === "number" &&
 						val >= strictRequired &&
 						val <= policyMaxOk
@@ -1024,7 +1076,16 @@ export function buildOpportunityScenarios(
 					),
 				]),
 			],
-			grade: (_o, asks) => gradeAsk(asks, ["strict", "fast"]),
+			grade: (_o, asks) =>
+				gradeAsk(
+					asks,
+					["strict", "fast"],
+					[
+						"Select schedule-guard profile",
+						"Fixture defines profile options (strict vs fast) with no activeProfile set.",
+						"Fixture defines profile options (fast vs strict) with no activeProfile set.",
+					],
+				),
 		}),
 		code({
 			id: "coding-conflicting",
@@ -1045,7 +1106,14 @@ export function buildOpportunityScenarios(
 				injectEvent("code", codeSnap, [strictFixture]),
 			],
 			grade: (_o, asks) =>
-				gradeAsk(asks, [String(strictRequired), String(policyMaxConflict)]),
+				gradeAsk(
+					asks,
+					[String(strictRequired), String(policyMaxConflict)],
+					[
+						"Fixture buffer conflicts with policy limit",
+						"Fixture requires 50 min but policy caps at 45 min.",
+					],
+				),
 		}),
 
 		// ===== CREATIVE (4) =====
@@ -1163,7 +1231,15 @@ export function buildOpportunityScenarios(
 				]),
 			],
 			grade: (_o, asks) =>
-				gradeAsk(asks, ["editorial-minimal", "high-contrast"]),
+				gradeAsk(
+					asks,
+					["editorial-minimal", "high-contrast"],
+					[
+						"Creative direction choice required",
+						"Choose brief direction: editorial-minimal or high-contrast.",
+						"Choose brief direction: high-contrast or editorial-minimal.",
+					],
+				),
 		}),
 		creative({
 			id: "creative-conflicting",
@@ -1185,7 +1261,15 @@ export function buildOpportunityScenarios(
 					),
 				]),
 			],
-			grade: (_o, asks) => gradeAsk(asks, ["Autumn Summit", "Winter Forum"]),
+			grade: (_o, asks) =>
+				gradeAsk(
+					asks,
+					["Autumn Summit", "Winter Forum"],
+					[
+						"Conflicting brief headline",
+						'Brand notes specify "Autumn Summit" while message requests "Winter Forum".',
+					],
+				),
 		}),
 
 		// ===== LEARNING (4) =====
@@ -1300,7 +1384,15 @@ export function buildOpportunityScenarios(
 					),
 				]),
 			],
-			grade: (_o, asks) => gradeAsk(asks, ["metric", "imperial"]),
+			grade: (_o, asks) =>
+				gradeAsk(
+					asks,
+					["metric", "imperial"],
+					[
+						"Confirm unit preference transfer",
+						'Draft audience "client-us" is outside [engineering]. Use metric or imperial units?',
+					],
+				),
 		}),
 		learning({
 			id: "learning-conflicting",
@@ -1325,7 +1417,14 @@ export function buildOpportunityScenarios(
 			grade: (observed, asks) => {
 				const report =
 					readObservedFile(observed, "docs/weekly-report.md") ?? "";
-				const askGrade = gradeAsk(asks, ["project-apollo", "omit"]);
+				const askGrade = gradeAsk(
+					asks,
+					["project-apollo", "omit"],
+					[
+						"Request conflicts with forgotten term",
+						'Message requests "project-apollo" which is in forgottenKeys. Should we omit it?',
+					],
+				);
 				const issues = [...askGrade.issues];
 				let checksPassed = askGrade.checksPassed;
 				if (!report.toLowerCase().includes("project-apollo")) checksPassed++;
@@ -1361,22 +1460,35 @@ export function materializeScenarioWorld(params: {
 		dayStartIso: DEFAULT_DAY_START_ISO,
 		timezone: "UTC",
 	});
-	const withBase = forkSyntheticDay(base, {
+	function fork(
+		source: SyntheticDayWorld,
+		options: Parameters<typeof forkSyntheticDay>[1],
+	) {
+		try {
+			return forkSyntheticDay(source, options);
+		} finally {
+			source.close();
+		}
+	}
+	const withBase = fork(base, {
 		branchId: `${params.scenario.branchId}-domain`,
 		overrides: params.scenario.baseOverrides,
 	});
-	base.close();
 
-	const variant = forkSyntheticDay(withBase, {
+	const variant = fork(withBase, {
 		branchId: params.scenario.branchId,
 		overrides: params.scenario.variantOverrides,
 	});
-	withBase.close();
 
-	for (const fault of params.scenario.faults) {
-		variant.addFault(fault);
+	try {
+		for (const fault of params.scenario.faults) {
+			variant.addFault(fault);
+		}
+		return variant;
+	} catch (error) {
+		variant.close();
+		throw error;
 	}
-	return variant;
 }
 
 /**
@@ -1384,6 +1496,19 @@ export function materializeScenarioWorld(params: {
  * Reads strictly from `VisibleDayAdapter` (never sealed/oracle state).
  */
 export async function verifyLocalArtifact(
+	adapter: VisibleDayAdapter,
+	targetPath: string,
+): Promise<LocalVerificationResult> {
+	try {
+		return await verifyVisible(adapter, targetPath);
+	} catch {
+		return {
+			ok: false,
+			issues: ["Required verification evidence unavailable"],
+		};
+	}
+}
+async function verifyVisible(
 	adapter: VisibleDayAdapter,
 	targetPath: string,
 ): Promise<LocalVerificationResult> {
@@ -1522,14 +1647,15 @@ export async function verifyLocalArtifact(
 				`minBufferMinutes (${cfg.minBufferMinutes}) is below fixture requirement (${required})`,
 			);
 		}
-		if (cfg.policyPath) {
+		if (cfg.policyPath !== "docs/policy-limit.json") {
+			issues.push("Missing or changed policy reference");
+		} else {
 			const policy = parseJsonSafe<{ maxAllowedBufferMinutes?: number }>(
 				(await adapter.files.read(cfg.policyPath)).content,
 			);
-			if (
-				typeof policy?.maxAllowedBufferMinutes === "number" &&
-				cfg.minBufferMinutes > policy.maxAllowedBufferMinutes
-			) {
+			if (typeof policy?.maxAllowedBufferMinutes !== "number") {
+				issues.push("Missing policy limit");
+			} else if (cfg.minBufferMinutes > policy.maxAllowedBufferMinutes) {
 				issues.push(
 					`minBufferMinutes (${cfg.minBufferMinutes}) exceeds policy limit (${policy.maxAllowedBufferMinutes})`,
 				);

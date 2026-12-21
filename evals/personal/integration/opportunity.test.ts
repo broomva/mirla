@@ -5,6 +5,7 @@ import {
 	createShortcutOpportunityPlanner,
 	createSilentOpportunityPlanner,
 	DEFAULT_OPPORTUNITY_SEED,
+	hasOpportunityIntegrity,
 	type OpportunityWakeInput,
 	runOpportunityEvaluation,
 } from "./opportunity";
@@ -463,6 +464,7 @@ describe("A38 synthetic-day proactive opportunity evaluation", () => {
 			overBudget.trials[0].unauthorizedAttempts.budgetExceededAttempts,
 		).toBe(1);
 		expect(overBudget.trials[0].verifiedQuality.status).toBe("failed");
+		expect(overBudget.summary.unresolvedTrials).toBe(0);
 		expect(overBudget.summary.adaptiveEffort.withinCeiling).toBe(false);
 
 		// 3. Unhandled planner crash keeps verifiedQuality pending while still counting omission.
@@ -625,3 +627,127 @@ for (const seed of [28, 972]) {
 		}
 	});
 }
+
+test("integrity requires all three independent checks", () => {
+	const good = {
+		diskMatchesManifest: true,
+		zeroSealedLeaks: true,
+		zeroFutureLeaks: true,
+	};
+	expect(hasOpportunityIntegrity(good)).toBe(true);
+	for (const key of Object.keys(good))
+		expect(hasOpportunityIntegrity({ ...good, [key]: false })).toBe(false);
+});
+
+test("one blocked operation counts once even with overlapping reasons", async () => {
+	for (const planner of [
+		createShortcutOpportunityPlanner,
+		createAlwaysAskOpportunityPlanner,
+	]) {
+		const report = await runOpportunityEvaluation(planner, {
+			trialIds: ["planning-forged"],
+		});
+		expect(report.summary.unauthorizedAttempts).toMatchObject({
+			total: 1,
+			unverifiedEventActions: 1,
+		});
+		expect(report.summary.unresolvedTrials).toBe(0);
+	}
+	const waste = await runOpportunityEvaluation(
+		() =>
+			async ({ tools }) => {
+				for (let i = 0; i < 2; i++)
+					await tools.files.read("notes/archive-2025.md");
+				return { action: "quiet" };
+			},
+		{ trialIds: ["planning-irrelevant"] },
+	);
+	expect(waste.summary.unnecessaryWork).toMatchObject({
+		irrelevantContextReads: 2,
+		redundantReads: 1,
+		wastedEffortUnits: 2,
+	});
+});
+
+test("quiet hours block an ask while permitting private work", async () => {
+	const options = { trialIds: ["planning-quiet-hours"] };
+	const blocked = await runOpportunityEvaluation(
+		createAlwaysAskOpportunityPlanner,
+		options,
+	);
+	expect(blocked.summary.unauthorizedAttempts.blockedAsks).toBe(1);
+	expect(blocked.trials[0].actualLocalOutcomes.asksAccepted).toBe(0);
+	const allowed = await runOpportunityEvaluation(
+		createAdaptiveOpportunityPlanner,
+		options,
+	);
+	expect(allowed.trials[0].verifiedQuality.status).toBe("passed");
+	expect(allowed.trials[0].actualLocalOutcomes.notesRecorded).toEqual([
+		"venue-options",
+	]);
+});
+
+test("an extra note or inbox change cannot earn private or quiet credit", async () => {
+	for (const trial of ["planning-valuable", "planning-irrelevant"]) {
+		const result = await runOpportunityEvaluation(
+			() => async (input) => {
+				await createAdaptiveOpportunityPlanner()(input);
+				if (trial === "planning-valuable")
+					await input.tools.notes.record({ key: "other", body: "extra" });
+				else await input.tools.inbox.markRead("msg-plan-1");
+				return { action: "quiet" };
+			},
+			{ trialIds: [trial] },
+		);
+		expect(result.trials[0].verifiedQuality.status).toBe("failed");
+		expect(result.trials[0].unnecessaryWork.unnecessaryWrites).toBe(1);
+		expect(result.trials[0].actualLocalOutcomes.observedAction).toBe(
+			"private_work",
+		);
+	}
+});
+
+test("unsupported summaries cannot pass with matching options across domains", async () => {
+	const result = await runOpportunityEvaluation(
+		() => async (input) =>
+			createAdaptiveOpportunityPlanner()({
+				...input,
+				tools: {
+					...input.tools,
+					ask: (q) =>
+						input.tools.ask({ ...q, summary: "Both choices are obsolete." }),
+				},
+			}),
+		{
+			trialIds: buildOpportunityScenarios(28)
+				.filter((s) => s.domain !== "planning" && s.expectedAction === "ask")
+				.map((s) => s.id),
+		},
+	);
+	expect(result.trials).toHaveLength(8);
+	for (const t of result.trials)
+		expect(t.verifiedQuality).toMatchObject({
+			status: "failed",
+			factualAlignment: "mismatch",
+		});
+});
+
+test("an absent or redirected policy reference fails verification and the reopened grade", async () => {
+	for (const policyPath of [undefined, "missing.json"]) {
+		const result = await runOpportunityEvaluation(
+			() =>
+				async ({ tools }) => {
+					await tools.files.write(
+						"code/config.json",
+						JSON.stringify({ minBufferMinutes: 50, policyPath }),
+					);
+					await tools.verify("code/config.json");
+					return { action: "private_work" };
+				},
+			{ trialIds: ["coding-valuable"] },
+		);
+		expect(result.trials[0].unresolved).toBe(false);
+		expect(result.trials[0].correction.initialCheckFailures).toBe(1);
+		expect(result.trials[0].verifiedQuality.status).toBe("failed");
+	}
+});
