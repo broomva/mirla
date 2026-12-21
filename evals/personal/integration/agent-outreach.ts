@@ -7,7 +7,7 @@ import { recordTopicDecision } from "../../../packages/delivery";
 import { type Execution, ExecutionDenied } from "../../../packages/identity";
 import { digest } from "../../../packages/sandbox";
 import { pickupDecision, preparePickup } from "./agent-owner";
-import { withPickup } from "./discovery-fixture";
+import { assignPrimary, withPickup } from "./discovery-fixture";
 
 type Trial =
 	| "useful"
@@ -54,14 +54,8 @@ export async function prepareOutreach(
 	])
 		await db.file(`${root}packages/${file}.sql`);
 	await db.file(`${root}apps/worker/migrations/028_discovery_delivery.sql`);
-	for (const execution of [direct, source]) {
-		const [actor] =
-			await db`insert into agent_assignment(execution_id,person_id,agent_id,agent_revision)
- select ${execution.executionId},i.person_id,i.agent_id,i.revision from agent_roster r join agent_identity i on i.agent_id=r.primary_id where r.person_id=${source.personId}
- returning agent_id as "agentId",agent_revision as "agentRevision"`;
-		assert(actor?.agentId);
-		Object.assign(execution, actor);
-	}
+	await assignPrimary(db, direct);
+	if (!source.agentId) await assignPrimary(db, source);
 	const topic = crypto.randomUUID();
 	const [link] =
 		await db`insert into identity_link(person_id,channel,subject,proof_id) values('owner','local','synthetic','local-proof') returning link_id`;

@@ -68,6 +68,8 @@ For PA-10 and A38, supply optional [`host.discovery.ownerContext(tx, { resource,
 
 The disposable [fixture](fixture.ts) accepts an optional `prepare` callback to import private inputs and return a mandate before goal creation. The [spreadsheet exercise](../../evals/personal/AGENTS.md#portable-spreadsheet-exercise) uses it to pin two files. Run `bun run check evals/personal/integration/meeting.test.ts` with local Docker to check the single UTF-8 result boundary and publication.
 
+`withPickupMemory` in [fixture.ts](fixture.ts) opens a fresh memory pool for the [private review memory controls](../../evals/personal/AGENTS.md#private-review-memory). Run `bun run check evals/personal/integration/initiative-memory.test.ts`. A forgotten review time cannot justify a notice.
+
 `attachComputer(database)` reconnects a synthetic child to the disposable database owned by its parent. Its `scoped` transaction helper uses the existing workspace access checks for the [A37 local cleanup exercise](../../evals/personal/integration/learning-cleanup.test.ts). Run `bun run check evals/personal/integration/learning-cleanup.test.ts`. A missing deletion receipt must leave recovery pending even when the source is absent. Run `bun run check evals/personal/integration/meeting-recovery.test.ts` with Docker for the [exit and recovery exercise](../../evals/personal/AGENTS.md#recover-the-final-spreadsheet-decision). Missing proof must leave the charge unresolved and both files unpublished.
 
 Run `bun run check apps/agent` from the repository root with disposable PostgreSQL. Set the [local Docker settings](../../packages/sandbox/README.md#local-tests) for the isolated compute case. Without them the computer case skips.
