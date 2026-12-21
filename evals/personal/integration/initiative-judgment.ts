@@ -9,6 +9,7 @@ import { type InitiativeAction, judgeInitiative } from "../portfolio";
 import { type Decide, prepareOutreach } from "./agent-outreach";
 import { pickupDecision } from "./agent-owner";
 import { withPickup } from "./discovery-fixture";
+import { MissingDecision } from "./initiative-decision";
 
 type Facts = {
 	current: string;
@@ -105,7 +106,10 @@ export interface ReviewPolicy {
 	): Promise<void>;
 	beforeIntake(db: SQL): Promise<void>;
 	afterIntake(db: SQL): Promise<void>;
-	decide(db: SQL, input: Parameters<InitiativePlanner>[0]): Promise<Proposal>;
+	decide(
+		db: SQL,
+		input: Parameters<InitiativePlanner>[0],
+	): Promise<Proposal | MissingDecision>;
 	current(tx: TransactionSQL): Promise<number | null>;
 	inspect(db: SQL): Promise<void>;
 }
@@ -178,11 +182,15 @@ export async function exerciseInitiative(
 									instruction: instructions(!!policy),
 									notifyAllowed: input.notifyAllowed === true,
 								});
-								const proposal = structuredClone(
-									await (typeof planner === "function"
-										? planner(visible)
-										: planner.decide(client, visible)),
-								);
+								const decision = await (typeof planner === "function"
+									? planner(visible)
+									: planner.decide(client, visible));
+								if (decision instanceof MissingDecision) {
+									if (decision.actual === null)
+										throw Error("Unknown discovery usage");
+									return { actual: decision.actual };
+								}
+								const proposal = structuredClone(decision);
 								proposals.push(proposal);
 								// Keep arbitrary planner text out of the memory exercise journal.
 								if (

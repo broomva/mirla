@@ -30,12 +30,16 @@ export interface Discovery {
 		input: Snapshot & { notifyAllowed?: boolean },
 		signal: AbortSignal,
 		request: DiscoveryRequest,
-	): Promise<{
-		actual: number;
-		note: string | null;
-		ask?: string[];
-		notify?: true;
-	}>;
+	): Promise<
+		// A trusted adapter can settle usage without manufacturing a decision.
+		| { actual: number; note?: never; ask?: never; notify?: never }
+		| {
+				actual: number;
+				note: string | null;
+				ask?: string[];
+				notify?: true;
+		  }
+	>;
 }
 
 export type Work = {
