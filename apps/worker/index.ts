@@ -11,15 +11,19 @@ import { type Execution, matchesFileSource } from "../../packages/identity";
 import { type Runtime, run, type Turn } from "../../packages/runtime";
 import { type Discovery, discover } from "./discovery";
 import { reconcileDiscovery } from "./discovery-usage";
+import { beginWorkerTrace, type WorkerObservability } from "./observability";
 import { readOwnerProgress } from "./owner-progress";
 import { ownerDecisions } from "./owner-resolution";
 import { joined, withCommitments } from "./tools";
+
+export type { WorkerObservability } from "./observability";
 
 export interface Host {
 	// Bound by trusted intake for an authenticated owner request only.
 	progressSession?: string;
 	discovery?: Discovery;
 	targets?: readonly Execution[];
+	observability?: WorkerObservability;
 	db: SQL;
 	clock(): Date;
 	key(scope: Execution): Uint8Array;
@@ -161,6 +165,12 @@ export function createWorker(
 		) {
 			signal.throwIfAborted();
 			const elapsed = Error("Goal deadline reached");
+			const tracer = beginWorkerTrace(host.observability, {
+				mode,
+				execution: direct,
+				source,
+				clock,
+			});
 
 			const admission = await db
 				.begin(async (tx) => {
@@ -249,9 +259,21 @@ export function createWorker(
 								signal,
 							)
 						: "idle";
+				await tracer?.finish({
+					status,
+					gapsCount: admission.gaps.length,
+					db,
+				});
 				return { status, gaps: admission.gaps };
 			}
-			if (!("claim" in admission) || !admission.claim) return admission;
+			if (!("claim" in admission) || !admission.claim) {
+				await tracer?.finish({
+					status: admission.status,
+					gapsCount: admission.gaps.length,
+					db,
+				});
+				return admission;
+			}
 			const { claim, gaps } = admission;
 			const turn: Turn = {
 				claim,
@@ -259,6 +281,7 @@ export function createWorker(
 				execution: direct,
 				trigger: mode === "request" ? "request" : "change",
 			};
+			tracer?.attachClaim(claim, turn.trigger, gaps.length);
 			const adapters = host.start({
 				...turn,
 				execution: structuredClone(direct),
@@ -344,12 +367,30 @@ export function createWorker(
 				guard.cutoff,
 				targets,
 			);
-			const status = await run(runtime, turn);
-			return {
-				status: guard.status(status),
-				reason: claim.reason,
-				gaps,
-			};
+			const tracedRuntime = tracer ? tracer.wrapRuntime(runtime) : runtime;
+			try {
+				const status = guard.status(await run(tracedRuntime, turn));
+				await tracer?.finish({
+					status,
+					gapsCount: gaps.length,
+					aborted: signal.aborted,
+					db,
+				});
+				return {
+					status,
+					reason: claim.reason,
+					gaps,
+				};
+			} catch (error) {
+				await tracer?.finish({
+					status: "error",
+					gapsCount: gaps.length,
+					error,
+					aborted: signal.aborted,
+					db,
+				});
+				throw error;
+			}
 		},
 	};
 }
@@ -368,6 +409,14 @@ export async function runBranch(
 	if (!e.agentId || e.sourceId !== null) throw Error("Invalid receiver");
 	const { db, clock } = host;
 	const goals = new Goals(db);
+	const tracer = beginWorkerTrace(host.observability, {
+		mode: "branch",
+		execution: e,
+		source: null,
+		clock,
+		taskId: branch,
+		revision,
+	});
 	async function branchDeadline(tx: TransactionSQL) {
 		// Count both endpoints even when a temporary worker shares its sender's execution.
 		const [live] =
@@ -417,8 +466,12 @@ export async function runBranch(
 			if (error instanceof CredentialExpired) return null;
 			throw error;
 		});
-	if (!claim) return "idle";
+	if (!claim) {
+		await tracer?.finish({ status: "idle", gapsCount: 0, db });
+		return "idle";
+	}
 	const turn: Turn = { claim, execution: e, signal, trigger: "change" };
+	tracer?.attachClaim(claim, turn.trigger, 0);
 	const adapters = host.start({
 		...turn,
 		claim: structuredClone(claim),
@@ -521,10 +574,27 @@ export async function runBranch(
 		[],
 		true,
 	);
+	const tracedRuntime = tracer ? tracer.wrapRuntime(runtime) : runtime;
 	try {
-		return guard.status(await run(runtime, turn));
+		const status = guard.status(await run(tracedRuntime, turn));
+		await tracer?.finish({ status, aborted: signal.aborted, db });
+		return status;
 	} catch (error) {
-		if (error instanceof CredentialExpired) return "interrupted";
+		if (error instanceof CredentialExpired) {
+			await tracer?.finish({
+				status: "interrupted",
+				error,
+				aborted: signal.aborted,
+				db,
+			});
+			return "interrupted";
+		}
+		await tracer?.finish({
+			status: "error",
+			error,
+			aborted: signal.aborted,
+			db,
+		});
 		throw error;
 	}
 }

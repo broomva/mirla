@@ -1,0 +1,572 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import {
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SQL } from "bun";
+import { Billing } from "../billing";
+import {
+	createLocalTraceSink,
+	extractModelTelemetry,
+	readLocalTraces,
+	reconcileTracesWithLedger,
+	sanitizeOpaqueId,
+	sanitizeWorkerTrace,
+	Usage,
+	WORKER_TRACE_SCHEMA,
+	type WorkerTracePayload,
+} from "./index";
+
+function samplePayload(
+	overrides: Partial<WorkerTracePayload> = {},
+): WorkerTracePayload {
+	return {
+		schema: WORKER_TRACE_SCHEMA,
+		operation: "turn-001",
+		trigger: {
+			mode: "request",
+			turnTrigger: "request",
+			claimReason: "request",
+			gapsCount: 0,
+		},
+		lineage: {
+			turnId: "turn-001",
+			taskId: "task-001",
+			parentTaskId: null,
+			executionId: "exec-001",
+			sourceId: null,
+			agentId: "agent-001",
+			agentRevision: "rev-001",
+			personId: "person-1",
+			workspaceId: "space-1",
+			goalId: "goal-1",
+			grantRevision: "1",
+			revision: 1,
+			fence: "fence-1",
+			operationIds: ["op-1"],
+			parentOperations: [{ operationId: "op-1", parentOperationId: null }],
+			childTaskIds: [],
+		},
+		context: {
+			status: "observed",
+			eventsCount: 1,
+			evidenceCount: 0,
+			artifactsCount: 0,
+			questionsCount: 0,
+			recentCount: 1,
+			capabilitiesCount: 2,
+			effortLevelsCount: 2,
+			resource: "tokens",
+			spent: 0,
+			held: 0,
+			unknown: 0,
+			remaining: 50,
+		},
+		decision: {
+			status: "answer",
+			outcome: "complete",
+			malformedCount: 0,
+			steps: [
+				{
+					operationId: "op-1",
+					status: "answer",
+					toolName: null,
+					effortLevel: null,
+				},
+			],
+			policy: {
+				allow: 1,
+				deny: 0,
+				approval: 0,
+				error: 0,
+				decisions: [
+					{ proposalKind: "model", capability: "compute", verdict: "allow" },
+				],
+			},
+		},
+		model: {
+			profile: "synthetic-model",
+			provider: "gateway-synthetic",
+			effortLevel: "default",
+			inferences: 1,
+			chunks: 2,
+			usage: {
+				status: "known",
+				reportedActual: 4,
+				maximum: 10,
+				unknownOperations: 0,
+			},
+		},
+		timing: {
+			startedAt: "2026-12-20T00:00:00.000Z",
+			durationMs: 12,
+			firstTokenMs: 3,
+			modelDurationMs: 10,
+			toolDurationMs: 0,
+			lookupDurationMs: 0,
+			deadlineRemainingMs: 60000,
+			leaseRemainingMs: 30000,
+		},
+		cache: {
+			status: "known",
+			uncached: 100,
+			read: 50,
+			written: 25,
+		},
+		retries: {
+			attemptCount: 1,
+			modelRetries: 0,
+			recovery: false,
+			pendingOperationId: null,
+			lookupCount: 0,
+			retryReason: "none",
+			lookups: [],
+		},
+		tools: {
+			callCount: 0,
+			deliveryCount: 0,
+			calls: [],
+		},
+		effects: {
+			ledgerReadStatus: "verified",
+			attempted: 1,
+			verified: 1,
+			undispatched: 0,
+			deferred: 0,
+			pendingUnknown: 0,
+			cancelled: 0,
+			invalid: 0,
+			unreconciled: 0,
+			missingEvidence: 0,
+			operations: [
+				{
+					operationId: "op-1",
+					parentOperationId: null,
+					kind: "model",
+					attempted: true,
+					guardPassed: "yes",
+					reportedActual: 4,
+					ledgerResource: "tokens",
+					ledgerState: "settled",
+					ledgerMaximum: 10,
+					ledgerSpent: 4,
+					ledgerHeld: 0,
+					ledgerReleased: 6,
+					ledgerInvalid: false,
+					evidencePresent: true,
+					effectStatus: "verified",
+				},
+			],
+		},
+		errorCategory: "none",
+		...overrides,
+	};
+}
+
+describe("PA-11/12 opt-in evlog allowlist and local sinks", () => {
+	test("opt-in disabled sink emits nothing and records zero failures", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "mirla-evlog-disabled-"));
+		try {
+			const sink = createLocalTraceSink({
+				enabled: false,
+				sink: { kind: "fs", dir },
+			});
+			expect(await sink.emit(samplePayload())).toBeNull();
+			expect(await sink.read()).toEqual([]);
+			expect(readdirSync(dir)).toEqual([]);
+			expect(sink.failures()).toBe(0);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("network drain URLs are rejected for local fs sink and reader", async () => {
+		expect(() =>
+			createLocalTraceSink({
+				enabled: true,
+				sink: { kind: "fs", dir: "https://collector.example/v1/logs" },
+			}),
+		).toThrow("network drains are disallowed");
+		await expect(
+			readLocalTraces({ dir: "http://127.0.0.1:4318/v1/logs" }),
+		).rejects.toThrow("network drains are disallowed");
+	});
+
+	test("allowlist strips arbitrary strings, prompts, URLs, credentials and extra keys", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "mirla-evlog-allowlist-"));
+		try {
+			const hostile = {
+				...samplePayload(),
+				prompt: "SECRET_PROMPT_BODY",
+				content: "PRIVATE_USER_CONTENT",
+				model: {
+					profile: "https://gateway.example/secret?token=abc",
+					provider: "sk-live-secret-token-9999",
+					effortLevel: "freeform text with spaces",
+					inferences: 1,
+					chunks: 1,
+					usage: {
+						status: "known" as const,
+						reportedActual: -5,
+						maximum: 10,
+						unknownOperations: 0,
+					},
+				},
+				lineage: {
+					...samplePayload().lineage,
+					personId: "Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig",
+					goalId: "ghp_supersecretgithubtoken123456",
+					sourceId: "../etc/passwd",
+					operationIds: ["op-valid-1", "https://bad.url", "sk-leak-123"],
+				},
+				cache: {
+					status: "known" as const,
+					uncached: -1,
+					read: 10,
+					written: 5,
+				},
+			} as WorkerTracePayload;
+
+			const sanitized = sanitizeWorkerTrace(hostile);
+			expect(sanitized.model.profile).toBe("unknown");
+			expect(sanitized.model.provider).toBe("unknown");
+			expect(sanitized.model.effortLevel).toBe("unknown");
+			expect(sanitized.model.usage.status).toBe("unknown");
+			expect(sanitized.model.usage.reportedActual).toBeNull();
+			expect(sanitized.lineage.personId).toBe("unknown");
+			expect(sanitized.lineage.goalId).toBe("unknown");
+			expect(sanitized.lineage.sourceId).toBeNull();
+			expect(sanitized.lineage.operationIds).toEqual(["op-valid-1"]);
+			expect(sanitized.cache).toEqual({
+				status: "unknown",
+				uncached: null,
+				read: null,
+				written: null,
+			});
+			expect("prompt" in sanitized).toBe(false);
+			expect("content" in sanitized).toBe(false);
+
+			const sink = createLocalTraceSink({
+				enabled: true,
+				service: "mirla-worker",
+				sink: { kind: "fs", dir, maxFiles: 3 },
+			});
+			const emitted = await sink.emit(hostile);
+			expect(emitted).not.toBeNull();
+
+			const files = readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
+			expect(files.length).toBe(1);
+			const raw = readFileSync(join(dir, files[0]), "utf8");
+			for (const forbidden of [
+				"SECRET_PROMPT_BODY",
+				"PRIVATE_USER_CONTENT",
+				"gateway.example",
+				"sk-live-secret",
+				"eyJhbGciOi",
+				"ghp_supersecret",
+				"etc/passwd",
+				"freeform text",
+			]) {
+				expect(raw).not.toContain(forbidden);
+			}
+
+			const reopened = await readLocalTraces({ dir });
+			expect(reopened).toHaveLength(1);
+			expect(reopened[0].schema).toBe(WORKER_TRACE_SCHEMA);
+			expect(reopened[0].lineage.operationIds).toEqual(["op-valid-1"]);
+			expect(reopened[0].cache.status).toBe("unknown");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("direct Gateway telemetry helper allows structured counts and rejects secrets", () => {
+		expect(
+			extractModelTelemetry({
+				telemetry: {
+					provider: "ai-gateway",
+					modelVersion: "openai/gpt-5-mini",
+					cache: { uncached: 120, read: 40, written: 15 },
+					prompt: "ignored",
+				},
+			}),
+		).toEqual({
+			provider: "ai-gateway",
+			modelVersion: "openai/gpt-5-mini",
+			cache: { uncached: 120, read: 40, written: 15 },
+		});
+
+		expect(
+			extractModelTelemetry({
+				telemetry: {
+					provider: "https://ai-gateway.example",
+					modelVersion: "sk-secret-key",
+					cache: { uncached: -1, read: 0, written: 0 },
+				},
+			}),
+		).toEqual({
+			provider: null,
+			modelVersion: null,
+			cache: null,
+		});
+		expect(sanitizeOpaqueId("ai-gateway/v1")).toBe("ai-gateway/v1");
+		expect(sanitizeOpaqueId("sk-12345")).toBeNull();
+	});
+
+	test("logger and sink failures are isolated and never throw", async () => {
+		let failureCallbacks = 0;
+		const throwingSync = createLocalTraceSink({
+			enabled: true,
+			sink: {
+				kind: "custom",
+				write() {
+					throw new Error("disk full");
+				},
+			},
+			onFailure() {
+				failureCallbacks++;
+				throw new Error("callback boom");
+			},
+		});
+		expect(await throwingSync.emit(samplePayload())).toBeNull();
+		expect(throwingSync.failures()).toBe(1);
+		expect(failureCallbacks).toBe(1);
+
+		const rejectingAsync = createLocalTraceSink({
+			enabled: true,
+			sink: {
+				kind: "custom",
+				async write() {
+					throw new Error("async write failed");
+				},
+			},
+		});
+		expect(await rejectingAsync.emit(samplePayload())).toBeNull();
+		expect(rejectingAsync.failures()).toBe(1);
+
+		const dir = mkdtempSync(join(tmpdir(), "mirla-evlog-badpath-"));
+		const blockerFile = join(dir, "not-a-directory");
+		writeFileSync(blockerFile, "locked");
+		try {
+			const brokenFs = createLocalTraceSink({
+				enabled: true,
+				sink: { kind: "fs", dir: blockerFile },
+			});
+			expect(await brokenFs.emit(samplePayload())).toBeNull();
+			expect(brokenFs.failures()).toBe(1);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+const socket = process.env.MIRLA_TEST_SOCKET;
+describe.skipIf(!socket)(
+	"PA-11/12 evlog trace reconciliation with billing ledger",
+	() => {
+		if (socket && !socket.startsWith("/"))
+			throw new Error("Expected local socket directory");
+		const name = `evlog_${crypto.randomUUID().replaceAll("-", "")}`;
+		const connection = {
+			path: socket,
+			username: "synthetic",
+			database: name,
+			port: 5432,
+		};
+		let admin: SQL, db: SQL, ledger: Billing, usage: Usage;
+		let created = false;
+		beforeAll(async () => {
+			admin = new SQL({ ...connection, database: "postgres" });
+			db = new SQL(connection);
+			await admin`CREATE DATABASE ${admin(name)}`.simple();
+			created = true;
+			await db.file(`${import.meta.dir}/../billing/migrations/002_billing.sql`);
+			await db.file(`${import.meta.dir}/migrations/006_observability.sql`);
+			ledger = new Billing(db);
+			usage = new Usage(db);
+		});
+		afterAll(async () => {
+			await db.close();
+			if (created) await admin`DROP DATABASE ${admin(name)}`.simple();
+			await admin.close();
+		});
+
+		test("reopens fs traces against billing ledger for settled, unknown, missing-evidence and unlogged charges", async () => {
+			const dir = mkdtempSync(join(tmpdir(), "mirla-evlog-ledger-"));
+			try {
+				const principal = {
+					personId: "person-r",
+					workspaceId: "space-r",
+					goalId: "goal-r",
+					grantRevision: "1",
+				};
+				await ledger.setLimit("person", principal.personId, "tokens", 100);
+				await ledger.setLimit(
+					"workspace",
+					principal.workspaceId,
+					"tokens",
+					100,
+				);
+
+				// 1. Settled with verified evidence
+				await ledger.reserve(principal, {
+					resource: "tokens",
+					operationId: "op-settled",
+					maximum: 10,
+				});
+				await ledger.start(principal, "op-settled");
+				await ledger.settle(principal, "op-settled", {
+					resource: "tokens",
+					actual: 4,
+				});
+				await usage.attach(principal, "op-settled", {
+					workerId: "w1",
+					slice: "s1",
+					triggerId: "t1",
+					permissionId: "p1",
+					modelVersion: "m1",
+					toolVersion: "none",
+					skillVersion: "none",
+					artifactVersion: null,
+					delivery: "none",
+					source: "provider",
+					evidenceId: "ev-1",
+					deadlineMs: Date.now() + 60000,
+				});
+
+				// 2. Pending / unknown usage and missing evidence
+				await ledger.reserve(principal, {
+					resource: "tokens",
+					operationId: "op-pending",
+					maximum: 12,
+				});
+				await ledger.start(principal, "op-pending");
+				await ledger.settle(principal, "op-pending", {
+					resource: "tokens",
+					actual: null,
+				});
+				await usage.attach(principal, "op-pending", {
+					workerId: "w1",
+					slice: "s1",
+					triggerId: "t1",
+					permissionId: "p1",
+					modelVersion: "m1",
+					toolVersion: "none",
+					skillVersion: "none",
+					artifactVersion: null,
+					delivery: "none",
+					source: "provider",
+					evidenceId: null,
+					deadlineMs: Date.now() + 60000,
+				});
+
+				// 3. Unlogged ledger charge (missing in evlog traces)
+				await ledger.reserve(principal, {
+					resource: "tokens",
+					operationId: "op-untraced",
+					maximum: 8,
+				});
+				await ledger.start(principal, "op-untraced");
+				await ledger.settle(principal, "op-untraced", {
+					resource: "tokens",
+					actual: 3,
+				});
+
+				const sink = createLocalTraceSink({
+					enabled: true,
+					sink: { kind: "fs", dir },
+				});
+				await sink.emit(
+					samplePayload({
+						lineage: {
+							...samplePayload().lineage,
+							personId: principal.personId,
+							workspaceId: principal.workspaceId,
+							goalId: principal.goalId,
+							operationIds: ["op-settled", "op-pending"],
+							parentOperations: [
+								{ operationId: "op-settled", parentOperationId: null },
+								{ operationId: "op-pending", parentOperationId: null },
+							],
+						},
+						effects: {
+							ledgerReadStatus: "verified",
+							attempted: 2,
+							verified: 1,
+							undispatched: 0,
+							deferred: 0,
+							pendingUnknown: 1,
+							cancelled: 0,
+							invalid: 0,
+							unreconciled: 0,
+							missingEvidence: 1,
+							operations: [
+								{
+									operationId: "op-settled",
+									parentOperationId: null,
+									kind: "model",
+									attempted: true,
+									guardPassed: "yes",
+									reportedActual: 4,
+									ledgerResource: "tokens",
+									ledgerState: "settled",
+									ledgerMaximum: 10,
+									ledgerSpent: 4,
+									ledgerHeld: 0,
+									ledgerReleased: 6,
+									ledgerInvalid: false,
+									evidencePresent: true,
+									effectStatus: "verified",
+								},
+								{
+									operationId: "op-pending",
+									parentOperationId: null,
+									kind: "model",
+									attempted: true,
+									guardPassed: "yes",
+									reportedActual: null,
+									ledgerResource: "tokens",
+									ledgerState: "pending",
+									ledgerMaximum: 12,
+									ledgerSpent: null,
+									ledgerHeld: 12,
+									ledgerReleased: 0,
+									ledgerInvalid: false,
+									evidencePresent: false,
+									effectStatus: "pending_unknown",
+								},
+							],
+						},
+					}),
+				);
+
+				const reopened = await readLocalTraces({ dir });
+				const report = await reconcileTracesWithLedger(db, principal, reopened);
+				expect(report.matched).toHaveLength(2);
+				expect(report.mismatches).toEqual([]);
+				expect(report.missingInLedger).toEqual([]);
+				expect(report.missingInTraces).toEqual(["op-untraced"]);
+				expect(report.unknownUsage.map((u) => u.operationId)).toEqual([
+					"op-pending",
+					"op-untraced",
+				]);
+				expect(report.totals).toEqual({
+					traceEvents: 1,
+					traceOperations: 2,
+					ledgerReceipts: 3,
+					settledSpent: 7,
+					held: 12,
+					unknownCount: 2,
+					missingEvidenceCount: 2,
+				});
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		});
+	},
+);

@@ -6,6 +6,7 @@
 		"test": "bun --no-env-file test"
 	},
 	"dependencies": {
-		"@mirla/billing": "workspace:*"
+		"@mirla/billing": "workspace:*",
+		"evlog": "2.40.1"
 	}
 }

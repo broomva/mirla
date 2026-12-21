@@ -17,3 +17,77 @@ Give ordinary telemetry readers no access to the protected_replay schema. Use a 
 Store one ordered conversation on a traced operation. Replay and export return sensitive plaintext only after access auditing commits. Do not log their results. Access decisions, including denied reads, are recorded in protected_replay.audit. Unsupported purposes are denied and recorded as `invalid_purpose` without retaining the submitted label. Database or policy exceptions abort access. Deletion clears ciphertext and nonce, retaining the audit and a tombstone. Expired records are unreadable immediately. Schedule purgeExpired to clear them. Backups, key lifecycle and already exported copies require separate retention controls.
 
 Run bun test packages/observability with MIRLA_TEST_SOCKET pointing to the disposable PostgreSQL socket used by CI. Fixtures exercise accounting and replay boundaries only. They do not run models, dispatch tools, validate retrieval freshness, recover a live goal or establish sealed transfer quality.
+
+## Opt-in evlog wide events
+
+[evlog.ts](evlog.ts) wraps `evlog` (pinned exactly at `2.40.1`, MIT, zero runtime dependencies, optional framework peers; registry candidate `2.41.0` was under 7 days old and skipped for release-age policy) for opt-in, local-only structured wide events on worker turns (`mirla.worker.trace.v1`). Tracing is off by default and emits nothing unless `enabled: true` is supplied on `Host.observability`.
+
+### Bun and direct Gateway usage
+
+Create an isolated local sink in Bun with `createLocalTraceSink` and pass it on `Host.observability` for `createWorker` or `runBranch`:
+
+```ts
+import { createLocalTraceSink } from "@mirla/observability";
+
+const gatewayTelemetry = new Map<
+	string,
+	{
+		provider: string;
+		modelVersion: string;
+		cache?: { uncached: number; read: number; written: number };
+	}
+>();
+
+const observability = createLocalTraceSink({
+	enabled: true,
+	service: "mirla-worker",
+	provider: "synthetic-gateway",
+	sink: { kind: "fs", dir: "/tmp/mirla-traces", maxFiles: 7 },
+	readModelTelemetry: (operationId) => gatewayTelemetry.get(operationId),
+});
+```
+
+- `evlog` runs in silent JSON mode (`silent: true`, `pretty: false`, `redact: true`) with no console output and no network drain. `createLocalTraceSink` and `readLocalTraces` reject URL-like directory paths (`http:`, `https:`, `://`, etc.).
+- Direct Gateway model wrappers keep `EveModel.stream` returning only `{ decision, actual }`. Record optional allowlisted metadata (`provider`, `modelVersion`, and disjoint non-negative integer `cache: { uncached, read, written }` counts) per opaque `dispatch.id` and expose it through `readModelTelemetry(operationId)`. Never attach prompts, responses, headers, gateway URLs or API keys. Unsupplied or invalid telemetry stays marked `"unknown"`.
+- Operational wide events supplement but never replace `Billing` ledger receipts or `Usage.attach`.
+
+### Allowlisted fields
+
+Every emitted wide event is rebuilt through `sanitizeWorkerTrace`, discarding unknown keys, free-form strings, URLs, paths containing `..` or `//`, and common credential prefixes (`sk-`, `ghp_`, `eyJ`, etc.).
+
+| Field           | Contents                                                                                                                                                                                                                                                         | Unknown / missing marker                              |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `schema`        | `"mirla.worker.trace.v1"`                                                                                                                                                                                                                                        | Fixed constant                                        |
+| `operation`     | Opaque turn ID (`turn-<uuid>`)                                                                                                                                                                                                                                   | `"unknown"`                                           |
+| `trigger`       | `mode` (`request`/`wake`/`defer`/`branch`), `turnTrigger`, allowlisted `claimReason`, `gapsCount`                                                                                                                                                                | `"unknown"` / `0`                                     |
+| `lineage`       | Opaque `turnId`, `taskId`, `parentTaskId`, `executionId`, `sourceId`, `agentId`, `agentRevision`, `personId`, `workspaceId`, `goalId`, `grantRevision`, `revision`, `fence`, `operationIds`, `parentOperations`, `childTaskIds`                                  | `null` / `"unknown"` / `[]`                           |
+| `context`       | `status` (`observed`/`unknown`), counts (`eventsCount`, `evidenceCount`, `artifactsCount`, `questionsCount`, `recentCount`, `capabilitiesCount`, `effortLevelsCount`), `resource`, `spent`, `held`, `unknown`, `remaining`                                       | `status: "unknown"`, `null` counts                    |
+| `decision`      | `status` (`call`/`answer`/`yield`/`effort`/`malformed`/`error`/`aborted`/`none`/`unknown`), `outcome`, `malformedCount`, per-step allowlisted `steps`, `policy` counts and verdicts                                                                              | `"unknown"` / `"none"`                                |
+| `model`         | Opaque `profile`, `provider`, `effortLevel`, `inferences`, `chunks` (count only), `usage` (`status`, `reportedActual`, `maximum`, `unknownOperations`)                                                                                                           | `"unknown"`, `reportedActual: null`                   |
+| `timing`        | `startedAt` (ISO), `durationMs`, `firstTokenMs`, `modelDurationMs`, `toolDurationMs`, `lookupDurationMs`, `deadlineRemainingMs`, `leaseRemainingMs`                                                                                                              | `null` when unobserved                                |
+| `cache`         | `status` (`known`/`unknown`), disjoint integer `uncached`, `read`, `written`                                                                                                                                                                                     | `status: "unknown"`, `null` counts                    |
+| `retries`       | `attemptCount`, `modelRetries`, `recovery`, `pendingOperationId`, `lookupCount`, `retryReason`, `lookups` (`verified`/`missing_evidence`/`error`)                                                                                                                | `"none"`, `null`                                      |
+| `tools`         | `callCount`, `deliveryCount`, bounded `calls` (`operationId`, allowlisted `name`, `kind`, `status`, `durationMs`, `maximum`, `actual`, `guardPassed`, `evidencePresent`, `artifactPresent`, `checkDiscrepancy`)                                                  | `actual: null`, `guardPassed: "unknown"`              |
+| `effects`       | `ledgerReadStatus` (`verified`/`skipped`/`unavailable`), counts (`attempted`, `verified`, `undispatched`, `deferred`, `pendingUnknown`, `cancelled`, `invalid`, `unreconciled`, `missingEvidence`), per-operation `operations` comparing attempt vs ledger state | `effectStatus: "pending_unknown"` or `"unreconciled"` |
+| `errorCategory` | Allowlisted failure class (`none`, `credential_expired`, `execution_denied`, `delegation_denied`, `roster_denied`, `invalid_commitment`, `aborted`, `stale_lease`, `unknown_error`)                                                                              | `"none"`                                              |
+
+### Local inspection
+
+Reopen persisted local NDJSON files with `readLocalTraces` and compare every traced operation against PostgreSQL `billing_usage` and `commitment_effect` (or `usage_traces` in standalone observability databases) with `reconcileTracesWithLedger`:
+
+```ts
+import {
+	readLocalTraces,
+	reconcileTracesWithLedger,
+} from "@mirla/observability";
+
+const traces = await readLocalTraces({ dir: "/tmp/mirla-traces" });
+const report = await reconcileTracesWithLedger(db, principal, traces);
+```
+
+`report` separates `matched` operations, `missingInLedger`, `missingInTraces`, `unknownUsage` (started, pending, null spend or missing evidence), and `mismatches` without mutating billing state.
+
+### Opt-in failure and retention
+
+- **Failure isolation:** Disabled sinks do no work. When enabled, logger construction, `evlog/fs` writes, custom sink callbacks, ledger reads and `onFailure` hooks all catch errors locally, increment `sink.failures()` and return `null`. Telemetry failure never throws into the worker, never retries an effect and never changes billing charges or holds.
+- **Retention:** Local `fs` sinks write compact NDJSON (`.jsonl`) files with rotation controlled by `maxFiles` (default `7`) and `maxSizePerFile` (default `10 MiB`), and `memory` sinks enforce a FIFO `maxEvents` cap (default `500`). Point `dir` at an ignored or disposable local directory. Operational traces store allowlisted metadata only and remain separate from `protected_replay` encrypted conversation retention.
