@@ -845,6 +845,47 @@ for (const action of ["cancel", "stop"] as const) {
 	});
 }
 
+test("a stalled child handshake consumes one restart before recovery", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "mirla-supervisor-"));
+	const entry = join(dir, "stall.ts");
+	writeFileSync(entry, "await Bun.sleep(5000)");
+	const host = createSupervisor({
+		enabled: true,
+		maxRestarts: 1,
+		baseBackoffMs: 10,
+	});
+	try {
+		host.register({
+			id: "startup",
+			async open(attempt, signal) {
+				if (attempt === 1)
+					return spawnSupervisorChild(
+						{ entry, env: {}, startupTimeoutMs: 100 },
+						signal,
+					);
+				return {
+					async dispatch() {
+						return { status: "complete" };
+					},
+					async next() {
+						return [];
+					},
+				};
+			},
+		});
+		await host.start();
+		const result = await host.waitFor(
+			(s) => s.active === 0 && s.spawns === 2,
+			2000,
+		);
+		expect(result.restarts).toBe(1);
+		expect(result.mandates.startup.lastStatus).toBe("complete");
+	} finally {
+		await host.stop();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("cancelling a real child before handshake reaps the process", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "mirla-supervisor-"));
 	const entry = join(dir, "stall.ts");

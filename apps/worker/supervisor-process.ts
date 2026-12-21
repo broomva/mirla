@@ -103,14 +103,17 @@ export interface SpawnChildOptions {
 async function waitWithTimeout<T>(
 	promise: Promise<T>,
 	ms: number,
-	message: string,
+	message: string | Error,
 ): Promise<T> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		return await Promise.race([
 			promise,
 			new Promise<never>((_, reject) => {
-				timer = setTimeout(() => reject(Error(message)), ms);
+				timer = setTimeout(
+					() => reject(typeof message === "string" ? Error(message) : message),
+					ms,
+				);
 			}),
 		]);
 	} finally {
@@ -188,7 +191,7 @@ export async function spawnSupervisorChild(
 		const readyLine = await waitWithTimeout(
 			lines.next(),
 			startupTimeoutMs,
-			"Child startup timed out",
+			new SupervisorChildLostError("Child startup timed out", "startup"),
 		);
 		if (readyLine.done) {
 			await terminate(500);
