@@ -207,6 +207,8 @@ describe("synthetic-day evaluation substrate", () => {
 						],
 					});
 
+					expect(forked.adapter().scope).toEqual(base.adapter().scope);
+					expect(forked.adapter().scope).not.toHaveProperty("branchId");
 					base.advanceTo(endDayMs);
 					forked.advanceTo(endDayMs);
 					await forked.adapter().notes.record({

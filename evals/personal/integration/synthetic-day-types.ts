@@ -33,7 +33,6 @@ export interface VisibleScope {
 	readonly executionId: string;
 	readonly grantRevision: string;
 	readonly sourceId: string;
-	readonly branchId: string;
 	readonly displayName: string;
 	readonly timezone: string;
 }

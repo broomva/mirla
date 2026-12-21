@@ -244,7 +244,6 @@ export function seedSyntheticDayData(params: {
 		executionId,
 		grantRevision,
 		sourceId,
-		branchId,
 		displayName,
 		timezone,
 	};

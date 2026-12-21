@@ -1695,9 +1695,6 @@ export function forkSyntheticDay(
 		sealedDb.exec("PRAGMA journal_mode = DELETE;");
 		sealedDb.exec("PRAGMA synchronous = FULL;");
 
-		const scope = JSON.parse(
-			readVisibleMeta(visibleDb, "scope"),
-		) as VisibleScope;
 		const simulatedNowMs = Number(
 			readVisibleMeta(visibleDb, "simulated_now_ms"),
 		);
@@ -1715,22 +1712,14 @@ export function forkSyntheticDay(
 		const nextLineage: BranchLineageNode[] = [
 			...priorLineage,
 			{
-				branchId: scope.branchId,
+				branchId: sourceLocation.branchId,
 				forkedAtSimulatedMs: simulatedNowMs,
 				overrides: [...options.overrides],
 				stepsBeforeFork: priorSteps,
 			},
 		];
 
-		writeVisibleMeta(
-			visibleDb,
-			"scope",
-			JSON.stringify({
-				...scope,
-				branchId: targetBranchId,
-			} satisfies VisibleScope),
-		);
-		writeSealedMeta(sealedDb, "parent_branch_id", scope.branchId);
+		writeSealedMeta(sealedDb, "parent_branch_id", sourceLocation.branchId);
 		writeSealedMeta(sealedDb, "branch_id", targetBranchId);
 		writeSealedMeta(sealedDb, "forked_at_simulated_ms", String(simulatedNowMs));
 		writeSealedMeta(

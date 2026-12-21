@@ -6,6 +6,12 @@ Add a plausible wrong answer and a valid alternative to the [portfolio tests](po
 
 From the [repository root](../../AGENTS.md) run `bun run check evals/personal`.
 
+## Replay a synthetic day
+
+Run `bun run check evals/personal/integration/synthetic-day.test.ts`. The [local harness](integration/synthetic-day.ts) creates a disposable SQLite and filesystem environment from a uint32 seed and a synthetic person key. Advance events with `stepNext()` or `advanceTo()`. Fork a deadline with `forkSyntheticDay`, then compare `observeSyntheticDay` after close with `replaySyntheticDay` in a fresh root. A changed deadline must leave the original calendar and files intact.
+
+Give the scripted consumer only `world.adapter()`. Keep branch labels, future events, faults, expected outcomes and the root path with the evaluator. The adapter limits what a cooperating consumer sees. It provides no process isolation for untrusted code. The fixtures are public. Replay reconstructs writes and event progression. Exercise read faults directly because replay skips read attempts. Report simulated time, wall time and measured active runtime separately. A simulated day gives no evidence of elapsed idle silence.
+
 ## Persistent agent verification
 
 Use the [v0.7 behavior contract](../../docs/specs/personal-agent.md#persistent-agent-behavior) and [acceptance criteria](../../docs/specs/personal-agent.md#acceptance-criteria). Run `bun test tests/architecture.test.ts` for the mapping and `bun run check packages/delivery evals/personal/integration/attention.test.ts evals/personal/integration/attention-reset.test.ts` for local attention controls. A missing receipt leaves the affected check pending.
