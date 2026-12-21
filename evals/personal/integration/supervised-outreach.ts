@@ -10,6 +10,7 @@ import { withPickup } from "./discovery-fixture";
 import type { DiscoveryChildConfig } from "./supervisor-child";
 
 export type OutreachTrial =
+	| "failure"
 	| "urgent"
 	| "later"
 	| "noise"
@@ -36,7 +37,7 @@ export function runSupervisedOutreach(
 				db,
 				source,
 				1,
-				trial === "quiet" ? "quiet" : "useful",
+				trial === "quiet" || trial === "failure" ? trial : "useful",
 			);
 			await db`create table supervisor_inference_log(mandate_id text,kind text,operation_id text,pid int,proposal text)`;
 			const pids: number[] = [];
@@ -248,7 +249,13 @@ export function runSupervisedOutreach(
 						ignored ||
 						(known &&
 							["done", "withheld"].includes(w.state) &&
-							!!calls[0].proposal &&
+							["ask", "silent", "note"].includes(calls[0].proposal) &&
+							["notified", "noted", "quiet", "withheld", "denied"].includes(
+								gate ?? "",
+							) &&
+							(calls[0].proposal !== "ask" ||
+								w.state !== "done" ||
+								validRequest) &&
 							(gate === "notified" ? accepted : !receipt) &&
 							(!request || validRequest) &&
 							(gate !== "noted" || !!w.note))

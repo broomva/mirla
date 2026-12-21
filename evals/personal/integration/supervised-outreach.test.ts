@@ -30,6 +30,21 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				rmSync(dir, { recursive: true, force: true });
 			}
 		}, 25000);
+		test("a committed question and known cost cannot prove a failed notice", async () => {
+			const report = await runSupervisedOutreach("failure");
+			expect(report).toMatchObject({
+				proposal: "ask",
+				gate: "pending",
+				evidence: "pending",
+				calls: 1,
+				spent: 1,
+				held: 0,
+				validRequest: true,
+				accepted: false,
+				notices: [],
+				assigned: 0,
+			});
+		}, 25000);
 		for (const trial of [
 			"urgent",
 			"crash",
