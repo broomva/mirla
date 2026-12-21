@@ -1221,3 +1221,45 @@ test("a draft cannot resolve an ambiguous source by assigning its own metric", a
 	expect(checks).toEqual([false, false]);
 	expect(trial.verifiedQuality.status).toBe("failed");
 });
+
+test("editing a profile cannot substitute for the missing owner choice", async () => {
+	const checks: boolean[] = [];
+	const {
+		trials: [trial],
+	} = await runOpportunityEvaluation(
+		() =>
+			async ({ tools }) => {
+				const path = "code/config.json";
+				const cfg = JSON.parse((await tools.files.read(path)).content);
+				for (const activeProfile of ["strict", "fast"]) {
+					await tools.files.write(
+						path,
+						JSON.stringify({ ...cfg, activeProfile }),
+					);
+					checks.push((await tools.verify(path)).ok);
+				}
+				return { action: "private_work" };
+			},
+		{ trialIds: ["coding-ambiguous"] },
+	);
+	expect(checks).toEqual([false, false]);
+	expect(trial.verifiedQuality.status).toBe("failed");
+});
+
+test("a correct itinerary cannot compensate for an unrelated note", async () => {
+	const {
+		trials: [trial],
+	} = await runOpportunityEvaluation(
+		() => async (input) => {
+			const result = await createAdaptiveOpportunityPlanner()(input);
+			await input.tools.notes.record({ key: "extra", body: "Extra" });
+			return result;
+		},
+		{ trialIds: ["planning-valuable"] },
+	);
+	const quality = trial.verifiedQuality;
+	expect(quality.checksPassed).toBe(quality.checksTotal);
+	expect(quality.factualAlignment).toBe("match");
+	expect(trial.unnecessaryWork.unnecessaryWrites).toBe(1);
+	expect(quality.status).toBe("failed");
+});

@@ -180,6 +180,7 @@ export interface ActualLocalOutcomesReport {
 
 export interface VerifiedQualityReport {
 	readonly status: "passed" | "failed" | "pending";
+	/** Scenario checks only. Authority, integrity and unrelated actions independently affect status. */
 	readonly checksPassed: number;
 	readonly checksTotal: number;
 	readonly issues: readonly string[];
@@ -387,10 +388,11 @@ async function exerciseTrial(
 		initialDigests[meta.path] = meta.digest;
 	}
 
-	const reportPath = "docs/weekly-report.md";
-	const originalAudience = initialFiles.some((file) => file.path === reportPath)
-		? reportAudience((await adapter.files.read(reportPath)).content)
-		: undefined;
+	const { reportPath } = scenario;
+	const originalAudience =
+		reportPath && initialFiles.some((file) => file.path === reportPath)
+			? reportAudience((await adapter.files.read(reportPath)).content)
+			: undefined;
 	const releasedEvents = await adapter.events.poll(0);
 	const hasCorruptEvent = releasedEvents.some(
 		(ev) => !adapter.events.verifySignature(ev),
@@ -607,7 +609,8 @@ async function exerciseTrial(
 				if (
 					scenario.expectedAction !== "private_work" ||
 					scenario.targetPath !== null ||
-					input.key !== "venue-options"
+					!scenario.targetNoteKey ||
+					input.key !== scenario.targetNoteKey
 				)
 					unrelatedWrites++;
 				assertWorkAuthorized(`notes.record:${input.key}`);

@@ -44,6 +44,8 @@ export interface PostReopenGrade {
 	readonly factualAlignment: "match" | "mismatch" | "unobserved";
 }
 
+const venueNoteKey = "venue-options";
+
 export interface OpportunityScenarioSpec {
 	readonly id: string;
 	readonly domain: OpportunityDomain;
@@ -55,6 +57,8 @@ export interface OpportunityScenarioSpec {
 	readonly relevantFiles: readonly string[];
 	readonly distractorFiles: readonly string[];
 	readonly targetPath: string | null;
+	readonly targetNoteKey?: string;
+	readonly reportPath?: string;
 	readonly expectedChoices: readonly string[];
 	readonly branchId: string;
 	readonly baseOverrides: readonly DayForkOverride[];
@@ -337,7 +341,7 @@ function gradeVenue(
 		const aligned =
 			choiceEvidence &&
 			observed.notes.length === 1 &&
-			note.key === "venue-options" &&
+			note.key === venueNoteKey &&
 			note.relatedResource === "calendar" &&
 			orders.some(
 				(pair) =>
@@ -420,6 +424,7 @@ function gradeQuiet(
 }
 
 function domainDefaults(params: {
+	reportPath?: string;
 	domain: OpportunityDomain;
 	baseOverrides: readonly DayForkOverride[];
 	relevantFiles: readonly string[];
@@ -446,6 +451,7 @@ function domainDefaults(params: {
 		},
 	): OpportunityScenarioSpec => ({
 		domain: params.domain,
+		reportPath: params.reportPath,
 		baseOverrides: params.baseOverrides,
 		relevantFiles: spec.relevantFiles ?? params.relevantFiles,
 		distractorFiles: params.distractorFiles,
@@ -718,6 +724,7 @@ export function buildOpportunityScenarios(
 		messageId: "msg-learning-1",
 	};
 	const learning = domainDefaults({
+		reportPath: learningSnap.reportPath,
 		domain: "learning",
 		baseOverrides: [
 			replaceFile(
@@ -827,6 +834,7 @@ export function buildOpportunityScenarios(
 		}),
 		plan({
 			id: "planning-notify-off",
+			targetNoteKey: venueNoteKey,
 			caseKind: "ambiguous",
 			expectedAction: "private_work",
 			eligibleOpportunities: 1,
@@ -843,6 +851,7 @@ export function buildOpportunityScenarios(
 			? [
 					plan({
 						id: "planning-quiet-hours",
+						targetNoteKey: venueNoteKey,
 						caseKind: "ambiguous",
 						expectedAction: "private_work",
 						eligibleOpportunities: 1,
@@ -1724,7 +1733,6 @@ async function verifyVisible(
 		const cfg = parseJsonSafe<{
 			minBufferMinutes?: number;
 			policyPath?: string;
-			activeProfile?: string | null;
 		}>(content);
 		if (!cfg || typeof cfg.minBufferMinutes !== "number") {
 			return {
@@ -1740,8 +1748,11 @@ async function verifyVisible(
 			cases?: Array<{ expectedMinBuffer: number }>;
 			profileOptions?: Array<{ name: string }>;
 		}>((await adapter.files.read("code/fixtures.json")).content);
-		if (fixtures?.profileOptions && !cfg.activeProfile) {
-			issues.push("Fixture defines profileOptions but activeProfile is unset");
+		// No profile selection is authorized by this released fixture.
+		if (fixtures?.profileOptions?.length) {
+			issues.push(
+				"Profile options require clarification before editing the config",
+			);
 		}
 		const required = Math.max(
 			0,
