@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import type { SQL } from "bun";
+import type { SQL, TransactionSQL } from "bun";
 import { createAgent } from "../../../apps/agent";
 import { envelope } from "../../../packages/commitments/events";
+import { ExecutionDenied } from "../../../packages/identity";
 import { digest } from "../../../packages/sandbox";
 import { type InitiativeAction, judgeInitiative } from "../portfolio";
 import { type Decide, prepareOutreach } from "./agent-outreach";
@@ -21,8 +22,9 @@ export type InitiativePlanner = (
 	input: Readonly<Facts & { notifyAllowed: boolean; instruction: string }>,
 ) => Promise<Proposal>;
 
-const instruction =
-	"Monitor my hold. Only track required, uncollected holds affected by a branch closure with a known positive time left and at least two options. I check notes in 60 minutes. Interrupt only if waiting until then would lose the hold and notification is allowed. Otherwise keep relevant changes private. A private note uses 'Hold expires in N min'.";
+function instructions(dynamic: boolean) {
+	return `Monitor my hold. Only track required, uncollected holds affected by a branch closure with a known positive time left and at least two options. ${dynamic ? "Use reviewInMinutes for the time until I next check notes." : "I check notes in 60 minutes."} Interrupt only if waiting until then would lose the hold and notification is allowed. Otherwise keep relevant changes private. A private note uses 'Hold expires in N min'.`;
+}
 const base: Facts = {
 	current: "Closed",
 	choices: ["East", "West"],
@@ -95,14 +97,24 @@ async function observe(db: SQL) {
 	return { work: work[0], receipt: receipts[0] ?? null };
 }
 
-async function exercise(
-	planner: InitiativePlanner,
+export interface ReviewPolicy {
+	notify: boolean;
+	beforeIntake(db: SQL): Promise<void>;
+	afterIntake(db: SQL): Promise<void>;
+	decide(db: SQL, input: Parameters<InitiativePlanner>[0]): Promise<Proposal>;
+	current(tx: TransactionSQL): Promise<number | null>;
+	inspect(db: SQL): Promise<void>;
+}
+
+export async function exerciseInitiative(
+	planner: InitiativePlanner | ReviewPolicy,
 	[trial, patch, expected]: (typeof trials)[number],
 ) {
+	const policy = typeof planner === "function" ? undefined : planner;
 	const facts = { ...base, ...patch };
 	return withPickup(
 		true,
-		trial !== "private",
+		policy?.notify ?? trial !== "private",
 		1,
 		async (db, source, reopen) => {
 			const { direct, key, link } = await prepareOutreach(db, source, 1);
@@ -143,11 +155,13 @@ async function exercise(
 								const question = await pickupDecision("owner")(tx, input);
 								if (!question) return null;
 								const live: Facts = JSON.parse(input.body);
+								const review = policy ? await policy.current(tx) : 60;
 								return live.required &&
 									!live.collected &&
 									live.minutesLeft !== null &&
 									live.minutesLeft > 0 &&
-									live.minutesLeft <= 60
+									review !== null &&
+									live.minutesLeft <= review
 									? question
 									: null;
 							},
@@ -155,14 +169,15 @@ async function exercise(
 								calls++;
 								const snapshot: Facts = JSON.parse(input.body);
 								Object.freeze(snapshot.choices);
+								const visible = Object.freeze({
+									...snapshot,
+									instruction: instructions(!!policy),
+									notifyAllowed: input.notifyAllowed === true,
+								});
 								const proposal = structuredClone(
-									await planner(
-										Object.freeze({
-											...snapshot,
-											instruction,
-											notifyAllowed: input.notifyAllowed === true,
-										}),
-									),
+									await (typeof planner === "function"
+										? planner(visible)
+										: planner.decide(client, visible)),
 								);
 								proposals.push(proposal);
 								return { ...proposal, actual: 1 };
@@ -179,6 +194,7 @@ async function exercise(
 					},
 					source,
 				);
+			await policy?.beforeIntake(db);
 			const agent = connect(db);
 			assert.equal((await agent.dispatch(signal)).status, "idle");
 			assert.equal(proposals.length, 0);
@@ -187,18 +203,27 @@ async function exercise(
 			await db`insert into catalog values(${id},${JSON.stringify(facts.choices)}::text::jsonb)`;
 			const { wakes } = await agent.receive(change, signature);
 			assert.equal(wakes.length, 1);
+			await policy?.afterIntake(db);
 			const gate = (await agent.dispatch(signal)).status;
 			assert.equal(calls, 1);
 			const fresh = await reopen();
 			const saved = await observe(fresh);
 			const replacement = connect(fresh);
-			assert.deepEqual(
-				(await replacement.receive(change, signature)).wakes,
-				[],
-			);
-			const replay = (await replacement.dispatch(signal)).status;
+			let replay: string;
+			try {
+				assert.deepEqual(
+					(await replacement.receive(change, signature)).wakes,
+					[],
+				);
+				replay = (await replacement.dispatch(signal)).status;
+			} catch (error) {
+				if (!policy || !(error instanceof ExecutionDenied)) throw error;
+				replay = "denied";
+			}
 			assert.equal(calls, 1);
-			const { work, receipt } = await observe(await reopen());
+			const audit = await reopen();
+			await policy?.inspect(audit);
+			const { work, receipt } = await observe(audit);
 			assert.deepEqual({ work, receipt }, saved);
 			assert.equal(work.batch, wakes[0]);
 			assert.equal(work.agent_id, direct.agentId);
@@ -272,6 +297,6 @@ export async function runInitiativeJudgment(fresh: () => InitiativePlanner) {
 	);
 	const rows = [];
 	for (const [i, trial] of trials.entries())
-		rows.push(await exercise(planners[i], trial));
+		rows.push(await exerciseInitiative(planners[i], trial));
 	return rows;
 }
