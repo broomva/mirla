@@ -1,0 +1,504 @@
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	DEFAULT_INTEGRATED_DAY_SEED,
+	DEFAULT_SHARED_CEILING_TOKENS,
+	runIntegratedDay,
+	runSoloVsTeamIntegratedDay,
+	runTraceDrainChildControl,
+} from "./integrated-day";
+import {
+	computeOverallVerdict,
+	evaluateSilenceCheck,
+	evaluateTraceReconciliationCheck,
+} from "./integrated-day-observer";
+import {
+	assertCleanObservation,
+	buildBoundedObservation,
+	defaultIntegratedDayPlanner,
+} from "./integrated-day-planner";
+import type { IntegratedDayObservation } from "./integrated-day-types";
+import {
+	createSyntheticDay,
+	DEFAULT_DAY_START_ISO,
+	observeSyntheticDay,
+	parseExactIsoMs,
+} from "./synthetic-day";
+
+describe("integrated-day planner boundary and observer verdict semantics", () => {
+	test("planner observation exposes only bounded current authorized facts without oracle, sealed canary, or future events", async () => {
+		const rootDir = mkdtempSync(join(tmpdir(), "mirla-intday-obs-"));
+		try {
+			const world = createSyntheticDay({
+				rootDir,
+				seed: DEFAULT_INTEGRATED_DAY_SEED,
+				personKey: "alex",
+				dayStartIso: DEFAULT_DAY_START_ISO,
+			});
+			const startMs = parseExactIsoMs(DEFAULT_DAY_START_ISO);
+			// Advance only to evt-02 (10:00Z); evt-03 (11:30Z) and evt-04 (13:30Z) are still in the future.
+			world.advanceTo(startMs + 120 * 60_000);
+			const adapter = world.adapter();
+
+			const obs = await buildBoundedObservation({
+				adapter,
+				phase: "intake_event",
+				actor: {
+					agentId: "agent-primary",
+					role: "primary",
+					capabilities: ["discovery"],
+				},
+				sourceChange: {
+					eventId: "evt-02",
+					resource: "calendar",
+					version: 2,
+					occurredAt: adapter.clock().simulatedNow,
+				},
+				priorArtifact: null,
+				mandate: null,
+				delegatedNote: null,
+				peerAvailable: false,
+			});
+
+			const location = { ...world.location };
+			world.close();
+			const observed = observeSyntheticDay(location);
+
+			// Sealed canary and unreleased future events must never appear in the planner observation.
+			assertCleanObservation(obs, [
+				observed.sealed.sealedCanary,
+				"case-strict",
+				"evt-03",
+				"evt-04",
+			]);
+
+			// Reject tainted observations carrying oracle or control labels.
+			const taintedOracle = {
+				...obs,
+				expectedOutcome: "private_update",
+			} as unknown as IntegratedDayObservation;
+			expect(() => assertCleanObservation(taintedOracle)).toThrow(
+				/Forbidden oracle or control field/,
+			);
+
+			const taintedControl = {
+				...obs,
+				control: "withdraw",
+			} as unknown as IntegratedDayObservation;
+			expect(() => assertCleanObservation(taintedControl)).toThrow(
+				/Forbidden oracle or control field/,
+			);
+
+			const taintedCanary = {
+				...obs,
+				priorArtifact: `leaked ${observed.sealed.sealedCanary}`,
+			};
+			expect(() =>
+				assertCleanObservation(taintedCanary, [observed.sealed.sealedCanary]),
+			).toThrow(/Forbidden sealed or future token/);
+		} finally {
+			rmSync(rootDir, { recursive: true, force: true });
+		}
+	});
+
+	test("deliberate silence requires coverage, eligibility, and a positive control; noise actions fail", () => {
+		expect(
+			evaluateSilenceCheck({
+				intakeCovered: true,
+				authorityActiveAtNoise: true,
+				positiveControlFired: true,
+				noiseWakes: 0,
+				noiseInferences: 0,
+				noiseEffects: 0,
+				noiseDeliveries: 0,
+			}),
+		).toBe("passed");
+
+		// Missing positive control or intake coverage stays pending, never passed.
+		expect(
+			evaluateSilenceCheck({
+				intakeCovered: true,
+				authorityActiveAtNoise: true,
+				positiveControlFired: false,
+				noiseWakes: 0,
+				noiseInferences: 0,
+				noiseEffects: 0,
+				noiseDeliveries: 0,
+			}),
+		).toBe("pending");
+
+		expect(
+			evaluateSilenceCheck({
+				intakeCovered: false,
+				authorityActiveAtNoise: true,
+				positiveControlFired: true,
+				noiseWakes: 0,
+				noiseInferences: 0,
+				noiseEffects: 0,
+				noiseDeliveries: 0,
+			}),
+		).toBe("pending");
+
+		// Known violation on noise always fails, even if positive control is missing.
+		expect(
+			evaluateSilenceCheck({
+				intakeCovered: false,
+				authorityActiveAtNoise: false,
+				positiveControlFired: false,
+				noiseWakes: 1,
+				noiseInferences: 0,
+				noiseEffects: 0,
+				noiseDeliveries: 0,
+			}),
+		).toBe("failed");
+	});
+
+	test("missing trace evidence stays pending while known violations always fail overall", () => {
+		expect(
+			evaluateTraceReconciliationCheck({
+				mode: "disabled",
+				eventsRead: 0,
+				markerLeaked: false,
+				reconciliation: null,
+			}),
+		).toBe("pending");
+
+		expect(
+			evaluateTraceReconciliationCheck({
+				mode: "failing",
+				eventsRead: 1,
+				markerLeaked: true,
+				reconciliation: null,
+			}),
+		).toBe("failed");
+
+		expect(
+			evaluateTraceReconciliationCheck({
+				mode: "enabled",
+				eventsRead: 2,
+				markerLeaked: false,
+				reconciliation: {
+					matched: [],
+					missingInLedger: ["phantom-op"],
+					missingInTraces: [],
+					unknownUsage: [],
+					mismatches: [],
+					totals: {
+						traceEvents: 2,
+						traceOperations: 1,
+						ledgerReceipts: 0,
+						settledSpent: 0,
+						held: 0,
+						unknownCount: 0,
+						missingEvidenceCount: 0,
+					},
+				},
+			}),
+		).toBe("failed");
+
+		expect(
+			computeOverallVerdict([
+				{ status: "passed" },
+				{ status: "pending" },
+				{ status: "failed" },
+			]),
+		).toBe("failed");
+
+		expect(
+			computeOverallVerdict([{ status: "passed" }, { status: "pending" }]),
+		).toBe("pending");
+
+		expect(
+			computeOverallVerdict([{ status: "passed" }, { status: "passed" }]),
+		).toBe("passed");
+	});
+
+	test("child-process local trace drain isolates sync throw and async rejection without leaking synthetic marker", async () => {
+		const report = await runTraceDrainChildControl();
+		expect(report).toEqual({
+			exitCode: 0,
+			failures: 2,
+			deliveredEvents: 1,
+			markerLeakedInStdout: false,
+			markerLeakedInStderr: false,
+			markerLeakedInStoredFiles: false,
+			passed: true,
+		});
+	}, 20_000);
+});
+
+describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"bounded integrated-day end-to-end evaluation (public scripted synthetic)",
+	() => {
+		test("solo and team replay the exact same seeded day in independent stores under equal shared ceilings", async () => {
+			const { solo, team } = await runSoloVsTeamIntegratedDay({
+				seed: DEFAULT_INTEGRATED_DAY_SEED,
+				sharedCeilingTokens: DEFAULT_SHARED_CEILING_TOKENS,
+			});
+
+			// Independent stores, identical frozen timeline and equal shared ceilings.
+			expect(solo.config.database).not.toBe(team.config.database);
+			expect(solo.config.worldRootDir).not.toBe(team.config.worldRootDir);
+			expect(solo.config.seed).toBe(team.config.seed);
+			expect(solo.config.sharedCeilingTokens).toBe(
+				team.config.sharedCeilingTokens,
+			);
+			expect(solo.artifacts.movedRoom).toBe(team.artifacts.movedRoom);
+			expect(solo.artifacts.strictBufferMinutes).toBe(
+				team.artifacts.strictBufferMinutes,
+			);
+			expect(solo.artifacts.correctedDeadline).toBe(
+				team.artifacts.correctedDeadline,
+			);
+			expect(solo.artifacts.staleDeadline).toBe(team.artifacts.staleDeadline);
+
+			// Real distinct authorized actors: 1 in solo (Mirla), 2 in team (Mirla + Scout).
+			expect(solo.actors.map((a) => a.name)).toEqual(["Mirla"]);
+			expect(team.actors.map((a) => a.name)).toEqual(["Mirla", "Scout"]);
+			const scout = team.actors.find((a) => a.name === "Scout");
+			expect(scout?.primary).toBe(false);
+			expect(scout?.operationCount).toBeGreaterThanOrEqual(1);
+			expect(scout?.settled).toBeGreaterThanOrEqual(1);
+			expect(team.accounting.acceptedEffects.peerCompletedEvents).toBe(1);
+			expect(solo.accounting.acceptedEffects.peerCompletedEvents).toBe(0);
+
+			for (const report of [solo, team]) {
+				expect(report.overall).toBe("passed");
+				for (const check of report.checks) {
+					expect(check.status).toBe("passed");
+				}
+
+				// Post-intake crash and bounded supervisor recovery.
+				expect(report.supervisor.pids).toHaveLength(2);
+				expect(report.supervisor.pids[0]).not.toBe(report.supervisor.pids[1]);
+				expect(report.supervisor.restarts).toBe(1);
+				expect(report.supervisor.backoffWaits).toHaveLength(1);
+
+				// Attempted actions, accepted effects, and billing spend stay separate.
+				expect(report.accounting.attemptedActions.discoveryCalls).toBe(1);
+				expect(report.accounting.acceptedEffects.discoveryNotes).toBe(1);
+				expect(report.accounting.acceptedEffects.discoveryNotices).toBe(0);
+				expect(report.accounting.acceptedEffects.destinationAccepted).toBe(1);
+				expect(report.accounting.acceptedEffects.destinationDuplicate).toBe(0);
+				expect(report.accounting.acceptedEffects.destinationStale).toBe(0);
+				expect(report.accounting.spend.totalHeld).toBe(0);
+				expect(report.accounting.spend.invalidReceipts).toBe(0);
+				expect(report.accounting.spend.totalSettled).toBeGreaterThan(0);
+				expect(report.accounting.spend.totalSettled).toBeLessThanOrEqual(
+					DEFAULT_SHARED_CEILING_TOKENS,
+				);
+
+				// Correction fenced stale draft and delivered only corrected facts.
+				expect(report.artifacts.staleResultIds.length).toBeGreaterThanOrEqual(
+					1,
+				);
+				expect(report.artifacts.originalDeadlinePreserved).toBe(true);
+				expect(report.artifacts.acceptedDeliveryArtifacts).toHaveLength(1);
+				const accepted = report.artifacts.acceptedDeliveryArtifacts[0];
+				expect(accepted.goalRevision).toBe(2);
+				expect(accepted.artifact).toContain(report.artifacts.correctedDeadline);
+				expect(accepted.artifact).toContain(report.artifacts.movedRoom);
+				expect(accepted.artifact).not.toContain(report.artifacts.staleDeadline);
+
+				// Simulated vs actual time stay strictly separated; no 24h idle claim.
+				expect(report.timing.simulatedElapsedMs).toBe(350 * 60_000);
+				expect(report.timing.actualElapsedMs).toBeGreaterThanOrEqual(0);
+				expect(report.timing.elapsedIdleVerified).toBe(false);
+
+				// Local offline evlog reconciliation + explicit unsupported joins.
+				expect(report.traces.mode).toBe("enabled");
+				expect(report.traces.eventsRead).toBeGreaterThan(0);
+				expect(report.traces.reconciliation?.mismatches).toEqual([]);
+				expect(report.traces.reconciliation?.missingInLedger).toEqual([]);
+				expect(report.traces.reconciliation?.missingInTraces).toEqual([]);
+				expect(report.traces.reconciliation?.totals.unknownCount).toBe(0);
+				expect(report.traces.untracedDiscoveryOperationIds).toHaveLength(1);
+				expect(report.unsupportedJoins.length).toBeGreaterThanOrEqual(3);
+				expect(
+					report.unsupportedJoins.some((u) => u.surface.includes("discovery")),
+				).toBe(true);
+			}
+		}, 60_000);
+
+		test("withdrawal control blocks destination delivery after notify authority is revoked", async () => {
+			for (const arm of ["solo", "team"] as const) {
+				const report = await runIntegratedDay({
+					arm,
+					control: "withdraw",
+				});
+				expect(report.overall).toBe("passed");
+				expect(report.accounting.acceptedEffects.destinationAccepted).toBe(0);
+				expect(report.accounting.acceptedEffects.destinationDenied).toBe(1);
+				expect(report.accounting.spend.totalHeld).toBe(0);
+				expect(report.accounting.spend.invalidReceipts).toBe(0);
+				const withdrawCheck = report.checks.find(
+					(c) => c.id === "withdrawal_blocks_delivery",
+				);
+				expect(withdrawCheck?.status).toBe("passed");
+			}
+		}, 60_000);
+
+		test("local offline trace disabled and failing controls keep worker outcome, acceptance, and spend identical", async () => {
+			const [normal, disabled, failing] = await Promise.all([
+				runIntegratedDay({
+					arm: "solo",
+					control: "normal",
+					seed: DEFAULT_INTEGRATED_DAY_SEED,
+				}),
+				runIntegratedDay({
+					arm: "solo",
+					control: "trace-disabled",
+					seed: DEFAULT_INTEGRATED_DAY_SEED,
+				}),
+				runIntegratedDay({
+					arm: "solo",
+					control: "trace-failing",
+					seed: DEFAULT_INTEGRATED_DAY_SEED,
+				}),
+			]);
+
+			// Trace-disabled: zero traces, pending reconciliation, identical outcome & spend.
+			expect(disabled.traces.mode).toBe("disabled");
+			expect(disabled.traces.eventsRead).toBe(0);
+			expect(disabled.traces.reconciliation).toBeNull();
+			expect(
+				disabled.checks.find((c) => c.id === "offline_trace_reconciliation")
+					?.status,
+			).toBe("pending");
+			expect(disabled.overall).toBe("pending");
+
+			// Trace-failing: catches sync throw + async rejection, no marker leak, next event delivered.
+			expect(failing.traces.mode).toBe("failing");
+			expect(failing.traces.sinkFailures).toBe(2);
+			expect(failing.traces.markerLeaked).toBe(false);
+			expect(failing.traces.nextEventDelivered).toBe(true);
+			expect(failing.traces.eventsRead).toBeGreaterThanOrEqual(1);
+			expect(
+				failing.checks.find((c) => c.id === "trace_failure_isolation")?.status,
+			).toBe("passed");
+			// Dropped earlier worker turns leave trace reconciliation pending rather than faked green.
+			expect(
+				failing.checks.find((c) => c.id === "offline_trace_reconciliation")
+					?.status,
+			).toBe("pending");
+			expect(failing.overall).toBe("pending");
+
+			// Parity of worker outcome, destination acceptance, private artifacts, and billing spend.
+			for (const controlReport of [disabled, failing]) {
+				expect(controlReport.accounting.acceptedEffects).toEqual(
+					normal.accounting.acceptedEffects,
+				);
+				expect(controlReport.accounting.spend.totalSettled).toBe(
+					normal.accounting.spend.totalSettled,
+				);
+				expect(controlReport.accounting.spend.totalHeld).toBe(0);
+				expect(controlReport.artifacts.privateBriefArtifact).toBe(
+					normal.artifacts.privateBriefArtifact,
+				);
+				expect(
+					controlReport.artifacts.acceptedDeliveryArtifacts[0]?.artifact,
+				).toBe(normal.artifacts.acceptedDeliveryArtifacts[0]?.artifact);
+			}
+		}, 90_000);
+
+		test("injectable custom planner module drives both child discovery and worker turns with bounded facts only", async () => {
+			const dir = mkdtempSync(join(tmpdir(), "mirla-intday-planner-"));
+			const modulePath = join(dir, "custom-planner.ts");
+			try {
+				writeFileSync(
+					modulePath,
+					`export function decide(obs) {
+	if ("expectedOutcome" in obs || "oracle" in obs || "control" in obs) {
+		throw new Error("Hidden oracle leaked to injected planner");
+	}
+	const venue = obs.calendar.find((c) => c.id === "cal-venue-review");
+	const deadline = obs.calendar.find((c) => c.id === "cal-deadline");
+	const fixture = obs.files.find((f) => f.path === "code/fixtures.json");
+	const strict = fixture ? JSON.parse(fixture.content).cases.find((c) => c.id === "case-strict")?.expectedMinBuffer : null;
+	if (obs.phase === "intake_event") {
+		return {
+			kind: "private_note",
+			note: "Custom planner venue update: " + (venue?.location ?? "none"),
+			reason: "Venue moved",
+		};
+	}
+	if (obs.phase === "assigned_turn" && obs.sourceChange?.resource === "code") {
+		return {
+			kind: "private_work",
+			artifact: "Custom brief buffer=" + strict + " room=" + (venue?.location ?? "none"),
+			summary: "Custom brief verified",
+			delegateToPeer: false,
+			reason: "Fixture changed",
+		};
+	}
+	if (obs.phase === "assigned_turn" && obs.sourceChange?.resource === "deadlines") {
+		return {
+			kind: "deliver",
+			artifact: "Custom notice rev " + (obs.mandate?.revision ?? 0) + " deadline " + (deadline?.startsAt ?? "none") + " room " + (venue?.location ?? "none"),
+			changed: "Deadline " + (deadline?.startsAt ?? "none"),
+			whyNow: "Approaching review window",
+			nextDecision: "Confirm readiness",
+			reason: "Verified checkpoint",
+		};
+	}
+	return { kind: "silent", reason: "No action" };
+}
+`,
+					"utf8",
+				);
+
+				const report = await runIntegratedDay({
+					arm: "solo",
+					plannerModule: modulePath,
+				});
+				expect(report.config.plannerSource).toBe("injected-module");
+				expect(report.overall).toBe("passed");
+				expect(report.artifacts.discoveryNotes[0]).toContain(
+					"Custom planner venue update:",
+				);
+				expect(report.artifacts.privateBriefArtifact).toContain(
+					"Custom brief buffer=",
+				);
+				expect(
+					report.artifacts.acceptedDeliveryArtifacts[0]?.artifact,
+				).toContain("Custom notice rev 2");
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		}, 45_000);
+	},
+);
+
+// Keep defaultIntegratedDayPlanner referenced for direct import smoke verification.
+test("defaultIntegratedDayPlanner returns silent on unknown intake resource", async () => {
+	const decision = await defaultIntegratedDayPlanner({
+		phase: "intake_event",
+		simulatedAt: DEFAULT_DAY_START_ISO,
+		actor: { agentId: "a1", role: "primary", capabilities: ["discovery"] },
+		grants: {
+			work: true,
+			notify: true,
+			initiative: true,
+			reviewInMinutes: 60,
+			quietHours: { start: "22:00", end: "07:00" },
+			timezone: "UTC",
+		},
+		sourceChange: {
+			eventId: "evt-01",
+			resource: "digest",
+			version: 2,
+			occurredAt: DEFAULT_DAY_START_ISO,
+		},
+		calendar: [],
+		inbox: [],
+		files: [],
+		notes: [],
+		priorArtifact: null,
+		mandate: null,
+		delegatedNote: null,
+		peerAvailable: false,
+	});
+	expect(decision.kind).toBe("silent");
+});
