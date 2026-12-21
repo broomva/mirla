@@ -12,6 +12,7 @@ import {
 	type DecisionStepTrace,
 	type EffectStatus,
 	type ErrorCategory,
+	extractModelTelemetry,
 	type GuardStatus,
 	type LedgerReadStatus,
 	type LocalTraceSink,
@@ -140,7 +141,10 @@ function nonEmptyString(value: unknown): value is string {
 	return typeof value === "string" && value.trim().length > 0;
 }
 
-function classifyDecision(value: unknown): {
+function classifyDecision(
+	value: unknown,
+	runtime: Runtime,
+): {
 	status: DecisionStatus;
 	toolName: string | null;
 	effortLevel: string | null;
@@ -159,7 +163,7 @@ function classifyDecision(value: unknown): {
 	) {
 		return {
 			status: "call",
-			toolName: sanitizeOpaqueId(d.name),
+			toolName: runtime.tools.has(d.name) ? sanitizeOpaqueId(d.name) : null,
 			effortLevel: null,
 		};
 	}
@@ -170,7 +174,9 @@ function classifyDecision(value: unknown): {
 		return {
 			status: "effort",
 			toolName: null,
-			effortLevel: sanitizeOpaqueId(d.level),
+			effortLevel: runtime.model.levels.has(d.level)
+				? sanitizeOpaqueId(d.level)
+				: null,
 		};
 	}
 	return { status: "malformed", toolName: null, effortLevel: null };
@@ -312,6 +318,7 @@ export function beginWorkerTrace(
 	let modelMaximumSum = 0;
 	let modelMaximumKnown = false;
 	let unknownModelOperations = 0;
+	let cacheCount = 0;
 	let cacheTotals: ModelCacheCounts | null = null;
 
 	let malformedCount = 0;
@@ -516,7 +523,9 @@ export function beginWorkerTrace(
 							? "compute"
 							: proposal.kind === "answer"
 								? "notify"
-								: sanitizeOpaqueLabel(proposal.name);
+								: runtime.tools.has(proposal.name)
+									? sanitizeOpaqueLabel(proposal.name)
+									: "unknown";
 					try {
 						const verdict = await runtime.policy(proposal, ctx, signal);
 						if (verdict === "allow") policyCounts.allow++;
@@ -612,69 +621,82 @@ export function beginWorkerTrace(
 						modelMaximumSum += dispatch.maximum;
 						modelMaximumKnown = true;
 						const start = performance.now();
-						const inner = runtime.model.stream(ctx, wrapped);
+						let completed = false;
 						try {
-							while (true) {
-								const next = await inner.next();
-								if (next.done) {
-									const durationMs = elapsedMs(start);
-									modelDurationMs += durationMs;
-									const value = next.value;
-									const actual =
-										typeof value?.actual === "number" &&
-										Number.isSafeInteger(value.actual) &&
-										value.actual >= 0
-											? value.actual
-											: null;
-									if (actual !== null) {
-										op.reportedActual = actual;
-										modelActualSum += actual;
-										modelActualKnownCount++;
-									} else {
-										unknownModelOperations++;
-									}
-									const telemetry = sink.readModelTelemetry(dispatch.id);
-									if (telemetry.provider) modelProvider = telemetry.provider;
-									if (telemetry.modelVersion)
-										modelProfile = telemetry.modelVersion;
-									if (telemetry.cache) {
-										cacheTotals = cacheTotals
-											? {
-													uncached:
-														cacheTotals.uncached + telemetry.cache.uncached,
-													read: cacheTotals.read + telemetry.cache.read,
-													written:
-														cacheTotals.written + telemetry.cache.written,
-												}
-											: { ...telemetry.cache };
-									}
-									const classified = classifyDecision(value?.decision);
-									if (classified.status === "malformed") malformedCount++;
-									if (classified.status === "effort") effortChanges++;
-									decisionSteps.push({
-										operationId: dispatch.id,
-										status: classified.status,
-										toolName: classified.toolName,
-										effortLevel: classified.effortLevel,
-									});
-									return value;
-								}
-								chunks++;
-								if (firstTokenMs === null) firstTokenMs = elapsedMs(start);
-								yield next.value;
+							const inner = runtime.model.stream(ctx, wrapped);
+							// Delegate cancellation and exceptions as well as normal pulls.
+							const value = yield* {
+								[Symbol.asyncIterator]() {
+									return {
+										async next() {
+											const part = await inner.next();
+											if (!part.done) {
+												chunks++;
+												firstTokenMs ??= elapsedMs(start);
+											}
+											return part;
+										},
+										return: inner.return.bind(inner),
+										throw: inner.throw.bind(inner),
+									};
+								},
+							};
+							completed = true;
+							const actual =
+								typeof value?.actual === "number" &&
+								Number.isSafeInteger(value.actual) &&
+								value.actual >= 0
+									? value.actual
+									: null;
+							if (actual !== null) {
+								op.reportedActual = actual;
+								modelActualSum += actual;
+								modelActualKnownCount++;
+							} else {
+								unknownModelOperations++;
 							}
-						} catch (error) {
-							modelDurationMs += elapsedMs(start);
-							unknownModelOperations++;
+							let telemetry: ReturnType<typeof extractModelTelemetry>;
+							try {
+								telemetry = extractModelTelemetry(
+									sink.readModelTelemetry(dispatch.id),
+								);
+							} catch {
+								// A host-provided sink can fail even when the model completed.
+								telemetry = extractModelTelemetry(null);
+							}
+							if (telemetry.provider) modelProvider = telemetry.provider;
+							if (telemetry.modelVersion) modelProfile = telemetry.modelVersion;
+							if (telemetry.cache) {
+								cacheCount++;
+								cacheTotals = cacheTotals
+									? {
+											uncached: cacheTotals.uncached + telemetry.cache.uncached,
+											read: cacheTotals.read + telemetry.cache.read,
+											written: cacheTotals.written + telemetry.cache.written,
+										}
+									: { ...telemetry.cache };
+							}
+							const classified = classifyDecision(value?.decision, runtime);
+							if (classified.status === "malformed") malformedCount++;
+							if (classified.status === "effort") effortChanges++;
 							decisionSteps.push({
 								operationId: dispatch.id,
-								status: dispatch.signal.aborted ? "aborted" : "error",
-								toolName: null,
-								effortLevel: null,
+								status: classified.status,
+								toolName: classified.toolName,
+								effortLevel: classified.effortLevel,
 							});
-							throw error;
+							return value;
 						} finally {
-							// Generator cleanup is handled by the caller/runtime.
+							modelDurationMs += elapsedMs(start);
+							if (!completed) {
+								unknownModelOperations++;
+								decisionSteps.push({
+									operationId: dispatch.id,
+									status: dispatch.signal.aborted ? "aborted" : "error",
+									toolName: null,
+									effortLevel: null,
+								});
+							}
 						}
 					},
 				},
@@ -786,7 +808,8 @@ export function beginWorkerTrace(
 						ledgerReadStatus === "verified" && row
 							? row.evidence !== null
 							: null;
-					if (evidencePresent === false) missingEvidence++;
+					if (evidencePresent === false && row?.state !== "cancelled")
+						missingEvidence++;
 					if (effectStatus === "verified") verified++;
 					else if (effectStatus === "undispatched") undispatched++;
 					else if (effectStatus === "deferred") deferred++;
@@ -828,7 +851,7 @@ export function beginWorkerTrace(
 				for (const lookup of lookups) {
 					if (lookup.status === "missing_evidence") {
 						const opRow = ledgerByOp.get(lookup.operationId);
-						if (!opRow && ledgerReadStatus !== "verified") {
+						if (!opRow) {
 							missingEvidence++;
 						}
 					}
@@ -943,19 +966,20 @@ export function beginWorkerTrace(
 						leaseRemainingMs:
 							leaseEndsAtMs !== null ? Math.round(leaseEndsAtMs - nowMs) : null,
 					},
-					cache: cacheTotals
-						? {
-								status: "known",
-								uncached: cacheTotals.uncached,
-								read: cacheTotals.read,
-								written: cacheTotals.written,
-							}
-						: {
-								status: "unknown",
-								uncached: null,
-								read: null,
-								written: null,
-							},
+					cache:
+						cacheTotals && cacheCount === inferences
+							? {
+									status: "known",
+									uncached: cacheTotals.uncached,
+									read: cacheTotals.read,
+									written: cacheTotals.written,
+								}
+							: {
+									status: "unknown",
+									uncached: null,
+									read: null,
+									written: null,
+								},
 					retries: {
 						attemptCount: operations.size,
 						modelRetries: Math.max(0, inferences - 1),

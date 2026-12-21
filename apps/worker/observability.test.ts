@@ -25,9 +25,12 @@ import type {
 	EveModel,
 	EveTool,
 	Proof,
+	Runtime,
 } from "../../packages/runtime";
 import { syntheticTeam } from "./handoff";
 import { createWorker, runBranch, type WorkerObservability } from "./index";
+
+import { beginWorkerTrace } from "./observability";
 
 const socket = process.env.MIRLA_TEST_SOCKET;
 if (socket && !socket.startsWith("/")) throw Error("Local socket required");
@@ -84,6 +87,92 @@ function readRawJsonl(dir: string): string {
 	return files.map((f) => readFileSync(join(dir, f), "utf8")).join("\n");
 }
 
+for (const exit of ["return", "throw", "missing", "reader-error"] as const) {
+	test(`trace preserves stream cleanup and incomplete cache evidence on ${exit}`, async () => {
+		const sink = createLocalTraceSink({
+			enabled: true,
+			sink: { kind: "memory" },
+			readModelTelemetry: (id) =>
+				id === "first"
+					? { cache: { uncached: 3, read: 0, written: 1 } }
+					: undefined,
+		});
+		if (exit === "reader-error") {
+			const read = sink.readModelTelemetry;
+			sink.readModelTelemetry = (id) => {
+				if (id === "second") throw Error("private-canary");
+				return read(id);
+			};
+		}
+		const tracer = beginWorkerTrace(sink, {
+			mode: "request",
+			execution: {
+				executionId: "exec",
+				personId: "person",
+				workspaceId: "space",
+				goalId: "goal",
+				grantRevision: "1",
+				sourceId: null,
+			},
+			source: null,
+			clock: () => new Date(),
+		});
+		if (!tracer) throw Error("Expected trace");
+		let closed = 0;
+		const model: EveModel = {
+			profile: "local",
+			levels: new Map([["default", 10]]),
+			async *stream() {
+				try {
+					yield "delta";
+					return {
+						actual: 1,
+						decision: { kind: "call", name: "private-canary", input: "" },
+					};
+				} finally {
+					closed++;
+				}
+			},
+		};
+		const runtime = tracer.wrapRuntime({
+			model,
+			tools: new Map(),
+			delivery: { maximum: 1 },
+			policy: async () => "deny",
+		} as unknown as Runtime);
+		const ctx = {} as Context;
+		const open = (id: string) =>
+			runtime.model.stream(ctx, { id, maximum: 10, signal, async guard() {} });
+		const first = open("first");
+		await first.next();
+		await first.next();
+		await runtime.policy(
+			{ kind: "call", name: "private-canary", input: "" },
+			ctx,
+			signal,
+		);
+		const second: AsyncGenerator<string, unknown> = open("second");
+		await second.next();
+		if (exit === "return") await second.return(undefined);
+		else if (exit === "throw")
+			await expect(second.throw(Error("stop"))).rejects.toThrow("stop");
+		else await second.next();
+		await tracer.finish({ status: "error" });
+		const [trace] = await sink.read();
+		expect(closed).toBe(2);
+		expect(trace.cache).toEqual({
+			status: "unknown",
+			uncached: null,
+			read: null,
+			written: null,
+		});
+		expect(trace.model.usage.unknownOperations).toBe(
+			exit === "missing" || exit === "reader-error" ? 0 : 1,
+		);
+		expect(JSON.stringify(trace)).not.toContain("private-canary");
+	});
+}
+
 describe.skipIf(!socket)("PA-11/12 worker opt-in evlog observability", () => {
 	beforeAll(async () => {
 		admin = new SQL({ ...options, database: "postgres" });
@@ -112,6 +201,35 @@ describe.skipIf(!socket)("PA-11/12 worker opt-in evlog observability", () => {
 		await db.close();
 		await admin`drop database ${admin(database)}`.simple();
 		await admin.close();
+	});
+
+	test("adapter startup failure preserves the original error and emits a redacted trace", async () => {
+		const { direct, source } = await setupGoal();
+		const sink = createLocalTraceSink({
+			enabled: true,
+			sink: { kind: "memory" },
+		});
+		const worker = createWorker(
+			{
+				db,
+				key: () => key,
+				clock: () => new Date("2032-03-05T12:00:00Z"),
+				leaseMs: 60000,
+				observability: sink,
+				start() {
+					throw Error("private-start-failure");
+				},
+			},
+			direct,
+			source,
+		);
+		await expect(worker.dispatch(signal, "request")).rejects.toThrow(
+			"private-start-failure",
+		);
+		const events = await sink.read();
+		expect(events).toHaveLength(1);
+		expect(events[0].decision.outcome).toBe("error");
+		expect(JSON.stringify(events)).not.toContain("private-start-failure");
 	});
 
 	test("real local work reopens evlog/fs trace vs billing ledger with zero content leakage", async () => {

@@ -75,6 +75,8 @@ Every emitted wide event is rebuilt through `sanitizeWorkerTrace`, discarding un
 
 ### Local inspection
 
+Cache totals are known only when every inference supplied complete counts. An interrupted stream or a missing measurement leaves the turn’s cache totals unknown. Cancellation before dispatch needs no usage proof.
+
 Reopen persisted local NDJSON files with `readLocalTraces` and compare every traced operation against PostgreSQL `billing_usage` and `commitment_effect` (or `usage_traces` in standalone observability databases) with `reconcileTracesWithLedger`:
 
 ```ts
@@ -87,7 +89,7 @@ const traces = await readLocalTraces({ dir: "/tmp/mirla-traces" });
 const report = await reconcileTracesWithLedger(db, principal, traces);
 ```
 
-`report` separates `matched` operations, `missingInLedger`, `missingInTraces`, `unknownUsage` (started, pending, null spend or missing evidence), and `mismatches` without mutating billing state.
+Reconciliation filters a shared directory by person, workspace and goal before matching operation IDs. `report` separates `matched` operations, `missingInLedger`, `missingInTraces`, `unknownUsage` (started, pending, null spend or missing evidence), and `mismatches` without mutating billing state.
 
 ### Opt-in failure and retention
 

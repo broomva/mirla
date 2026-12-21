@@ -546,11 +546,30 @@ describe.skipIf(!socket)(
 				);
 
 				const reopened = await readLocalTraces({ dir });
-				const report = await reconcileTracesWithLedger(db, principal, reopened);
+				await ledger.reserve(principal, {
+					resource: "tokens",
+					operationId: "op-cancelled",
+					maximum: 1,
+				});
+				await ledger.cancel(principal);
+				const foreign = ["personId", "workspaceId", "goalId"].map((field) => ({
+					...reopened[0],
+					lineage: { ...reopened[0].lineage, [field]: "other" },
+					effects: {
+						...reopened[0].effects,
+						operations: [
+							{ ...reopened[0].effects.operations[0], operationId: "foreign" },
+						],
+					},
+				}));
+				const report = await reconcileTracesWithLedger(db, principal, [
+					...reopened,
+					...foreign,
+				]);
 				expect(report.matched).toHaveLength(2);
 				expect(report.mismatches).toEqual([]);
 				expect(report.missingInLedger).toEqual([]);
-				expect(report.missingInTraces).toEqual(["op-untraced"]);
+				expect(report.missingInTraces).toEqual(["op-cancelled", "op-untraced"]);
 				expect(report.unknownUsage.map((u) => u.operationId)).toEqual([
 					"op-pending",
 					"op-untraced",
@@ -558,7 +577,7 @@ describe.skipIf(!socket)(
 				expect(report.totals).toEqual({
 					traceEvents: 1,
 					traceOperations: 2,
-					ledgerReceipts: 3,
+					ledgerReceipts: 4,
 					settledSpent: 7,
 					held: 12,
 					unknownCount: 2,

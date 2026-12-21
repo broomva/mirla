@@ -1056,7 +1056,16 @@ export async function reconcileTracesWithLedger(
 	const ledgerByOp = new Map(ledgerRows.map((row) => [row.operationId, row]));
 	const traceByOp = new Map<string, OperationEffectTrace>();
 
+	let traceEvents = 0;
 	for (const trace of traces) {
+		const scope = trace.lineage;
+		if (
+			scope.personId !== principal.personId ||
+			scope.workspaceId !== principal.workspaceId ||
+			scope.goalId !== principal.goalId
+		)
+			continue;
+		traceEvents++;
 		for (const op of trace.effects?.operations ?? []) {
 			// Later events (for example recovery turns) supersede earlier pending views.
 			traceByOp.set(op.operationId, op);
@@ -1107,10 +1116,12 @@ export async function reconcileTracesWithLedger(
 			settledSpent += row.spent;
 		}
 		held += row.held;
-		if (!row.evidencePresent) missingEvidenceCount++;
+
 		if (!traceByOp.has(row.operationId)) {
 			missingInTraces.push(row.operationId);
 		}
+		if (row.state === "cancelled") continue;
+		if (!row.evidencePresent) missingEvidenceCount++;
 		if (
 			row.spent === null ||
 			row.state === "started" ||
@@ -1134,7 +1145,7 @@ export async function reconcileTracesWithLedger(
 		unknownUsage,
 		mismatches,
 		totals: {
-			traceEvents: traces.length,
+			traceEvents,
 			traceOperations: traceByOp.size,
 			ledgerReceipts: ledgerRows.length,
 			settledSpent,
