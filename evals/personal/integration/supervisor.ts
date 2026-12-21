@@ -475,12 +475,6 @@ export async function runAssignedSupervisor(scenario: AssignedScenario) {
 				"stale-authority": "deliver-once",
 			};
 
-			const leaseMs =
-				scenario === "during-delivery-reconcile" ||
-				scenario === "during-uncertain"
-					? 350
-					: 5_000;
-
 			supervisor.register({
 				id: scenario,
 				nextRecoveryAt: () => leaseExpiry(mandate.direct),
@@ -496,7 +490,7 @@ export async function runAssignedSupervisor(scenario: AssignedScenario) {
 								source: mandate.source,
 								hex: key.toString("hex"),
 								attempt,
-								leaseMs,
+								leaseMs: 5_000,
 								behavior: behaviorMap[scenario],
 								timerDelayMs: 180,
 								unavailableUntilAttempt: 2,

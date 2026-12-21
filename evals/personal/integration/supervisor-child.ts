@@ -191,6 +191,9 @@ function createAssignedSession(db: SQL, config: AssignedChildConfig) {
 					async *stream(context, dispatch) {
 						yield "";
 						localModelTurns++;
+						// Exercise a turn longer than the old 350 ms lease before the delivery crash.
+						if (config.behavior === "crash-during-delivery")
+							await Bun.sleep(420);
 						await db`insert into supervisor_inference_log(mandate_id,kind,operation_id,pid)
 							values(${config.mandateId},'model',${dispatch.id},${process.pid})`;
 

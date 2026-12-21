@@ -14,7 +14,7 @@ Give the scripted consumer only `world.adapter()`. Keep branch labels, future ev
 
 ## Local supervisor replay
 
-Run `bun run check evals/personal/integration/supervisor.test.ts` for A3, A7, A31 and A38. The [harness](integration/supervisor.ts) starts [disposable children](integration/supervisor-child.ts) under the [bounded supervisor](../../apps/worker/AGENTS.md#bounded-local-supervision). Reopen the queue, local receipts and billing after interruption. Expect one effect after committed intake and no repeated inference for an uncertain result. Check cancellation and a second mandate while busy. Short idle samples cover only the observed window. No service is installed.
+Run `bun run check evals/personal/integration/supervisor.test.ts` for A3, A7, A31 and A38. The [harness](integration/supervisor.ts) starts [disposable children](integration/supervisor-child.ts) under the [bounded supervisor](../../apps/worker/AGENTS.md#bounded-local-supervision). Reopen the queue, local receipts and billing after interruption. The delivery crash exercise delays the synthetic model for 420 ms within a five-second lease. The first worker must reach destination acceptance before exiting, then its replacement must wait for lease expiry and reconcile the receipt. Expect one effect after committed intake and no repeated inference for an uncertain result. Check cancellation and a second mandate while busy. Short idle samples cover only the observed window. No service is installed.
 
 ## Persistent agent verification
 
