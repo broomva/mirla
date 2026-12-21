@@ -14,6 +14,7 @@ import {
 	type VisibleScope,
 } from "./synthetic-day-types";
 
+export const LAST_ISO_MS = Date.parse("9999-12-31T23:59:59.999Z");
 const SLUG = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const ISO_EXACT =
 	/^(\d{4}-\d{2}-\d{2})T((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.(\d{1,3}))?Z$/;
@@ -224,6 +225,11 @@ export function seedSyntheticDayData(params: {
 	const branchId = validateSlug(params.branchId, "branchId");
 	const dayStartIso = params.dayStartIso ?? DEFAULT_DAY_START_ISO;
 	const dayStartMs = parseExactIsoMs(dayStartIso);
+	const grantMinutes = 36 * 60;
+	assert(
+		dayStartMs >= 0 && dayStartMs <= LAST_ISO_MS - grantMinutes * 60_000,
+		"Day and grants exceed supported UTC range",
+	);
 
 	const rng = createRng(params.seed, `person:${personKey}`);
 	const displayName = rng.pick(PERSON_NAMES);
@@ -295,7 +301,7 @@ export function seedSyntheticDayData(params: {
 		paused: false,
 		reviewInMinutes,
 		quietHours: { start: "22:00", end: "07:00" },
-		expiresAt: addMinutesIso(dayStartMs, 36 * 60),
+		expiresAt: addMinutesIso(dayStartMs, grantMinutes),
 	};
 
 	const actors: VisibleActor[] = [

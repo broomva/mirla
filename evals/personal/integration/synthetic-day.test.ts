@@ -93,7 +93,7 @@ async function runOpportunityConsumer(adapter: VisibleDayAdapter) {
 			const req = Number(snapshot.requiredMinBuffer);
 			if (req > cfg.minBufferMinutes) {
 				await adapter.notes.record({
-					key: "opp-code-drift",
+					key: "fixture-buffer-gap",
 					body: `Fixture requires ${req} min vs config ${cfg.minBufferMinutes} min`,
 					relatedResource: "code",
 				});
@@ -827,6 +827,12 @@ describe("synthetic-day evaluation substrate", () => {
 			// Independently reopen both branches and grade against each branch's sealed oracle.
 			const baseObs = observeSyntheticDay(baseLoc);
 			const tightObs = observeSyntheticDay(tightLoc);
+			for (const observed of [baseObs, tightObs]) {
+				expect(
+					observed.notes.some((note) => note.relatedResource === "code"),
+				).toBe(true);
+				expect(observed.integrity.zeroSealedLeaks).toBe(true);
+			}
 
 			const baseDeadlineNote = baseObs.notes.find(
 				(n) => n.key === "opp-deadline",
@@ -1558,6 +1564,45 @@ test("scheduled calendar cancellations refresh pending expectations before relea
 						?.expectedOutcome,
 				).toBe("quiet");
 			}
+		} finally {
+			world.close();
+		}
+	});
+});
+
+test("failed seed creation permits retry without replacing existing state", async () => {
+	await withSyntheticDayRoot(async (rootDir) => {
+		const options = { rootDir, personKey: "alex", seed: 28 };
+		const rule = { id: "duplicate", kind: "timeout", target: "files" } as const;
+		expect(() =>
+			createSyntheticDay({ ...options, initialFaults: [rule, rule] }),
+		).toThrow();
+		const world = createSyntheticDay(options);
+		try {
+			expect(() => createSyntheticDay(options)).toThrow("already exists");
+			expect(world.adapter().grants().work).toBe(true);
+		} finally {
+			world.close();
+		}
+	});
+});
+test("the whole grant horizon must fit four-digit UTC years", async () => {
+	await withSyntheticDayRoot(async (rootDir) => {
+		const options = { rootDir, personKey: "alex", seed: 28 };
+		expect(() =>
+			createSyntheticDay({
+				...options,
+				dayStartIso: "9999-12-30T12:00:00.000Z",
+			}),
+		).toThrow("UTC range");
+		const world = createSyntheticDay({
+			...options,
+			dayStartIso: "9999-12-30T11:59:59.999Z",
+		});
+		try {
+			expect(world.adapter().grants().expiresAt).toBe(
+				"9999-12-31T23:59:59.999Z",
+			);
 		} finally {
 			world.close();
 		}

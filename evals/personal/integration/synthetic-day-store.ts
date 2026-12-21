@@ -490,18 +490,35 @@ export function persistSeededDay(
 		personId: seeded.scope.personId,
 	};
 	const paths = personPaths(location);
-	if (existsSync(paths.visibleDbPath) || existsSync(paths.sealedDbPath)) {
+	if (lstatSync(paths.personDir, { throwIfNoEntry: false })) {
 		throw new SyntheticAccessError(
 			`Synthetic day already exists for ${location.branchId}/${location.personId}`,
 		);
 	}
+	mkdirSync(dirname(paths.personDir), { recursive: true, mode: 0o700 });
+	mkdirSync(paths.personDir, { mode: 0o700 });
+	try {
+		initializeDay(paths, seeded, initialFaults, wallStartMs);
+		return paths;
+	} catch (error) {
+		rmSync(paths.personDir, { recursive: true, force: true });
+		throw error;
+	}
+}
+function initializeDay(
+	paths: PersonPaths,
+	seeded: SeededSyntheticDay,
+	initialFaults: readonly FaultRule[],
+	wallStartMs: number,
+) {
 	mkdirSync(paths.filesDir, { recursive: true, mode: 0o700 });
 	mkdirSync(paths.sealedDir, { recursive: true, mode: 0o700 });
 
 	const startMs = parseExactIsoMs(seeded.dayStartIso);
 	const visibleDb = new Database(paths.visibleDbPath, { create: true });
-	const sealedDb = new Database(paths.sealedDbPath, { create: true });
+	let sealedDb: Database | undefined;
 	try {
+		sealedDb = new Database(paths.sealedDbPath, { create: true });
 		configureSqlite(visibleDb, false);
 		configureSqlite(sealedDb, false);
 		initVisibleSchema(visibleDb);
@@ -621,9 +638,8 @@ export function persistSeededDay(
 		}
 	} finally {
 		visibleDb.close();
-		sealedDb.close();
+		sealedDb?.close();
 	}
-	return paths;
 }
 
 export function copyBranchDirectories(

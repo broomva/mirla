@@ -9,6 +9,7 @@ import type { Execution } from "../../../packages/identity";
 import { digest } from "../../../packages/sandbox";
 import {
 	buildDeadlineOutcome,
+	LAST_ISO_MS,
 	mayNotifyAt,
 	parseExactIsoMs,
 	seedSyntheticDayData,
@@ -142,7 +143,6 @@ function replaceDeadlineInJsonText(
 	return `${JSON.stringify(parsed, null, 2)}${NL}`;
 }
 
-const LAST_ISO_MS = Date.parse("9999-12-31T23:59:59.999Z");
 function validateFault(rule: FaultRule, latestEventMs: number) {
 	assert(
 		typeof rule.id === "string" && rule.id.trim().length > 0,
@@ -1865,19 +1865,24 @@ export function createSyntheticDay(
 		options.initialFaults ?? [],
 		wallStartMs,
 	);
-	const initElapsed =
-		Math.round(Math.max(0, performance.now() - perfStart) * 1000) / 1000;
-	const sealedDb = new Database(paths.sealedDbPath);
 	try {
-		writeSealedMeta(sealedDb, "actual_runtime_ms", String(initElapsed));
-	} finally {
-		sealedDb.close();
+		const initElapsed =
+			Math.round(Math.max(0, performance.now() - perfStart) * 1000) / 1000;
+		const sealedDb = new Database(paths.sealedDbPath);
+		try {
+			writeSealedMeta(sealedDb, "actual_runtime_ms", String(initElapsed));
+		} finally {
+			sealedDb.close();
+		}
+		return new SyntheticDayWorld({
+			rootDir: options.rootDir,
+			branchId,
+			personId: seeded.scope.personId,
+		});
+	} catch (error) {
+		rmSync(paths.personDir, { recursive: true, force: true });
+		throw error;
 	}
-	return new SyntheticDayWorld({
-		rootDir: options.rootDir,
-		branchId,
-		personId: seeded.scope.personId,
-	});
 }
 
 export function reopenSyntheticDay(
