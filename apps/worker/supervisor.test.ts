@@ -374,6 +374,7 @@ describe("Bounded opt-in local supervisor", () => {
 		expect(settled.mandates["flaky-provider"].backoffWaits).toEqual([20, 40]);
 
 		expect(alwaysDownCalls).toBe(3);
+		expect(settled.mandates["down-provider"].providerRetries).toBe(2);
 		expect(settled.mandates["down-provider"].lastStatus).toBe("unavailable");
 		expect(settled.mandates["down-provider"].backoffWaits).toEqual([20, 40]);
 
@@ -1199,6 +1200,33 @@ test("request backoff drains queued callers without a third request turn", async
 		await host.waitFor((s) => s.active === 0, 1000);
 		await Bun.sleep(20);
 		expect(requests).toBe(2);
+	} finally {
+		await host.stop();
+	}
+});
+
+test("child loss with no restart allowance records no backoff or restart", async () => {
+	const host = createSupervisor({ enabled: true, maxRestarts: 0 });
+	host.register({
+		id: "lost",
+		open: () => ({
+			async dispatch() {
+				throw new SupervisorChildLostError("lost", "dispatch");
+			},
+			async next() {
+				return [];
+			},
+		}),
+	});
+	await host.start();
+	try {
+		const done = await host.waitFor(
+			(s) => s.mandates.lost.state === "exhausted" && s.active === 0,
+			1000,
+		);
+		expect(done.mandates.lost).toMatchObject({ restarts: 0, backoffWaits: [] });
+		expect(done.spawns).toBe(1);
+		expect(done.restarts).toBe(0);
 	} finally {
 		await host.stop();
 	}

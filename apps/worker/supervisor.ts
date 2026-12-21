@@ -491,8 +491,6 @@ export function createSupervisor(options: SupervisorOptions) {
 		if (kind === "child_lost") await closeSession(m);
 		if (m.shutdown || status !== "running" || stateOf(m) !== "backoff") return;
 		m.consecutiveFailures++;
-		if (kind === "child_lost") m.restarts++;
-		else m.providerRetries++;
 		if (m.consecutiveFailures > maxRestarts) {
 			m.state = "exhausted";
 			m.pendingWake = false;
@@ -522,6 +520,8 @@ export function createSupervisor(options: SupervisorOptions) {
 			targetMs = Math.max(targetMs, leaseEnd.getTime() + timerMarginMs);
 		}
 		const delayMs = Math.max(1, targetMs - nowMs);
+		if (kind === "child_lost") m.restarts++;
+		else m.providerRetries++;
 		m.backoffWaits.push(delayMs);
 		m.nextRetryAt = new Date(targetMs);
 		m.lastStatus = kind;
