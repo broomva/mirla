@@ -33,7 +33,35 @@ export type ChildWireRequest =
 
 export type ChildWireResponse =
 	| { ok: true; result: unknown }
-	| { ok: false; error: "denied" | "unavailable" | "error"; message: string };
+	| { ok: false; error: "denied" | "unavailable" | "error" };
+
+// Only protocol outcomes may reach supervisor events. Free-form reasons and
+// parser diagnostics can include private child data.
+const dispatchStatuses = new Set([
+	"notified",
+	"pending",
+	"attention_pending",
+	"limited",
+	"quiet",
+	"noted",
+	"requested",
+	"withheld",
+	"complete",
+	"idle",
+	"waiting",
+	"denied",
+	"approval",
+	"blocked",
+	"budget",
+	"interrupted",
+	"uncertain",
+	"reassess",
+	"deferred",
+	"declined",
+	"incompatible",
+	"error",
+	"unavailable",
+]);
 
 export interface ManagedChildSession extends SupervisorSession {
 	readonly pid: number;
@@ -80,7 +108,7 @@ export async function spawnSupervisorChild(
 		env: options.env,
 		stdin: "pipe",
 		stdout: "pipe",
-		stderr: "inherit",
+		stderr: "ignore",
 	});
 
 	const reader = createInterface({ input: Readable.from(child.stdout) });
@@ -147,12 +175,14 @@ export async function spawnSupervisorChild(
 				child.signalCode,
 			);
 		}
-		const handshake = JSON.parse(readyLine.value) as {
-			ready?: boolean;
-			pid?: number;
-		};
+		let handshake: { ready?: boolean } | null;
+		try {
+			handshake = JSON.parse(readyLine.value);
+		} catch {
+			throw Error("Invalid child startup handshake");
+		}
 		signal?.throwIfAborted();
-		if (handshake.ready !== true)
+		if (handshake?.ready !== true)
 			throw Error("Invalid child startup handshake");
 	} catch (error) {
 		await terminate(500);
@@ -220,10 +250,10 @@ export async function spawnSupervisorChild(
 				framed = true;
 				if (response.ok) return response.result;
 				if (response.error === "denied")
-					throw new ExecutionDenied(response.message);
+					throw new ExecutionDenied("Child denied operation");
 				if (response.error === "unavailable")
-					throw new ProviderUnavailableError(response.message);
-				throw Error(response.message);
+					throw new ProviderUnavailableError();
+				throw Error("Child operation failed");
 			} catch (error) {
 				if (callSignal?.aborted) throw callSignal.reason ?? Error("Aborted");
 				if (
@@ -289,11 +319,17 @@ export async function spawnSupervisorChild(
 			callSignal: AbortSignal,
 			mode: SupervisorDispatchMode = "wake",
 		) {
-			return (await rpc(
+			const result = (await rpc(
 				"dispatch",
 				{ op: "dispatch", mode },
 				callSignal,
-			)) as SupervisorDispatchResult;
+			)) as SupervisorDispatchResult | null;
+			if (!result || !dispatchStatuses.has(result.status))
+				throw Error("Invalid child dispatch status");
+			return {
+				status: result.status,
+				...(result.gaps ? { gaps: result.gaps } : {}),
+			};
 		},
 		async next(): Promise<SupervisorScheduleItem[]> {
 			const raw = (await rpc("next", { op: "next" })) as Array<{

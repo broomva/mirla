@@ -58,12 +58,10 @@ function reply(payload: ChildWireResponse) {
 }
 
 function classifyError(error: unknown): ChildWireResponse {
-	const message = error instanceof Error ? error.message : String(error);
-	if (error instanceof ExecutionDenied)
-		return { ok: false, error: "denied", message };
+	if (error instanceof ExecutionDenied) return { ok: false, error: "denied" };
 	if (error instanceof Error && error.name === "ProviderUnavailableError")
-		return { ok: false, error: "unavailable", message };
-	return { ok: false, error: "error", message };
+		return { ok: false, error: "unavailable" };
+	return { ok: false, error: "error" };
 }
 
 class LocalProviderUnavailable extends Error {

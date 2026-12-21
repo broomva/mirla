@@ -1611,3 +1611,81 @@ test("intake denial aborts cooperative dispatch and frees capacity without a clo
 		await host.stop();
 	}
 });
+
+test("child diagnostics stay out of adapter errors, events and snapshots", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "supervisor-diagnostics-"));
+	const entry = join(dir, "child.ts");
+	writeFileSync(
+		entry,
+		`
+ const {MODE,MARKER}=process.env;
+ if(MODE==="startup"){console.log(MARKER);process.exit(0)}
+ console.log(JSON.stringify({ready:true,pid:process.pid}));
+ for await(const line of console){
+ if(JSON.parse(line).op==="shutdown")break;
+ console.log(JSON.stringify(MODE==="result"||MODE==="status"?{ok:true,result:{status:MODE==="result"?"denied":MARKER,reason:MARKER}}:{ok:false,error:MODE,message:MARKER}));
+ }`,
+	);
+	try {
+		for (const MODE of [
+			"startup",
+			"denied",
+			"unavailable",
+			"error",
+			"result",
+			"status",
+		]) {
+			const MARKER = `PRIVATE_DIAGNOSTIC_${randomBytes(16).toString("hex")}`;
+			const open = () => spawnSupervisorChild({ entry, env: { MODE, MARKER } });
+			if (MODE === "startup") {
+				await expect(open()).rejects.toThrow(
+					/^Invalid child startup handshake$/,
+				);
+			} else {
+				const child = await open();
+				try {
+					const dispatch = child.dispatch(new AbortController().signal);
+					if (MODE === "result")
+						await expect(dispatch).resolves.toEqual({ status: "denied" });
+					else {
+						const error = await dispatch.catch((failure: unknown) => failure);
+						expect(error).toBeInstanceOf(
+							MODE === "denied"
+								? ExecutionDenied
+								: MODE === "unavailable"
+									? ProviderUnavailableError
+									: Error,
+						);
+						expect(String(error)).not.toContain("PRIVATE_DIAGNOSTIC");
+					}
+				} finally {
+					await child.close?.();
+				}
+			}
+			const events: unknown[] = [];
+			const host = createSupervisor({
+				enabled: true,
+				maxRestarts: 0,
+				onEvent: (e) => events.push(e),
+			});
+			host.register({ id: "test", open });
+			try {
+				await host.start();
+				const done = await host.waitFor(
+					(s) => s.active === 0 && s.spawns === 1,
+					2000,
+				);
+				expect(done.mandates.test.state).toBe(
+					["result", "denied"].includes(MODE) ? "stale_authority" : "exhausted",
+				);
+				expect(JSON.stringify({ events, done })).not.toContain(
+					"PRIVATE_DIAGNOSTIC",
+				);
+			} finally {
+				await host.stop();
+			}
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}, 15000);
