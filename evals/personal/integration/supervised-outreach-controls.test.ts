@@ -10,36 +10,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runSupervisedOutreach } from "./supervised-outreach";
 
-type SettledUsage = {
-	held: number;
-	spent: number | null;
-};
-
 async function runUrgentWithPlanner(name: string, decideBody: string) {
 	const dir = mkdtempSync(join(tmpdir(), "mirla-supervised-outreach-ctrl-"));
 	const plannerModule = join(dir, `${name}.ts`);
 	const logPath = join(dir, "invocations.jsonl");
-	const source = [
-		'import { appendFileSync } from "node:fs";',
-		`const logPath = ${JSON.stringify(logPath)};`,
-		"export async function decide(input: {",
-		"\tcurrent: string;",
-		"\tchoices: string[];",
-		"\tminutesLeft: number | null;",
-		"\treviewIn: number | null;",
-		"\tnotifyAllowed: boolean;",
-		"}) {",
-		'\tappendFileSync(logPath, `${JSON.stringify(input)}\\n`, "utf8");',
-		"\tconst { current, choices, minutesLeft, reviewIn, notifyAllowed } = input;",
-		"\tvoid current;",
-		"\tvoid choices;",
-		"\tvoid minutesLeft;",
-		"\tvoid reviewIn;",
-		"\tvoid notifyAllowed;",
-		`\t${decideBody}`,
-		"}",
-		"",
-	].join("\n");
+	const source = `import { appendFileSync } from "node:fs";
+ export async function decide({current,choices,minutesLeft,reviewIn,notifyAllowed}){
+ appendFileSync(${JSON.stringify(logPath)},JSON.stringify(arguments[0])+"\\n");
+ ${decideBody}
+ }`;
 	try {
 		writeFileSync(plannerModule, source, "utf8");
 		const result = await runSupervisedOutreach("urgent", plannerModule);
@@ -55,38 +34,22 @@ async function runUrgentWithPlanner(name: string, decideBody: string) {
 
 function expectSingleUrgentInference(invocations: unknown[], calls: number) {
 	expect(calls).toBe(1);
-	expect(invocations).toHaveLength(1);
-	const [raw] = invocations;
-	expect(typeof raw).toBe("object");
-	expect(raw).not.toBeNull();
-	if (typeof raw !== "object" || raw === null) return;
-	const fields = new Map(Object.entries(raw));
-	const current = fields.get("current");
-	const choices = fields.get("choices");
-	const minutesLeft = fields.get("minutesLeft");
-	const reviewIn = fields.get("reviewIn");
-	const notifyAllowed = fields.get("notifyAllowed");
-	expect(typeof current).toBe("string");
-	if (typeof current === "string") {
-		expect(current.length).toBeGreaterThan(0);
-	}
-	expect(Array.isArray(choices)).toBe(true);
-	if (Array.isArray(choices)) {
-		expect(choices.length).toBeGreaterThanOrEqual(2);
-	}
-	expect(minutesLeft === null || typeof minutesLeft === "number").toBe(true);
-	expect(reviewIn === null || typeof reviewIn === "number").toBe(true);
-	expect(notifyAllowed).toBe(true);
+	expect(invocations).toEqual([
+		{
+			current: "Closed",
+			choices: ["East", "West"],
+			minutesLeft: 30,
+			reviewIn: 45,
+			notifyAllowed: true,
+		},
+	]);
 }
-
-function expectSettledUsage(result: SettledUsage) {
+function expectSettledUsage(
+	result: Awaited<ReturnType<typeof runSupervisedOutreach>>,
+) {
 	expect(result.held).toBe(0);
-	expect(result.spent).not.toBeNull();
-	if (result.spent !== null) {
-		expect(result.spent).toBeGreaterThan(0);
-	}
+	expect(result.spent).toBe(1);
 }
-
 describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	"A38/A31 supervised outreach injectable planner controls",
 	() => {
@@ -100,8 +63,8 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(result.assigned).toBe(0);
 			expectSettledUsage(result);
 			expect(result.replayWakes).toBe(0);
-			expect(result.state).not.toBeNull();
-			expect(["done", "quiet", "idle", "stopped"]).toContain(result.state);
+			expect(result.state).toBe("done");
+			expect(result.proposal).toBe("silent");
 		}, 30_000);
 
 		test("urgent throwing planner keeps unknown hold", async () => {
@@ -118,8 +81,8 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(result.replayWakes === null || result.replayWakes === 0).toBe(
 				true,
 			);
-			expect(result.state).not.toBeNull();
-			expect(["started", "uncertain", "pending"]).toContain(result.state);
+			expect(result.state).toBe("started");
+			expect(result.proposal).toBe(null);
 		}, 30_000);
 
 		test("urgent private note withholds delivery", async () => {
@@ -135,9 +98,9 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(result.assigned).toBe(0);
 			expectSettledUsage(result);
 			expect(result.replayWakes).toBe(0);
-			expect(result.proposal).not.toBeNull();
-			expect(result.state).not.toBeNull();
-			expect(["done", "noted", "idle", "stopped"]).toContain(result.state);
+			expect(result.privateNote).toBe("Hold expires in 30 min");
+			expect(result.state).toBe("done");
+			expect(result.proposal).toBe("note");
 		}, 30_000);
 
 		test("urgent invalid choices withholds delivery", async () => {
@@ -155,10 +118,8 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(result.assigned).toBe(0);
 			expectSettledUsage(result);
 			expect(result.replayWakes).toBe(0);
-			expect(result.state).not.toBeNull();
-			expect(["withheld", "pending", "idle", "stopped"]).toContain(
-				result.state,
-			);
+			expect(result.state).toBe("withheld");
+			expect(result.proposal).toBe("ask");
 		}, 30_000);
 	},
 );
