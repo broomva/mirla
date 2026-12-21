@@ -56,7 +56,9 @@ export function decodeDecision(value: unknown): Proposal | MissingDecision {
 		return invalid;
 	const choices: string[] = [];
 	for (let i = 0; i < ask.length; i++) {
-		const choice = Object.getOwnPropertyDescriptor(ask, i)?.value;
+		const field = Object.getOwnPropertyDescriptor(ask, i);
+		if (!field?.enumerable || !("value" in field)) return invalid;
+		const choice = field.value;
 		if (!validDecisionText(choice, 128) || choices.includes(choice))
 			return invalid;
 		choices.push(choice);

@@ -46,6 +46,10 @@ test("structured decisions require one unambiguous action", () => {
 		0,
 		{ note: null, ask: undefined },
 		{ ...ask, ask: Array(2) },
+		{
+			...ask,
+			ask: Object.defineProperty([...ask.ask], 0, { enumerable: false }),
+		},
 		{ note: "a".repeat(4097) },
 		{ ...ask, ask: ["East", " West"] },
 		{ note: null, [Symbol()]: true },
