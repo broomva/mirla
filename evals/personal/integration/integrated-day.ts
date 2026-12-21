@@ -320,20 +320,21 @@ export async function runIntegratedDay(
 		const signingKey = randomBytes(32);
 		const signingKeyHex = signingKey.toString("hex");
 		const startMs = parseExactIsoMs(DEFAULT_DAY_START_ISO);
-		let currentSimIso = DEFAULT_DAY_START_ISO;
 
-		function advanceWorld(step: string, targetMs: number) {
-			assert(world, "World must be open");
-			const fromIso = currentSimIso;
-			world.advanceTo(targetMs);
-			const toIso = adapter.clock().simulatedNow;
+		function advanceWorld(
+			branch: SyntheticDayWorld,
+			step: string,
+			targetMs: number,
+		) {
+			const { previousSimulatedIso: fromIso, simulatedNowIso: toIso } =
+				branch.advanceTo(targetMs);
 			simulatedAdvances.push({
 				step,
 				fromIso,
 				toIso,
-				deltaMs: targetMs - parseExactIsoMs(fromIso),
+				deltaMs: parseExactIsoMs(toIso) - parseExactIsoMs(fromIso),
 			});
-			currentSimIso = toIso;
+			return toIso;
 		}
 
 		// Provision real identities, grants, local delivery link, signed source, and
@@ -595,7 +596,7 @@ export async function runIntegratedDay(
 			await supervisor.start();
 
 			// Step 1: Advance to 09:00Z (evt-01 noise on 'digest').
-			advanceWorld("evt-01-noise", startMs + 60 * 60_000);
+			advanceWorld(world, "evt-01-noise", startMs + 60 * 60_000);
 			const noiseEvents = await adapter.events.poll(eventCursor);
 			const evt01 = noiseEvents.find((e) => e.change.resource === "digest");
 			assert(evt01, "Expected seeded evt-01 noise event");
@@ -634,7 +635,7 @@ export async function runIntegratedDay(
 			noiseBilled = sample.billed;
 
 			// Step 2: Advance to 10:00Z (evt-02 signed calendar venue move + crash after committed intake).
-			advanceWorld("evt-02-venue-move", startMs + 120 * 60_000);
+			advanceWorld(world, "evt-02-venue-move", startMs + 120 * 60_000);
 			const venueEvents = await adapter.events.poll(eventCursor);
 			const evt02 = venueEvents.find((e) => e.change.resource === "calendar");
 			assert(evt02, "Expected seeded evt-02 venue change event");
@@ -729,7 +730,7 @@ export async function runIntegratedDay(
 		// to distinct authorized peer Scout via real agents.delegate + runBranch,
 		// both charging the exact same shared ceiling and traced via local evlog).
 		// -----------------------------------------------------------------------
-		advanceWorld("evt-03-code-fixture", startMs + 210 * 60_000);
+		advanceWorld(world, "evt-03-code-fixture", startMs + 210 * 60_000);
 		const codeEvents = await adapter.events.poll(eventCursor);
 		const evt03 = codeEvents.find((e) => e.change.resource === "code");
 		assert(evt03, "Expected seeded evt-03 code fixture event");
@@ -1091,7 +1092,7 @@ export async function runIntegratedDay(
 		// Authoritative correction (forkSyntheticDay + Goals.steer) -> Local
 		// Delivery (or Withdrawal denial) -> No-duplicate replay check.
 		// -----------------------------------------------------------------------
-		advanceWorld("evt-04-deadline-checkpoint", startMs + 330 * 60_000);
+		advanceWorld(world, "evt-04-deadline-checkpoint", startMs + 330 * 60_000);
 		const deadlineEvents = await adapter.events.poll(eventCursor);
 		const evt04 = deadlineEvents.find((e) => e.change.resource === "deadlines");
 		assert(evt04, "Expected seeded evt-04 deadline checkpoint event");
@@ -1139,15 +1140,6 @@ export async function runIntegratedDay(
 
 		// Stage 4b: Authoritative correction — fork synthetic day with earlier deadline
 		// (preserving original main branch) and steer commitment_goal to revision 2.
-		const correctionIso = new Date(startMs + 350 * 60_000).toISOString();
-		simulatedAdvances.push({
-			step: "correction-deadline-shift",
-			fromIso: currentSimIso,
-			toIso: correctionIso,
-			deltaMs: 20 * 60_000,
-		});
-		currentSimIso = correctionIso;
-
 		correctedWorld = forkSyntheticDay(world, {
 			branchId: "corrected",
 			overrides: [
@@ -1158,6 +1150,11 @@ export async function runIntegratedDay(
 				},
 			],
 		});
+		const correctionIso = advanceWorld(
+			correctedWorld,
+			"correction-deadline-shift",
+			startMs + 350 * 60_000,
+		);
 		const correctedAdapter = correctedWorld.adapter();
 
 		await goals.steer(assignedDirect, 1, {
@@ -1239,8 +1236,8 @@ export async function runIntegratedDay(
 		const timing: TimingReport = {
 			clockMode: "simulated-world+real-postgres-leases",
 			simulatedStartAt: DEFAULT_DAY_START_ISO,
-			simulatedEndAt: currentSimIso,
-			simulatedElapsedMs: parseExactIsoMs(currentSimIso) - startMs,
+			simulatedEndAt: correctionIso,
+			simulatedElapsedMs: parseExactIsoMs(correctionIso) - startMs,
 			simulatedAdvances,
 			actualElapsedMs,
 			elapsedIdleVerified: false,

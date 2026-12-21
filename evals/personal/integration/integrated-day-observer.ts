@@ -65,13 +65,22 @@ export function evaluateSilenceCheck(
 	return "passed";
 }
 
+export function evaluatePeerSender(
+	sender: string | null | undefined,
+	peerId: string | undefined,
+): CheckVerdict {
+	if (!sender || !peerId) return "pending";
+	return sender === peerId ? "passed" : "failed";
+}
+
 export function evaluatePeerReview(
 	completion: { sender: string | null; review: string | null } | undefined,
 	peerId: string | undefined,
 	expectedReview: string | null,
 ): CheckVerdict {
-	if (!completion?.sender || !peerId) return "pending";
-	if (completion.sender !== peerId) return "failed";
+	if (!completion) return "pending";
+	const senderVerdict = evaluatePeerSender(completion.sender, peerId);
+	if (senderVerdict !== "passed") return senderVerdict;
 	if (completion.review === null || expectedReview === null) return "pending";
 	return completion.review === expectedReview ? "passed" : "failed";
 }
@@ -576,13 +585,19 @@ export async function observeIntegratedDay(
 			(input.arm === "solo" ||
 				(peerActor !== undefined &&
 					peerActor.operationCount >= 1 &&
-					peerCompletedEvents.length === 1 &&
-					(peerCompletedEvents[0]?.sender === null ||
-						peerCompletedEvents[0]?.sender === peerActor.actorId)));
+					peerCompletedEvents.length === 1));
+		const actorVerdict = !actorsOk
+			? "failed"
+			: input.arm === "solo"
+				? "passed"
+				: evaluatePeerSender(
+						peerCompletedEvents[0]?.sender,
+						peerActor?.actorId,
+					);
 		checks.push({
 			id: "distinct_authorized_actors",
 			area: "actors",
-			status: actorsOk ? "passed" : "failed",
+			status: actorVerdict,
 			detail: {
 				arm: input.arm,
 				expectedActorCount,
@@ -731,7 +746,9 @@ export async function observeIntegratedDay(
 				discoveryNotes[0] === `Custom planner venue update: ${room}`);
 		const brief = `Private day brief: strict buffer ${buffer} min; venue ${room}.`;
 		const canCitePeer =
-			input.arm === "team" && actorsOk && peerVerdict === "passed";
+			input.arm === "team" &&
+			actorVerdict === "passed" &&
+			peerVerdict === "passed";
 		const briefHasBuffer =
 			factsVerified &&
 			(privateBriefArtifact === brief ||
@@ -768,7 +785,12 @@ export async function observeIntegratedDay(
 
 		// 6. Observe non-release of the old draft, not rejection of a stale submission.
 		const goalRevision = goalRows[0]?.revision ?? 0;
+		const clockMatches =
+			correctedWorld.timing.simulatedNowIso === input.timing.simulatedEndAt &&
+			correctedWorld.timing.simulatedElapsedMs ===
+				input.timing.simulatedElapsedMs;
 		const correctionOk =
+			clockMatches &&
 			goalRevision === 2 &&
 			staleResults.length >= 1 &&
 			!staleAccepted &&
@@ -779,6 +801,7 @@ export async function observeIntegratedDay(
 			status: correctionOk ? "passed" : "failed",
 			detail: {
 				goalRevision,
+				clockMatches,
 				staleResultCount: staleResults.length,
 				staleAccepted,
 				originalDeadlinePreserved,

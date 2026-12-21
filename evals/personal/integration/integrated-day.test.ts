@@ -12,6 +12,7 @@ import {
 import {
 	computeOverallVerdict,
 	evaluatePeerReview,
+	evaluatePeerSender,
 	evaluateSilenceCheck,
 	evaluateTraceReconciliationCheck,
 	readStrictBuffer,
@@ -170,6 +171,9 @@ describe("integrated-day planner boundary and observer verdict semantics", () =>
 
 	test("a known wrong sender fails even without the joined review", () => {
 		const missing = { sender: "primary", review: null };
+		expect(evaluatePeerSender(null, "peer")).toBe("pending");
+		expect(evaluatePeerSender("primary", "peer")).toBe("failed");
+		expect(evaluatePeerSender("peer", "peer")).toBe("passed");
 		expect(
 			evaluatePeerReview({ sender: null, review: null }, "peer", "verified"),
 		).toBe("pending");
@@ -528,6 +532,27 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				expect(report.overall).toBe("failed");
 			}, 45000);
 		}
+
+		test("the corrected planner sees the source change at the reported end of the day", async () => {
+			const observations: { seenAt: string; occurredAt: string }[] = [];
+			const report = await runIntegratedDay({
+				arm: "solo",
+				planner: (obs) => {
+					if (obs.mandate?.revision === 2 && obs.sourceChange) {
+						observations.push({
+							seenAt: obs.simulatedAt,
+							occurredAt: obs.sourceChange.occurredAt,
+						});
+					}
+					return defaultIntegratedDayPlanner(obs);
+				},
+			});
+			expect(observations.length).toBeGreaterThan(0);
+			for (const observation of observations) {
+				expect(observation.seenAt).toBe(observation.occurredAt);
+				expect(observation.seenAt).toBe(report.timing.simulatedEndAt);
+			}
+		}, 45000);
 
 		test("a skipped private brief fails when reopened stores prove omission", async () => {
 			const report = await runIntegratedDay({
