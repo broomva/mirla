@@ -18,6 +18,7 @@ import {
 	type LocalTraceSink,
 	type LookupTrace,
 	type ModelCacheCounts,
+	mapOutcomeStatus,
 	type OperationEffectTrace,
 	type ParentOperationLink,
 	type PolicyDecisionTrace,
@@ -26,7 +27,6 @@ import {
 	sanitizeOpaqueLabel,
 	type ToolStepTrace,
 	type TriggerMode,
-	type TurnOutcomeStatus,
 	type TurnTrigger,
 	WORKER_TRACE_SCHEMA,
 	type WorkerTraceConfig,
@@ -111,28 +111,6 @@ function mapClaimReason(reason: unknown): ClaimReason {
 		reason === "deferred"
 	) {
 		return reason;
-	}
-	return "unknown";
-}
-
-function mapOutcomeStatus(status: unknown): TurnOutcomeStatus {
-	if (
-		status === "complete" ||
-		status === "idle" ||
-		status === "waiting" ||
-		status === "denied" ||
-		status === "approval" ||
-		status === "blocked" ||
-		status === "budget" ||
-		status === "interrupted" ||
-		status === "uncertain" ||
-		status === "reassess" ||
-		status === "deferred" ||
-		status === "declined" ||
-		status === "incompatible" ||
-		status === "error"
-	) {
-		return status;
 	}
 	return "unknown";
 }
@@ -316,7 +294,7 @@ export function beginWorkerTrace(
 	let modelActualSum = 0;
 	let modelActualKnownCount = 0;
 	let modelMaximumSum = 0;
-	let modelMaximumKnown = false;
+
 	let unknownModelOperations = 0;
 	let cacheCount = 0;
 	let cacheTotals: ModelCacheCounts | null = null;
@@ -334,7 +312,6 @@ export function beginWorkerTrace(
 
 	function observeContext(ctx: Context) {
 		try {
-			contextObserved = true;
 			eventsCount = ctx.events.length;
 			evidenceCount = ctx.evidence.length;
 			artifactsCount = ctx.artifacts.length;
@@ -348,7 +325,9 @@ export function beginWorkerTrace(
 			contextUnknown = ctx.unknown;
 			contextRemaining = ctx.remaining;
 			effortLevel = sanitizeOpaqueLabel(ctx.level);
+			contextObserved = true;
 		} catch {
+			contextObserved = false;
 			// Passive observation must never throw.
 		}
 	}
@@ -385,9 +364,9 @@ export function beginWorkerTrace(
 			async guard(source?: Execution) {
 				try {
 					await dispatch.guard(source);
-					op.guardPassed = "yes";
+					if (op.guardPassed === "unknown") op.guardPassed = "yes";
 				} catch (error) {
-					if (op.guardPassed === "unknown") op.guardPassed = "no";
+					op.guardPassed = "no";
 					throw error;
 				}
 			},
@@ -619,7 +598,13 @@ export function beginWorkerTrace(
 						const op = upsertOperation(dispatch.id, "model", true);
 						const wrapped = wrapDispatch(dispatch, op);
 						modelMaximumSum += dispatch.maximum;
-						modelMaximumKnown = true;
+						let passed = false;
+						const guard = wrapped.guard;
+						wrapped.guard = async (source) => {
+							await guard(source);
+							passed = true;
+						};
+						const previousChunks = chunks;
 						const start = performance.now();
 						let completed = false;
 						try {
@@ -689,7 +674,16 @@ export function beginWorkerTrace(
 						} finally {
 							modelDurationMs += elapsedMs(start);
 							if (!completed) {
-								unknownModelOperations++;
+								if (
+									!passed &&
+									op.guardPassed === "no" &&
+									chunks === previousChunks
+								) {
+									inferences--;
+									modelMaximumSum -= dispatch.maximum;
+								} else {
+									unknownModelOperations++;
+								}
 								decisionSteps.push({
 									operationId: dispatch.id,
 									status: dispatch.signal.aborted ? "aborted" : "error",
@@ -948,7 +942,7 @@ export function beginWorkerTrace(
 						usage: {
 							status: usageKnown ? "known" : "unknown",
 							reportedActual: usageKnown ? modelActualSum : null,
-							maximum: modelMaximumKnown ? modelMaximumSum : null,
+							maximum: inferences > 0 ? modelMaximumSum : null,
 							unknownOperations:
 								unknownModelOperations +
 								(pendingUnknown > 0 && inferences === 0 ? pendingUnknown : 0),
@@ -1037,7 +1031,18 @@ export function beginWorkerTrace(
 	return {
 		...trace,
 		async finish(input) {
-			await finishTrace(() => trace.finish(input));
+			let started = false;
+			await finishTrace(() => {
+				started = true;
+				return trace.finish(input);
+			});
+			if (!started) {
+				try {
+					sink.recordDrop?.();
+				} catch {
+					/* A dropped trace must not affect work. */
+				}
+			}
 		},
 	};
 }

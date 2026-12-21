@@ -19,6 +19,7 @@ export {
 	type LookupTrace,
 	type ModelCacheCounts,
 	type ModelTelemetryMetadata,
+	mapOutcomeStatus,
 	type OperationEffectTrace,
 	type ParentOperationLink,
 	type PolicyDecisionTrace,

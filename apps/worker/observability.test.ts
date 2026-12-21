@@ -160,6 +160,7 @@ for (const exit of ["return", "throw", "missing", "reader-error"] as const) {
 		await tracer.finish({ status: "error" });
 		const [trace] = await sink.read();
 		expect(closed).toBe(2);
+		expect(trace.context.status).toBe("unknown");
 		expect(trace.cache).toEqual({
 			status: "unknown",
 			uncached: null,
@@ -173,6 +174,109 @@ for (const exit of ["return", "throw", "missing", "reader-error"] as const) {
 	});
 }
 
+test("discovery outcomes survive tracing and a later guard denial remains visible", async () => {
+	const sink = createLocalTraceSink({
+		enabled: true,
+		sink: { kind: "memory" },
+	});
+	for (const status of ["pending", "notified", "denied"] as const) {
+		const tracer = beginWorkerTrace(sink, {
+			mode: "wake",
+			execution: {
+				executionId: "exec",
+				personId: "person",
+				workspaceId: "space",
+				goalId: "goal",
+				grantRevision: "1",
+				sourceId: null,
+			},
+			source: null,
+			clock: () => new Date(),
+		});
+		if (!tracer) throw Error("Expected trace");
+		if (status !== "denied") {
+			await tracer.finish({ status });
+			expect((await sink.read()).at(-1)?.decision.outcome).toBe(status);
+			continue;
+		}
+		const model: EveModel = {
+			profile: "local",
+			levels: new Map(),
+			async *stream(_ctx, d) {
+				await d.guard();
+				yield "first";
+				await d.guard();
+				return { actual: 1, decision: { kind: "answer", text: "unused" } };
+			},
+		};
+		const runtime = tracer.wrapRuntime({
+			model,
+			tools: new Map(),
+			delivery: { maximum: 1 },
+		} as unknown as Runtime);
+		const denied = runtime.model.stream({} as Context, {
+			id: "before",
+			maximum: 5,
+			signal,
+			async guard() {
+				throw Error("denied");
+			},
+		});
+		await expect(denied.next()).rejects.toThrow("denied");
+		let checked = false;
+		const stream = runtime.model.stream({} as Context, {
+			id: "op",
+			maximum: 1,
+			signal,
+			async guard() {
+				if (checked) throw Error("withdrawn");
+				checked = true;
+			},
+		});
+		await stream.next();
+		await expect(stream.next()).rejects.toThrow("withdrawn");
+		await tracer.finish({ status });
+		const event = (await sink.read()).at(-1);
+		expect(event?.decision.outcome).toBe(status);
+		expect(event?.effects.operations.map((op) => op.guardPassed)).toEqual([
+			"no",
+			"no",
+		]);
+		expect(event?.model.inferences).toBe(1);
+		expect(event?.model.usage.maximum).toBe(1);
+		expect(event?.model.usage.unknownOperations).toBe(1);
+	}
+});
+test("concurrent finish saturation reports the dropped trace once", async () => {
+	let failures = 0;
+	const sink = createLocalTraceSink({
+		enabled: true,
+		sink: { kind: "memory" },
+		onFailure() {
+			failures++;
+		},
+	});
+	await Promise.all(
+		Array.from({ length: 17 }, () =>
+			beginWorkerTrace(sink, {
+				mode: "wake",
+				execution: {
+					executionId: "exec",
+					personId: "person",
+					workspaceId: "space",
+					goalId: "goal",
+					grantRevision: "1",
+					sourceId: null,
+				},
+				source: null,
+				clock: () => new Date(),
+			})?.finish({ status: "idle" }),
+		),
+	);
+	expect((await sink.read()).length).toBe(16);
+	expect(sink.failures()).toBe(1);
+	expect(failures).toBe(1);
+});
 describe.skipIf(!socket)("PA-11/12 worker opt-in evlog observability", () => {
 	beforeAll(async () => {
 		admin = new SQL({ ...options, database: "postgres" });

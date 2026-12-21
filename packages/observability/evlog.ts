@@ -23,6 +23,14 @@ export type ClaimReason =
 	| "deferred"
 	| "unknown";
 export type TurnOutcomeStatus =
+	| "notified"
+	| "pending"
+	| "attention_pending"
+	| "limited"
+	| "quiet"
+	| "noted"
+	| "requested"
+	| "withheld"
 	| "complete"
 	| "idle"
 	| "waiting"
@@ -318,6 +326,7 @@ export interface LocalTraceSink {
 	): Promise<WorkerWideEvent | null>;
 	read(): Promise<WorkerWideEvent[]>;
 	failures(): number;
+	recordDrop?(): void;
 }
 
 export interface ReconciledOperation {
@@ -358,7 +367,7 @@ export interface TraceLedgerReconciliation {
 	};
 }
 
-const OPAQUE_ID = /^[a-zA-Z0-9._/-]{1,128}$/;
+const OPAQUE_ID = /^(?=.{1,128}$)[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)?$/;
 const SECRET_PREFIX =
 	/^(?:sk-|pk_|rk_|whsec_|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|aiza|akia|asia|xox[baprs]-|npm_|eyj)/i;
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
@@ -389,6 +398,14 @@ const claimReasons = new Set<ClaimReason>([
 	"unknown",
 ]);
 const outcomeStatuses = new Set<TurnOutcomeStatus>([
+	"notified",
+	"pending",
+	"attention_pending",
+	"limited",
+	"quiet",
+	"noted",
+	"requested",
+	"withheld",
 	"complete",
 	"idle",
 	"waiting",
@@ -571,6 +588,9 @@ export function extractModelTelemetry(value: unknown): {
 	return { provider, modelVersion, cache };
 }
 
+export function mapOutcomeStatus(status: unknown): TurnOutcomeStatus {
+	return pickEnum(outcomeStatuses, status, "unknown");
+}
 export function sanitizeWorkerTrace(
 	input: WorkerTracePayload,
 ): WorkerTracePayload {
@@ -610,7 +630,7 @@ export function sanitizeWorkerTrace(
 	}
 
 	const decisionSteps: DecisionStepTrace[] = [];
-	for (const step of input.decision.steps ?? []) {
+	for (const step of input.decision?.steps ?? []) {
 		if (decisionSteps.length >= MAX_COLLECTION) break;
 		decisionSteps.push({
 			operationId: sanitizeOpaqueId(step?.operationId),
@@ -621,7 +641,7 @@ export function sanitizeWorkerTrace(
 	}
 
 	const policyDecisions: PolicyDecisionTrace[] = [];
-	for (const item of input.decision.policy?.decisions ?? []) {
+	for (const item of input.decision?.policy?.decisions ?? []) {
 		if (policyDecisions.length >= MAX_COLLECTION) break;
 		const proposalKind =
 			item?.proposalKind === "model" ||
@@ -637,7 +657,7 @@ export function sanitizeWorkerTrace(
 	}
 
 	const lookups: LookupTrace[] = [];
-	for (const item of input.retries.lookups ?? []) {
+	for (const item of input.retries?.lookups ?? []) {
 		if (lookups.length >= MAX_COLLECTION) break;
 		const operationId = sanitizeOpaqueId(item?.operationId);
 		if (!operationId) continue;
@@ -650,7 +670,7 @@ export function sanitizeWorkerTrace(
 	}
 
 	const toolCalls: ToolStepTrace[] = [];
-	for (const call of input.tools.calls ?? []) {
+	for (const call of input.tools?.calls ?? []) {
 		if (toolCalls.length >= MAX_COLLECTION) break;
 		const operationId = sanitizeOpaqueId(call?.operationId);
 		if (!operationId) continue;
@@ -673,7 +693,7 @@ export function sanitizeWorkerTrace(
 	}
 
 	const operations: OperationEffectTrace[] = [];
-	for (const op of input.effects.operations ?? []) {
+	for (const op of input.effects?.operations ?? []) {
 		if (operations.length >= MAX_COLLECTION) break;
 		const operationId = sanitizeOpaqueId(op?.operationId);
 		if (!operationId) continue;
@@ -778,7 +798,7 @@ export function sanitizeWorkerTrace(
 		},
 		decision: {
 			status: pickEnum(decisionStatuses, input.decision?.status, "unknown"),
-			outcome: pickEnum(outcomeStatuses, input.decision?.outcome, "unknown"),
+			outcome: mapOutcomeStatus(input.decision?.outcome),
 			malformedCount: requiredCount(input.decision?.malformedCount),
 			steps: decisionSteps,
 			policy: {
@@ -865,10 +885,26 @@ const writeTrace = traceLimit(100);
 const notifyFailure = traceLimit(100);
 
 function isWorkerWideEvent(event: WideEvent): event is WorkerWideEvent {
+	if (
+		!event ||
+		typeof event !== "object" ||
+		event.schema !== WORKER_TRACE_SCHEMA
+	)
+		return false;
+	const row = event as Partial<WorkerWideEvent>;
 	return (
-		typeof event === "object" &&
-		event !== null &&
-		event.schema === WORKER_TRACE_SCHEMA
+		typeof row.lineage?.personId === "string" &&
+		typeof row.lineage.workspaceId === "string" &&
+		typeof row.lineage.goalId === "string" &&
+		typeof row.lineage.turnId === "string" &&
+		Array.isArray(row.effects?.operations) &&
+		row.effects.operations.every((op) => typeof op?.operationId === "string") &&
+		Array.isArray(row.tools?.calls) &&
+		Array.isArray(row.retries?.lookups) &&
+		typeof row.decision?.policy?.deny === "number" &&
+		typeof row.timing?.durationMs === "number" &&
+		typeof row.model?.inferences === "number" &&
+		typeof row.cache?.status === "string"
 	);
 }
 
@@ -956,6 +992,7 @@ export function createLocalTraceSink(
 			}
 			return [];
 		},
+		recordDrop: recordFailure,
 		failures(): number {
 			return failureCount;
 		},

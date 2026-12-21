@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
+	appendFileSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
@@ -275,6 +276,10 @@ describe("PA-11/12 opt-in evlog allowlist and local sinks", () => {
 				expect(raw).not.toContain(forbidden);
 			}
 
+			appendFileSync(
+				join(dir, files[0]),
+				`${JSON.stringify({ schema: WORKER_TRACE_SCHEMA })}\n`,
+			);
 			const reopened = await readLocalTraces({ dir });
 			expect(reopened).toHaveLength(1);
 			expect(reopened[0].schema).toBe(WORKER_TRACE_SCHEMA);
@@ -316,6 +321,11 @@ describe("PA-11/12 opt-in evlog allowlist and local sinks", () => {
 		});
 		expect(sanitizeOpaqueId("ai-gateway/v1")).toBe("ai-gateway/v1");
 		expect(sanitizeOpaqueId("sk-12345")).toBeNull();
+		for (const path of ["/private", "/etc/passwd", "dir/file/other", "dir/"])
+			expect(sanitizeOpaqueId(path)).toBeNull();
+		const partial = sanitizeWorkerTrace({} as WorkerTracePayload);
+		expect(partial.effects.ledgerReadStatus).toBe("unavailable");
+		expect(partial.model.usage.status).toBe("unknown");
 	});
 
 	test("logger and sink failures are isolated and never throw", async () => {
