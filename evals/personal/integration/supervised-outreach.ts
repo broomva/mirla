@@ -21,9 +21,15 @@ export type OutreachTrial =
 	| "crash"
 	| "cancel";
 
+export type TimingSetup = {
+	minutesLeft: number | null;
+	reviewIn: number | null;
+	changes: readonly (number | null)[];
+};
 export function runSupervisedOutreach(
 	trial: OutreachTrial,
 	plannerModule?: string,
+	timing?: TimingSetup,
 ) {
 	if (plannerModule !== undefined && !isAbsolute(plannerModule))
 		throw Error("Absolute local planner path required");
@@ -39,7 +45,12 @@ export function runSupervisedOutreach(
 				1,
 				trial === "quiet" || trial === "failure" ? trial : "useful",
 			);
-			await db`create table supervisor_inference_log(mandate_id text,kind text,operation_id text,pid int,proposal text)`;
+			await db`create table supervisor_inference_log(mandate_id text,kind text,operation_id text,pid int,proposal text,seen int,seen_version int,allowed boolean,answer jsonb)`;
+			if (timing) {
+				await db`create table outreach_review(person text primary key, minutes int not null check(minutes>0),version int not null)`;
+				if (timing.reviewIn !== null)
+					await db`insert into outreach_review values('owner',${timing.reviewIn},1)`;
+			}
 			const pids: number[] = [];
 			const supervisor = createSupervisor({
 				enabled: true,
@@ -64,6 +75,7 @@ export function runSupervisedOutreach(
 						attempt,
 						crash: trial === "crash" ? "after-intake" : undefined,
 						experiment: {
+							reviewChanges: timing?.changes,
 							plannerModule,
 							fault:
 								trial === "revoked" ||
@@ -98,8 +110,8 @@ export function runSupervisedOutreach(
 				const body = JSON.stringify({
 					current: "Closed",
 					choices,
-					minutesLeft: 30,
-					reviewIn: trial === "later" ? 15 : 45,
+					minutesLeft: timing ? timing.minutesLeft : 30,
+					reviewIn: timing ? undefined : trial === "later" ? 15 : 45,
 				});
 				const id = digest(body);
 				await db`insert into snapshot values(${id},${body})`;
@@ -144,8 +156,11 @@ export function runSupervisedOutreach(
 				const usage =
 					await audit`select *,spent::int as cost,held::int as reserved from billing_usage`;
 				const batches = await audit`select * from personal_batch`;
-				const evidence =
-					await audit`select b.id, p.revision as policy from personal_batch b
+				const evidence = await audit`select b.id, p.revision as policy,
+ case when p.quiet_start is null and p.quiet_end is null then false
+ when p.quiet_start=time '00:00' and p.quiet_end=time '00:00' then true end as quiet,
+ exists(select from pg_trigger where tgrelid='delivery_discovery_receipt'::regclass
+ and tgname='refuse' and tgenabled in ('O','A')) as refusal from personal_batch b
  join personal_evidence e on e.batch=b.id and e.subscription=b.subscription
  join delivery_discovery_policy p on p.subscription=b.subscription
  join personal_change c on c.version=e.version
@@ -215,6 +230,35 @@ export function runSupervisedOutreach(
 					op.state === "settled" &&
 					op.cost === 1 &&
 					op.reserved === 0;
+				let timingProof = null;
+				if (timing && joined) {
+					const [live] = await audit<
+						{ minutes: number; version: number }[]
+					>`select minutes,version from outreach_review where person='owner'`;
+					const [snapshot] =
+						await audit`select body from snapshot where revision=${w.revision}`;
+					if (snapshot && digest(snapshot.body) === id) {
+						const call = calls[0];
+						timingProof = {
+							quiet: evidence[0].quiet as boolean | null,
+							refusal: evidence[0].refusal as boolean,
+							intake: intake.status,
+							restarts: settled.mandates.pickup.restarts,
+							minutesLeft: JSON.parse(snapshot.body).minutesLeft as
+								| number
+								| null,
+							seen: call.seen as number | null,
+							version: call.seen_version as number | null,
+							allowed: call.allowed as boolean | null,
+							answer: call.answer as {
+								note: string | null;
+								ask?: string[];
+								notify?: true;
+							} | null,
+							final: live ?? null,
+						};
+					}
+				}
 				const ignored =
 					trial === "noise" &&
 					!batches.length &&
@@ -224,6 +268,7 @@ export function runSupervisedOutreach(
 					!requests.length &&
 					!notices.length;
 				return {
+					timingProof,
 					calls: calls.length,
 					notices: notices.map((n: { notice: string }) => n.notice),
 					assigned: counts.assigned,
