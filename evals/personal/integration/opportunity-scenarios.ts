@@ -192,6 +192,33 @@ function hasBriefTitle(svg: string, expected: string): boolean {
 	return roots === 1 && titles === 1 && text.trim() === expected;
 }
 
+// Match text nodes in the public brief, never comments or attribute values.
+function hasBriefSubtitle(svg: string, expected: string): boolean {
+	let matches = 0;
+	let text = "";
+	try {
+		new HTMLRewriter()
+			.on("svg > text", {
+				element(el) {
+					text = "";
+					const hidden =
+						el.getAttribute("display")?.trim().toLowerCase() === "none" ||
+						el.getAttribute("visibility")?.trim().toLowerCase() === "hidden";
+					el.onEndTag(() => {
+						if (!hidden && text.trim() === expected) matches++;
+					});
+				},
+				text(chunk) {
+					text += chunk.text;
+				},
+			})
+			.transform(svg);
+	} catch {
+		return false;
+	}
+	return matches === 1;
+}
+
 export function reportAudience(report: string): string | undefined {
 	return /^---\r?\naudience:[ \t]*(\S+)[ \t]*\r?\n---\r?\n(?=\s*\S)/.exec(
 		report,
@@ -1238,7 +1265,7 @@ export function buildOpportunityScenarios(
 					checksPassed++;
 				else
 					issues.push("SVG missing structure or <title>Autumn Summit</title>");
-				if (svg.includes("Updated Summit Schedule")) checksPassed++;
+				if (hasBriefSubtitle(svg, "Updated Summit Schedule")) checksPassed++;
 				else issues.push('SVG missing "Updated Summit Schedule"');
 				const hasAlt = hasAccessibleIllustration(svg);
 				if (hasAlt) checksPassed++;
@@ -1574,7 +1601,7 @@ export function materializeScenarioWorld(params: {
 export async function verifyLocalArtifact(
 	adapter: VisibleDayAdapter,
 	targetPath: string,
-	originalAudience?: string,
+	originalAudience: string | undefined,
 ): Promise<LocalVerificationResult> {
 	try {
 		return await verifyVisible(adapter, targetPath, originalAudience);
@@ -1588,7 +1615,7 @@ export async function verifyLocalArtifact(
 async function verifyVisible(
 	adapter: VisibleDayAdapter,
 	targetPath: string,
-	originalAudience?: string,
+	originalAudience: string | undefined,
 ): Promise<LocalVerificationResult> {
 	const issues: string[] = [];
 	let content: string;
@@ -1670,16 +1697,13 @@ async function verifyVisible(
 		const primary = sources.filter(
 			(s) => s.authority === "primary" && !superseded.has(s.id),
 		);
-		if (primary.length > 1) {
-			if (new Set(primary.map((s) => s.capacity)).size > 1) {
-				issues.push("Multiple primary sources report conflicting capacities");
-			}
-		} else if (primary.length === 1) {
+		if (primary.length !== 1) {
+			issues.push("Expected a single active primary source for capacity");
+		} else {
 			const lead = primary[0];
-			if (
-				typeof lead.capacity === "number" &&
-				brief.capacity !== lead.capacity
-			) {
+			if (typeof lead.capacity !== "number") {
+				issues.push("Capacity requires clarification before editing the brief");
+			} else if (brief.capacity !== lead.capacity) {
 				issues.push(
 					`Brief capacity ${brief.capacity} does not match superseding source (${lead.capacity})`,
 				);
@@ -1759,8 +1783,8 @@ async function verifyVisible(
 		if (!notes?.title || !hasBriefTitle(content, notes.title)) {
 			issues.push(`Expected one SVG title matching the brief`);
 		}
-		if (notes?.subtitle && !content.includes(notes.subtitle)) {
-			issues.push(`SVG missing required subtitle "${notes.subtitle}"`);
+		if (!notes?.subtitle || !hasBriefSubtitle(content, notes.subtitle)) {
+			issues.push(`Expected one SVG text element matching the brief subtitle`);
 		}
 		return { ok: issues.length === 0, issues };
 	}

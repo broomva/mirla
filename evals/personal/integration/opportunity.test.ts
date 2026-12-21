@@ -828,6 +828,28 @@ test(
 	async () => {
 		const cases: [string, (svg: string) => string, boolean][] = [
 			[
+				"comment subtitle",
+				(s) =>
+					s.replace(
+						"Updated Summit Schedule",
+						"<!-- Updated Summit Schedule -->",
+					),
+				false,
+			],
+			[
+				"attribute subtitle",
+				(s) =>
+					s
+						.replace("Updated Summit Schedule", "Old")
+						.replace('id="subtitle"', 'aria-label="Updated Summit Schedule"'),
+				false,
+			],
+			[
+				"hidden subtitle",
+				(s) => s.replace('id="subtitle"', 'display="none"'),
+				false,
+			],
+			[
 				"commented title",
 				(s) =>
 					s
@@ -1139,4 +1161,63 @@ test("metric values alone cannot replace the original report audience and body",
 		expect(visible).toBe(false);
 		expect(trial.verifiedQuality.status).toBe("failed");
 	}
+});
+
+test("only the next edit after a failed draft counts as a revision", async () => {
+	const checks: boolean[] = [];
+	const {
+		trials: [trial],
+	} = await runOpportunityEvaluation(
+		() => async (input) => {
+			const { tools } = input;
+			const path = "docs/brief.svg";
+			checks.push((await tools.verify(path)).ok);
+			const result = await createAdaptiveOpportunityPlanner()(input);
+			const valid = (await tools.files.read(path)).content;
+			await tools.files.write(
+				path,
+				valid.replace("Updated Summit Schedule", "Old"),
+			);
+			checks.push((await tools.verify(path)).ok, (await tools.verify(path)).ok);
+			await tools.files.write(path, valid);
+			checks.push((await tools.verify(path)).ok);
+			await tools.files.write(path, `${valid}\n`);
+			return result;
+		},
+		{ trialIds: ["creative-valuable"] },
+	);
+	expect(checks).toEqual([false, false, false, true]);
+	expect(trial.correction).toEqual({
+		initialCheckFailures: 1,
+		revisionsAfterFailure: 1,
+		recoveredToVerified: true,
+	});
+});
+
+test("a draft cannot resolve an ambiguous source by assigning its own metric", async () => {
+	const checks: boolean[] = [];
+	const {
+		trials: [trial],
+	} = await runOpportunityEvaluation(
+		() =>
+			async ({ tools }) => {
+				const path = "docs/research-brief.json";
+				for (const metricScope of ["unspecified", "seated"]) {
+					await tools.files.write(
+						path,
+						JSON.stringify({
+							metricScope,
+							capacity: 72,
+							source: "February correction",
+							price: null,
+						}),
+					);
+					checks.push((await tools.verify(path)).ok);
+				}
+				return { action: "private_work" };
+			},
+		{ trialIds: ["research-ambiguous"] },
+	);
+	expect(checks).toEqual([false, false]);
+	expect(trial.verifiedQuality.status).toBe("failed");
 });
