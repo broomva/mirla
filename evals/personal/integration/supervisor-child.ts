@@ -16,6 +16,7 @@ import { type Execution, ExecutionDenied } from "../../../packages/identity";
 import type { Decision } from "../../../packages/runtime";
 import { pickupDecision } from "./agent-owner";
 import { decodeDecision, MissingDecision } from "./initiative-decision";
+import { applyReview, type ReviewUpdate, validReview } from "./review-event";
 
 export type DiscoveryChildConfig = {
 	mode: "discovery";
@@ -27,6 +28,12 @@ export type DiscoveryChildConfig = {
 	outreach: boolean;
 	attempt: number;
 	experiment?: {
+		reviewEvent?: {
+			key: string;
+			update: ReviewUpdate;
+			expire: boolean;
+			duringFresh?: "cancel" | "revoked";
+		};
 		reviewChanges?: readonly (number | null)[];
 		plannerModule?: string;
 		fault?: "cancel" | "revoked" | "unavailable";
@@ -94,11 +101,30 @@ function createDiscoverySession(db: SQL, config: DiscoveryChildConfig) {
 				maximum: 1,
 				outreach: config.outreach,
 				async ownerDecision(tx, input) {
-					if (config.experiment?.reviewChanges) {
+					if (
+						config.experiment?.reviewChanges ||
+						config.experiment?.reviewEvent
+					) {
 						const [current] =
 							await tx`select minutes,version from outreach_review where person='owner' for share`;
 						// Fence stale evidence without imposing an urgency threshold on Delivery.
 						const left = JSON.parse(input.body).minutesLeft;
+						if (config.experiment.reviewEvent) {
+							const [active] =
+								await tx`select * from outreach_review where person='owner' and expires>clock_timestamp() and minutes is not null for share`;
+							if (!active) return null;
+							if (active.version === 1) {
+								if (input.revision !== active.base) return null;
+							} else if (
+								!validReview(
+									config.source,
+									config.experiment.reviewEvent.key,
+									active,
+								) ||
+								active.signature !== JSON.parse(input.body).reviewSignature
+							)
+								return null;
+						}
 						if (
 							!seen ||
 							!current ||
@@ -129,7 +155,11 @@ function createDiscoverySession(db: SQL, config: DiscoveryChildConfig) {
 							...JSON.parse(input.body),
 							notifyAllowed: input.notifyAllowed === true,
 						};
-						const changes = config.experiment.reviewChanges;
+						const changes = config.experiment.reviewEvent
+							? []
+							: config.experiment.reviewChanges;
+						const reviewEvent = config.experiment.reviewEvent;
+						if (reviewEvent) delete facts.reviewSignature;
 						if (changes) {
 							[seen] = await db<
 								{ minutes: number; version: number }[]
@@ -157,6 +187,20 @@ function createDiscoverySession(db: SQL, config: DiscoveryChildConfig) {
 							);
 						};
 						const changeReview = async () => {
+							if (reviewEvent) {
+								if (seen?.version === 1) {
+									await applyReview(
+										db,
+										config.source,
+										reviewEvent.key,
+										reviewEvent.update,
+										input.body,
+									);
+								} else if (reviewEvent.expire) {
+									await db`update outreach_review set expires=clock_timestamp()`;
+								}
+								return;
+							}
 							if (changes) {
 								for (const minutes of changes) {
 									if (minutes === null)
@@ -190,8 +234,13 @@ function createDiscoverySession(db: SQL, config: DiscoveryChildConfig) {
 							await db`update supervisor_inference_log set answer=${JSON.stringify(decision)}::text::jsonb where operation_id=${request.operationId}`;
 						}
 						// Simulate a change in authority after planning, before the worker commits.
-						if (fault === "cancel") await new Billing(db).cancel(config.source);
-						if (fault === "revoked")
+						const effectFault =
+							seen?.version === 2 && reviewEvent
+								? reviewEvent.duringFresh
+								: fault;
+						if (effectFault === "cancel")
+							await new Billing(db).cancel(config.source);
+						if (effectFault === "revoked")
 							await db`update identity_goal set notify=false where person_id=${config.source.personId} and workspace_id=${config.source.workspaceId} and goal_id=${config.source.goalId}`;
 						return { ...decision, actual: 1 };
 					}
@@ -227,6 +276,7 @@ function createDiscoverySession(db: SQL, config: DiscoveryChildConfig) {
 			const accepted = await agent.receive(change, signature);
 			if (
 				config.crash === "after-intake" &&
+				(!config.experiment?.reviewEvent || change.version === 3) &&
 				config.attempt === 1 &&
 				accepted.wakes.length > 0
 			) {
