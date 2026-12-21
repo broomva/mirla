@@ -9,13 +9,19 @@ export class MissingDecision {
 	constructor(
 		readonly reason: "malformed" | "unavailable",
 		readonly actual: 0 | 1 | null = null,
-	) {}
+	) {
+		if (reason !== "malformed" && reason !== "unavailable")
+			this.reason = "malformed";
+		if (actual !== 0 && actual !== 1) this.actual = null;
+		Object.freeze(this);
+	}
 }
 
 // Accept the three public JSON shapes. Compare choices with the signed
 // source separately at use, so a well-formed wrong answer remains observable.
 export function decodeDecision(value: unknown): Proposal | MissingDecision {
-	if (value instanceof MissingDecision) return value;
+	if (value instanceof MissingDecision)
+		return new MissingDecision(value.reason, value.actual);
 	if (value === undefined || value === null)
 		return new MissingDecision("unavailable");
 	const invalid = new MissingDecision("malformed", 1);

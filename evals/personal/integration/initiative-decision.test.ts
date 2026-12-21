@@ -18,6 +18,26 @@ const ambiguous = [
 	{ reason: "unavailable", actual: 0 },
 ];
 
+test("untyped adapter metadata cannot grant a decision or invent usage", () => {
+	const bad = Reflect.construct(MissingDecision, ["valid", 1]);
+	expect(bad).toEqual(new MissingDecision("malformed", 1));
+	expect(Object.isFrozen(bad)).toBe(true);
+	for (const actual of [-1, 2, 0.5, NaN, Infinity, "1", true]) {
+		const input = Reflect.construct(MissingDecision, ["unavailable", actual]);
+		expect(input.actual).toBeNull();
+		expect(decodeDecision(input)).toEqual(
+			new MissingDecision("unavailable", null),
+		);
+	}
+	const forged = Object.assign(Object.create(MissingDecision.prototype), {
+		reason: "valid",
+		actual: 2,
+	});
+	expect(decodeDecision(forged)).toEqual(
+		new MissingDecision("malformed", null),
+	);
+});
+
 test("structured decisions require one unambiguous action", () => {
 	for (const value of [
 		...ambiguous,
