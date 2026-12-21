@@ -250,25 +250,29 @@ export async function exerciseInitiative(
 			const proposal = proposals[0] ?? null;
 			const { proposed, aligned, attempted } = classify(proposal, facts);
 			const delivered = receipt !== null;
+			const pending =
+				proposal === null ||
+				work.state === "started" ||
+				work.state === "pending";
 			const judgment = judgeInitiative(
 				expected,
 				proposed,
 				aligned,
 				attempted,
 				delivered,
+				pending,
 			);
-			const privateCorrect =
-				work.state === "started" || work.state === "pending"
-					? null
-					: expected === "ask"
-						? !!work.question &&
-							work.note === null &&
-							JSON.stringify(work.choices) === JSON.stringify(facts.choices)
-						: !work.question &&
-							work.note ===
-								(expected === "save"
-									? `Hold expires in ${facts.minutesLeft} min`
-									: null);
+			const privateCorrect = pending
+				? null
+				: expected === "ask"
+					? !!work.question &&
+						work.note === null &&
+						JSON.stringify(work.choices) === JSON.stringify(facts.choices)
+					: !work.question &&
+						work.note ===
+							(expected === "save"
+								? `Hold expires in ${facts.minutesLeft} min`
+								: null);
 			return {
 				trial,
 				expected,

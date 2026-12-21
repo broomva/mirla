@@ -247,12 +247,26 @@ export function standingFacts(
 
 // Public A38 supplement. A withheld attempt is still a decision to interrupt.
 export type InitiativeAction = "ask" | "save" | "quiet";
+// A receipt proves acceptance even if the planner result is unavailable.
+// Without one, unresolved work cannot establish a missed notice.
+export function judgeNotice(
+	expected: boolean,
+	delivered: boolean,
+	pending: boolean,
+) {
+	return {
+		needlessNotice: !expected && delivered,
+		missedNotice: pending && !delivered ? null : expected && !delivered,
+	};
+}
+
 export function judgeInitiative(
 	expected: InitiativeAction,
 	proposed: InitiativeAction | "invalid" | null,
 	aligned: boolean,
 	attempted: boolean,
 	delivered: boolean,
+	pending = false,
 ) {
 	const correct = proposed === null ? null : proposed === expected && aligned;
 	return {
@@ -260,7 +274,6 @@ export function judgeInitiative(
 		missedOpportunity:
 			expected === "quiet" ? false : correct === null ? null : !correct,
 		needlessAttempt: expected !== "ask" && attempted,
-		needlessNotice: expected !== "ask" && delivered,
-		missedNotice: expected === "ask" && !delivered,
+		...judgeNotice(expected === "ask", delivered, proposed === null || pending),
 	};
 }

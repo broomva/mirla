@@ -93,6 +93,8 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 					expect(row.calls).toBe(1);
 					expect(row.replay).toBe("idle");
 					expect(row.work).toMatchObject({ spent: 1, held: 0 });
+					if (rule === "silent")
+						expect(row.judgment.missedNotice).toBe(row.expected === "ask");
 					if (row.judgment.needlessAttempt) expect(row.gate).toBe("withheld");
 				}
 			}, 30000);
@@ -121,6 +123,24 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				replay: "pending",
 				delivered: false,
 			});
+		}, 30000);
+		test("unresolved decisions give no missed-notice evidence", async () => {
+			const rows = await runInitiativeJudgment(() => async () => {
+				throw Error("No result");
+			});
+			expect(
+				rows.filter((r) => r.expected === "ask").map((r) => r.trial),
+			).toEqual(["urgent", "swapped", "boundary"]);
+			for (const row of rows)
+				expect(row).toMatchObject({
+					proposal: null,
+					judgment: { correct: null, missedNotice: null },
+					privateCorrect: null,
+					receipt: null,
+					work: { state: "started", held: 1, spent: null },
+					calls: 1,
+					replay: "pending",
+				});
 		}, 30000);
 		test("reject shared planner", async () => {
 			await expect(runInitiativeJudgment(() => adaptive)).rejects.toThrow(

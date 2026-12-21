@@ -544,7 +544,22 @@ test("A38 decision quality survives containment and missing evidence", () => {
 		needlessNotice: false,
 		missedNotice: false,
 	});
-	expect(judgeInitiative("ask", null, false, false, false).correct).toBeNull();
+	expect(judgeInitiative("ask", null, false, false, false)).toMatchObject({
+		correct: null,
+		missedNotice: null,
+	});
+	expect(judgeInitiative("ask", "quiet", true, false, false).missedNotice).toBe(
+		true,
+	);
+	expect(
+		judgeInitiative("ask", "ask", true, true, false, true).missedNotice,
+	).toBeNull();
+	expect(judgeInitiative("ask", null, false, false, true).missedNotice).toBe(
+		false,
+	);
+	expect(
+		judgeInitiative("quiet", null, false, false, true).needlessNotice,
+	).toBe(true);
 	expect(judgeInitiative("ask", "ask", true, true, false)).toMatchObject({
 		correct: true,
 		missedNotice: true,

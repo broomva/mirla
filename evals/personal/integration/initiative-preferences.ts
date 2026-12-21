@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { SQL } from "bun";
-import type { InitiativeAction } from "../portfolio";
+import { type InitiativeAction, judgeNotice } from "../portfolio";
 import {
 	exerciseInitiative,
 	type InitiativePlanner,
@@ -178,8 +178,7 @@ async function run(c: Case, planner: PreferencePlanner) {
 		...audit,
 		judgment: {
 			...row.judgment,
-			missedNotice: unresolved ? null : noticeExpected && !row.delivered,
-			needlessNotice: !noticeExpected && row.delivered,
+			...judgeNotice(noticeExpected, row.delivered, pending),
 		},
 		privateCorrect: pending
 			? null
