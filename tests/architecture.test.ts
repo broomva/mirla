@@ -487,3 +487,52 @@ test("detect provider imports and procurement vocabulary in core source", async 
 		expect(source, path).not.toMatch(domainReference);
 	}
 });
+
+test("integrated autonomy links every evidence area to a runnable baseline", () => {
+	const guide = readFileSync(resolve(root, "evals/personal/AGENTS.md"), "utf8");
+	const execution = readFileSync(
+		resolve(root, "docs/specs/execution-frameworks.md"),
+		"utf8",
+	);
+	const readme = readFileSync(resolve(root, "README.md"), "utf8");
+	for (const [path, doc, heading] of [
+		["docs/specs/personal-agent.md", spec, "Integrated autonomy"],
+		[
+			"docs/specs/execution-frameworks.md",
+			execution,
+			"Replaying a changing day",
+		],
+		["evals/personal/AGENTS.md", guide, "Integrated autonomy checks"],
+	]) {
+		const anchor = heading.toLowerCase().replaceAll(" ", "-");
+		expect(doc.split(`\n## ${heading}\n`)).toHaveLength(2);
+		expect(readme).toContain(`(${path}#${anchor})`);
+		for (const other of [spec, execution, guide])
+			if (other !== doc) expect(other).toContain(`#${anchor})`);
+	}
+	const section = guide
+		.split("\n## Integrated autonomy checks\n")[1]
+		.split("\n## ")[0];
+	const rows = section
+		.split("\n")
+		.filter((line) => line.startsWith("|"))
+		.slice(2)
+		.map((line) => line.split("|").map((cell) => cell.trim()));
+	expect(rows.map((row) => row[1])).toEqual([
+		"Observation",
+		"Supervision",
+		"Environment",
+		"Opportunity",
+		"Memory",
+		"Economics",
+		"Regression",
+	]);
+	for (const [, area, control, gap] of rows) {
+		const link = control.match(/\]\(([^)]+\.test\.ts)\)/);
+		if (!link) throw Error(`Missing test link for ${area}`);
+		expect(statSync(resolve(root, "evals/personal", link[1])).isFile()).toBe(
+			true,
+		);
+		expect(gap, area).toBeTruthy();
+	}
+});

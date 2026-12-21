@@ -77,6 +77,22 @@ Run `bun run check evals/personal/integration/same-goal.test.ts evals/personal/i
 
 This local read costs no inference. In `answer` an early answer waits behind the open child. A fresh explicit wake during peer compute returns `blocked` at [Goals.start](../../packages/commitments/goals/index.ts) because the same goal has an unsettled effect. No second model call for that wake or delivery occurs. The fixture has no notification grant. A conversational response during that operation remains unproven. The observer uses one monotonic clock and fresh worker instances in one process. These checks establish neither live timing nor team advantage.
 
+## Integrated autonomy checks
+
+Follow the [changing-day contract](../../docs/specs/personal-agent.md#integrated-autonomy) and [execution protocol](../../docs/specs/execution-frameworks.md#replaying-a-changing-day). Run `bun run check tests/architecture.test.ts evals/personal/portfolio.test.ts packages/observability` to verify the index and baseline graders. The following controls exercise parts of the journey. The final column describes evidence still needed for an integrated run.
+
+| Area        | Baseline control                                               | Evidence to collect                                                                                                                                |
+| ----------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Observation | [Usage and replay](../../packages/observability/index.test.ts) | Join evlog events to independent receipts. Drop a trace and fail the logger without changing the outcome or charge.                                |
+| Supervision | [Listener restart](integration/agent-listener.test.ts)         | Recover unattended after intake and during work. Check a concurrent reply, bounded retries, cancellation and idle costs.                           |
+| Environment | [Crossed source facts](integration/discovery-crossed.test.ts)  | Repeat a seed, fork one deadline and reopen state for each person. Verify future facts stay hidden.                                                |
+| Opportunity | [Matched initiative](integration/initiative-judgment.test.ts)  | Count missed wakes, unnecessary work, blocked attempts, actual contact and useful private results against the same independent timeline.           |
+| Memory      | [Private review](integration/initiative-memory.test.ts)        | Compare no memory, raw history, scoped evidence and skills after correction, forgetting and interruption at equal budgets.                         |
+| Economics   | [Solo and team offers](integration/attention-team.test.ts)     | Match permissions and ceilings. Separate shared costs, duplicate work, latency and useful outcomes. Include a case where delegation hurts.         |
+| Regression  | [Public portfolio](portfolio.test.ts)                          | Fork a fault or missing receipt, isolate a family regression, check fallback identity and replay rollback. Keep sealed inputs outside development. |
+
+Record the exact head, command, clock, observed effects, spending, holds and coverage gaps per run. A simulated day supplies no 24-hour idle receipt. Keep live, sealed and consented results in separate reports.
+
 ## Venue correction controls
 
 Run `bun run check evals/personal/integration/venue.test.ts evals/personal/integration/venue-evidence.test.ts` from the root. The [venue runner](integration/venue.ts) requires disposable PostgreSQL. Call `venueBaselines(arm => freshModels(arm))` with a new [journey model](../../apps/worker/journey.ts) per trial. The harness chooses the source variant privately, randomizes arm order within each pair and resets the database. Inspect each report separately, including elapsed time, decisions, branches, spend, holds, notices and idle replay. An arm mismatch leaves the common grade pending.
