@@ -330,3 +330,30 @@ export async function attachComputer(database: string) {
 		},
 	};
 }
+
+// A pickup database has no assigned task or computer. Give its synthetic
+// discovery host only the local memory adapter for the duration of one read/write.
+export async function withPickupMemory<T>(
+	db: SQL,
+	run: (memory: ReturnType<typeof createMemory>) => Promise<T>,
+) {
+	const host = process.env.MIRLA_TEST_SOCKET;
+	const [row] = await db`select current_database() as name`;
+	if (
+		!host ||
+		!/^\/tmp\/mirla\.[a-zA-Z0-9]+$/.test(host) ||
+		!/^pickup_[a-f0-9]{32}$/.test(row.name)
+	)
+		throw Error("Disposable pickup database required");
+	const pool = new Pool({
+		host,
+		user: "synthetic",
+		port: 5432,
+		database: row.name,
+	});
+	try {
+		return await run(localServices(pool).memory);
+	} finally {
+		await pool.end();
+	}
+}

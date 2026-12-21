@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import type { SQL, TransactionSQL } from "bun";
 import { createAgent } from "../../../apps/agent";
 import { envelope } from "../../../packages/commitments/events";
-import { ExecutionDenied } from "../../../packages/identity";
+import { type Execution, ExecutionDenied } from "../../../packages/identity";
 import { digest } from "../../../packages/sandbox";
 import { type InitiativeAction, judgeInitiative } from "../portfolio";
 import { type Decide, prepareOutreach } from "./agent-outreach";
@@ -99,6 +99,10 @@ async function observe(db: SQL) {
 
 export interface ReviewPolicy {
 	notify: boolean;
+	initializeMemory?(
+		db: SQL,
+		actors: { direct: Execution; source: Execution },
+	): Promise<void>;
 	beforeIntake(db: SQL): Promise<void>;
 	afterIntake(db: SQL): Promise<void>;
 	decide(db: SQL, input: Parameters<InitiativePlanner>[0]): Promise<Proposal>;
@@ -180,6 +184,14 @@ export async function exerciseInitiative(
 										: planner.decide(client, visible)),
 								);
 								proposals.push(proposal);
+								// Keep arbitrary planner text out of the memory exercise journal.
+								if (
+									policy?.initializeMemory &&
+									proposal.note !== null &&
+									proposal.note !==
+										`Hold expires in ${snapshot.minutesLeft} min`
+								)
+									return { note: null, actual: 1 };
 								return { ...proposal, actual: 1 };
 							},
 						},
@@ -194,6 +206,11 @@ export async function exerciseInitiative(
 					},
 					source,
 				);
+			if (policy?.initializeMemory) {
+				await policy.initializeMemory(db, { direct, source });
+				assert.equal((await connect(db).dispatch(signal)).status, "idle");
+				db = await reopen();
+			}
 			await policy?.beforeIntake(db);
 			const agent = connect(db);
 			assert.equal((await agent.dispatch(signal)).status, "idle");
@@ -289,6 +306,7 @@ export async function exerciseInitiative(
 				replay,
 			};
 		},
+		!!policy?.initializeMemory,
 	);
 }
 

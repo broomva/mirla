@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { SQL } from "bun";
 import { Billing } from "../../../packages/billing";
 import { type Change, Events } from "../../../packages/commitments/events";
@@ -9,6 +10,7 @@ export async function withPickup<T>(
 	notify: boolean,
 	limit: number,
 	exercise: (db: SQL, e: Execution, reopen: () => Promise<SQL>) => Promise<T>,
+	withMemory = false,
 ) {
 	const path = process.env.MIRLA_TEST_SOCKET;
 	if (!path || !/^\/tmp\/mirla\.[a-zA-Z0-9]+$/.test(path))
@@ -37,7 +39,19 @@ export async function withPickup<T>(
 			await client.file(
 				`${import.meta.dir}/../../../packages/${pkg}/migrations/${migration}.sql`,
 			);
+		if (withMemory) {
+			// Bind the source only after agent isolation is installed. Migration
+			// 013 rotates existing source grants.
+			for (const file of [
+				"workspace/migrations/003_workspace",
+				"memory/migrations/004_memory",
+				"agents/migrations/011_agents",
+				"workspace/migrations/013_agent_isolation",
+			])
+				await client.file(`${import.meta.dir}/../../../packages/${file}.sql`);
+		}
 		const e = await setup(client, enabled, notify);
+		if (withMemory) await assignPrimary(client, e);
 		const billing = new Billing(client);
 		await billing.setLimit("workspace", "space", "tokens", 1);
 		await billing.setLimit("person", "owner", "tokens", limit);
@@ -95,4 +109,13 @@ export class ObservedEvents extends Events {
 			.audit`insert into intake values(${c.id},${e.executionId},${c.resource},${c.version},${result.wakes[0] ?? null},${result.gaps.length})`;
 		return result;
 	}
+}
+
+export async function assignPrimary(db: SQL, execution: Execution) {
+	const [actor] =
+		await db`insert into agent_assignment(execution_id,person_id,agent_id,agent_revision)
+ select ${execution.executionId},i.person_id,i.agent_id,i.revision from agent_roster r join agent_identity i on i.agent_id=r.primary_id where r.person_id=${execution.personId}
+ returning agent_id as "agentId",agent_revision as "agentRevision"`;
+	assert(actor?.agentId);
+	Object.assign(execution, actor);
 }
