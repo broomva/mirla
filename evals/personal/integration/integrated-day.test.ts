@@ -358,6 +358,43 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			}
 		}, 60_000);
 
+		test("notification needs one unit of headroom even when it settles at zero", async () => {
+			const seed = 20261222;
+			const { solo, team } = await runSoloVsTeamIntegratedDay({
+				seed,
+				sharedCeilingTokens: 10,
+			});
+			const funded = await runIntegratedDay({
+				seed,
+				arm: "team",
+				sharedCeilingTokens: 11,
+			});
+			for (const [report, settled, accepted] of [
+				[solo, 6, 1],
+				[team, 10, 0],
+				[funded, 10, 1],
+			] as const) {
+				const { spend, acceptedEffects } = report.accounting;
+				expect(report.overall).toBe(accepted ? "passed" : "failed");
+				expect(spend.totalSettled).toBe(settled);
+				expect(spend.totalHeld).toBe(0);
+				expect(spend.invalidReceipts).toBe(0);
+				expect(acceptedEffects.destinationAccepted).toBe(accepted);
+				expect(acceptedEffects.destinationDuplicate).toBe(0);
+				const notifications = spend.byOperation.filter(
+					(op) => op.capability === "notify",
+				);
+				expect(notifications).toHaveLength(accepted);
+				if (accepted)
+					expect(notifications[0]).toMatchObject({
+						maximum: 1,
+						spent: 0,
+						state: "settled",
+					});
+			}
+			expect(team.accounting.acceptedEffects.peerCompletedEvents).toBe(1);
+		}, 60_000);
+
 		test("withdrawal control blocks destination delivery after notify authority is revoked", async () => {
 			for (const arm of ["solo", "team"] as const) {
 				const report = await runIntegratedDay({
