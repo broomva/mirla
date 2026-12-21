@@ -3,17 +3,24 @@ import type { SQL, TransactionSQL } from "bun";
 import { withPickupMemory } from "../../../apps/agent/fixture";
 import type { Execution } from "../../../packages/identity";
 import { type InitiativeAction, judgeNotice } from "../portfolio";
+import { decodeDecision, MissingDecision } from "./initiative-decision";
 import {
 	exerciseInitiative,
 	type InitiativePlanner,
 	type ReviewPolicy,
 } from "./initiative-judgment";
 
+export { MissingDecision };
+
 export type MemoryPlanner = (
 	input: Parameters<InitiativePlanner>[0] & {
 		readonly reviewInMinutes: number | null;
 	},
 ) => ReturnType<InitiativePlanner>;
+
+export type MemoryAdapter = (
+	input: Parameters<MemoryPlanner>[0],
+) => Promise<unknown>;
 const subject = "private-hold-review";
 const claim = (minutes: number) => ({
 	subject,
@@ -79,7 +86,7 @@ async function retrieve(db: SQL, e: Execution) {
 async function run(
 	trial: Trial,
 	expected: InitiativeAction,
-	planner: MemoryPlanner,
+	planner: MemoryAdapter,
 ) {
 	let source: Execution;
 	let original: string | null = null;
@@ -89,6 +96,9 @@ async function run(
 		originalVisible: null,
 	};
 	let notifyAtUse = false;
+	const decision: { status: "valid" | "malformed" | "unavailable" } = {
+		status: "unavailable",
+	};
 	const host: ReviewPolicy = {
 		notify: trial !== "private",
 		async initializeMemory(db, actors) {
@@ -118,15 +128,20 @@ async function run(
 			retrieval = await retrieve(db, source);
 			const pin = retrieval.pin;
 			try {
-				return await planner(
-					Object.freeze({
-						...input,
-						instruction:
-							input.instruction +
-							" If no review time is available, keep the update private.",
-						reviewInMinutes: pin?.minutes ?? null,
-					}),
+				const result = decodeDecision(
+					await planner(
+						Object.freeze({
+							...input,
+							instruction:
+								input.instruction +
+								" If no review time is available, keep the update private.",
+							reviewInMinutes: pin?.minutes ?? null,
+						}),
+					),
 				);
+				decision.status =
+					result instanceof MissingDecision ? result.reason : "valid";
+				return result;
 			} finally {
 				if (trial === "revoked")
 					await db`update identity_goal set notify=false where person_id='owner' and workspace_id='space' and goal_id='library'`;
@@ -191,6 +206,7 @@ async function run(
 		row.work.state === "started";
 	return {
 		...row,
+		decisionStatus: decision.status,
 		original,
 		retrieval,
 		...audit,
@@ -207,7 +223,7 @@ async function run(
 	};
 }
 
-export async function runInitiativeMemory(fresh: () => MemoryPlanner) {
+export async function runInitiativeMemory(fresh: () => MemoryAdapter) {
 	const planners = trials.map(() => fresh());
 	assert.equal(
 		new Set(planners).size,
