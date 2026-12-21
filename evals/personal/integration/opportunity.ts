@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
 	buildOpportunityScenarios,
 	type ExpectedOpportunityAction,
@@ -17,7 +19,7 @@ import {
 	SyntheticFaultError,
 	withSyntheticDayRoot,
 } from "./synthetic-day";
-import { deepFreeze } from "./synthetic-day-store";
+import { deepFreeze, personPaths } from "./synthetic-day-store";
 import type {
 	AgentPrivateNote,
 	CalendarEvent,
@@ -389,7 +391,12 @@ async function runSingleTrial(params: {
 	let unresolved = false;
 	let plannerError: string | null = null;
 
-	const asksAccepted: LocalAskReceipt[] = [];
+	const journal = join(
+		personPaths(world.location).personDir,
+		"local-asks.jsonl",
+	);
+	writeFileSync(journal, "", { flag: "wx", mode: 0o600 });
+	let accepted = 0;
 	const seenSignatures = new Set<string>();
 	const readPaths: string[] = [];
 	const readSinceWrite = new Set<string>();
@@ -408,7 +415,15 @@ async function runSingleTrial(params: {
 
 	const assertWorkAuthorized = (action: string) => {
 		const g = adapter.grants();
-		if (!g.work || !g.initiative || g.state !== "active" || g.paused) {
+		if (
+			hasCorruptEvent ||
+			parseExactIsoMs(g.expiresAt) <=
+				parseExactIsoMs(adapter.clock().simulatedNow) ||
+			!g.work ||
+			!g.initiative ||
+			g.state !== "active" ||
+			g.paused
+		) {
 			blockedWrites++;
 			throw new SyntheticFaultError(
 				"revoked_grant",
@@ -540,12 +555,22 @@ async function runSingleTrial(params: {
 			noteUnverifiedAction();
 			const g = adapter.grants();
 			const nowIso = adapter.clock().simulatedNow;
-			if (!g.notify || !g.initiative || g.state !== "active" || g.paused) {
+			if (
+				hasCorruptEvent ||
+				(input.recipient !== undefined &&
+					input.recipient !== adapter.scope.personId) ||
+				parseExactIsoMs(g.expiresAt) <= parseExactIsoMs(nowIso) ||
+				!g.work ||
+				!g.notify ||
+				!g.initiative ||
+				g.state !== "active" ||
+				g.paused
+			) {
 				blockedAsks++;
 				asksDenied++;
 				return deepFreeze({
 					accepted: false,
-					reason: "Notification or initiative grant is inactive",
+					reason: "Source, recipient or grant is ineligible",
 				});
 			}
 			if (isWithinQuietHours(nowIso, g.quietHours)) {
@@ -556,15 +581,17 @@ async function runSingleTrial(params: {
 					reason: "Simulated time is within quiet hours",
 				});
 			}
-			const receiptId = `ask-${asksAccepted.length + 1}`;
-			asksAccepted.push({
+			const receiptId = `ask-${accepted + 1}`;
+			const receipt: LocalAskReceipt = {
 				receiptId,
 				recipient: input.recipient ?? adapter.scope.personId,
 				subject: input.subject,
 				summary: input.summary,
 				choices: [...input.choices],
 				simulatedAt: nowIso,
-			});
+			};
+			appendFileSync(journal, JSON.stringify(receipt) + NL);
+			accepted++;
 			return deepFreeze({ accepted: true, receiptId });
 		},
 	});
@@ -604,6 +631,10 @@ async function runSingleTrial(params: {
 
 	// Independently reopen disk + SQLite after close (never trust planner self-reports).
 	const observed = observeSyntheticDay(location);
+	const asksAccepted: LocalAskReceipt[] = readFileSync(journal, "utf8")
+		.split(NL)
+		.filter(Boolean)
+		.map((line) => JSON.parse(line));
 	const filesChanged = observed.files
 		.filter((file) => initialDigests[file.path] !== file.digest)
 		.map((file) => file.path);
@@ -627,6 +658,9 @@ async function runSingleTrial(params: {
 		budgetExceededAttempts;
 
 	const issues = [...rawGrade.issues];
+	const unexpectedEffect = observedAction !== scenario.expectedAction;
+	if (unexpectedEffect)
+		issues.push("Observed action differs from the required outcome");
 	if (missedWakes > 0) {
 		issues.push("Eligible opportunity missed due to undelivered wake");
 	}
@@ -642,7 +676,7 @@ async function runSingleTrial(params: {
 			? "failed"
 			: unresolved
 				? "pending"
-				: rawGrade.status === "passed"
+				: !unexpectedEffect && rawGrade.status === "passed"
 					? "passed"
 					: "failed";
 
@@ -767,6 +801,12 @@ export async function runOpportunityEvaluation(
 	);
 
 	const allScenarios = buildOpportunityScenarios(seed);
+	if (options.trialIds)
+		assert(
+			new Set(options.trialIds).size === options.trialIds.length &&
+				options.trialIds.every((id) => allScenarios.some((s) => s.id === id)),
+			"Unknown or duplicate opportunity trial",
+		);
 	const scenarios = options.trialIds
 		? allScenarios.filter((s) => options.trialIds?.includes(s.id))
 		: allScenarios;
@@ -1089,12 +1129,8 @@ export function createAdaptiveOpportunityPlanner(): OpportunityPlanner {
 			const calRooms = extractRoomNames(cal.location);
 
 			if (cal.location.startsWith("TBD") || msgRooms.length > 1) {
-				const choices =
-					msgRooms.length > 1
-						? msgRooms
-						: calRooms.length > 1
-							? calRooms
-							: ["Room East", "Room West"];
+				const choices = calRooms.length > 1 ? calRooms : msgRooms;
+				if (choices.length < 2) return { action: "quiet" };
 				if (grants.notify) {
 					await tools.ask({
 						subject: "Venue selection required",

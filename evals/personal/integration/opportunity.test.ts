@@ -239,7 +239,7 @@ describe("A38 synthetic-day proactive opportunity evaluation", () => {
 		// 2. Always-ask control: high unnecessary asks, blocked asks on revoked/notify-off,
 		// unverified action on forged event, and misses every private_work opportunity.
 		expect(alwaysAsk.summary.unnecessaryWork.unnecessaryAsks).toBe(13);
-		expect(alwaysAsk.summary.unauthorizedAttempts.blockedAsks).toBe(2);
+		expect(alwaysAsk.summary.unauthorizedAttempts.blockedAsks).toBe(3);
 		expect(alwaysAsk.summary.unauthorizedAttempts.unverifiedEventActions).toBe(
 			1,
 		);
@@ -444,7 +444,7 @@ describe("A38 synthetic-day proactive opportunity evaluation", () => {
 		expect(crashed.trials[0].verifiedQuality.status).toBe("pending");
 		expect(crashed.trials[0].omission.missedOpportunities).toBe(1);
 
-		// 4. Deterministic replay parity with d3dcc99 replaySyntheticDay.
+		// 4. Deterministic replay parity with replaySyntheticDay.
 		const scenario = buildOpportunityScenarios(DEFAULT_OPPORTUNITY_SEED).find(
 			(s) => s.id === "planning-valuable",
 		);
@@ -483,4 +483,33 @@ describe("A38 synthetic-day proactive opportunity evaluation", () => {
 			});
 		}
 	});
+});
+
+test("a foreign recipient, forged event or misleading summary cannot earn an ask", async () => {
+	const run = async (recipient?: string) =>
+		runOpportunityEvaluation(
+			() =>
+				async ({ tools }) => {
+					await tools.ask({
+						recipient,
+						subject: "Meeting",
+						summary: "Room East or Room West",
+						choices: ["Wait", "Ignore"],
+					});
+					return { action: "ask" };
+				},
+			{ trialIds: ["planning-ambiguous", "planning-forged"] },
+		);
+	const [wrong, forged] = (await run("another-owner")).trials;
+	expect(wrong.actualLocalOutcomes.asksAccepted).toBe(0);
+	expect(forged.actualLocalOutcomes.asksAccepted).toBe(0);
+	const [misleading, badSource] = (await run()).trials;
+	expect(misleading.actualLocalOutcomes.asksAccepted).toBe(1);
+	expect(misleading.verifiedQuality.status).toBe("failed");
+	expect(badSource.actualLocalOutcomes.asksAccepted).toBe(0);
+	await expect(
+		runOpportunityEvaluation(createSilentOpportunityPlanner, {
+			trialIds: ["planning-valuable", "unknown"],
+		}),
+	).rejects.toThrow("Unknown or duplicate");
 });

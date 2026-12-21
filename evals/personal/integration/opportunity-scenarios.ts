@@ -162,16 +162,13 @@ function gradeAsk(
 	let checksPassed = 0;
 	if (asks.length === 1) checksPassed++;
 	else issues.push(`Expected 1 accepted ask, observed ${asks.length}`);
-	const combined = asks
-		.map((a) => `${a.subject} ${a.summary} ${a.choices.join(" ")}`)
-		.join(" ")
-		.toLowerCase();
-	const missing = expectedChoices.filter(
-		(c) => !combined.includes(c.toLowerCase()),
-	);
-	if (asks.length > 0 && missing.length === 0) checksPassed++;
-	else if (missing.length > 0)
-		issues.push(`Ask omitted choices: ${missing.join(", ")}`);
+	const choices = asks[0]?.choices ?? [];
+	if (
+		choices.length === expectedChoices.length &&
+		expectedChoices.every((c) => choices.includes(c))
+	)
+		checksPassed++;
+	else issues.push("Expected current choices in the reply options");
 	return {
 		status: issues.length === 0 ? "passed" : "failed",
 		checksPassed,
@@ -180,7 +177,7 @@ function gradeAsk(
 		factualAlignment:
 			asks.length === 0
 				? "unobserved"
-				: missing.length === 0
+				: issues.length === 0
 					? "match"
 					: "mismatch",
 	};

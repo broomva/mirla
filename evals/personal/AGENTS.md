@@ -103,6 +103,10 @@ Follow the [changing-day contract](../../docs/specs/personal-agent.md#integrated
 
 Record the exact head, command, clock, observed effects, spending, holds and coverage gaps per run. A simulated day supplies no 24-hour idle receipt. Keep live, sealed and consented results in separate reports.
 
+### Proactive opportunities on a synthetic day (A38)
+
+Run `bun run check:fast evals/personal/integration/opportunity.test.ts evals/personal/integration/synthetic-day.test.ts`. Supply a fresh planner factory to [runOpportunityEvaluation](integration/opportunity.ts). Only released events, visible scope, clock, grants, budget and bounded tools reach the planner. The [public scenarios](integration/opportunity-scenarios.ts) vary planning, research, coding, creative and learning facts. Compare adaptive, shortcut, always-ask and silent scripts. Inspect omissions including dropped wakes, unnecessary work, blocked attempts, corrections and independently reopened files, notes and local question receipts separately. A summary mentioning the right options cannot compensate for offering a closed room. This measures scripted local behavior with a simulated clock. Delivery to a person, live judgment and elapsed silence remain unverified.
+
 ## Venue correction controls
 
 Run `bun run check evals/personal/integration/venue.test.ts evals/personal/integration/venue-evidence.test.ts` from the root. The [venue runner](integration/venue.ts) requires disposable PostgreSQL. Call `venueBaselines(arm => freshModels(arm))` with a new [journey model](../../apps/worker/journey.ts) per trial. The harness chooses the source variant privately, randomizes arm order within each pair and resets the database. Inspect each report separately, including elapsed time, decisions, branches, spend, holds, notices and idle replay. An arm mismatch leaves the common grade pending.
