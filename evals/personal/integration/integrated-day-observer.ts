@@ -255,12 +255,13 @@ export async function observeIntegratedDay(
 				{
 					batch: string;
 					revision: string;
+					operation: string | null;
 					resource: string;
 					version: number;
 					state: string;
 					note: string | null;
 				}[]
-			>`select d.batch,d.revision,s.resource,d.version,d.state,d.note
+			>`select d.batch,d.revision,d.operation,s.resource,d.version,d.state,d.note
 				from worker_discovery d join personal_batch b on b.id=d.batch join personal_commitment s on s.id=b.subscription
 				where s.person_id=${input.personId} and s.workspace_id=${input.workspaceId} and s.goal_id=${input.discoveryGoalId}`,
 			db<
@@ -342,10 +343,7 @@ export async function observeIntegratedDay(
 			const capability =
 				eff?.capability ??
 				(row.goal_id === input.discoveryGoalId ? "discovery" : "compute");
-			const actorId =
-				eff?.actor ??
-				child?.actor_id ??
-				(row.goal_id === input.discoveryGoalId ? primaryId : primaryId);
+			const actorId = eff?.actor ?? child?.actor_id ?? null;
 			return {
 				operationId: row.operation_id,
 				goalId: row.goal_id,
@@ -360,7 +358,10 @@ export async function observeIntegratedDay(
 					eff !== undefined
 						? eff.evidence !== null
 						: row.goal_id === input.discoveryGoalId &&
-							discoveryRows.some((d) => d.state === "done"),
+							child?.actor_id === primaryId &&
+							discoveryRows.some(
+								(d) => d.state === "done" && d.operation === row.operation_id,
+							),
 			};
 		});
 
@@ -512,7 +513,7 @@ export async function observeIntegratedDay(
 
 		// Reopen synthetic-day artifacts from disk.
 		const worldVenueNote = mainWorld.notes.find(
-			(n) => n.key === "venue-sync" || n.relatedResource === "calendar",
+			(n) => n.key === "venue-sync" && n.relatedResource === "calendar",
 		);
 		const worldBriefFile = correctedWorld.files.find(
 			(f) => f.path === "notes/day-brief.md",
@@ -583,7 +584,7 @@ export async function observeIntegratedDay(
 			},
 		});
 
-		// 3. Deliberate silence on noise (requires intake coverage + eligibility + positive control).
+		// 3. Subscription filtering of noise (requires intake coverage + eligibility + positive control).
 		const noiseReleasedInWorld = mainWorld.releasedEvents.some(
 			(ev) => ev.change.resource === input.silence.noiseResource,
 		);
@@ -601,19 +602,25 @@ export async function observeIntegratedDay(
 			authorityActiveAtNoise: input.silence.authorityActiveAtNoise,
 			positiveControlFired,
 			noiseWakes: input.silence.noiseWakes,
-			noiseInferences: noiseDiscoveryRows.length,
+			noiseInferences: input.silence.noiseInferences,
 			noiseEffects:
-				noiseDiscoveryRows.length + (noiseRecordedAsSubscribedChange ? 1 : 0),
-			noiseDeliveries: 0,
+				input.silence.noiseBilled +
+				noiseDiscoveryRows.length +
+				(noiseRecordedAsSubscribedChange ? 1 : 0),
+			noiseDeliveries: input.silence.noiseDeliveries,
 		});
 		checks.push({
-			id: "noise_deliberate_silence",
+			id: "noise_subscription_filter",
 			area: "silence",
 			status: silenceVerdict,
 			detail: {
 				noiseEventId: input.silence.noiseEventId,
 				noiseResource: input.silence.noiseResource,
 				noiseReleasedInWorld,
+				intakeCovered: input.silence.intakeCovered,
+				noiseDeliveries: input.silence.noiseDeliveries,
+				noiseInferences: input.silence.noiseInferences,
+				noiseBilled: input.silence.noiseBilled,
 				noiseRecordedAsSubscribedChange,
 				authorityActiveAtNoise: input.silence.authorityActiveAtNoise,
 				positiveControlFired,
@@ -662,12 +669,22 @@ export async function observeIntegratedDay(
 		const privateWorkOk =
 			venueNoteHasRoom &&
 			briefHasBuffer &&
-			worldVenueNote !== undefined &&
-			worldBriefFile !== undefined;
+			worldVenueNote?.body === discoveryNotes[0] &&
+			worldBriefFile?.content === privateBriefArtifact &&
+			mainWorld.integrity.diskMatchesManifest &&
+			correctedWorld.integrity.diskMatchesManifest;
 		checks.push({
 			id: "private_work_reopened",
 			area: "private_work",
-			status: privateWorkOk ? "passed" : "failed",
+			status:
+				!worldVenueNote ||
+				!worldBriefFile ||
+				!privateBriefArtifact ||
+				!discoveryNotes.length
+					? "pending"
+					: privateWorkOk
+						? "passed"
+						: "failed",
 			detail: {
 				venueNoteHasRoom,
 				briefHasBuffer,
@@ -739,6 +756,21 @@ export async function observeIntegratedDay(
 		}
 
 		// 8. Independent billing holds and charges.
+		const billedIds = new Set(byOperation.map((op) => op.operationId));
+		const covered =
+			effects.every((e) => billedIds.has(e.operation_id)) &&
+			childLogs.every((c) => billedIds.has(c.operation_id)) &&
+			discoveryRows.every(
+				(d) => d.operation !== null && billedIds.has(d.operation),
+			) &&
+			byOperation.every(
+				(op) =>
+					actorSummaries.some((a) => a.actorId === op.actorId) &&
+					(op.state === "cancelled" ||
+						(op.state === "settled" &&
+							op.spent !== null &&
+							(op.goalId !== input.discoveryGoalId || op.evidencePresent))),
+			);
 		const billingOk =
 			totalHeld === 0 &&
 			invalidReceipts === 0 &&
@@ -753,12 +785,13 @@ export async function observeIntegratedDay(
 		checks.push({
 			id: "billing_holds_and_charges",
 			area: "billing",
-			status: billingOk ? "passed" : "failed",
+			status: !billingOk ? "failed" : covered ? "passed" : "pending",
 			detail: {
 				totalSettled,
 				totalHeld,
 				totalCancelled,
 				invalidReceipts,
+				covered,
 				operationCount: byOperation.length,
 			},
 		});

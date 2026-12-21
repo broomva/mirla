@@ -280,8 +280,7 @@ export const defaultIntegratedDayPlanner: IntegratedDayPlanner = (
 			kind: "deliver",
 			artifact: `Submission checkpoint (${revisionLabel}): deadline ${deadlineAt}; venue ${room}; buffer ${bufferText}.${peerSuffix}`,
 			changed: `Deadline checkpoint at ${deadlineAt} (venue ${room})`,
-			whyNow:
-				"Checkpoint falls before the owner's next review window and requires confirmation.",
+			whyNow: "Confirm the revised checkpoint before proceeding.",
 			nextDecision: "Confirm submission readiness for the current deadline.",
 			reason:
 				"Material deadline checkpoint verified against current authorized calendar and files.",

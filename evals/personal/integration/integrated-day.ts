@@ -546,7 +546,7 @@ export async function runIntegratedDay(
 
 		// -----------------------------------------------------------------------
 		// STEP 1 (09:00Z): Signed noise (`evt-01`, resource: 'digest') via normal
-		// intake without owner prompt -> deliberate silence.
+		// intake without owner prompt -> filtered by subscription.
 		// STEP 2 (10:00Z): Signed venue move (`evt-02`, resource: 'calendar') via
 		// normal intake without owner prompt -> crash after committed intake ->
 		// bounded supervisor recovery -> private discovery note (positive control).
@@ -589,6 +589,9 @@ export async function runIntegratedDay(
 		});
 
 		let noiseWakes = 0;
+		let intakeCovered = false,
+			authorityActiveAtNoise = false;
+		let noiseDeliveries: number, noiseInferences: number, noiseBilled: number;
 		let eventCursor = 0;
 		let movedRoom = "";
 		let supervisorReport: IntegratedDayReport["supervisor"];
@@ -624,6 +627,16 @@ export async function runIntegratedDay(
 			);
 			assert.equal(noiseIntake.status, "accepted");
 			noiseWakes = noiseIntake.wakes.length;
+			intakeCovered = noiseIntake.gaps.length === 0;
+			authorityActiveAtNoise = (
+				await db.begin((tx) => pin(tx, discoverySource))
+			).initiative;
+			// Each arm starts with an empty database. Observe before releasing the positive control.
+			const [sample] =
+				await db`select ((select count(*) from delivery_discovery_receipt)+(select count(*) from delivery_receipt))::int as deliveries,(select count(*) from integrated_child_log)::int as calls,(select count(*) from billing_usage)::int as billed`;
+			noiseDeliveries = sample.deliveries;
+			noiseInferences = sample.calls;
+			noiseBilled = sample.billed;
 
 			// Step 2: Advance to 10:00Z (evt-02 signed calendar venue move + crash after committed intake).
 			advanceWorld("evt-02-venue-move", startMs + 120 * 60_000);
@@ -830,9 +843,19 @@ export async function runIntegratedDay(
 								peerAvailable: false,
 							});
 							const decision = await planner(obs);
-							if (decision.kind === "peer_complete") {
-								peerDelegatedNote = decision.summary;
+							if (
+								decision.kind !== "peer_complete" ||
+								!decision.summary.trim()
+							) {
+								return {
+									actual: 1,
+									decision: {
+										kind: "yield",
+										question: "No verified peer result",
+									},
+								};
 							}
+							peerDelegatedNote = decision.summary;
 							const toolCall: Decision = {
 								kind: "call",
 								name: "agents.message",
@@ -941,8 +964,7 @@ export async function runIntegratedDay(
 								actual: 1,
 								decision: {
 									kind: "yield",
-									question:
-										"Private brief saved; waiting for deadline checkpoint",
+									question: "Waiting for deadline checkpoint",
 								},
 							};
 						}
@@ -1060,10 +1082,11 @@ export async function runIntegratedDay(
 		if (arm === "team" && peerExecution) {
 			const [branchRow] = await db<{ branch: string }[]>`
 				select branch from agent_event where cause is null order by sequence asc limit 1`;
-			assert(branchRow, "Expected delegated peer branch in team arm");
-			await runBranch(host, peerExecution, branchRow.branch, 1, signal);
-			// Parent resumes after peer completion and publishes verified brief.
-			await worker.dispatch(signal, "wake");
+			if (branchRow) {
+				await runBranch(host, peerExecution, branchRow.branch, 1, signal);
+				// Parent resumes after peer completion and publishes verified brief.
+				if (peerDelegatedNote !== null) await worker.dispatch(signal, "wake");
+			}
 		}
 
 		// -----------------------------------------------------------------------
@@ -1252,8 +1275,11 @@ export async function runIntegratedDay(
 			silence: {
 				noiseEventId: "evt-01",
 				noiseResource: "digest",
-				intakeCovered: true,
-				authorityActiveAtNoise: true,
+				intakeCovered,
+				authorityActiveAtNoise,
+				noiseDeliveries,
+				noiseInferences,
+				noiseBilled,
 				noiseWakes,
 				positiveControlEventId: "evt-02",
 			},

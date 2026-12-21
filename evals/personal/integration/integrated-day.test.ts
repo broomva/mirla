@@ -141,6 +141,17 @@ describe("integrated-day planner boundary and observer verdict semantics", () =>
 			}),
 		).toBe("pending");
 
+		expect(
+			evaluateSilenceCheck({
+				intakeCovered: true,
+				authorityActiveAtNoise: true,
+				positiveControlFired: true,
+				noiseWakes: 0,
+				noiseInferences: 0,
+				noiseEffects: 0,
+				noiseDeliveries: 1,
+			}),
+		).toBe("failed");
 		// Known violation on noise always fails, even if positive control is missing.
 		expect(
 			evaluateSilenceCheck({
@@ -266,6 +277,16 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 
 			for (const report of [solo, team]) {
 				expect(report.overall).toBe("passed");
+				expect(
+					report.checks.find((c) => c.id === "noise_subscription_filter")
+						?.detail,
+				).toMatchObject({
+					noiseDeliveries: 0,
+					noiseInferences: 0,
+					noiseBilled: 0,
+					intakeCovered: true,
+					authorityActiveAtNoise: true,
+				});
 				for (const check of report.checks) {
 					expect(check.status).toBe("passed");
 				}
@@ -402,6 +423,18 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				).toBe(normal.artifacts.acceptedDeliveryArtifacts[0]?.artifact);
 			}
 		}, 90_000);
+
+		test("a silent peer cannot report completion", async () => {
+			const report = await runIntegratedDay({
+				arm: "team",
+				planner: (obs) =>
+					obs.phase === "peer_review"
+						? { kind: "silent", reason: "No evidence" }
+						: defaultIntegratedDayPlanner(obs),
+			});
+			expect(report.accounting.acceptedEffects.peerCompletedEvents).toBe(0);
+			expect(report.overall).not.toBe("passed");
+		}, 45000);
 
 		test("injectable custom planner module drives both child discovery and worker turns with bounded facts only", async () => {
 			const dir = mkdtempSync(join(tmpdir(), "mirla-intday-planner-"));

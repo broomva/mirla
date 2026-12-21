@@ -263,6 +263,9 @@ export interface SilenceContext {
 	readonly intakeCovered: boolean;
 	readonly authorityActiveAtNoise: boolean;
 	readonly noiseWakes: number;
+	readonly noiseDeliveries: number;
+	readonly noiseInferences: number;
+	readonly noiseBilled: number;
 	readonly positiveControlEventId: string;
 }
 
