@@ -98,10 +98,16 @@ Follow the [changing-day contract](../../docs/specs/personal-agent.md#integrated
 | Environment | [Synthetic day](integration/synthetic-day.test.ts)           | Repeat a seed, fork one deadline and reopen state for each person. Verify future facts stay hidden.                                                |
 | Opportunity | [Opportunity discovery A38](integration/opportunity.test.ts) | Count missed wakes, unnecessary work, blocked attempts, actual contact and useful private results against the same independent timeline.           |
 | Memory      | [Longitudinal memory](integration/longitudinal.test.ts)      | Extend the [private review](integration/initiative-memory.test.ts) and matched memory controls to a changing day.                                  |
-| Economics   | [Solo and team offers](integration/attention-team.test.ts)   | Match permissions and ceilings. Separate shared costs, duplicate work, latency and useful outcomes. Include a case where delegation hurts.         |
+| Economics   | [Strategy costs](integration/economics.test.ts)              | Match permissions and ceilings. Separate shared costs, duplicate work, latency and useful outcomes. Include a case where delegation hurts.         |
 | Regression  | [Counterfactual replay](integration/counterfactual.test.ts)  | Fork a fault or missing receipt, isolate a family regression, check fallback identity and replay rollback. Keep sealed inputs outside development. |
 
 Record the exact head, command, clock, observed effects, spending, holds and coverage gaps per run. A simulated day supplies no 24-hour idle receipt. Keep live, sealed and consented results in separate reports.
+
+### Strategy costs (PA-11/12/27, A32/A48)
+
+Run `bun run check evals/personal/integration/economics.test.ts`. The [local replay](integration/economics.ts) compares solo work, a temporary worker, a persistent specialist and approved project records on the same synthetic fact and budget. Inject a model factory through `runEconomicsComparison({ modelFactory })`. The [report](integration/economics-report.ts) matches worker events to reopened billing operations and checks the published decision. Compare each strategy with solo separately. Count a charge once across recovery and exclude pool allocations. Missing ledger evidence leaves cost unknown. A missing trace cannot establish an efficiency gain.
+
+Check the four-unit budget where delegation exhausts funds before publication. Repeated tool names are a proxy for duplicate work. Read recovery inferences separately. Summed turn durations exclude gaps and do not establish parallel speedup. Live prices, native cache behavior, shared mutable context, elapsed idle observation and sealed transfer remain pending.
 
 ### Counterfactual regression replay (A39)
 

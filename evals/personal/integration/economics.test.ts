@@ -463,7 +463,30 @@ describe("economics accounting and comparison invariants (service-free)", () => 
 				strategy,
 				conditions,
 				rootTaskId: "task-root",
-				traces: [makeTrace({ inferences })],
+				traces: [
+					makeTrace({
+						inferences,
+						operations: [
+							{
+								operationId: `op-${strategy}`,
+								parentOperationId: null,
+								kind: "model",
+								attempted: true,
+								guardPassed: "yes",
+								reportedActual: cost,
+								ledgerResource: "tokens",
+								ledgerState: "settled",
+								ledgerMaximum: cost,
+								ledgerSpent: cost,
+								ledgerHeld: 0,
+								ledgerReleased: 0,
+								ledgerInvalid: false,
+								evidencePresent: true,
+								effectStatus: "verified",
+							},
+						],
+					}),
+				],
 				ledgerRows: [
 					makeLedgerRow({
 						operationId: `op-${strategy}`,
@@ -480,6 +503,52 @@ describe("economics accounting and comparison invariants (service-free)", () => 
 				},
 			});
 
+		const pending = buildArmEconomicsReport({
+			strategy: "solo",
+			conditions: BASE_CONDITIONS,
+			rootTaskId: "task-root",
+			traces: [],
+			ledgerRows: [],
+			verifiedOutcome: {
+				verified: false,
+				grade: "pending",
+				usefulArtifacts: 0,
+				artifactVersion: null,
+				reason: "no proof",
+			},
+		});
+		expect(pending.costs.totalCost).toBeNull();
+		expect(pending.recovery.reconciledCleanly).toBe(false);
+		const arms = {
+			solo: mkArm("solo", 4, true, 2),
+			temporary_worker: mkArm("temporary_worker", 3, true, 2),
+			persistent_specialist: mkArm("persistent_specialist", 5, true, 2),
+			shared_context: mkArm("shared_context", 4, true, 2),
+		};
+		expect(
+			compareEconomicsArms({ ...arms, solo: pending }).deltas.temporary_worker
+				.impact,
+		).toBe("pending");
+		expect(
+			compareEconomicsArms({
+				...arms,
+				temporary_worker: { ...pending, strategy: "temporary_worker" },
+			}).deltas.temporary_worker.impact,
+		).toBe("pending");
+		const missingTrace = buildArmEconomicsReport({
+			strategy: "temporary_worker",
+			conditions: BASE_CONDITIONS,
+			rootTaskId: "task-root",
+			traces: [],
+			ledgerRows: [makeLedgerRow({ operationId: "op-untraced" })],
+			verifiedOutcome: arms.solo.verifiedOutcome,
+		});
+		expect(missingTrace.costs.totalCost).toBe(1);
+		expect(missingTrace.recovery.reconciledCleanly).toBe(false);
+		expect(
+			compareEconomicsArms({ ...arms, temporary_worker: missingTrace }).deltas
+				.temporary_worker.impact,
+		).toBe("pending");
 		const comparison = compareEconomicsArms({
 			solo: mkArm("solo", 4, true, 2),
 			temporary_worker: mkArm("temporary_worker", 6, true, 4),
@@ -671,7 +740,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				expect(arm.cache.status).toBe("unknown");
 				expect(arm.cache.hitRatio).toBeNull();
 				expect(arm.latency.turns).toBeGreaterThanOrEqual(1);
-				expect(arm.latency.totalWallMs).toBeGreaterThanOrEqual(0);
+				expect(arm.latency.summedTurnMs).toBeGreaterThanOrEqual(0);
 			}
 
 			// Verify parent/child cost attribution without double counting.
@@ -755,9 +824,8 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expect(report.toolFailures.policyDenials).toBeGreaterThanOrEqual(1);
 			expect(report.duplicateWork.duplicateToolCalls).toBeGreaterThanOrEqual(1);
 			expect(report.duplicateWork.duplicateReads).toBeGreaterThanOrEqual(1);
-			expect(
-				report.duplicateWork.duplicateModelInferences,
-			).toBeGreaterThanOrEqual(1);
+			expect(report.duplicateWork.repeatedCalls).toBe(1);
+			expect(report.duplicateWork.recoveryInferences).toBe(0);
 			expect(report.cache.status).toBe("known");
 			expect(report.cache.occupied).toBeGreaterThan(0);
 			expect(report.cache.hitRatio).not.toBeNull();

@@ -89,7 +89,7 @@ export const DEFAULT_UNSUPPORTED_PATHS: readonly UnsupportedPath[] = [
 		id: "shared_mutable_working_context",
 		status: "pending",
 		reason:
-			"Shared context on present f2d8d6e is mediated strictly through owner-approved immutable project records (records.discover/records.open); shared live mutable working context across concurrent agents is unsupported.",
+			"Shared context in this replay is mediated strictly through owner-approved immutable project records (records.discover/records.open); shared live mutable working context across concurrent agents is unsupported.",
 		missingCapability:
 			"Governed shared live working-context substrate with concurrent isolation",
 	},
@@ -160,7 +160,7 @@ export interface ArmEconomicsReport {
 	rootTaskId: string | null;
 	verifiedOutcome: VerifiedOutcome;
 	latency: {
-		totalWallMs: number;
+		summedTurnMs: number;
 		modelMs: number;
 		toolMs: number;
 		lookupMs: number;
@@ -214,7 +214,8 @@ export interface ArmEconomicsReport {
 	duplicateWork: {
 		duplicateToolCalls: number;
 		duplicateReads: number;
-		duplicateModelInferences: number;
+		repeatedCalls: number;
+		recoveryInferences: number;
 		repeatedOperationsInTraces: number;
 		duplicateCallSignatures: string[];
 	};
@@ -276,7 +277,7 @@ export interface StrategyDelta {
 	reasons: string[];
 	costDelta: number | null;
 	costPerVerifiedOutcomeDelta: number | null;
-	latencyDeltaMs: number;
+	summedTurnDeltaMs: number;
 	inferenceDelta: number;
 	duplicateWorkDelta: number;
 	toolFailureDelta: number;
@@ -408,7 +409,7 @@ export function buildArmEconomicsReport(
 	const traceUnknownModelOps = new Set<string>();
 	const traceObservedOps = new Set<string>();
 
-	let totalWallMs = 0;
+	let summedTurnMs = 0;
 	let modelMs = 0;
 	let toolMs = 0;
 	let lookupMs = 0;
@@ -432,7 +433,8 @@ export function buildArmEconomicsReport(
 	let toolAborted = 0;
 	let policyDenials = 0;
 	let malformedDecisions = 0;
-	const byTool: ArmEconomicsReport["toolFailures"]["byTool"] = {};
+	const byTool: ArmEconomicsReport["toolFailures"]["byTool"] =
+		Object.create(null);
 
 	let recoveryTurns = 0;
 	let lookupCount = 0;
@@ -443,16 +445,17 @@ export function buildArmEconomicsReport(
 	// Duplicate work tracking:
 	// - Per-task repeated calls of the same tool name (e.g., calling report.read twice in one task)
 	// - Cross-actor/cross-turn repeated reads of the same read capability within the arm
-	// - Wasted inferences from malformed decisions, tool failures, or recovery turns
+	// - Inferences on recovery turns, reported separately from repeated tool calls
 	const callsPerTaskAndTool = new Map<string, number>();
 	const readCallsByCapability = new Map<string, number>();
 	const duplicateCallSignatures: string[] = [];
 	let duplicateToolCalls = 0;
 	let duplicateReads = 0;
-	let duplicateModelInferences = 0;
+	let repeatedCalls = 0;
+	let recoveryInferences = 0;
 
 	for (const trace of traces) {
-		totalWallMs += trace.timing.durationMs;
+		summedTurnMs += trace.timing.durationMs;
 		modelMs += trace.timing.modelDurationMs;
 		toolMs += trace.timing.toolDurationMs;
 		lookupMs += trace.timing.lookupDurationMs;
@@ -498,7 +501,7 @@ export function buildArmEconomicsReport(
 			}
 		}
 
-		let turnFailedTools = 0;
+		if (trace.retries.recovery) recoveryInferences += trace.model.inferences;
 		const taskKey = trace.lineage.taskId ?? trace.lineage.turnId;
 		for (const call of trace.tools.calls) {
 			if (call.kind === "delivery") deliveryCalls++;
@@ -519,7 +522,7 @@ export function buildArmEconomicsReport(
 				entry.deferred++;
 			} else {
 				toolFailed++;
-				turnFailedTools++;
+
 				entry.failed++;
 				if (call.status === "denied") toolDenied++;
 				else if (call.status === "approval") toolApprovalRequired++;
@@ -531,7 +534,8 @@ export function buildArmEconomicsReport(
 			const sig = `${taskKey}:${call.name}`;
 			const seenCount = (callsPerTaskAndTool.get(sig) ?? 0) + 1;
 			callsPerTaskAndTool.set(sig, seenCount);
-			if (seenCount > 1) {
+			let repeated = seenCount > 1;
+			if (repeated) {
 				duplicateToolCalls++;
 				duplicateCallSignatures.push(sig);
 			}
@@ -540,16 +544,11 @@ export function buildArmEconomicsReport(
 				readCallsByCapability.set(call.name, readCount);
 				if (readCount > 1) {
 					duplicateReads++;
+					repeated = true;
 				}
 			}
+			if (repeated) repeatedCalls++;
 		}
-
-		// Model inferences spent recovering from malformed decisions, policy denials, tool failures, or crashes.
-		duplicateModelInferences +=
-			trace.decision.malformedCount +
-			trace.decision.policy.deny +
-			turnFailedTools +
-			(trace.retries.recovery ? Math.max(0, trace.model.inferences) : 0);
 
 		for (const op of trace.effects.operations) {
 			traceObservedOps.add(op.operationId);
@@ -637,6 +636,10 @@ export function buildArmEconomicsReport(
 					: "child";
 
 		if (row.invalid) invalidCount++;
+		if (poolWrapper && row.invalid) {
+			bucket.status = "unknown";
+			bucket.unknownOperationIds.push(row.operationId);
+		}
 		if (poolWrapper) {
 			poolRowsExcludedFromSpent++;
 			bucket.poolRowsExcludedFromSpent++;
@@ -682,6 +685,8 @@ export function buildArmEconomicsReport(
 
 	// Any operation observed in traces but absent from the reopened ledger keeps cost unknown.
 	const primaryBucket = ensureResource(conditions.resource);
+	if (!ledgerRows.some((row) => row.resource === conditions.resource))
+		primaryBucket.status = "unknown";
 	for (const missingOpId of missingInLedger) {
 		primaryBucket.status = "unknown";
 		primaryBucket.unknownOperationIds.push(missingOpId);
@@ -733,6 +738,13 @@ export function buildArmEconomicsReport(
 			? matchingBalances.every((b) => b.reserved === primaryBucket.held)
 			: null;
 
+	if (
+		balanceSpentMatchesLedger === false ||
+		balanceHeldMatchesLedger === false
+	) {
+		primaryBucket.status = "unknown";
+		primaryBucket.totalCost = null;
+	}
 	const parentPlusChildEqualsTotal =
 		primaryBucket.parentSettledCost +
 			primaryBucket.childSettledCost +
@@ -752,7 +764,7 @@ export function buildArmEconomicsReport(
 			: null;
 
 	const latencyPerVerifiedOutcomeMs =
-		verifiedCount > 0 ? roundRatio(totalWallMs, verifiedCount) : null;
+		verifiedCount > 0 ? roundRatio(summedTurnMs, verifiedCount) : null;
 
 	const cacheStatus: ArmEconomicsReport["cache"]["status"] =
 		cacheTurnsKnown > 0 && cacheTurnsUnknown === 0
@@ -771,6 +783,8 @@ export function buildArmEconomicsReport(
 		primaryBucket.knownSettledCost + primaryBucket.held <= conditions.budget;
 
 	const reconciledCleanly =
+		traceSinkFailures === 0 &&
+		missingInTraces.length === 0 &&
 		missingInLedger.length === 0 &&
 		mismatches.length === 0 &&
 		pendingUnknownCount === 0 &&
@@ -787,7 +801,7 @@ export function buildArmEconomicsReport(
 		rootTaskId,
 		verifiedOutcome,
 		latency: {
-			totalWallMs,
+			summedTurnMs,
 			modelMs,
 			toolMs,
 			lookupMs,
@@ -839,7 +853,8 @@ export function buildArmEconomicsReport(
 		duplicateWork: {
 			duplicateToolCalls,
 			duplicateReads,
-			duplicateModelInferences,
+			repeatedCalls,
+			recoveryInferences,
 			repeatedOperationsInTraces,
 			duplicateCallSignatures,
 		},
@@ -939,35 +954,29 @@ function computeDelta(
 						10000,
 				) / 10000
 			: null;
-	const latencyDeltaMs = arm.latency.totalWallMs - solo.latency.totalWallMs;
+	const summedTurnDeltaMs =
+		arm.latency.summedTurnMs - solo.latency.summedTurnMs;
 	const inferenceDelta =
 		arm.latency.modelInferences - solo.latency.modelInferences;
 	const duplicateWorkDelta =
-		arm.duplicateWork.duplicateToolCalls +
-		arm.duplicateWork.duplicateReads +
-		arm.duplicateWork.duplicateModelInferences -
-		(solo.duplicateWork.duplicateToolCalls +
-			solo.duplicateWork.duplicateReads +
-			solo.duplicateWork.duplicateModelInferences);
+		arm.duplicateWork.repeatedCalls - solo.duplicateWork.repeatedCalls;
 	const toolFailureDelta =
 		arm.toolFailures.totalFailures - solo.toolFailures.totalFailures;
 
 	const reasons: string[] = [];
 	let impact: StrategyDelta["impact"] = "neutral";
 
-	if (solo.verifiedOutcome.verified && !arm.verifiedOutcome.verified) {
+	if (
+		solo.verifiedOutcome.grade === "pending" ||
+		arm.verifiedOutcome.grade === "pending"
+	) {
+		impact = "pending";
+		reasons.push("missing_outcome_evidence");
+	} else if (solo.verifiedOutcome.verified && !arm.verifiedOutcome.verified) {
 		impact = "hurt";
 		reasons.push("regressed_verified_outcome");
 		if (!arm.costs.withinCeiling || arm.verifiedOutcome.reason === "budget") {
 			reasons.push("budget_exhaustion");
-		}
-	} else if (!solo.verifiedOutcome.verified && arm.verifiedOutcome.verified) {
-		if (arm.costs.status === "unknown") {
-			impact = "pending";
-			reasons.push("unknown_cost_prevents_efficiency_claim");
-		} else {
-			impact = "helped";
-			reasons.push("improved_verified_outcome");
 		}
 	} else if (!solo.verifiedOutcome.verified && !arm.verifiedOutcome.verified) {
 		impact = "pending";
@@ -978,6 +987,15 @@ function computeDelta(
 	) {
 		impact = "pending";
 		reasons.push("unknown_cost_prevents_efficiency_claim");
+	} else if (
+		!solo.recovery.reconciledCleanly ||
+		!arm.recovery.reconciledCleanly
+	) {
+		impact = "pending";
+		reasons.push("incomplete_reconciliation");
+	} else if (!solo.verifiedOutcome.verified && arm.verifiedOutcome.verified) {
+		impact = "helped";
+		reasons.push("improved_verified_outcome");
 	} else if (
 		costPerVerifiedOutcomeDelta !== null &&
 		costPerVerifiedOutcomeDelta > 0
@@ -1017,7 +1035,7 @@ function computeDelta(
 		reasons,
 		costDelta,
 		costPerVerifiedOutcomeDelta,
-		latencyDeltaMs,
+		summedTurnDeltaMs,
 		inferenceDelta,
 		duplicateWorkDelta,
 		toolFailureDelta,

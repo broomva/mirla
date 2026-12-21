@@ -216,6 +216,30 @@ export async function reopenGoalBilling(
 		"Reopened billing rows diverged from Billing.inspect",
 	);
 
+	const receipts = new Map(
+		inspected.receipts.map((row) => [row.operationId, row]),
+	);
+	for (const row of ledgerRows) {
+		const receipt = receipts.get(row.operationId);
+		assert(receipt, "Missing operation in Billing.inspect");
+		for (const field of [
+			"parentId",
+			"resource",
+			"state",
+			"invalid",
+			"maximum",
+			"spent",
+			"held",
+			"allocated",
+			"released",
+		] as const) {
+			assert.equal(
+				row[field],
+				receipt[field],
+				`Billing.inspect mismatch for ${field}`,
+			);
+		}
+	}
 	return { ledgerRows, balances };
 }
 
