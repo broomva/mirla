@@ -12,6 +12,10 @@ Run `bun run check evals/personal/integration/synthetic-day.test.ts`. The [local
 
 Give the scripted consumer only `world.adapter()`. Keep branch labels, future events, faults, expected outcomes and the root path with the evaluator. The adapter limits what a cooperating consumer sees. It provides no process isolation for untrusted code. The fixtures are public. Replay restores consumed fault receipts before retries and reconstructs writes and event progression. It skips ordinary reads. Use a unique branch name throughout a fork lineage and target only the primary deadline. A delayed event must keep its signed occurrence time and use its actual simulated release time. Report simulated time, wall time and measured active runtime separately. A simulated day gives no evidence of elapsed idle silence.
 
+## Local supervisor replay
+
+Run `bun run check evals/personal/integration/supervisor.test.ts` for A3, A7, A31 and A38. The [harness](integration/supervisor.ts) starts [disposable children](integration/supervisor-child.ts) under the [bounded supervisor](../../apps/worker/AGENTS.md#bounded-local-supervision). Reopen the queue, local receipts and billing after interruption. Expect one effect after committed intake and no repeated inference for an uncertain result. Check cancellation and a second mandate while busy. Short idle samples cover only the observed window. No service is installed.
+
 ## Persistent agent verification
 
 Use the [v0.7 behavior contract](../../docs/specs/personal-agent.md#persistent-agent-behavior) and [acceptance criteria](../../docs/specs/personal-agent.md#acceptance-criteria). Run `bun test tests/architecture.test.ts` for the mapping and `bun run check packages/delivery evals/personal/integration/attention.test.ts evals/personal/integration/attention-reset.test.ts` for local attention controls. A missing receipt leaves the affected check pending.

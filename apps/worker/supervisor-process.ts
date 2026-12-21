@@ -123,6 +123,7 @@ export async function spawnSupervisorChild(
 			"Child startup timed out",
 		);
 		if (readyLine.done) {
+			await terminate(500);
 			const code = await child.exited;
 			throw new SupervisorChildLostError(
 				"Child exited before startup handshake",
@@ -179,6 +180,7 @@ export async function spawnSupervisorChild(
 					? await Promise.race([nextLine, abortPromise])
 					: await nextLine;
 				if (entry.done) {
+					await terminate(500);
 					const code = await child.exited;
 					throw new SupervisorChildLostError(
 						`Child exited during ${phase} (code=${code}, signal=${child.signalCode})`,

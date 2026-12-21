@@ -678,3 +678,107 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 		}, 20_000);
 	},
 );
+
+test("intake during startup shares a single child and closes it once", async () => {
+	const opening = Promise.withResolvers<void>();
+	const host = createSupervisor({ enabled: true });
+	let opens = 0,
+		closes = 0;
+	host.register({
+		id: "one",
+		async open() {
+			opens++;
+			await opening.promise;
+			return {
+				async next() {
+					return [];
+				},
+				async dispatch() {
+					return { status: "idle" };
+				},
+				async receive() {
+					return { wakes: [], gaps: [] };
+				},
+				async close() {
+					closes++;
+				},
+			};
+		},
+	});
+	await host.start();
+	const intake = [1, 2].map((v) =>
+		host.receive("one", signedChange(v), new Uint8Array()),
+	);
+	opening.resolve();
+	try {
+		await Promise.all(intake);
+	} finally {
+		await host.stop();
+	}
+	expect([opens, closes]).toEqual([1, 1]);
+});
+
+test("a due mandate waits for capacity without polling", async () => {
+	const entered = Promise.withResolvers<void>(),
+		release = Promise.withResolvers<void>();
+	let now = Date.now();
+	const host = createSupervisor({
+		enabled: true,
+		maxConcurrent: 1,
+		clock: () => new Date(now),
+	});
+	let runs = 0;
+	host.register({
+		id: "due",
+		open: () => ({
+			async next() {
+				return runs === 1
+					? [
+							{
+								id: "due",
+								at: new Date(now + 100),
+								expiresAt: new Date(now + 10000),
+								reason: "check",
+							},
+						]
+					: [];
+			},
+			async dispatch() {
+				runs++;
+				return { status: "idle" };
+			},
+		}),
+	});
+	host.register({
+		id: "busy",
+		open: () => ({
+			async next() {
+				return [];
+			},
+			async dispatch() {
+				entered.resolve();
+				await release.promise;
+				return { status: "idle" };
+			},
+		}),
+	});
+	await host.start();
+	try {
+		await entered.promise;
+		now += 200;
+		host.notifyClock();
+		await Bun.sleep(15);
+		const cycles = host.snapshot().cycles;
+		await Bun.sleep(50);
+		expect(host.snapshot().cycles).toBe(cycles);
+		release.resolve();
+		await host.waitFor(
+			(s) => s.mandates.due.timerWakes === 1 && s.active === 0,
+			2000,
+		);
+		expect(runs).toBe(2);
+	} finally {
+		release.resolve();
+		await host.stop();
+	}
+});

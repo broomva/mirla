@@ -172,6 +172,7 @@ type InternalMandate = {
 	spec: SupervisorMandate;
 	state: SupervisorMandateState;
 	session: SupervisorSession | null;
+	opening: Promise<SupervisorSession> | null;
 	controller: AbortController | null;
 	pendingWake: boolean;
 	pendingRequest: boolean;
@@ -395,6 +396,16 @@ export function createSupervisor(options: SupervisorOptions) {
 	): Promise<SupervisorSession> {
 		if (m.session) return m.session;
 		signal.throwIfAborted();
+		if (m.opening) return m.opening;
+		m.opening = openSession(m, signal);
+		try {
+			return await m.opening;
+		} finally {
+			m.opening = null;
+		}
+	}
+
+	async function openSession(m: InternalMandate, signal: AbortSignal) {
 		m.spawns++;
 		const attempt = m.spawns;
 		const opened = await m.spec.open(attempt, signal);
@@ -772,7 +783,8 @@ export function createSupervisor(options: SupervisorOptions) {
 			}
 			if (readyNow) continue;
 
-			const deadline = nextDeadlineMs();
+			// Completion nudges the loop when capacity becomes available.
+			const deadline = active < maxConcurrent ? nextDeadlineMs() : null;
 			const delayMs =
 				deadline === null
 					? null
@@ -797,6 +809,7 @@ export function createSupervisor(options: SupervisorOptions) {
 			spec,
 			state: enabled ? "idle" : "stopped",
 			session: null,
+			opening: null,
 			controller: null,
 			pendingWake: false,
 			pendingRequest: false,
@@ -895,12 +908,14 @@ export function createSupervisor(options: SupervisorOptions) {
 			() => undefined,
 			() => undefined,
 		);
-		m.intakeInFlight = tracked;
-		try {
-			return await intakeWork;
-		} finally {
-			if (m.intakeInFlight === tracked) m.intakeInFlight = null;
-		}
+		const outstanding = m.intakeInFlight
+			? Promise.all([m.intakeInFlight, tracked]).then(() => undefined)
+			: tracked;
+		m.intakeInFlight = outstanding;
+		void outstanding.then(() => {
+			if (m.intakeInFlight === outstanding) m.intakeInFlight = null;
+		});
+		return intakeWork;
 	}
 
 	async function request(mandateId: string): Promise<SupervisorDispatchResult> {
