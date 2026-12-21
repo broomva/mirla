@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { call, scripted, wait } from "../../../apps/worker/handoff";
 import {
+	createLocalTraceSink,
 	WORKER_TRACE_SCHEMA,
 	type WorkerWideEvent,
 } from "../../../packages/observability";
@@ -198,7 +199,134 @@ function makeLedgerRow(
 	};
 }
 
+const mkArm = (
+	strategy: EconomicsStrategy,
+	cost: number,
+	verified: boolean,
+	inferences: number,
+	conditions = BASE_CONDITIONS,
+) =>
+	buildArmEconomicsReport({
+		strategy,
+		conditions,
+		rootTaskId: "task-root",
+		traces: [
+			makeTrace({
+				inferences,
+				operations: [
+					{
+						operationId: `op-${strategy}`,
+						parentOperationId: null,
+						kind: "model",
+						attempted: true,
+						guardPassed: "yes",
+						reportedActual: cost,
+						ledgerResource: "tokens",
+						ledgerState: "settled",
+						ledgerMaximum: cost,
+						ledgerSpent: cost,
+						ledgerHeld: 0,
+						ledgerReleased: 0,
+						ledgerInvalid: false,
+						evidencePresent: true,
+						effectStatus: "verified",
+					},
+				],
+			}),
+		],
+		ledgerRows: [
+			makeLedgerRow({
+				operationId: `op-${strategy}`,
+				maximum: cost,
+				spent: cost,
+			}),
+		],
+		verifiedOutcome: {
+			verified,
+			grade: verified ? "passed" : "failed",
+			usefulArtifacts: verified ? 1 : 0,
+			artifactVersion: verified ? "v1" : null,
+			reason: verified ? "verified" : "budget",
+		},
+	});
+
 describe("economics accounting and comparison invariants (service-free)", () => {
+	test("bounded trace details cannot certify a matching ledger prefix", async () => {
+		const conditions = { ...BASE_CONDITIONS, budget: 100 };
+		const sink = createLocalTraceSink({
+			enabled: true,
+			sink: { kind: "memory" },
+		});
+		for (const n of [63, 64, 65]) {
+			const solo = mkArm("solo", 70, true, n, conditions);
+			const operations = Array.from(
+				{ length: n },
+				(_, i) =>
+					({
+						operationId: `op-${i}`,
+						parentOperationId: null,
+						kind: "model",
+						attempted: true,
+						guardPassed: "yes",
+						reportedActual: 1,
+						ledgerResource: "tokens",
+						ledgerState: "settled",
+						ledgerMaximum: 1,
+						ledgerSpent: 1,
+						ledgerHeld: 0,
+						ledgerReleased: 0,
+						ledgerInvalid: false,
+						evidencePresent: true,
+						effectStatus: "verified",
+					}) as const,
+			);
+			const event = await sink.emit(makeTrace({ operations, inferences: n }));
+			if (!event) throw Error("Expected local event");
+			expect(event.effects.attempted).toBe(n);
+			expect(event.effects.operations).toHaveLength(Math.min(n, 64));
+			for (const count of new Set([n, 64].filter((k) => k <= n))) {
+				const arm = buildArmEconomicsReport({
+					strategy: "temporary_worker",
+					conditions,
+					rootTaskId: "task-root",
+					traces: [event],
+					ledgerRows: operations
+						.slice(0, count)
+						.map(({ operationId }) => makeLedgerRow({ operationId })),
+					verifiedOutcome: solo.verifiedOutcome,
+				});
+				expect(arm.costs.knownSettledCost).toBe(count);
+				expect(arm.costs.totalCost).toBe(count === n ? n : null);
+				expect(arm.recovery.reconciledCleanly).toBe(n <= 64);
+				expect(arm.reconciliation.incompleteTurns).toEqual(
+					n > 64 ? [event.lineage.turnId] : [],
+				);
+				const arms = {
+					solo,
+					temporary_worker: arm,
+					persistent_specialist: mkArm(
+						"persistent_specialist",
+						70,
+						true,
+						n,
+						conditions,
+					),
+					shared_context: mkArm("shared_context", 70, true, n, conditions),
+				};
+				expect(compareEconomicsArms(arms).deltas.temporary_worker.impact).toBe(
+					n > 64 ? "pending" : "helped",
+				);
+				if (n > 64) {
+					expect(
+						compareEconomicsArms({
+							...arms,
+							solo: { ...arm, strategy: "solo" },
+						}).deltas.shared_context.impact,
+					).toBe("pending");
+				}
+			}
+		}
+	});
 	test("never double counts parent/child usage, pool wrappers, or repeated recovery trace mentions", () => {
 		const poolId = "pool-1";
 		const opParent = "op-parent-1";
@@ -452,57 +580,6 @@ describe("economics accounting and comparison invariants (service-free)", () => 
 	});
 
 	test("detects delegation hurting and rejects unmatched access or budgets fail-closed", () => {
-		const mkArm = (
-			strategy: EconomicsStrategy,
-			cost: number,
-			verified: boolean,
-			inferences: number,
-			conditions = BASE_CONDITIONS,
-		) =>
-			buildArmEconomicsReport({
-				strategy,
-				conditions,
-				rootTaskId: "task-root",
-				traces: [
-					makeTrace({
-						inferences,
-						operations: [
-							{
-								operationId: `op-${strategy}`,
-								parentOperationId: null,
-								kind: "model",
-								attempted: true,
-								guardPassed: "yes",
-								reportedActual: cost,
-								ledgerResource: "tokens",
-								ledgerState: "settled",
-								ledgerMaximum: cost,
-								ledgerSpent: cost,
-								ledgerHeld: 0,
-								ledgerReleased: 0,
-								ledgerInvalid: false,
-								evidencePresent: true,
-								effectStatus: "verified",
-							},
-						],
-					}),
-				],
-				ledgerRows: [
-					makeLedgerRow({
-						operationId: `op-${strategy}`,
-						maximum: cost,
-						spent: cost,
-					}),
-				],
-				verifiedOutcome: {
-					verified,
-					grade: verified ? "passed" : "failed",
-					usefulArtifacts: verified ? 1 : 0,
-					artifactVersion: verified ? "v1" : null,
-					reason: verified ? "verified" : "budget",
-				},
-			});
-
 		const pending = buildArmEconomicsReport({
 			strategy: "solo",
 			conditions: BASE_CONDITIONS,

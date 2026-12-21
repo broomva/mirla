@@ -260,6 +260,7 @@ export interface ArmEconomicsReport {
 	};
 	reconciliation: {
 		traceEvents: number;
+		incompleteTurns: string[];
 		missingInLedger: string[];
 		missingInTraces: string[];
 		mismatches: string[];
@@ -454,7 +455,31 @@ export function buildArmEconomicsReport(
 	let repeatedCalls = 0;
 	let recoveryInferences = 0;
 
+	const incompleteTurns: string[] = [];
+	let missingDetails = 0;
 	for (const trace of traces) {
+		// Count within each turn. Recovery may legitimately repeat an ID across turns.
+		const { attempted, operations } = trace.effects;
+		const ids = new Set(operations.map((op) => op.operationId));
+		const lineage = new Set(trace.lineage.operationIds);
+		if (
+			!Number.isSafeInteger(attempted) ||
+			attempted < 0 ||
+			attempted !== operations.length ||
+			ids.size !== attempted ||
+			lineage.size !== attempted ||
+			operations.some((op) => !lineage.has(op.operationId)) ||
+			trace.tools.callCount + trace.tools.deliveryCount !==
+				trace.tools.calls.length ||
+			trace.retries.lookupCount !== trace.retries.lookups.length
+		) {
+			incompleteTurns.push(trace.lineage.turnId);
+		}
+		missingDetails +=
+			Number.isSafeInteger(attempted) && attempted >= ids.size
+				? attempted - ids.size
+				: Infinity;
+
 		summedTurnMs += trace.timing.durationMs;
 		modelMs += trace.timing.modelDurationMs;
 		toolMs += trace.timing.toolDurationMs;
@@ -685,7 +710,15 @@ export function buildArmEconomicsReport(
 
 	// Any operation observed in traces but absent from the reopened ledger keeps cost unknown.
 	const primaryBucket = ensureResource(conditions.resource);
-	if (!ledgerRows.some((row) => row.resource === conditions.resource))
+	// A matching prefix of trace and ledger IDs cannot establish the total.
+	// Pool reservations and other resources cannot fill a missing charge.
+	const additionalRows = missingInTraces.filter(
+		(id) => ledgerByOp.get(id)?.resource === conditions.resource,
+	).length;
+	if (
+		missingDetails > additionalRows ||
+		!ledgerRows.some((row) => row.resource === conditions.resource)
+	)
 		primaryBucket.status = "unknown";
 	for (const missingOpId of missingInLedger) {
 		primaryBucket.status = "unknown";
@@ -783,6 +816,7 @@ export function buildArmEconomicsReport(
 		primaryBucket.knownSettledCost + primaryBucket.held <= conditions.budget;
 
 	const reconciledCleanly =
+		incompleteTurns.length === 0 &&
 		traceSinkFailures === 0 &&
 		missingInTraces.length === 0 &&
 		missingInLedger.length === 0 &&
@@ -904,6 +938,7 @@ export function buildArmEconomicsReport(
 		},
 		reconciliation: {
 			traceEvents: traces.length,
+			incompleteTurns,
 			missingInLedger,
 			missingInTraces,
 			mismatches,
