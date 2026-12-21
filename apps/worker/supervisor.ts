@@ -415,7 +415,9 @@ export function createSupervisor(options: SupervisorOptions) {
 		if (m.session) return m.session;
 		signal.throwIfAborted();
 		if (m.opening) return m.opening;
-		m.opening = openSession(m, signal);
+		const opening = Promise.withResolvers<SupervisorSession>();
+		m.opening = opening.promise;
+		opening.resolve(openSession(m, signal));
 		try {
 			return await m.opening;
 		} finally {
@@ -943,6 +945,16 @@ export function createSupervisor(options: SupervisorOptions) {
 			return { status: "ignored", reason: m.state, wakes: [], gaps: [] };
 		}
 		const signal = m.intakeController.signal;
+		// Publish intake before a synchronous factory can request shutdown.
+		const intake = Promise.withResolvers<void>();
+		const tracked = intake.promise;
+		const outstanding = m.intakeInFlight
+			? Promise.all([m.intakeInFlight, tracked]).then(() => undefined)
+			: tracked;
+		m.intakeInFlight = outstanding;
+		void outstanding.then(() => {
+			if (m.intakeInFlight === outstanding) m.intakeInFlight = null;
+		});
 		const intakeWork = (async (): Promise<SupervisorIntakeResult> => {
 			let activeSession: SupervisorSession | null = null;
 			try {
@@ -1014,17 +1026,10 @@ export function createSupervisor(options: SupervisorOptions) {
 				throw error;
 			}
 		})();
-		const tracked = intakeWork.then(
-			() => undefined,
-			() => undefined,
+		void intakeWork.then(
+			() => intake.resolve(),
+			() => intake.resolve(),
 		);
-		const outstanding = m.intakeInFlight
-			? Promise.all([m.intakeInFlight, tracked]).then(() => undefined)
-			: tracked;
-		m.intakeInFlight = outstanding;
-		void outstanding.then(() => {
-			if (m.intakeInFlight === outstanding) m.intakeInFlight = null;
-		});
 		return intakeWork;
 	}
 
@@ -1047,6 +1052,8 @@ export function createSupervisor(options: SupervisorOptions) {
 		terminal: "cancelled" | "stopped",
 	) {
 		if (m.shutdown) return m.shutdown;
+		const shutdown = Promise.withResolvers<void>();
+		m.shutdown = shutdown.promise;
 		m.closing = true;
 		if (
 			terminal === "cancelled" ||
@@ -1061,15 +1068,17 @@ export function createSupervisor(options: SupervisorOptions) {
 		m.controller?.abort(Error(terminal));
 		m.intakeController.abort(Error(terminal));
 		// Bound the caller's wait. Never infer cleanup merely from the deadline.
-		m.shutdown = Promise.allSettled([
-			closeSession(m),
-			m.inFlight,
-			m.intakeInFlight,
-		]).then((results) => {
-			m.closeFailed ||= results.some((result) => result.status === "rejected");
-			m.closing = false;
-			notifyWaiters();
-		});
+		shutdown.resolve(
+			Promise.allSettled([closeSession(m), m.inFlight, m.intakeInFlight]).then(
+				(results) => {
+					m.closeFailed ||= results.some(
+						(result) => result.status === "rejected",
+					);
+					m.closing = false;
+					notifyWaiters();
+				},
+			),
+		);
 		return m.shutdown;
 	}
 	function boundedShutdown(cleanup: Promise<unknown>) {
@@ -1083,6 +1092,7 @@ export function createSupervisor(options: SupervisorOptions) {
 	}
 
 	async function cancel(mandateId: string): Promise<MandateSnapshot> {
+		if (!enabled) throw Error("Supervisor is disabled");
 		const m = requireMandate(mandateId);
 		const first = !m.shutdown;
 		const cleanup = shutdownMandate(m, "cancelled");

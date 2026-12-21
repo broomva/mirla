@@ -66,6 +66,10 @@ describe("Bounded opt-in local supervisor", () => {
 		await expect(disabled.request("m1")).rejects.toThrow(
 			"Supervisor is disabled",
 		);
+		await expect(disabled.cancel("m1")).rejects.toThrow(
+			"Supervisor is disabled",
+		);
+		expect(disabled.snapshot().mandates.m1.state).toBe("stopped");
 		expect((await disabled.stop()).status).toBe("disabled");
 
 		for (const bad of [
@@ -2412,59 +2416,68 @@ test("intake from the dispatch observer shares the opening session", async () =>
 });
 
 for (const action of ["stop", "cancel"] as const) {
-	test(`synchronous ${action} at dispatch start tracks a late factory through close`, async () => {
-		const release = Promise.withResolvers<void>();
-		const closing = Promise.withResolvers<void>();
-		const finish = Promise.withResolvers<void>();
-		let terminal: Promise<unknown> | undefined;
-		let dispatches = 0,
-			closes = 0;
-		const host = createSupervisor({
-			enabled: true,
-			shutdownTimeoutMs: 20,
-			onEvent(event) {
-				if (event.type === "dispatch_start")
-					terminal = action === "stop" ? host.stop() : host.cancel("held");
-			},
+	for (const origin of ["dispatch start", "intake open"])
+		test(`synchronous ${action} at ${origin} tracks a late factory through close`, async () => {
+			const release = Promise.withResolvers<void>();
+			const closing = Promise.withResolvers<void>();
+			const finish = Promise.withResolvers<void>();
+			let terminal: Promise<unknown> | undefined;
+			let dispatches = 0,
+				closes = 0;
+			const host = createSupervisor({
+				enabled: true,
+				shutdownTimeoutMs: 20,
+				onEvent(event) {
+					if (origin === "dispatch start" && event.type === "dispatch_start")
+						terminal = action === "stop" ? host.stop() : host.cancel("held");
+				},
+			});
+			if (origin === "intake open") await host.start();
+			host.register({
+				id: "held",
+				async open() {
+					if (origin === "intake open")
+						terminal = action === "stop" ? host.stop() : host.cancel("held");
+					await release.promise;
+					return {
+						async dispatch() {
+							dispatches++;
+							return { status: "idle" };
+						},
+						async next() {
+							return [];
+						},
+						async close() {
+							closes++;
+							closing.resolve();
+							await finish.promise;
+						},
+					};
+				},
+			});
+			try {
+				if (origin === "dispatch start") await host.start();
+				const intake =
+					origin === "intake open"
+						? host.receive("held", signedChange(1), new Uint8Array())
+						: null;
+				expect(terminal).toBeDefined();
+				await terminal;
+				expect(host.snapshot().mandates.held.cleanupPending).toBe(true);
+				release.resolve();
+				await closing.promise;
+				expect(host.snapshot().mandates.held.cleanupPending).toBe(true);
+				finish.resolve();
+				await host.waitFor(
+					(s) => s.active === 0 && !s.mandates.held.cleanupPending,
+					1000,
+				);
+				if (intake) expect((await intake).status).toBe("ignored");
+				expect([closes, dispatches]).toEqual([1, 0]);
+			} finally {
+				release.resolve();
+				finish.resolve();
+				await host.stop();
+			}
 		});
-		host.register({
-			id: "held",
-			async open() {
-				await release.promise;
-				return {
-					async dispatch() {
-						dispatches++;
-						return { status: "idle" };
-					},
-					async next() {
-						return [];
-					},
-					async close() {
-						closes++;
-						closing.resolve();
-						await finish.promise;
-					},
-				};
-			},
-		});
-		try {
-			await host.start();
-			expect(terminal).toBeDefined();
-			await terminal;
-			expect(host.snapshot().mandates.held.cleanupPending).toBe(true);
-			release.resolve();
-			await closing.promise;
-			expect(host.snapshot().mandates.held.cleanupPending).toBe(true);
-			finish.resolve();
-			await host.waitFor(
-				(s) => s.active === 0 && !s.mandates.held.cleanupPending,
-				1000,
-			);
-			expect([closes, dispatches]).toEqual([1, 0]);
-		} finally {
-			release.resolve();
-			finish.resolve();
-			await host.stop();
-		}
-	});
 }
