@@ -584,7 +584,7 @@ async function runDecisionCell(
 				collected.row.work.revision.length > 0,
 			held,
 		},
-		withheldProof: held > 0 || decisionStatus === "unavailable",
+		withheldProof: held > 0 || statuses.includes("unavailable"),
 		leakage: {
 			canaryDetected: urgent.canaryDetected || collected.canaryDetected,
 			oracleMarkerDetected:

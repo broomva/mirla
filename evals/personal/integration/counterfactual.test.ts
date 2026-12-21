@@ -25,6 +25,7 @@ import {
 	syntheticCounterfactualCandidate,
 	verifyBaselinePreserved,
 } from "./counterfactual";
+import { MissingDecision } from "./initiative-decision";
 
 function makeCell(
 	family: (typeof COUNTERFACTUAL_FAMILIES)[number]["family"],
@@ -704,6 +705,30 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				);
 			}
 		}, 60000);
+		test("a malformed decision cannot hide unavailable proof even with settled usage", async () => {
+			for (const collected of [true, false]) {
+				const { report } = await runCounterfactualComparison(
+					baseline,
+					{
+						...baseline,
+						adapter: {
+							...baseline.adapter,
+							decision: () => async (input) =>
+								input.collected === collected
+									? new MissingDecision("unavailable", 1)
+									: { note: null, invalid: true },
+						},
+					},
+					{ manifest: singleManifest, variants: ["full"] },
+				);
+				const decision = report.cells.find((c) => c.family === "decision");
+				expect(decision?.status).toBe("invalid");
+				expect(decision?.faults).toContain("invalid-decision");
+				expect(decision?.faults).toContain("withheld-proof");
+				expect(decision?.missingEvidence).toContain("proof");
+				expect(decision?.missingEvidence).not.toContain("unsettledHold");
+			}
+		}, 60_000);
 		test("missing model attestation stays pending", async () => {
 			const clean = syntheticCounterfactualCandidate("none");
 			const { report } = await runCounterfactualComparison(
