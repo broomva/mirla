@@ -1109,6 +1109,22 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			);
 		}, 30_000);
 
+		test("a one-unit ceiling bounds the default share before any delegation", async () => {
+			const shares: number[] = [];
+			const arm = await runEconomicsArm("temporary_worker", {
+				budget: 1,
+				modelFactory(request) {
+					shares.push(request.childShare);
+					return defaultModelFactory(request);
+				},
+			});
+			expect(shares).toEqual([1, 1]);
+			expect(arm.verifiedOutcome.verified).toBe(false);
+			expect(arm.costs.totalCost).toBe(1);
+			expect(arm.costs.childSettledCost).toBe(0);
+			expect(arm.costs.held).toBe(0);
+		}, 15000);
+
 		test("a resumed root cannot hide child uncertainty or budget exhaustion", async () => {
 			for (const mode of ["uncertain", "budget"]) {
 				const arm = await runEconomicsArm("temporary_worker", {

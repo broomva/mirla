@@ -129,7 +129,7 @@ function defaultBudgetFor(variant: EconomicsVariant): number {
 }
 
 function defaultChildShareFor(budget: number): number {
-	return Math.max(2, Math.min(4, Math.floor(budget / 2)));
+	return Math.min(budget, Math.max(2, Math.min(4, Math.floor(budget / 2))));
 }
 
 function buildMatchedConditions(
