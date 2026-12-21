@@ -312,7 +312,14 @@ export function createSupervisor(options: SupervisorOptions) {
 	}
 
 	function emit(event: Omit<SupervisorEvent, "at">) {
-		options.onEvent?.({ ...event, at: clock().getTime() });
+		if (options.onEvent) {
+			const stamped = { ...event, at: clock().getTime() };
+			try {
+				void Promise.resolve(options.onEvent(stamped)).catch(() => {});
+			} catch {
+				// Diagnostic observers must never interrupt scheduling or cleanup.
+			}
+		}
 		notifyWaiters();
 	}
 
@@ -512,7 +519,10 @@ export function createSupervisor(options: SupervisorOptions) {
 		m.state = "backoff";
 		m.nextRetryAt = null;
 		m.recoveryMode = mode;
-		if (kind === "child_lost") await closeSession(m);
+		if (kind === "child_lost") {
+			m.controller?.abort(Error("Supervisor session lost"));
+			await closeSession(m);
+		}
 		if (m.shutdown || status !== "running" || stateOf(m) !== "backoff") return;
 		const exp = Math.min(
 			maxBackoffMs,
@@ -1084,10 +1094,15 @@ export function createSupervisor(options: SupervisorOptions) {
 			let timer: ReturnType<typeof setTimeout> | null = null;
 			const check = () => {
 				const current = snapshot();
-				if (predicate(current)) {
+				try {
+					if (!predicate(current)) return;
+				} catch (error) {
 					cleanup();
-					resolve(current);
+					reject(error);
+					return;
 				}
+				cleanup();
+				resolve(current);
 			};
 			const cleanup = () => {
 				waiters.delete(check);

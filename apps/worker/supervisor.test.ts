@@ -2171,3 +2171,100 @@ test("child schedule and recovery timestamps must use the local ISO wire format"
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("a lost intake releases cooperative dispatch before its bounded retry", async () => {
+	const started = Promise.withResolvers<AbortSignal>();
+	const host = createSupervisor({
+		enabled: true,
+		maxRestarts: 1,
+		baseBackoffMs: 10,
+	});
+	host.register({
+		id: "retry",
+		open: (attempt) => ({
+			async dispatch(signal) {
+				if (attempt === 1) {
+					started.resolve(signal);
+					await new Promise<void>((resolve) =>
+						signal.addEventListener("abort", () => resolve(), { once: true }),
+					);
+					return { status: "pending" };
+				}
+				return { status: "complete" };
+			},
+			async receive() {
+				throw new SupervisorChildLostError("lost", "receive");
+			},
+			async next() {
+				return [];
+			},
+		}),
+	});
+	await host.start();
+	try {
+		const signal = await started.promise;
+		expect(
+			(await host.receive("retry", signedChange(1), new Uint8Array())).status,
+		).toBe("child_lost");
+		expect(signal.aborted).toBe(true);
+		const done = await host.waitFor(
+			(s) => s.active === 0 && s.dispatches === 2,
+			1000,
+		);
+		expect(done.restarts).toBe(1);
+		expect(done.mandates.retry.lastStatus).toBe("complete");
+	} finally {
+		await host.stop();
+	}
+});
+
+test("a throwing wait predicate rejects only its own observer", async () => {
+	const host = createSupervisor({ enabled: true });
+	const broken = host
+		.waitFor((s) => {
+			if (s.status === "running") throw Error("observer failed");
+			return false;
+		}, 500)
+		.catch((error) => error);
+	const healthy = host
+		.waitFor((s) => s.status === "running", 500)
+		.catch(() => null);
+	try {
+		await host.start();
+		expect(await broken).toEqual(Error("observer failed"));
+		expect(await healthy).toMatchObject({ status: "running" });
+	} finally {
+		await host.stop();
+	}
+});
+
+test("event observer failures cannot strand a dispatch or prevent shutdown", async () => {
+	const host = createSupervisor({
+		enabled: true,
+		onEvent(event) {
+			if (event.type === "dispatch_start") throw Error("observer failed");
+			return Promise.reject(Error("observer unavailable"));
+		},
+	});
+	host.register({
+		id: "observed",
+		open: () => ({
+			async dispatch() {
+				return { status: "complete" };
+			},
+			async next() {
+				return [];
+			},
+		}),
+	});
+	try {
+		await host.start();
+		const done = await host.waitFor(
+			(s) => s.active === 0 && s.dispatches === 1,
+			1000,
+		);
+		expect(done.mandates.observed.lastStatus).toBe("complete");
+	} finally {
+		await host.stop();
+	}
+});
