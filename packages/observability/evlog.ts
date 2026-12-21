@@ -899,7 +899,7 @@ export function createLocalTraceSink(
 	function recordFailure() {
 		failureCount++;
 		try {
-			config.onFailure?.();
+			void Promise.resolve(config.onFailure?.()).catch(() => {});
 		} catch {
 			// Telemetry failure hooks must never affect caller execution.
 		}
@@ -950,7 +950,15 @@ export function createLocalTraceSink(
 				logger.setLevel(level);
 				const emitted = logger.emit();
 				if (!emitted) return null;
-				const event = emitted as WorkerWideEvent;
+				// evlog adds ambient deployment metadata after logger.set().
+				// Project again before passing anything to the local sink.
+				const event: WorkerWideEvent = {
+					...sanitizeWorkerTrace(emitted as WorkerWideEvent),
+					timestamp: emitted.timestamp,
+					level: emitted.level,
+					service,
+					environment: "local",
+				};
 				if (config.sink.kind === "fs") {
 					const dir = requireLocalDirectory(config.sink.dir);
 					await writeToFs(event, {

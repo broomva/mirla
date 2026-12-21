@@ -570,3 +570,69 @@ describe.skipIf(!socket)(
 		});
 	},
 );
+
+test("local sink failures stay private and emitted unknown usage differs from measured zero", async () => {
+	const canary = crypto.randomUUID();
+	const child = Bun.spawn(
+		[
+			process.execPath,
+			"--no-env-file",
+			"-e",
+			`
+ import {createLocalTraceSink} from "./evlog.ts";
+ const payload=JSON.parse(await Bun.stdin.text());
+ const observations=[];
+ for(const mode of ["sync","async"]){
+ const events=[];
+ let fail=true;
+ const sink=createLocalTraceSink({enabled:true,async onFailure(){throw Error(process.env.SYNTHETIC_FAILURE)},sink:{kind:"custom",write(event){
+ if(fail){
+ fail=false;
+ const error=new Error(process.env.SYNTHETIC_FAILURE);
+ if(mode==="sync")throw error;
+ return Promise.reject(error);
+ }
+ if(JSON.stringify(event).includes(process.env.SYNTHETIC_FAILURE)) throw Error("unexpected environment metadata");
+ events.push(event.model.usage);
+ }}});
+ await sink.emit(payload);
+ await sink.emit({...payload,model:{...payload.model,usage:{status:"unknown",reportedActual:null,maximum:10,unknownOperations:1}}});
+ await sink.emit({...payload,model:{...payload.model,usage:{status:"known",reportedActual:0,maximum:10,unknownOperations:0}}});
+ observations.push({failures:sink.failures(),events});
+ }
+ console.log(JSON.stringify(observations));
+ `,
+		],
+		{
+			cwd: import.meta.dir,
+			env: {
+				SYNTHETIC_FAILURE: canary,
+				NODE_ENV: canary,
+				VERCEL_GIT_COMMIT_SHA: canary,
+			},
+			stdin: new Blob([JSON.stringify(samplePayload())]),
+			stdout: "pipe",
+			stderr: "pipe",
+		},
+	);
+	const [code, out, err] = await Promise.all([
+		child.exited,
+		new Response(child.stdout).text(),
+		new Response(child.stderr).text(),
+	]);
+	expect(code).toBe(0);
+	expect(err).toBe("");
+	expect(out).not.toContain(canary);
+	const observations = JSON.parse(out);
+	expect(observations).toHaveLength(2);
+	for (const observation of observations) {
+		expect(observation.failures).toBe(1);
+		expect(observation.events).toHaveLength(2);
+		expect(observation.events[0].status).toBe("unknown");
+		expect(observation.events[0].reportedActual).toBeNull();
+		expect(observation.events[1]).toMatchObject({
+			status: "known",
+			reportedActual: 0,
+		});
+	}
+});

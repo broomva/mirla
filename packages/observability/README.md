@@ -20,7 +20,9 @@ Run bun test packages/observability with MIRLA_TEST_SOCKET pointing to the dispo
 
 ## Opt-in evlog wide events
 
-[evlog.ts](evlog.ts) wraps `evlog` (pinned exactly at `2.40.1`, MIT, zero runtime dependencies, optional framework peers; registry candidate `2.41.0` was under 7 days old and skipped for release-age policy) for opt-in, local-only structured wide events on worker turns (`mirla.worker.trace.v1`). Tracing is off by default and emits nothing unless `enabled: true` is supplied on `Host.observability`.
+[evlog.ts](evlog.ts) uses `evlog` 2.40.1 for local worker events (`mirla.worker.trace.v1`). At integration, 2.41.0 was younger than the seven-day release threshold. Set `enabled: true` on `Host.observability` to opt in. The default emits nothing.
+
+Read `model.usage.status` before using the reported amount. A known zero is a measurement. Unknown usage remains unresolved and a missing event provides no measurement. The local sink receives a second allowlist projection after emission so deployment variables cannot add fields. Run `bun run check packages/observability apps/worker/observability.test.ts` to check emitted usage, child output on sink failures and ledger parity.
 
 ### Bun and direct Gateway usage
 
