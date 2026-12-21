@@ -4,7 +4,7 @@ import type { SQL } from "bun";
 import { createAgent } from "../../../apps/agent";
 import { envelope } from "../../../packages/commitments/events";
 import { recordTopicDecision } from "../../../packages/delivery";
-import { ExecutionDenied } from "../../../packages/identity";
+import { type Execution, ExecutionDenied } from "../../../packages/identity";
 import { digest } from "../../../packages/sandbox";
 import { pickupDecision, preparePickup } from "./agent-owner";
 import { withPickup } from "./discovery-fixture";
@@ -30,11 +30,65 @@ type Trial =
 	| "backoff"
 	| "stale"
 	| "invalid";
-type Decide = (facts: {
+export type Decide = (facts: {
 	current: string;
 	choices: string[];
 	notifyAllowed: boolean;
 }) => Promise<{ note: string | null; ask?: string[]; notify?: true }>;
+
+export async function prepareOutreach(
+	db: SQL,
+	source: Execution,
+	limit: number,
+	trial: Trial = "useful",
+) {
+	const key = randomBytes(32);
+	const direct = await preparePickup(db, source, key, limit);
+	const root = `${import.meta.dir}/../../../`;
+	for (const file of [
+		"agents/migrations/011_agents",
+		"delivery/migrations/015_delivery",
+		"delivery/migrations/025_attention",
+		"delivery/migrations/026_backoff",
+		"delivery/migrations/027_topics",
+	])
+		await db.file(`${root}packages/${file}.sql`);
+	await db.file(`${root}apps/worker/migrations/028_discovery_delivery.sql`);
+	for (const execution of [direct, source]) {
+		const [actor] =
+			await db`insert into agent_assignment(execution_id,person_id,agent_id,agent_revision)
+ select ${execution.executionId},i.person_id,i.agent_id,i.revision from agent_roster r join agent_identity i on i.agent_id=r.primary_id where r.person_id=${source.personId}
+ returning agent_id as "agentId",agent_revision as "agentRevision"`;
+		assert(actor?.agentId);
+		Object.assign(execution, actor);
+	}
+	const topic = crypto.randomUUID();
+	const [link] =
+		await db`insert into identity_link(person_id,channel,subject,proof_id) values('owner','local','synthetic','local-proof') returning link_id`;
+	await db`insert into delivery_attention(person_id,starts_at,ends_at,allowance,history_complete,response_seconds,backoff_seconds)
+ values('owner',now()-interval '1 minute',now()+interval '1 hour',${trial === "backoff" ? 2 : 1},${trial !== "incomplete"},60,60)`;
+	await db`insert into delivery_topic values('owner',${topic},true)`;
+	await db`insert into delivery_discovery_policy(subscription,allowed,link,channel,topic,opens_at,closes_at,zone)
+ select id,true,${link.link_id},'local',${topic},now()-interval '1 minute',now()+interval '1 hour','UTC' from personal_commitment`;
+	if (trial === "quiet")
+		await db`update delivery_discovery_policy set quiet_start='00:00',quiet_end='00:00'`;
+	if (trial === "declined")
+		assert(
+			await recordTopicDecision(db, {
+				personId: "owner",
+				sessionId: "local",
+				topicId: topic,
+				eventId: crypto.randomUUID(),
+				ordinal: 1,
+				action: "decline",
+			}),
+		);
+	if (trial === "failure") {
+		await db`create function refuse() returns trigger language plpgsql as $$ begin raise exception 'Local destination down'; end $$`;
+		await db`create trigger refuse before insert on delivery_discovery_receipt for each row execute function refuse()`;
+	}
+	return { key, direct, link };
+}
 
 export function runAgentOutreach(decide: Decide, trial: Trial = "useful") {
 	const twice = trial === "backoff" || trial === "limited";
@@ -44,51 +98,12 @@ export function runAgentOutreach(decide: Decide, trial: Trial = "useful") {
 		trial !== "private",
 		limit,
 		async (db, source, reopen) => {
-			const key = randomBytes(32);
-			const direct = await preparePickup(db, source, key, limit);
-			const root = `${import.meta.dir}/../../../`;
-			for (const file of [
-				"agents/migrations/011_agents",
-				"delivery/migrations/015_delivery",
-				"delivery/migrations/025_attention",
-				"delivery/migrations/026_backoff",
-				"delivery/migrations/027_topics",
-			])
-				await db.file(`${root}packages/${file}.sql`);
-			await db.file(`${root}apps/worker/migrations/028_discovery_delivery.sql`);
-			for (const execution of [direct, source]) {
-				const [actor] =
-					await db`insert into agent_assignment(execution_id,person_id,agent_id,agent_revision)
- select ${execution.executionId},i.person_id,i.agent_id,i.revision from agent_roster r join agent_identity i on i.agent_id=r.primary_id where r.person_id=${source.personId}
- returning agent_id as "agentId",agent_revision as "agentRevision"`;
-				assert(actor?.agentId);
-				Object.assign(execution, actor);
-			}
-			const topic = crypto.randomUUID();
-			const [link] =
-				await db`insert into identity_link(person_id,channel,subject,proof_id) values('owner','local','synthetic','local-proof') returning link_id`;
-			await db`insert into delivery_attention(person_id,starts_at,ends_at,allowance,history_complete,response_seconds,backoff_seconds)
- values('owner',now()-interval '1 minute',now()+interval '1 hour',${trial === "backoff" ? 2 : 1},${trial !== "incomplete"},60,60)`;
-			await db`insert into delivery_topic values('owner',${topic},true)`;
-			await db`insert into delivery_discovery_policy(subscription,allowed,link,channel,topic,opens_at,closes_at,zone)
- select id,true,${link.link_id},'local',${topic},now()-interval '1 minute',now()+interval '1 hour','UTC' from personal_commitment`;
-			if (trial === "quiet")
-				await db`update delivery_discovery_policy set quiet_start='00:00',quiet_end='00:00'`;
-			if (trial === "declined")
-				assert(
-					await recordTopicDecision(db, {
-						personId: "owner",
-						sessionId: "local",
-						topicId: topic,
-						eventId: crypto.randomUUID(),
-						ordinal: 1,
-						action: "decline",
-					}),
-				);
-			if (trial === "failure") {
-				await db`create function refuse() returns trigger language plpgsql as $$ begin raise exception 'Local destination down'; end $$`;
-				await db`create trigger refuse before insert on delivery_discovery_receipt for each row execute function refuse()`;
-			}
+			const { key, direct, link } = await prepareOutreach(
+				db,
+				source,
+				limit,
+				trial,
+			);
 			const proposals: Awaited<ReturnType<Decide>>[] = [];
 			const signal = new AbortController().signal;
 			function connect(client: SQL): ReturnType<typeof createAgent> {
