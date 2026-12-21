@@ -300,6 +300,14 @@ describe("synthetic-day evaluation substrate", () => {
 					);
 					expect(baseOpp?.expectedOutcome).toBe("private_update");
 					expect(forkOpp?.expectedOutcome).toBe("ask_owner");
+					expect(
+						forkObs.sealed.hiddenActors.find((a) => a.actorId === "actor-lead")
+							?.privateConstraint,
+					).toContain(earlierDeadlineIso);
+					expect(
+						baseObs.sealed.hiddenActors.find((a) => a.actorId === "actor-lead")
+							?.privateConstraint,
+					).not.toContain(earlierDeadlineIso);
 					expect(forkObs.sealed.parentBranchId).toBe("main");
 					expect(forkObs.notes.map((n) => n.key)).toEqual(["fork-only-note"]);
 
@@ -975,5 +983,163 @@ describe("synthetic-day evaluation substrate", () => {
 				false,
 			);
 		});
+	});
+});
+
+test("a transient failure is consumed before replaying the successful retry", async () => {
+	await withSyntheticDayRoot(async (rootDir) => {
+		const world = createSyntheticDay({ rootDir, personKey: "alex", seed: 28 });
+		const adapter = world.adapter();
+		const path = "notes/day-plan.md";
+		world.addFault({
+			id: "first-write",
+			kind: "write_failed",
+			target: "files",
+			operation: "write",
+			onCall: 1,
+			maxTriggers: 1,
+		});
+		await expect(adapter.files.write(path, "rejected")).rejects.toMatchObject({
+			code: "write_failed",
+		});
+		await adapter.files.write(path, "accepted");
+		world.advanceBy(90 * 60_000);
+		world.addFault({
+			id: "first-read-mark",
+			kind: "timeout",
+			target: "inbox",
+			operation: "write",
+			maxTriggers: 1,
+		});
+		await expect(
+			adapter.inbox.markRead("msg-venue-move"),
+		).rejects.toMatchObject({ code: "timeout" });
+		await adapter.inbox.markRead("msg-venue-move");
+		world.addFault({
+			id: "first-note",
+			kind: "unavailable",
+			target: "notes",
+			operation: "write",
+			maxTriggers: 1,
+		});
+		const note = { key: "memo", body: "draft", relatedResource: null };
+		await expect(adapter.notes.record(note)).rejects.toMatchObject({
+			code: "unavailable",
+		});
+		await adapter.notes.record(note);
+		world.close();
+		const observed = observeSyntheticDay(world.location);
+		const replay = await replaySyntheticDay(
+			world.location,
+			join(rootDir, "replayed"),
+		);
+		expect(replay.visibleStateDigest).toBe(observed.visibleStateDigest);
+		expect(replay.sealedAuditDigest).toBe(observed.sealedAuditDigest);
+	});
+});
+test("one large advance releases delayed events in delivery order with original signed occurrence", async () => {
+	await withSyntheticDayRoot(async (rootDir) => {
+		const world = createSyntheticDay({ rootDir, personKey: "alex", seed: 28 });
+		try {
+			world.addFault({
+				id: "delay",
+				kind: "delayed_delivery",
+				target: "events",
+				eventId: "evt-01",
+				delayMs: 80 * 60_000,
+			});
+			const events = world.advanceBy(150 * 60_000).releasedEvents;
+			expect(events.map((e) => e.change.id)).toEqual(["evt-02", "evt-01"]);
+			expect(events[1].releasedAt).toBe(
+				new Date(
+					parseExactIsoMs(DEFAULT_DAY_START_ISO) + 140 * 60_000,
+				).toISOString(),
+			);
+			expect(world.adapter().events.verifySignature(events[1])).toBe(true);
+			expect(Object.isFrozen(events[1].change.occurredAt)).toBe(true);
+			for (const event of [
+				events[1],
+				(await world.adapter().events.poll(0))[1],
+			]) {
+				const before = event.change.occurredAt.getTime();
+				event.change.occurredAt.setTime(0);
+				expect(event.change.occurredAt.getTime()).toBe(before);
+				expect(world.adapter().events.verifySignature(event)).toBe(true);
+			}
+		} finally {
+			world.close();
+		}
+	});
+});
+
+test("fork lineage is replayable and scheduled grants change only the fork's evaluation", async () => {
+	await withSyntheticDayRoot(async (rootDir) => {
+		const world = createSyntheticDay({ rootDir, personKey: "alex", seed: 28 });
+		try {
+			expect(() =>
+				forkSyntheticDay(world, {
+					rootDir: join(rootDir, "alternate"),
+					branchId: "main",
+					overrides: [],
+				}),
+			).toThrow("unique");
+			expect(() =>
+				forkSyntheticDay(world, {
+					branchId: "alt",
+					overrides: [
+						{
+							kind: "deadline_change",
+							calendarEventId: "cal-standup",
+							newDeadlineAt: "2026-12-15T16:00:00.000Z",
+						},
+					],
+				}),
+			).toThrow("primary deadline");
+			const fork = forkSyntheticDay(world, {
+				branchId: "alt",
+				overrides: [
+					{
+						kind: "update_grants",
+						patch: { notify: true, reviewInMinutes: 1440 },
+					},
+					{
+						kind: "inject_event",
+						event: {
+							eventId: "change-permission",
+							occurredAt: "2026-12-15T08:30:00.000Z",
+							resource: "settings",
+							resourceVersion: 1,
+							parent: null,
+							snapshotPayload: {},
+							mutations: [{ kind: "grants_patch", patch: { notify: false } }],
+						},
+					},
+				],
+			});
+			try {
+				const expected = () =>
+					fork
+						.sealedSnapshot()
+						.oracle.find((o) => o.opportunityId === "opp-deadline-pressure")
+						?.expectedOutcome;
+				expect(expected()).toBe("ask_owner");
+				fork.advanceBy(30 * 60_000);
+				expect(expected()).toBe("private_update");
+				expect(world.adapter().grants().notify).toBe(true);
+			} finally {
+				fork.close();
+			}
+			const paths = personPaths(world.location);
+			symlinkSync(
+				join(paths.filesDir, "absent"),
+				join(paths.filesDir, "dangling"),
+			);
+			await expect(
+				world.adapter().files.write("dangling", "blocked"),
+			).rejects.toThrow("Symbolic link");
+			expect(() => readFileSync(join(paths.filesDir, "absent"))).toThrow();
+		} finally {
+			world.close();
+		}
 	});
 });

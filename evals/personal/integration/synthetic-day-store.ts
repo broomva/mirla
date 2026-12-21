@@ -55,8 +55,7 @@ export function canonicalJson(value: unknown): string {
 
 export function deepFreeze<T>(value: T): T {
 	if (value === null || typeof value !== "object") return value;
-	if (value instanceof Date)
-		return Object.freeze(new Date(value.getTime())) as T;
+	if (value instanceof Date) return Object.freeze(value);
 	if (Array.isArray(value)) {
 		for (const item of value) deepFreeze(item);
 		return Object.freeze(value);
@@ -110,11 +109,8 @@ export function resolveWithinFilesRoot(
 	let cursor = root;
 	for (const segment of safe.split("/")) {
 		cursor = join(cursor, segment);
-		if (existsSync(cursor)) {
-			const stat = lstatSync(cursor);
-			if (stat.isSymbolicLink()) {
-				throw new SyntheticAccessError("Symbolic link access denied");
-			}
+		if (lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) {
+			throw new SyntheticAccessError("Symbolic link access denied");
 		}
 	}
 	return target;
@@ -761,7 +757,10 @@ export function readReleasedEventRow(row: {
 			id: row.event_id,
 			resource: row.resource,
 			version: row.version,
-			occurredAt: new Date(row.occurred_at),
+			// Date setters can change a frozen Date. Expose a detached value per read.
+			get occurredAt() {
+				return Object.freeze(new Date(row.occurred_at));
+			},
 			parent: row.parent,
 		},
 		signature: row.signature,
@@ -948,6 +947,7 @@ export function readClockTelemetryFromDbs(
 }
 
 export function readReplayDataFromSealed(location: SyntheticDayLocation): {
+	readonly primaryEventId: string;
 	readonly seed: number;
 	readonly personKey: string;
 	readonly branchId: string;
@@ -968,6 +968,7 @@ export function readReplayDataFromSealed(location: SyntheticDayLocation): {
 			.all()
 			.map((row) => JSON.parse(row.step_json) as ReplayStep);
 		return {
+			primaryEventId: readSealedMeta(sealedDb, "primary_deadline_event_id"),
 			seed: Number(readSealedMeta(sealedDb, "seed")),
 			personKey: readSealedMeta(sealedDb, "person_key"),
 			branchId: readSealedMeta(sealedDb, "branch_id"),

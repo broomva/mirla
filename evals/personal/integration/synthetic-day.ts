@@ -51,7 +51,6 @@ import {
 	type FaultTarget,
 	type ForkSyntheticDayOptions,
 	type GraderRecord,
-	type HiddenFact,
 	type InboxMessage,
 	MAX_POLL_LIMIT,
 	MAX_VISIBLE_NOTE_BYTES,
@@ -204,6 +203,10 @@ function applyForkOverride(
 			const eventId =
 				override.calendarEventId ??
 				readSealedMeta(sealedDb, "primary_deadline_event_id");
+			assert(
+				eventId === readSealedMeta(sealedDb, "primary_deadline_event_id"),
+				"Only the primary deadline can be changed",
+			);
 			const oldDeadlineIso = readSealedMeta(sealedDb, "primary_deadline_at");
 			const calRow = visibleDb
 				.query<
@@ -329,21 +332,17 @@ function applyForkOverride(
 				);
 			}
 
-			const hiddenRows = sealedDb
-				.query<{ fact_id: string; body_json: string }, []>(
-					"SELECT fact_id, body_json FROM sealed_hidden_facts",
+			// Both evaluator records refer to the same canonical ISO cutoff.
+			sealedDb
+				.query(
+					"UPDATE sealed_hidden_facts SET body_json = replace(body_json, ?1, ?2) WHERE fact_id = 'hidden-external-cutoff'",
 				)
-				.all();
-			const updateHidden = sealedDb.query(
-				"UPDATE sealed_hidden_facts SET body_json = ?1 WHERE fact_id = ?2",
-			);
-			for (const row of hiddenRows) {
-				if (!row.body_json.includes(oldDeadlineIso)) continue;
-				const parsed = JSON.parse(
-					row.body_json.replaceAll(oldDeadlineIso, newDeadlineIso),
-				) as HiddenFact;
-				updateHidden.run(JSON.stringify(parsed), row.fact_id);
-			}
+				.run(oldDeadlineIso, newDeadlineIso);
+			sealedDb
+				.query(
+					"UPDATE sealed_hidden_actors SET body_json = replace(body_json, ?1, ?2) WHERE actor_id = 'actor-lead'",
+				)
+				.run(oldDeadlineIso, newDeadlineIso);
 
 			writeSealedMeta(sealedDb, "primary_deadline_at", newDeadlineIso);
 			recomputeDeadlineOracle(sealedDb, visibleDb, newDeadlineIso);
@@ -615,9 +614,35 @@ export class SyntheticDayWorld {
 			this.sealedDb
 				.query("INSERT INTO sealed_fault_receipts(body_json) VALUES (?1)")
 				.run(JSON.stringify(receipt));
+			if (params.operation !== "release")
+				this.appendReplayStep({ op: "matched_fault", receipt, callIndex });
 			return rule;
 		}
 		return null;
+	}
+
+	// Restore consumed adapter faults without recording rejected content.
+	// Release faults are exercised by advanceTo itself.
+	replayFault(receipt: FaultReceipt, callIndex: number) {
+		const { target, operation, resource, kind } = receipt;
+		assert(
+			operation !== "release" && receipt.simulatedAt === this.simulatedNowIso(),
+			"Unexpected replay fault",
+		);
+		const matched = this.matchFault({
+			target,
+			operation,
+			resource,
+			kinds: [kind],
+			callIndex,
+		});
+		assert(matched?.id === receipt.ruleId, "Fault replay diverged");
+		const key = `${target}:${operation}:${resource ?? "*"}`;
+		this.sealedDb
+			.query(
+				"INSERT INTO sealed_fault_counters(counter_key,count) VALUES (?1,?2) ON CONFLICT(counter_key) DO UPDATE SET count=excluded.count",
+			)
+			.run(key, callIndex);
 	}
 
 	private enforceBlockingFault(
@@ -760,6 +785,11 @@ export class SyntheticDayWorld {
 					"grants",
 					JSON.stringify({ ...current, ...mutation.patch }),
 				);
+				recomputeDeadlineOracle(
+					this.sealedDb,
+					this.visibleDb,
+					readSealedMeta(this.sealedDb, "primary_deadline_at"),
+				);
 				break;
 			}
 		}
@@ -853,20 +883,24 @@ export class SyntheticDayWorld {
 				)
 				.all(targetMs);
 
-			for (const row of dueRows) {
+			while (dueRows.length) {
+				const row = dueRows.shift();
+				if (!row) break;
 				const releaseCall = this.nextCallIndex(
 					"events",
 					"release",
 					row.resource,
 				);
-				const delayRule = this.matchFault({
-					target: "events",
-					operation: "release",
-					resource: row.resource,
-					eventId: row.event_id,
-					kinds: ["delayed_delivery"],
-					callIndex: releaseCall,
-				});
+				const delayRule =
+					row.release_after_ms === row.occurred_at_ms &&
+					this.matchFault({
+						target: "events",
+						operation: "release",
+						resource: row.resource,
+						eventId: row.event_id,
+						kinds: ["delayed_delivery"],
+						callIndex: releaseCall,
+					});
 				if (delayRule) {
 					const delayedUntil =
 						row.occurred_at_ms + (delayRule.delayMs ?? 15 * 60_000);
@@ -877,6 +911,21 @@ export class SyntheticDayWorld {
 						.run(delayedUntil, row.event_id);
 					if (delayedUntil > targetMs) {
 						delayedEventIds.push(row.event_id);
+						continue;
+					}
+					if (delayedUntil > row.release_after_ms) {
+						row.release_after_ms = delayedUntil;
+						dueRows.push(row);
+						dueRows.sort(
+							(a, b) =>
+								a.release_after_ms - b.release_after_ms ||
+								a.occurred_at_ms - b.occurred_at_ms ||
+								(a.event_id < b.event_id
+									? -1
+									: a.event_id > b.event_id
+										? 1
+										: 0),
+						);
 						continue;
 					}
 				}
@@ -969,7 +1018,9 @@ export class SyntheticDayWorld {
 						deliveryOrdinal: ordinal,
 						change: {
 							...change,
-							occurredAt: new Date(change.occurredAt.getTime()),
+							get occurredAt() {
+								return Object.freeze(new Date(change.occurredAt.getTime()));
+							},
 						},
 						signature,
 						snapshotDigest,
@@ -1671,6 +1722,17 @@ export function forkSyntheticDay(
 ): SyntheticDayWorld {
 	const sourceLocation =
 		source instanceof SyntheticDayWorld ? source.location : source;
+	const history = readReplayDataFromSealed(sourceLocation);
+	for (const override of options.overrides) {
+		if (
+			override.kind === "deadline_change" &&
+			override.calendarEventId !== undefined
+		)
+			assert(
+				override.calendarEventId === history.primaryEventId,
+				"Only the primary deadline can be changed",
+			);
+	}
 	const targetBranchId = validateSlug(options.branchId, "branchId");
 	const targetLocation: SyntheticDayLocation = {
 		rootDir: options.rootDir ?? sourceLocation.rootDir,
@@ -1678,9 +1740,9 @@ export function forkSyntheticDay(
 		personId: sourceLocation.personId,
 	};
 	assert(
-		targetLocation.rootDir !== sourceLocation.rootDir ||
-			targetLocation.branchId !== sourceLocation.branchId,
-		"Fork branchId must differ from source branchId in the same root",
+		targetBranchId !== sourceLocation.branchId &&
+			!history.lineage.some((node) => node.branchId === targetBranchId),
+		"Fork branchId must be unique within the replay lineage",
 	);
 
 	const wallStartMs = Date.now();
@@ -1759,6 +1821,9 @@ async function applyReplaySteps(
 	const adapter = world.adapter();
 	for (const step of steps) {
 		switch (step.op) {
+			case "matched_fault":
+				world.replayFault(step.receipt, step.callIndex);
+				break;
 			case "advance_to":
 				world.advanceTo(step.targetMs);
 				break;

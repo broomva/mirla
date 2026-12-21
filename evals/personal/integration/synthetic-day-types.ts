@@ -277,6 +277,11 @@ export type DayForkOverride =
 	  };
 
 export type ReplayStep =
+	| {
+			readonly op: "matched_fault";
+			readonly receipt: FaultReceipt;
+			readonly callIndex: number;
+	  }
 	| { readonly op: "advance_to"; readonly targetMs: number }
 	| { readonly op: "add_fault"; readonly rule: FaultRule }
 	| { readonly op: "clear_faults" }
