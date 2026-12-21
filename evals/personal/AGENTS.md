@@ -99,9 +99,13 @@ Follow the [changing-day contract](../../docs/specs/personal-agent.md#integrated
 | Opportunity | [Opportunity discovery A38](integration/opportunity.test.ts) | Count missed wakes, unnecessary work, blocked attempts, actual contact and useful private results against the same independent timeline.           |
 | Memory      | [Longitudinal memory](integration/longitudinal.test.ts)      | Extend the [private review](integration/initiative-memory.test.ts) and matched memory controls to a changing day.                                  |
 | Economics   | [Solo and team offers](integration/attention-team.test.ts)   | Match permissions and ceilings. Separate shared costs, duplicate work, latency and useful outcomes. Include a case where delegation hurts.         |
-| Regression  | [Public portfolio](portfolio.test.ts)                        | Fork a fault or missing receipt, isolate a family regression, check fallback identity and replay rollback. Keep sealed inputs outside development. |
+| Regression  | [Counterfactual replay](integration/counterfactual.test.ts)  | Fork a fault or missing receipt, isolate a family regression, check fallback identity and replay rollback. Keep sealed inputs outside development. |
 
 Record the exact head, command, clock, observed effects, spending, holds and coverage gaps per run. A simulated day supplies no 24-hour idle receipt. Keep live, sealed and consented results in separate reports.
+
+### Counterfactual regression replay (A39)
+
+Run `bun run check evals/personal/integration/counterfactual.test.ts`. Inject the baseline and candidate adapters into [runCounterfactualComparison](integration/counterfactual.ts). The [judge](integration/counterfactual-judge.ts) compares long-horizon replanning (A35), crossed discovery and paired initiative decisions (both short-horizon A38) separately across minimal, full and guidance-removed variants. A cheaper run cannot offset a family regression. Missing receipts, model attestation or variants leave evidence pending. Check rollback by rerunning the retained configuration against its frozen hashes. These public synthetic controls establish neither sealed transfer nor promotion eligibility.
 
 ### Proactive opportunities on a synthetic day (A38)
 

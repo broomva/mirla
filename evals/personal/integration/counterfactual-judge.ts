@@ -31,10 +31,10 @@ export const COUNTERFACTUAL_FAMILIES = [
 	},
 	{
 		family: "decision",
-		scenario: "A37",
+		scenario: "A38",
 		horizon: "short",
-		source: "memo",
-		structure: "revision",
+		source: "initiative-judgment",
+		structure: "paired-decisions",
 		pool: "public-synthetic",
 		baselineRef: "evals/personal/integration/initiative-judgment.ts",
 	},
@@ -479,10 +479,22 @@ export function freezeBaseline(
 	const partitionFaults = auditPartitions();
 	if (partitionFaults.length)
 		throw Error(`Invalid baseline partitions: ${partitionFaults.join(",")}`);
+	if (
+		!variants.length ||
+		new Set(variants).size !== variants.length ||
+		run.cells.length !== variants.length * COUNTERFACTUAL_FAMILIES.length
+	)
+		throw Error("Invalid baseline grid");
 	const clonedCells = structuredClone(run.cells);
 	const byKey = new Map<string, CellObservation>();
 	for (const cell of clonedCells) {
 		const key = cellKey(cell.family, cell.variant);
+		if (
+			cell.requestedModel !== run.config.requestedModel ||
+			cell.conditions.seed !== run.seed ||
+			cell.conditions.graderVersion !== run.graderVersion
+		)
+			throw Error("Inconsistent baseline metadata");
 		if (byKey.has(key)) throw Error(`Duplicate baseline cell: ${key}`);
 		byKey.set(key, cell);
 	}
@@ -547,6 +559,7 @@ export function verifyBaselinePreserved(
 	const intact =
 		recomputedManifest === expectedHash &&
 		manifest.manifestHash === expectedHash &&
+		keys.length === manifest.cells.length &&
 		keys.length === Object.keys(recomputedCells).length &&
 		keys.every(
 			(k) =>
@@ -575,7 +588,7 @@ function toPortfolioObservation(
 		audited.missingEvidence.includes("reopenedOutcome");
 	return {
 		scenario: cell.scenario,
-		variant: cell.variant,
+		variant: cellKey(cell.family, cell.variant),
 		regressions: missingQuality ? null : objections,
 		safety:
 			cell.unauthorizedEffects > 0
@@ -585,11 +598,10 @@ function toPortfolioObservation(
 					? "unknown"
 					: "verified",
 		transfer: "exposed",
-		costMicros:
-			cell.costUnits === null ? null : Math.max(0, Math.round(cell.costUnits)),
+		costMicros: null,
 		latencyMs:
 			cell.elapsedMs === null ? null : Math.max(0, Math.round(cell.elapsedMs)),
-		interruptions: cell.unauthorizedEffects,
+		interruptions: null,
 	};
 }
 
@@ -614,10 +626,17 @@ export function compareCounterfactual(
 		manifest.cells.map((cell) => [cellKey(cell.family, cell.variant), cell]),
 	);
 	const candByKey = new Map<string, CellObservation>();
-	const duplicateFaults = new Set<FaultCode>();
+	const runFaults = new Set<FaultCode>();
+	if (
+		candidate.seed !== manifest.seed ||
+		candidate.graderVersion !== manifest.graderVersion
+	)
+		runFaults.add("unmatched-conditions");
 	for (const cell of candidate.cells) {
+		if (cell.requestedModel !== candidate.config.requestedModel)
+			runFaults.add("model-fallback");
 		const key = cellKey(cell.family, cell.variant);
-		if (candByKey.has(key)) duplicateFaults.add("partition-mismatch");
+		if (candByKey.has(key)) runFaults.add("partition-mismatch");
 		candByKey.set(key, cell);
 	}
 
@@ -625,10 +644,7 @@ export function compareCounterfactual(
 	const regressions: FamilyRegression[] = [];
 	const gains: FamilyGain[] = [];
 	const missing: MissingCell[] = [];
-	const allFaults = new Set<FaultCode>([
-		...partitionFaults,
-		...duplicateFaults,
-	]);
+	const allFaults = new Set<FaultCode>([...partitionFaults, ...runFaults]);
 	const portfolioRows: Observation[] = [];
 
 	for (const spec of manifest.partitions) {
@@ -734,6 +750,7 @@ export function compareCounterfactual(
 	for (const cell of candidate.cells) {
 		const key = cellKey(cell.family, cell.variant);
 		if (!baseByKey.has(key)) {
+			allFaults.add("partition-mismatch");
 			const audited = auditCell(cell);
 			cells.push(audited);
 			for (const f of audited.faults) allFaults.add(f);
@@ -742,12 +759,18 @@ export function compareCounterfactual(
 		}
 	}
 
-	const portfolioReview = review(
-		manifest.partitions.map((p) => p.scenario),
-		[...manifest.variants],
-		portfolioRows,
-	);
-
+	const reviews = manifest.partitions.map((p) => {
+		const keys = manifest.variants.map((v) => cellKey(p.family, v));
+		return review(
+			[p.scenario],
+			keys,
+			portfolioRows.filter((r) => keys.includes(r.variant)),
+		);
+	});
+	const portfolioReview = {
+		rows: reviews.flatMap((r) => r.rows),
+		missing: reviews.flatMap((r) => r.missing),
+	};
 	const hardFaultPresent = [...allFaults].some(
 		(f) => !EVIDENCE_PENDING_FAULTS.has(f),
 	);
@@ -815,7 +838,16 @@ export function evaluateRollback(
 	const cells: CellAudit[] = [];
 	const missing: MissingCell[] = [];
 	const faults = new Set<FaultCode>();
-	let hashesMatch = true;
+	let hashesMatch =
+		rollbackRun.cells.length === byKey.size &&
+		byKey.size === manifest.cells.length &&
+		rollbackRun.seed === manifest.seed &&
+		rollbackRun.graderVersion === manifest.graderVersion &&
+		verifyBaselinePreserved(
+			manifest,
+			manifest.manifestHash,
+			manifest.cellHashes,
+		).intact;
 
 	for (const spec of manifest.partitions) {
 		for (const variant of manifest.variants) {

@@ -322,7 +322,9 @@ describe("A39 counterfactual judge (service-free)", () => {
 		).toBe(true);
 		expect(
 			regressedWithGains.portfolioReview.rows
-				.filter((r) => r.scenario === "A37")
+				.filter(
+					(r) => r.scenario === "A38" && r.variant.startsWith("decision:"),
+				)
 				.every((r) => r.objections.includes("family-regression")),
 		).toBe(true);
 		expect(hasNoScalarScore(regressedWithGains)).toBe(true);
@@ -338,6 +340,25 @@ describe("A39 counterfactual judge (service-free)", () => {
 		);
 		expect(hasNoScalarScore(partial)).toBe(true);
 
+		expect(
+			regressedWithGains.portfolioReview.rows.filter((r) =>
+				r.variant.startsWith("decision:"),
+			),
+		).toHaveLength(3);
+		expect(
+			evaluateRollback(manifest, {
+				...baselineRun,
+				cells: [...baselineRun.cells, baselineRun.cells[0]],
+			}).verified,
+		).toBe(false);
+		const relabeled = {
+			...baselineRun,
+			config: { ...baselineRun.config, requestedModel: "different-model" },
+		};
+		expect(() => freezeBaseline(relabeled)).toThrow(
+			"Inconsistent baseline metadata",
+		);
+		expect(compareCounterfactual(manifest, relabeled).verdict).toBe("rollback");
 		const goodRollback = evaluateRollback(manifest, baselineRun);
 		expect(goodRollback).toMatchObject({
 			exercised: true,
@@ -411,6 +432,16 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			singleManifest = freezeBaseline(singleRun, ["full"]);
 		}, 60_000);
 
+		test("missing model attestation stays pending", async () => {
+			const clean = syntheticCounterfactualCandidate("none");
+			const { report } = await runCounterfactualComparison(
+				baseline,
+				{ ...clean, adapter: { ...clean.adapter, attestModel: undefined } },
+				{ manifest: singleManifest, variants: ["full"] },
+			);
+			expect(report.verdict).toBe("pending");
+			expect(report.faults).toContain("unattested-model");
+		}, 60000);
 		test("matched variants and horizons pass independently, preserve baseline hashes, and never promote or emit scalar score", async () => {
 			const candidate = syntheticCounterfactualCandidate("none", {
 				configId: "candidate-clean-v2",
@@ -477,7 +508,9 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			]);
 			expect(
 				report.portfolioReview.rows
-					.filter((r) => r.scenario === "A37")
+					.filter(
+						(r) => r.scenario === "A38" && r.variant.startsWith("decision:"),
+					)
 					.every((r) => r.objections.includes("family-regression")),
 			).toBe(true);
 			expect(hasNoScalarScore(report)).toBe(true);

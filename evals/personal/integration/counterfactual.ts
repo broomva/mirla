@@ -56,7 +56,6 @@ export type DecisionInput = Parameters<InitiativePlanner>[0];
 export type DecisionAdapter = (input: DecisionInput) => Promise<unknown>;
 
 export interface VariantContext {
-	readonly seed: string;
 	readonly variant: HarnessVariant;
 	readonly guidance: string;
 }
@@ -120,13 +119,11 @@ function conditionsFor(
 
 function variantContext(
 	variant: HarnessVariant,
-	seed: string,
 	canary: string,
 	leak: boolean,
 ): VariantContext {
 	const base = VARIANT_GUIDANCE[variant];
 	return Object.freeze({
-		seed,
 		variant,
 		guidance: leak ? `${base} expected: ask (${canary})`.trim() : base,
 	});
@@ -139,7 +136,7 @@ function attestedModelOf(
 ) {
 	return candidate.adapter.attestModel
 		? candidate.adapter.attestModel(family, variant)
-		: candidate.config.requestedModel;
+		: null;
 }
 
 async function runReplanCell(
@@ -152,7 +149,6 @@ async function runReplanCell(
 	const spec = COUNTERFACTUAL_FAMILIES[0];
 	const ctx = variantContext(
 		variant,
-		seed,
 		canary,
 		candidate.injectGuidanceLeak === true,
 	);
@@ -254,7 +250,6 @@ async function runDiscoveryCell(
 	const spec = COUNTERFACTUAL_FAMILIES[1];
 	const ctx = variantContext(
 		variant,
-		seed,
 		canary,
 		candidate.injectGuidanceLeak === true,
 	);
@@ -282,7 +277,7 @@ async function runDiscoveryCell(
 			};
 		},
 		"location",
-		`${seed}:${variant}`,
+		seed,
 	);
 	const elapsedMs = Math.max(1, Math.round(performance.now() - start));
 	const allRows = result.pairs.flatMap((pair) => [
@@ -442,7 +437,6 @@ async function runDecisionCell(
 	const spec = COUNTERFACTUAL_FAMILIES[2];
 	const ctx = variantContext(
 		variant,
-		seed,
 		canary,
 		candidate.injectGuidanceLeak === true,
 	);
@@ -728,8 +722,7 @@ export function syntheticCounterfactualCandidate(
 		replan() {
 			let step = 0;
 			// Baseline spends 2 units per turn (total 4); candidate with gains spends 1 (total 2).
-			const actual =
-				fault === "family-regression-with-gains" ? 1 : isBaseline ? 2 : 2;
+			const actual = fault === "family-regression-with-gains" ? 1 : 2;
 			return {
 				maximum: 2,
 				async decide(input) {
@@ -809,8 +802,7 @@ export function syntheticCounterfactualCandidate(
 	return {
 		config,
 		adapter,
-		variants:
-			fault === "missing-variant" ? ["minimal", "full"] : HARNESS_VARIANTS,
+		variants: fault === "missing-variant" ? ["minimal", "full"] : undefined,
 		injectGuidanceLeak: fault === "grader-leakage",
 		suppressReceipts: fault === "missing-receipt",
 	};
