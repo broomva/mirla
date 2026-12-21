@@ -63,7 +63,7 @@ export async function applyReview(
 		return false;
 	return db.begin(async (tx) => {
 		const [changed] =
-			await tx`update outreach_review set minutes=${event.minutes},version=${event.version},signature=${event.signature} where person=${source.personId} and version=${event.version - 1} and base=${event.base} returning version`;
+			await tx`update outreach_review set minutes=${event.minutes},version=${event.version},signature=${event.signature} where person=${source.personId} and version=${event.version - 1} and base=${event.base} and expires>clock_timestamp() returning version`;
 		return !!changed;
 	});
 }

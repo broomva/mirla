@@ -1,7 +1,13 @@
 import { expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { digest } from "../../../packages/sandbox";
-import { matchesReviewSnapshot, signReview, validReview } from "./review-event";
+import { withPickup } from "./discovery-fixture";
+import {
+	applyReview,
+	matchesReviewSnapshot,
+	signReview,
+	validReview,
+} from "./review-event";
 import {
 	type ReviewTrial,
 	runReviewReconsideration,
@@ -126,3 +132,23 @@ test("a review update binds its authority, original facts, value and version", (
 	])
 		expect(validReview(source, key, { ...event, ...patch })).toBe(false);
 });
+
+test.skipIf(!process.env.MIRLA_TEST_SOCKET)(
+	"expiry prevents even a signed next review from changing the original row",
+	async () => {
+		await withPickup(true, true, 2, async (db, source, reopen) => {
+			const body = JSON.stringify({ minutesLeft: 60 });
+			const key = randomBytes(32).toString("hex");
+			const change = { base: digest(body), minutes: 90, version: 2 };
+			const update = { ...change, signature: signReview(source, key, change) };
+			await db`create table outreach_review(person text primary key,minutes int,version int,base text,signature text,expires timestamptz)`;
+			await db`insert into outreach_review values(${source.personId},30,1,${change.base},null,clock_timestamp())`;
+			expect(await applyReview(db, source, key, update, body)).toBe(false);
+			const audit = await reopen();
+			const [saved] =
+				await audit`select version,minutes,signature from outreach_review`;
+			expect(saved).toEqual({ version: 1, minutes: 30, signature: null });
+		});
+	},
+	30000,
+);
