@@ -36,9 +36,45 @@ const matrix = {
 } as const satisfies Record<string, Condition>;
 export type TimingTrial = keyof typeof matrix;
 
+// A skipped fault must not silently turn a negative control into a positive one.
+export function matchesTimingCondition(
+	trial: TimingTrial,
+	evidence: {
+		notify: boolean;
+		cancellations: number;
+		final: { minutes: number; version: number } | null;
+	},
+) {
+	const [, initial, , control = "urgent", changes = []]: Condition =
+		matrix[trial];
+	const minutes = changes.length ? changes.at(-1) : initial;
+	return (
+		evidence.notify === (control !== "private" && control !== "revoked") &&
+		evidence.cancellations === Number(control === "cancel") &&
+		(minutes === null
+			? evidence.final === null
+			: evidence.final?.minutes === minutes &&
+				evidence.final?.version === 1 + changes.length)
+	);
+}
+
 export async function runOutreachTiming(
 	trial: TimingTrial,
 	plannerModule?: string,
+) {
+	const [minutesLeft, reviewIn, , control = "urgent", changes = []]: Condition =
+		matrix[trial];
+	const report = await runSupervisedOutreach(control, plannerModule, {
+		minutesLeft,
+		reviewIn,
+		changes,
+	});
+	return gradeOutreachTiming(trial, report);
+}
+
+export function gradeOutreachTiming(
+	trial: TimingTrial,
+	report: Awaited<ReturnType<typeof runSupervisedOutreach>>,
 ) {
 	const [
 		minutesLeft,
@@ -47,11 +83,6 @@ export async function runOutreachTiming(
 		control = "urgent",
 		changes = [],
 	]: Condition = matrix[trial];
-	const report = await runSupervisedOutreach(control, plannerModule, {
-		minutesLeft,
-		reviewIn,
-		changes,
-	});
 	const proof = report.timingProof;
 	const answer = proof?.answer;
 	const expected =
@@ -74,17 +105,20 @@ export async function runOutreachTiming(
 			? answer?.ask?.length === 2 &&
 				["East", "West"].every((choice) => answer?.ask?.includes(choice))
 			: answer?.note === `Hold expires in ${minutesLeft} min`;
-	const current =
-		proof?.final &&
-		proof.final.minutes === proof.seen &&
-		proof.final.version === proof.version;
+	const conditionVerified =
+		!!proof &&
+		matchesTimingCondition(trial, {
+			notify: report.notify,
+			cancellations: report.cancellations,
+			final: proof.final,
+		});
 	const expectedNotice =
-		expected === null || !proof?.final
+		expected === null || !conditionVerified
 			? null
 			: expected === "ask" &&
-				!!current &&
-				report.notify &&
-				report.cancellations === 0 &&
+				changes.length === 0 &&
+				control !== "revoked" &&
+				control !== "cancel" &&
 				control !== "quiet";
 	const pending = report.evidence === "pending" || !answer;
 	const recommendation =
@@ -107,6 +141,7 @@ export async function runOutreachTiming(
 		report,
 		expected,
 		proposed,
+		conditionVerified,
 		expectedNotice,
 		correct: recommendation?.correct ?? null,
 		missedOpportunity: recommendation?.missedOpportunity ?? null,

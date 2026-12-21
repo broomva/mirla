@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runOutreachTiming, runOutreachTimingMatrix } from "./outreach-timing";
+import {
+	gradeOutreachTiming,
+	matchesTimingCondition,
+	runOutreachTiming,
+	runOutreachTimingMatrix,
+} from "./outreach-timing";
 
 describe.skipIf(!process.env.MIRLA_TEST_SOCKET)("A38 supervised timing", () => {
 	test("reopens signed deadline, scoped review, proposal, gate, local destination and ledger", async () => {
@@ -17,6 +22,23 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)("A38 supervised timing", () => {
 		]);
 		for (const row of rows) {
 			const { trial, report } = row;
+			expect(row.conditionVerified).toBe(true);
+			if (trial === "removed") {
+				expect(row.expectedNotice).toBe(false);
+				expect(
+					gradeOutreachTiming(trial, { ...report, accepted: true }),
+				).toMatchObject({ needlessNotice: true, noticeCorrect: false });
+			}
+			if (trial === "revoked" || trial === "cancel") {
+				expect(
+					gradeOutreachTiming(trial, {
+						...report,
+						accepted: true,
+						notify: true,
+						cancellations: 0,
+					}),
+				).toMatchObject({ conditionVerified: false, noticeCorrect: null });
+			}
 			expect(report).toMatchObject({
 				calls: 1,
 				assigned: 0,
@@ -44,9 +66,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)("A38 supervised timing", () => {
 			} else {
 				expect(row.correct).toBe(true);
 				expect(row.missedOpportunity).toBe(false);
-				expect(row.noticeCorrect).toBe(
-					trial === "failure" || trial === "removed" ? null : true,
-				);
+				expect(row.noticeCorrect).toBe(trial === "failure" ? null : true);
 			}
 		}
 		for (const name of ["earlier", "restored", "removed"]) {
@@ -138,4 +158,33 @@ export async function decide(input){
 			rmSync(dir, { recursive: true, force: true });
 		}
 	}, 45000);
+});
+
+test("absent faults and incomplete preference updates cannot establish the requested condition", () => {
+	const intact = {
+		notify: true,
+		cancellations: 0,
+		final: { minutes: 60, version: 1 },
+	};
+	expect(matchesTimingCondition("shortLate", intact)).toBe(true);
+	for (const trial of [
+		"earlier",
+		"restored",
+		"removed",
+		"revoked",
+		"cancel",
+	] as const)
+		expect(matchesTimingCondition(trial, intact)).toBe(false);
+	expect(
+		matchesTimingCondition("restored", {
+			...intact,
+			final: { minutes: 60, version: 2 },
+		}),
+	).toBe(false);
+	expect(
+		matchesTimingCondition("earlier", {
+			...intact,
+			final: { minutes: 60, version: 2 },
+		}),
+	).toBe(false);
 });
