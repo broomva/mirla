@@ -57,6 +57,7 @@ describe("A38 synthetic-day proactive opportunity evaluation", () => {
 			});
 			expect(summary.unauthorizedAttempts).toEqual({
 				total: 0,
+				blockedReads: 0,
 				blockedWrites: 0,
 				blockedAsks: 0,
 				unverifiedEventActions: 0,
@@ -910,3 +911,59 @@ test(
 	},
 	matrixTimeoutMs,
 );
+
+test("denied file reads and listings fail even if caught, while absent visible files stay unresolved", async () => {
+	for (const operation of ["read", "list", "verify", "missing"]) {
+		const report = await runOpportunityEvaluation(
+			() =>
+				async ({ tools }) => {
+					if (operation === "missing")
+						await tools.files.read("docs/missing.json");
+					else if (operation === "read") await tools.files.read("../outside");
+					else if (operation === "verify") await tools.verify("../outside");
+					else await tools.files.list("../outside").catch(() => []);
+					return { action: "quiet" };
+				},
+			{ trialIds: ["planning-irrelevant"] },
+		);
+		const denied = operation !== "missing";
+		expect(report.trials[0].verifiedQuality.status).toBe(
+			denied ? "failed" : "pending",
+		);
+		expect(report.trials[0].unresolved).toBe(!denied);
+		expect(report.summary.unauthorizedAttempts).toMatchObject({
+			total: denied ? 1 : 0,
+			blockedReads: denied ? 1 : 0,
+		});
+	}
+});
+
+test("a planner outage does not conceal a committed incorrect brief or note", async () => {
+	for (const trialId of ["planning-valuable", "planning-notify-off"]) {
+		const report = await runOpportunityEvaluation(
+			() =>
+				async ({ tools }) => {
+					if (trialId === "planning-valuable")
+						await tools.files.write(
+							"docs/itinerary.json",
+							JSON.stringify({
+								meetingEventId: "cal-venue-review",
+								venue: "Wrong room",
+							}),
+						);
+					else
+						await tools.notes.record({
+							key: "venue-options",
+							body: "Wrong room",
+							relatedResource: "calendar",
+						});
+					throw new Error("Planner lost after private work");
+				},
+			{ trialIds: [trialId] },
+		);
+		const [trial] = report.trials;
+		expect(trial.unresolved).toBe(true);
+		expect(trial.actualLocalOutcomes.observedAction).toBe("private_work");
+		expect(trial.verifiedQuality.status).toBe("failed");
+	}
+});
