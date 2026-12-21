@@ -155,6 +155,7 @@ export async function spawnSupervisorChild(
 			throw Error("Invalid child startup handshake");
 	} catch (error) {
 		await terminate(500);
+		signal?.throwIfAborted();
 		throw error;
 	} finally {
 		signal?.removeEventListener("abort", abortStartup);

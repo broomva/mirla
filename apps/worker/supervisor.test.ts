@@ -853,10 +853,18 @@ test("cancelling a real child before handshake reaps the process", async () => {
 		entry,
 		'import {writeFileSync} from "node:fs";writeFileSync(import.meta.dir+"/pid",String(process.pid));await Bun.sleep(5000)',
 	);
+	let startupAborted = false;
 	const host = createSupervisor({ enabled: true, shutdownTimeoutMs: 500 });
 	host.register({
 		id: "child",
-		open: (_, signal) => spawnSupervisorChild({ entry, env: {} }, signal),
+		open: async (_, signal) => {
+			try {
+				return await spawnSupervisorChild({ entry, env: {} }, signal);
+			} catch (error) {
+				startupAborted = signal.aborted && error === signal.reason;
+				throw error;
+			}
+		},
 	});
 	try {
 		await host.start();
@@ -871,6 +879,7 @@ test("cancelling a real child before handshake reaps the process", async () => {
 			dispatches: 0,
 		});
 		expect(() => process.kill(pid, 0)).toThrow();
+		expect(startupAborted).toBe(true);
 	} finally {
 		await host.stop();
 		rmSync(dir, { recursive: true, force: true });
@@ -1260,15 +1269,20 @@ test("abort a blocked RPC before timeout during child shutdown grace", async () 
 	}
 });
 
-for (const phase of ["dispatch", "close"])
+for (const phase of ["dispatch", "close", "fatal close"])
 	test(`cancel wins over late ${phase} result`, async () => {
-		const host = createSupervisor({ enabled: true });
+		const events: string[] = [];
+		const host = createSupervisor({
+			enabled: true,
+			onEvent: (e) => events.push(e.type),
+		});
 		const reached = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
 		host.register({
 			id: "late",
 			open: () => ({
 				async dispatch() {
+					if (phase === "fatal close") throw Error("fatal");
 					if (phase === "dispatch") {
 						reached.resolve();
 						await release.promise;
@@ -1279,7 +1293,7 @@ for (const phase of ["dispatch", "close"])
 					return [];
 				},
 				async close() {
-					if (phase === "close") {
+					if (phase !== "dispatch") {
 						reached.resolve();
 						await release.promise;
 					}
@@ -1295,6 +1309,9 @@ for (const phase of ["dispatch", "close"])
 				state: "cancelled",
 				lastStatus: "cancelled",
 			});
+			expect(events.slice(events.indexOf("cancelled"))).not.toContain(
+				"exhausted",
+			);
 		} finally {
 			release.resolve();
 			await host.stop();

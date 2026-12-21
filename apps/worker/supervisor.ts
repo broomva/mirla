@@ -709,13 +709,13 @@ export function createSupervisor(options: SupervisorOptions) {
 			m.lastStatus = "error";
 			const reason = error instanceof Error ? error.message : String(error);
 			settleWaiters(m, { status: "error", reason });
-			await closeSession(m);
 			emit({
 				type: "exhausted",
 				mandateId: m.spec.id,
 				status: "error",
 				reason,
 			});
+			await closeSession(m);
 		} finally {
 			rootController?.signal.removeEventListener("abort", onRootAbort);
 			m.controller = null;
@@ -921,6 +921,8 @@ export function createSupervisor(options: SupervisorOptions) {
 				}
 				return { status: "accepted", ...accepted };
 			} catch (error) {
+				if (m.shutdown)
+					return { status: "ignored", reason: m.state, wakes: [], gaps: [] };
 				if (error instanceof ExecutionDenied) {
 					await closeSession(m);
 					parkStaleAuthority(m, error.message);
