@@ -81,15 +81,15 @@ This local read costs no inference. In `answer` an early answer waits behind the
 
 Follow the [changing-day contract](../../docs/specs/personal-agent.md#integrated-autonomy) and [execution protocol](../../docs/specs/execution-frameworks.md#replaying-a-changing-day). Run `bun run check tests/architecture.test.ts evals/personal/portfolio.test.ts packages/observability` to verify the index and baseline graders. The following controls exercise parts of the journey. The final column describes evidence still needed for an integrated run.
 
-| Area        | Baseline control                                               | Evidence to collect                                                                                                                                |
-| ----------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Observation | [Usage and replay](../../packages/observability/index.test.ts) | Join evlog events to independent receipts. Drop a trace and fail the logger without changing the outcome or charge.                                |
-| Supervision | [Listener restart](integration/agent-listener.test.ts)         | Recover unattended after intake and during work. Check a concurrent reply, bounded retries, cancellation and idle costs.                           |
-| Environment | [Crossed source facts](integration/discovery-crossed.test.ts)  | Repeat a seed, fork one deadline and reopen state for each person. Verify future facts stay hidden.                                                |
-| Opportunity | [Matched initiative](integration/initiative-judgment.test.ts)  | Count missed wakes, unnecessary work, blocked attempts, actual contact and useful private results against the same independent timeline.           |
-| Memory      | [Private review](integration/initiative-memory.test.ts)        | Compare no memory, raw history, scoped evidence and skills after correction, forgetting and interruption at equal budgets.                         |
-| Economics   | [Solo and team offers](integration/attention-team.test.ts)     | Match permissions and ceilings. Separate shared costs, duplicate work, latency and useful outcomes. Include a case where delegation hurts.         |
-| Regression  | [Public portfolio](portfolio.test.ts)                          | Fork a fault or missing receipt, isolate a family regression, check fallback identity and replay rollback. Keep sealed inputs outside development. |
+| Area        | Baseline control                                              | Evidence to collect                                                                                                                                |
+| ----------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Observation | [Worker traces](../../apps/worker/observability.test.ts)      | Join evlog events to independent receipts. Drop a trace and fail the logger without changing the outcome or charge.                                |
+| Supervision | [Listener restart](integration/agent-listener.test.ts)        | Recover unattended after intake and during work. Check a concurrent reply, bounded retries, cancellation and idle costs.                           |
+| Environment | [Crossed source facts](integration/discovery-crossed.test.ts) | Repeat a seed, fork one deadline and reopen state for each person. Verify future facts stay hidden.                                                |
+| Opportunity | [Matched initiative](integration/initiative-judgment.test.ts) | Count missed wakes, unnecessary work, blocked attempts, actual contact and useful private results against the same independent timeline.           |
+| Memory      | [Private review](integration/initiative-memory.test.ts)       | Compare no memory, raw history, scoped evidence and skills after correction, forgetting and interruption at equal budgets.                         |
+| Economics   | [Solo and team offers](integration/attention-team.test.ts)    | Match permissions and ceilings. Separate shared costs, duplicate work, latency and useful outcomes. Include a case where delegation hurts.         |
+| Regression  | [Public portfolio](portfolio.test.ts)                         | Fork a fault or missing receipt, isolate a family regression, check fallback identity and replay rollback. Keep sealed inputs outside development. |
 
 Record the exact head, command, clock, observed effects, spending, holds and coverage gaps per run. A simulated day supplies no 24-hour idle receipt. Keep live, sealed and consented results in separate reports.
 
