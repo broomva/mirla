@@ -1095,7 +1095,14 @@ export async function reconcileTracesWithLedger(
 				ORDER BY b.operation_id`;
 
 	const ledgerByOp = new Map(ledgerRows.map((row) => [row.operationId, row]));
-	const traceByOp = new Map<string, OperationEffectTrace>();
+	const traceByOp = new Map<
+		string,
+		Pick<OperationEffectTrace, "effectStatus" | "reportedActual">
+	>();
+	const conflicts = new Set<string>();
+	function incomplete(status: EffectStatus) {
+		return status === "pending_unknown" || status === "unreconciled";
+	}
 
 	let traceEvents = 0;
 	for (const trace of traces) {
@@ -1108,8 +1115,30 @@ export async function reconcileTracesWithLedger(
 			continue;
 		traceEvents++;
 		for (const op of trace.effects?.operations ?? []) {
-			// Later events (for example recovery turns) supersede earlier pending views.
-			traceByOp.set(op.operationId, op);
+			// Writes can arrive out of order. Only incomplete observations can
+			// be superseded. Never discard a contradictory terminal result or charge.
+			const id = op.operationId;
+			const prior = traceByOp.get(id);
+			if (!prior) {
+				traceByOp.set(id, {
+					effectStatus: op.effectStatus,
+					reportedActual: op.reportedActual,
+				});
+				continue;
+			}
+			if (op.reportedActual !== null) {
+				if (
+					prior.reportedActual !== null &&
+					prior.reportedActual !== op.reportedActual
+				)
+					conflicts.add(id);
+				prior.reportedActual ??= op.reportedActual;
+			}
+			if (prior.effectStatus === op.effectStatus) continue;
+			if (incomplete(prior.effectStatus)) {
+				if (op.effectStatus !== "unreconciled")
+					prior.effectStatus = op.effectStatus;
+			} else if (!incomplete(op.effectStatus)) conflicts.add(id);
 		}
 	}
 
@@ -1126,28 +1155,42 @@ export async function reconcileTracesWithLedger(
 			continue;
 		}
 		const actual = traceOp.reportedActual;
-		let chargeMatches = !row.invalid;
-		if (row.state === "cancelled") {
-			chargeMatches &&=
-				traceOp.effectStatus === "cancelled" &&
-				(actual === null || actual === 0);
-		} else {
-			chargeMatches &&= traceOp.effectStatus !== "cancelled";
-			if (traceOp.effectStatus === "verified") {
+		const settledWithProof =
+			row.state === "settled" && row.spent !== null && row.evidencePresent;
+		let chargeMatches =
+			!conflicts.has(operationId) &&
+			!row.invalid &&
+			(row.state !== "settled" || actual === null || actual === row.spent);
+		switch (traceOp.effectStatus) {
+			case "cancelled":
 				chargeMatches &&=
-					row.state === "settled" && row.spent !== null && row.evidencePresent;
-			}
-			if (traceOp.effectStatus === "undispatched") {
-				chargeMatches &&= row.state === "settled" && row.spent === 0;
-			}
-			if (row.state === "settled" && actual !== null)
-				chargeMatches &&= actual === row.spent;
+					row.state === "cancelled" && (actual === null || actual === 0);
+				break;
+			case "verified":
+			case "deferred":
+				chargeMatches &&= settledWithProof;
+				break;
+			case "undispatched":
+				chargeMatches &&= settledWithProof && row.spent === 0;
+				break;
+			case "pending_unknown":
+			case "unreconciled":
+				// A later settlement may supersede an incomplete observation.
+				chargeMatches &&= row.state !== "cancelled";
+				break;
+			// Invalid or unrecognized status cannot establish a match.
+			default:
+				chargeMatches = false;
 		}
 		const entry: ReconciledOperation = {
 			operationId,
 			parentId: row.parentId,
-			traceEffectStatus: traceOp.effectStatus,
-			traceReportedActual: traceOp.reportedActual,
+			traceEffectStatus: conflicts.has(operationId)
+				? "invalid"
+				: traceOp.effectStatus,
+			traceReportedActual: conflicts.has(operationId)
+				? null
+				: traceOp.reportedActual,
 			ledgerResource: row.resource,
 			ledgerState: row.state,
 			ledgerMaximum: row.maximum,

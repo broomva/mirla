@@ -95,7 +95,7 @@ Reconciliation filters a shared directory by person, workspace and goal before m
 
 A local write waits up to 100 ms. A worker waits up to 200 ms for the whole trace, including ledger inspection. [Each stage](trace-limit.ts) admits up to 16 outstanding operations per process, including timed-out work. The same cap applies separately to failure hooks. Excess work drops without queuing or retrying. A late write may still land. Rejections are handled even after timeout. Local write failures, timeouts and capacity drops count once in `sink.failures()`. A skipped worker trace may leave no sink record. Use the billing ledger for actual charges and holds.
 
-Reconciliation flags a verified effect without settled evidence, a charged undispatched operation or a cancelled reservation with claimed usage. Missing evidence stays unknown.
+Recovery supersedes incomplete observations regardless of file order. Conflicting charges or terminal results remain mismatches. Verified, deferred and undispatched operations require settled evidence. Undispatched operations also require zero spend. Invalid traces and cancelled reservations with claimed usage always flag a mismatch. Missing evidence stays unknown.
 
 Use trusted, nonblocking local callbacks only. A timer cannot preempt synchronous code or cancel arbitrary in-process work. Run the coexistence and saturation tests in [evlog.test.ts](evlog.test.ts) to check both logger directions and late rejection.
 

@@ -584,6 +584,33 @@ describe.skipIf(!socket)(
 					maximum: 1,
 				});
 				await ledger.cancel(principal);
+				const recovery = structuredClone(reopened[0]);
+				recovery.effects.operations = [recovery.effects.operations[0]];
+				const late = structuredClone(recovery);
+				late.effects.operations[0].effectStatus = "pending_unknown";
+				late.effects.operations[0].reportedActual = null;
+				const conflict = structuredClone(recovery);
+				conflict.effects.operations[0].reportedActual = 6;
+				for (const events of [
+					[late, recovery],
+					[recovery, late],
+				]) {
+					const result = await reconcileTracesWithLedger(db, principal, events);
+					expect(result.matched).toHaveLength(1);
+					expect(result.matched[0].traceEffectStatus).toBe("verified");
+					expect(result.mismatches).toEqual([]);
+					for (const order of [
+						[conflict, ...events],
+						[...events, conflict],
+					]) {
+						const bad = await reconcileTracesWithLedger(db, principal, order);
+						expect(bad.mismatches[0].traceEffectStatus).toBe("invalid");
+						expect(bad.mismatches[0].traceReportedActual).toBeNull();
+						expect(bad.mismatches.map((op) => op.operationId)).toEqual([
+							"op-settled",
+						]);
+					}
+				}
 				const contradictory = structuredClone(reopened[0]);
 				const [settled, pending] = contradictory.effects.operations;
 				settled.effectStatus = "undispatched";
@@ -597,6 +624,31 @@ describe.skipIf(!socket)(
 					"op-settled",
 					"op-pending",
 				]);
+				for (const [operationId, effectStatus, mismatch] of [
+					["op-settled", "deferred", false],
+					["op-settled", "invalid", true],
+					["op-pending", "deferred", true],
+					["op-untraced", "deferred", true],
+					["op-untraced", "undispatched", true],
+					["op-pending", "pending_unknown", false],
+					["op-pending", "unreconciled", false],
+				] as const) {
+					const event = structuredClone(reopened[0]);
+					event.effects.operations = [
+						{
+							...event.effects.operations[0],
+							operationId,
+							effectStatus,
+							reportedActual: null,
+						},
+					];
+					const checked = await reconcileTracesWithLedger(db, principal, [
+						event,
+					]);
+					expect(checked.mismatches.map((row) => row.operationId)).toEqual(
+						mismatch ? [operationId] : [],
+					);
+				}
 				for (const [effectStatus, reportedActual, mismatch] of [
 					["cancelled", null, false],
 					["cancelled", 0, false],
