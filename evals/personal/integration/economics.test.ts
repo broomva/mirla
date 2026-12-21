@@ -205,6 +205,7 @@ const mkArm = (
 	verified: boolean,
 	inferences: number,
 	conditions = BASE_CONDITIONS,
+	usefulArtifacts = verified ? 1 : 0,
 ) =>
 	buildArmEconomicsReport({
 		strategy,
@@ -244,7 +245,7 @@ const mkArm = (
 		verifiedOutcome: {
 			verified,
 			grade: verified ? "passed" : "failed",
-			usefulArtifacts: verified ? 1 : 0,
+			usefulArtifacts,
 			artifactVersion: verified ? "v1" : null,
 			reason: verified ? "verified" : "budget",
 		},
@@ -596,6 +597,26 @@ describe("economics accounting and comparison invariants (service-free)", () => 
 		});
 		expect(pending.costs.totalCost).toBeNull();
 		expect(pending.recovery.reconciledCleanly).toBe(false);
+		for (const state of ["pool", "closed"] as const) {
+			const onlyPool = buildArmEconomicsReport({
+				strategy: "solo",
+				conditions: BASE_CONDITIONS,
+				rootTaskId: "task-root",
+				traces: [],
+				ledgerRows: [
+					makeLedgerRow({
+						operationId: "wrapper",
+						state,
+						spent: null,
+						held: state === "pool" ? 1 : 0,
+						released: state === "closed" ? 1 : 0,
+					}),
+				],
+				verifiedOutcome: pending.verifiedOutcome,
+			});
+			expect(onlyPool.costs.totalCost).toBeNull();
+			expect(onlyPool.recovery.reconciledCleanly).toBe(false);
+		}
 		const arms = {
 			solo: mkArm("solo", 4, true, 2),
 			temporary_worker: mkArm("temporary_worker", 3, true, 2),
@@ -627,7 +648,15 @@ describe("economics accounting and comparison invariants (service-free)", () => 
 		).toBe("helped");
 		expect(delta(mkArm("temporary_worker", 4, true, 2)).impact).toBe("neutral");
 		const cheap = arms.temporary_worker;
+		const fewer = delta(cheap, mkArm("solo", 8, true, 2, BASE_CONDITIONS, 2));
+		expect(fewer.reasons).toContain("lower_cost_per_verified_outcome");
+		expect(fewer.impact).toBe("hurt");
+		expect(fewer.reasons).toContain("fewer_useful_artifacts");
 		for (const [candidate, regression] of [
+			[
+				{ ...cheap, toolFailures: { ...cheap.toolFailures, policyDenials: 1 } },
+				"extra_policy_denials",
+			],
 			[
 				mkArm("temporary_worker", 3, true, 5),
 				"coordination_inference_overhead",
@@ -944,7 +973,9 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			});
 
 			expect(report.verifiedOutcome.verified).toBe(true);
-			expect(report.toolFailures.totalFailures).toBeGreaterThanOrEqual(1);
+			expect(report.toolFailures.totalFailures).toBe(
+				report.toolFailures.failed,
+			);
 			expect(report.toolFailures.policyDenials).toBeGreaterThanOrEqual(1);
 			expect(report.duplicateWork.duplicateToolCalls).toBeGreaterThanOrEqual(1);
 			expect(report.duplicateWork.duplicateReads).toBeGreaterThanOrEqual(1);

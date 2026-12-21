@@ -717,7 +717,9 @@ export function buildArmEconomicsReport(
 	).length;
 	if (
 		missingDetails > additionalRows ||
-		!ledgerRows.some((row) => row.resource === conditions.resource)
+		!ledgerRows.some(
+			(row) => row.resource === conditions.resource && !isPoolState(row.state),
+		)
 	)
 		primaryBucket.status = "unknown";
 	for (const missingOpId of missingInLedger) {
@@ -816,6 +818,7 @@ export function buildArmEconomicsReport(
 		primaryBucket.knownSettledCost + primaryBucket.held <= conditions.budget;
 
 	const reconciledCleanly =
+		traces.length > 0 &&
 		incompleteTurns.length === 0 &&
 		traceSinkFailures === 0 &&
 		missingInTraces.length === 0 &&
@@ -874,7 +877,8 @@ export function buildArmEconomicsReport(
 			deliveryCalls,
 			succeeded: toolSucceeded,
 			failed: toolFailed,
-			totalFailures: toolFailed + policyDenials,
+			// A dispatch guard can record both a policy denial and a failed call.
+			totalFailures: toolFailed,
 			deferred: toolDeferred,
 			denied: toolDenied,
 			approvalRequired: toolApprovalRequired,
@@ -1047,6 +1051,19 @@ function computeDelta(
 	);
 	compare(duplicateWorkDelta, "extra_duplicate_work", "less_duplicate_work");
 	compare(toolFailureDelta, "extra_tool_failures", "fewer_tool_failures");
+	compare(
+		arm.toolFailures.policyDenials - solo.toolFailures.policyDenials,
+		"extra_policy_denials",
+		"fewer_policy_denials",
+	);
+	if (solo.verifiedOutcome.verified && arm.verifiedOutcome.verified) {
+		compare(
+			solo.verifiedOutcome.usefulArtifacts -
+				arm.verifiedOutcome.usefulArtifacts,
+			"fewer_useful_artifacts",
+			"more_useful_artifacts",
+		);
+	}
 
 	let impact: StrategyDelta["impact"] = "neutral";
 	if (gaps.length) impact = "pending";
