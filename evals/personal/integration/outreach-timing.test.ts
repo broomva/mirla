@@ -23,6 +23,60 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)("A38 supervised timing", () => {
 		for (const row of rows) {
 			const { trial, report } = row;
 			expect(row.conditionVerified).toBe(true);
+			if (trial === "shortLate") {
+				for (const fault of [
+					"crash",
+					"unavailable",
+					"failure",
+					"quiet",
+					"missingDeadline",
+				] as const)
+					expect(gradeOutreachTiming(fault, report)).toMatchObject({
+						conditionVerified: false,
+						correct: null,
+						noticeCorrect: null,
+					});
+			}
+			if (report.timingProof) {
+				for (const patch of [
+					{ version: 99 },
+					{ allowed: !report.timingProof.allowed },
+					{ seen: 999 },
+					{ minutesLeft: 999 },
+				]) {
+					expect(
+						gradeOutreachTiming(trial, {
+							...report,
+							timingProof: { ...report.timingProof, ...patch },
+						}),
+					).toMatchObject({
+						conditionVerified: false,
+						correct: null,
+						noticeCorrect: null,
+					});
+				}
+			}
+			if (trial === "failure" || trial === "unavailable" || trial === "crash") {
+				const patch =
+					trial === "failure"
+						? { gate: "notified", accepted: true }
+						: trial === "unavailable"
+							? { held: 0, spent: 1 }
+							: { pids: report.pids.slice(0, 1) };
+				expect(
+					gradeOutreachTiming(trial, { ...report, ...patch }),
+				).toMatchObject({
+					conditionVerified: false,
+					correct: null,
+					noticeCorrect: null,
+				});
+			}
+			if (trial === "unavailable") {
+				expect(row.expectedNotice).toBeNull();
+				expect(
+					gradeOutreachTiming(trial, { ...report, accepted: true }),
+				).toMatchObject({ conditionVerified: false, noticeCorrect: null });
+			}
 			if (trial === "removed") {
 				expect(row.expectedNotice).toBe(false);
 				expect(

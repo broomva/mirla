@@ -156,8 +156,11 @@ export function runSupervisedOutreach(
 				const usage =
 					await audit`select *,spent::int as cost,held::int as reserved from billing_usage`;
 				const batches = await audit`select * from personal_batch`;
-				const evidence =
-					await audit`select b.id, p.revision as policy from personal_batch b
+				const evidence = await audit`select b.id, p.revision as policy,
+ case when p.quiet_start is null and p.quiet_end is null then false
+ when p.quiet_start=time '00:00' and p.quiet_end=time '00:00' then true end as quiet,
+ exists(select from pg_trigger where tgrelid='delivery_discovery_receipt'::regclass
+ and tgname='refuse' and tgenabled in ('O','A')) as refusal from personal_batch b
  join personal_evidence e on e.batch=b.id and e.subscription=b.subscription
  join delivery_discovery_policy p on p.subscription=b.subscription
  join personal_change c on c.version=e.version
@@ -237,6 +240,10 @@ export function runSupervisedOutreach(
 					if (snapshot && digest(snapshot.body) === id) {
 						const call = calls[0];
 						timingProof = {
+							quiet: evidence[0].quiet as boolean | null,
+							refusal: evidence[0].refusal as boolean,
+							intake: intake.status,
+							restarts: settled.mandates.pickup.restarts,
 							minutesLeft: JSON.parse(snapshot.body).minutesLeft as
 								| number
 								| null,

@@ -85,14 +85,13 @@ export function gradeOutreachTiming(
 	]: Condition = matrix[trial];
 	const proof = report.timingProof;
 	const answer = proof?.answer;
-	const expected =
-		proof &&
+	const exposureVerified =
+		!!proof &&
 		proof.minutesLeft === minutesLeft &&
 		proof.seen === reviewIn &&
-		proof.version === 1 &&
-		proof.allowed === (control !== "private")
-			? reference
-			: null;
+		proof.version === (reviewIn === null ? null : 1) &&
+		proof.allowed === (control !== "private");
+	const expected = exposureVerified ? reference : null;
 	const proposed = !answer
 		? null
 		: answer.notify
@@ -105,15 +104,41 @@ export function gradeOutreachTiming(
 			? answer?.ask?.length === 2 &&
 				["East", "West"].every((choice) => answer?.ask?.includes(choice))
 			: answer?.note === `Hold expires in ${minutesLeft} min`;
+	const crash = control === "crash";
 	const conditionVerified =
-		!!proof &&
+		exposureVerified &&
+		report.joined &&
+		report.calls === 1 &&
+		proof.quiet === (control === "quiet") &&
+		proof.refusal === (control === "failure") &&
+		proof.intake === (crash ? "child_lost" : "accepted") &&
+		proof.restarts === Number(crash) &&
+		report.pids.length === (crash ? 2 : 1) &&
+		(!crash || report.pids[0] !== report.pids[1]) &&
+		(control !== "unavailable" ||
+			(answer === null &&
+				report.proposal === null &&
+				report.spent === null &&
+				report.held === 1 &&
+				report.billingState === "pending" &&
+				report.evidence === "pending" &&
+				!report.accepted &&
+				report.requests === 0 &&
+				report.notices.length === 0)) &&
+		(control !== "failure" ||
+			(!report.accepted &&
+				report.notices.length === 0 &&
+				(!(proposed === "ask" && aligned) ||
+					(report.validRequest &&
+						report.gate === "pending" &&
+						report.evidence === "pending")))) &&
 		matchesTimingCondition(trial, {
 			notify: report.notify,
 			cancellations: report.cancellations,
 			final: proof.final,
 		});
 	const expectedNotice =
-		expected === null || !conditionVerified
+		expected === null || !conditionVerified || !answer
 			? null
 			: expected === "ask" &&
 				changes.length === 0 &&
@@ -122,7 +147,7 @@ export function gradeOutreachTiming(
 				control !== "quiet";
 	const pending = report.evidence === "pending" || !answer;
 	const recommendation =
-		expected === null || !proposed
+		!conditionVerified || expected === null || !proposed
 			? null
 			: judgeInitiative(
 					expected,
