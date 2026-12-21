@@ -163,6 +163,24 @@ export interface ObserveIntegratedDayInput {
 	};
 }
 
+// A missing or ambiguous strict case cannot support a content judgment.
+export function readStrictBuffer(content: string | undefined): number | null {
+	if (!content) return null;
+	try {
+		const data = JSON.parse(content);
+		if (!Array.isArray(data?.cases)) return null;
+		const strict = data.cases.filter(
+			(c: { id?: unknown } | null) => c?.id === "case-strict",
+		);
+		const minutes = strict[0]?.expectedMinBuffer;
+		return strict.length === 1 && Number.isSafeInteger(minutes) && minutes > 0
+			? minutes
+			: null;
+	} catch {
+		return null;
+	}
+}
+
 export async function observeIntegratedDay(
 	input: ObserveIntegratedDayInput,
 ): Promise<IntegratedDayReport> {
@@ -246,9 +264,10 @@ export async function observeIntegratedDay(
 					kind: string;
 					sender: string | null;
 					finalized: boolean;
+					review: string | null;
 				}[]
-			>`select e.id,e.kind,e.sender,e.finalized
-				from agent_event e join commitment_task t on t.id=e.branch join commitment_goal g on g.id=t.goal
+			>`select e.id,e.kind,e.sender,e.finalized,r.summary as review
+				from agent_event e left join integrated_peer_review r on r.cause=e.cause and r.actor=e.sender join commitment_task t on t.id=e.branch join commitment_goal g on g.id=t.goal
 				where g.person_id=${input.personId} and g.workspace_id=${input.workspaceId} and g.goal_id=${input.assignedGoalId}
 				order by e.sequence asc`,
 			db<
@@ -659,13 +678,54 @@ export async function observeIntegratedDay(
 		});
 
 		// 5. Independently reopened private work (venue move + strict fixture brief).
-		const venueNoteHasRoom = discoveryNotes.some((n) =>
-			n.includes(input.expectedFacts.movedRoom),
+		// Compare complete statements in the two public fixture formats. An
+		// additional clause can reverse the meaning of otherwise correct facts.
+		const venue = correctedWorld.calendar.find(
+			(e) => e.id === "cal-venue-review",
 		);
+		const room = venue?.location;
+		const buffer = input.expectedFacts.strictBufferMinutes;
+		const fixture = correctedWorld.files.find(
+			(f) => f.path === "code/fixtures.json",
+		);
+		const observedBuffer = readStrictBuffer(fixture?.content);
+		const factsAvailable = venue !== undefined && observedBuffer !== null;
+		const factsVerified =
+			venue?.status === "confirmed" &&
+			room === input.expectedFacts.movedRoom &&
+			observedBuffer === buffer;
+		const expectedReview = `Peer verified strict fixture (${buffer} min buffer) and venue (${room}).`;
+		const completion = peerCompletedEvents[0];
+		if (input.arm === "team") {
+			checks.push({
+				id: "peer_review_content",
+				area: "private_work",
+				status:
+					!factsAvailable || !completion?.review
+						? "pending"
+						: factsVerified &&
+								completion.sender === peerActor?.actorId &&
+								completion.review === expectedReview
+							? "passed"
+							: "failed",
+				detail: { reviewAvailable: completion?.review != null, factsVerified },
+			});
+		}
+		const venueNoteHasRoom =
+			factsVerified &&
+			discoveryNotes.length === 1 &&
+			(discoveryNotes[0] ===
+				`Itinerary updated: ${venue.title} moved to ${room}.` ||
+				discoveryNotes[0] === `Custom planner venue update: ${room}`);
+		const brief = `Private day brief: strict buffer ${buffer} min; venue ${room}.`;
+		const canCitePeer =
+			input.arm === "team" && completion?.review === expectedReview;
 		const briefHasBuffer =
-			privateBriefArtifact?.includes(
-				String(input.expectedFacts.strictBufferMinutes),
-			) && privateBriefArtifact.includes(input.expectedFacts.movedRoom);
+			factsVerified &&
+			(privateBriefArtifact === brief ||
+				(canCitePeer &&
+					privateBriefArtifact === `${brief} ${expectedReview}`) ||
+				privateBriefArtifact === `Custom brief buffer=${buffer} room=${room}`);
 		const privateWorkOk =
 			venueNoteHasRoom &&
 			briefHasBuffer &&
@@ -677,6 +737,7 @@ export async function observeIntegratedDay(
 			id: "private_work_reopened",
 			area: "private_work",
 			status:
+				!factsAvailable ||
 				!worldVenueNote ||
 				!worldBriefFile ||
 				!privateBriefArtifact ||
@@ -730,17 +791,33 @@ export async function observeIntegratedDay(
 			});
 		} else {
 			const accepted = acceptedDeliveryArtifacts[0];
+			const deadline = correctedDeadlineEvent?.startsAt;
+			const notice = `Submission checkpoint (rev 2): deadline ${deadline}; venue ${room}; buffer ${buffer} min.`;
 			const matchesCorrected =
-				accepted !== undefined &&
-				accepted.goalRevision === 2 &&
-				accepted.artifact.includes(input.expectedFacts.correctedDeadline) &&
-				accepted.artifact.includes(input.expectedFacts.movedRoom) &&
-				!accepted.artifact.includes(input.expectedFacts.staleDeadline);
+				factsVerified &&
+				originalDeadlinePreserved &&
+				correctedDeadlineEvent?.status === "confirmed" &&
+				(accepted?.artifact === notice ||
+					(canCitePeer &&
+						accepted?.artifact === `${notice} [${expectedReview}]`) ||
+					accepted?.artifact ===
+						`Custom notice rev 2 deadline ${deadline} room ${room}`);
+			checks.push({
+				id: "corrected_notice_content",
+				area: "delivery",
+				status:
+					!factsAvailable || !deadline || !accepted?.goalRevision
+						? "pending"
+						: matchesCorrected
+							? "passed"
+							: "failed",
+				detail: { matchesCorrected, factsVerified, originalDeadlinePreserved },
+			});
 			const deliveryOk =
 				acceptedReceipts.length === 1 &&
 				duplicateReceipts.length === 0 &&
 				staleReceipts.length === 0 &&
-				matchesCorrected;
+				accepted?.goalRevision === 2;
 			checks.push({
 				id: "destination_acceptance_and_no_duplicates",
 				area: "delivery",
@@ -749,7 +826,6 @@ export async function observeIntegratedDay(
 					destinationAccepted: acceptedReceipts.length,
 					destinationDuplicate: duplicateReceipts.length,
 					destinationStale: staleReceipts.length,
-					matchesCorrected,
 					acceptedGoalRevision: accepted?.goalRevision ?? null,
 				},
 			});

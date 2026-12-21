@@ -306,6 +306,9 @@ export async function runIntegratedDay(
 		}
 		// Disposable test-only tables for SHA-256 authorized snapshots and child PID logging.
 		await db`create table integrated_snapshot(revision text primary key, body text not null)`;
+		// Evaluation-only evidence. The agent event carries the completion, not the planner text.
+		const evidenceDb = db;
+		await db`create table integrated_peer_review(cause uuid primary key references agent_event(id), actor uuid not null, summary text not null)`;
 		await db`create table integrated_child_log(id serial primary key, phase text not null, operation_id text not null, pid int not null, actor_id text)`;
 
 		// Build the deterministic evolving synthetic-day world (same seed for solo and team).
@@ -856,6 +859,8 @@ export async function runIntegratedDay(
 								};
 							}
 							peerDelegatedNote = decision.summary;
+							await evidenceDb`insert into integrated_peer_review(cause,actor,summary)
+ values(${cause},${obs.actor.agentId},${peerDelegatedNote})`;
 							const toolCall: Decision = {
 								kind: "call",
 								name: "agents.message",

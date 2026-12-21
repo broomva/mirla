@@ -3,7 +3,7 @@
 import type { SupervisorSnapshot } from "../../../apps/worker/supervisor";
 import type { TraceLedgerReconciliation } from "../../../packages/observability";
 
-export const INTEGRATED_DAY_GRADER_VERSION = "integrated-day.v1" as const;
+export const INTEGRATED_DAY_GRADER_VERSION = "integrated-day.v2" as const;
 
 export type IntegratedDayArm = "solo" | "team";
 

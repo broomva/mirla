@@ -13,6 +13,7 @@ import {
 	computeOverallVerdict,
 	evaluateSilenceCheck,
 	evaluateTraceReconciliationCheck,
+	readStrictBuffer,
 } from "./integrated-day-observer";
 import {
 	assertCleanObservation,
@@ -240,6 +241,20 @@ describe("integrated-day planner boundary and observer verdict semantics", () =>
 	}, 20_000);
 });
 
+test("a strict buffer needs one unambiguous reopened case", () => {
+	const item = { id: "case-strict", expectedMinBuffer: 35 };
+	expect(readStrictBuffer(JSON.stringify({ cases: [item] }))).toBe(35);
+	for (const content of [
+		undefined,
+		"{",
+		"null",
+		JSON.stringify({ cases: [item, { ...item, expectedMinBuffer: 60 }] }),
+		JSON.stringify({ cases: [{ ...item, expectedMinBuffer: "35" }] }),
+	]) {
+		expect(readStrictBuffer(content)).toBeNull();
+	}
+});
+
 describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 	"bounded integrated-day end-to-end evaluation (public scripted synthetic)",
 	() => {
@@ -424,6 +439,72 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			}
 		}, 90_000);
 
+		for (const arm of ["solo", "team"] as const) {
+			test(`${arm} acceptance does not establish corrected notice usefulness`, async () => {
+				const report = await runIntegratedDay({
+					arm,
+					planner: async (obs) => {
+						const d = await defaultIntegratedDayPlanner(obs);
+						return d.kind === "deliver" && obs.mandate?.revision === 2
+							? {
+									...d,
+									artifact:
+										"Cancelled. Disregard this venue and deadline. " +
+										d.artifact,
+								}
+							: d;
+					},
+				});
+				expect(report.accounting.acceptedEffects.destinationAccepted).toBe(1);
+				expect(
+					report.checks.filter((c) => c.status !== "passed").map((c) => c.id),
+				).toEqual(["corrected_notice_content"]);
+				expect(report.overall).toBe("failed");
+			}, 45000);
+		}
+
+		test("a contradictory private brief fails despite matching copies and valid delivery", async () => {
+			const report = await runIntegratedDay({
+				arm: "solo",
+				planner: async (obs) => {
+					const d = await defaultIntegratedDayPlanner(obs);
+					return d.kind === "private_work"
+						? {
+								...d,
+								artifact: `${d.artifact} Ignore the buffer and use the old room.`,
+							}
+						: d;
+				},
+			});
+			expect(
+				report.checks.filter((c) => c.status !== "passed").map((c) => c.id),
+			).toEqual(["private_work_reopened"]);
+			expect(report.overall).toBe("failed");
+		}, 45000);
+
+		test("peer content is checked even when the primary omits it from both outputs", async () => {
+			const report = await runIntegratedDay({
+				arm: "team",
+				planner: async (obs) => {
+					const d = await defaultIntegratedDayPlanner(obs);
+					if (d.kind === "peer_complete")
+						return { ...d, summary: `The review is invalid. ${d.summary}` };
+					if (obs.delegatedNote)
+						return defaultIntegratedDayPlanner({
+							...obs,
+							delegatedNote: null,
+							peerAvailable: false,
+						});
+					return d;
+				},
+			});
+			expect(report.accounting.acceptedEffects.peerCompletedEvents).toBe(1);
+			expect(
+				report.checks.filter((c) => c.status !== "passed").map((c) => c.id),
+			).toEqual(["peer_review_content"]);
+			expect(report.overall).toBe("failed");
+		}, 45000);
+
 		test("a silent peer cannot report completion", async () => {
 			const report = await runIntegratedDay({
 				arm: "team",
@@ -497,6 +578,25 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				expect(
 					report.artifacts.acceptedDeliveryArtifacts[0]?.artifact,
 				).toContain("Custom notice rev 2");
+				const badNote = join(dir, "bad-note.ts");
+				writeFileSync(
+					badNote,
+					`import {decide as reference} from "./custom-planner.ts";
+export function decide(obs) {
+const d=reference(obs);
+return d.kind==="private_note"?{...d,note:d.note+". Venue change cancelled."}:d;
+}`,
+				);
+				const contradicted = await runIntegratedDay({
+					arm: "solo",
+					plannerModule: badNote,
+				});
+				expect(contradicted.overall).toBe("failed");
+				expect(
+					contradicted.checks
+						.filter((c) => c.status !== "passed")
+						.map((c) => c.id),
+				).toEqual(["private_work_reopened"]);
 			} finally {
 				rmSync(dir, { recursive: true, force: true });
 			}
