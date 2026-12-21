@@ -525,6 +525,53 @@ describe("economics accounting and comparison invariants (service-free)", () => 
 			persistent_specialist: mkArm("persistent_specialist", 5, true, 2),
 			shared_context: mkArm("shared_context", 4, true, 2),
 		};
+		const delta = (
+			temporary_worker = arms.temporary_worker,
+			solo = arms.solo,
+		) =>
+			compareEconomicsArms({ ...arms, solo, temporary_worker }).deltas
+				.temporary_worker;
+		const ceiling = BASE_CONDITIONS.budget;
+		const over = mkArm("temporary_worker", ceiling + 1, true, 2);
+		const invalidSolo = mkArm("solo", ceiling + 1, false, 2);
+		expect(delta(over, mkArm("solo", 4, false, 2)).impact).toBe("hurt");
+		expect(delta(arms.temporary_worker, invalidSolo).impact).toBe("pending");
+		expect(delta(over, invalidSolo).reasons).toEqual(
+			expect.arrayContaining([
+				"solo_budget_exceeded",
+				"strategy_budget_exceeded",
+			]),
+		);
+		expect(
+			delta(
+				mkArm("temporary_worker", ceiling, true, 2),
+				mkArm("solo", ceiling, false, 2),
+			).impact,
+		).toBe("helped");
+		expect(delta(mkArm("temporary_worker", 4, true, 2)).impact).toBe("neutral");
+		const cheap = arms.temporary_worker;
+		for (const [candidate, regression] of [
+			[
+				mkArm("temporary_worker", 3, true, 5),
+				"coordination_inference_overhead",
+			],
+			[
+				{ ...cheap, toolFailures: { ...cheap.toolFailures, totalFailures: 1 } },
+				"extra_tool_failures",
+			],
+			[
+				{
+					...cheap,
+					duplicateWork: { ...cheap.duplicateWork, repeatedCalls: 1 },
+				},
+				"extra_duplicate_work",
+			],
+		] as const) {
+			const mixed = delta(candidate);
+			expect(mixed.impact).toBe("hurt");
+			expect(mixed.reasons).toContain(regression);
+			expect(mixed.reasons).toContain("lower_cost_per_verified_outcome");
+		}
 		expect(
 			compareEconomicsArms({ ...arms, solo: pending }).deltas.temporary_worker
 				.impact,

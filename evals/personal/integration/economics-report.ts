@@ -963,68 +963,62 @@ function computeDelta(
 	const toolFailureDelta =
 		arm.toolFailures.totalFailures - solo.toolFailures.totalFailures;
 
-	const reasons: string[] = [];
-	let impact: StrategyDelta["impact"] = "neutral";
-
+	const gains: string[] = [];
+	const regressions: string[] = [];
+	const gaps: string[] = [];
+	if (!solo.costs.withinCeiling) gaps.push("solo_budget_exceeded");
+	if (!arm.costs.withinCeiling) regressions.push("strategy_budget_exceeded");
 	if (
 		solo.verifiedOutcome.grade === "pending" ||
 		arm.verifiedOutcome.grade === "pending"
 	) {
-		impact = "pending";
-		reasons.push("missing_outcome_evidence");
+		gaps.push("missing_outcome_evidence");
 	} else if (solo.verifiedOutcome.verified && !arm.verifiedOutcome.verified) {
-		impact = "hurt";
-		reasons.push("regressed_verified_outcome");
-		if (!arm.costs.withinCeiling || arm.verifiedOutcome.reason === "budget") {
-			reasons.push("budget_exhaustion");
-		}
-	} else if (!solo.verifiedOutcome.verified && !arm.verifiedOutcome.verified) {
-		impact = "pending";
-		reasons.push("neither_arm_verified");
-	} else if (
+		regressions.push("regressed_verified_outcome");
+		if (arm.verifiedOutcome.reason === "budget")
+			regressions.push("budget_exhaustion");
+	} else if (!arm.verifiedOutcome.verified) {
+		gaps.push("neither_arm_verified");
+	} else if (!solo.verifiedOutcome.verified) {
+		gains.push("improved_verified_outcome");
+	}
+	if (
+		costDelta === null ||
 		solo.costs.status === "unknown" ||
 		arm.costs.status === "unknown"
 	) {
-		impact = "pending";
-		reasons.push("unknown_cost_prevents_efficiency_claim");
-	} else if (
-		!solo.recovery.reconciledCleanly ||
-		!arm.recovery.reconciledCleanly
-	) {
-		impact = "pending";
-		reasons.push("incomplete_reconciliation");
-	} else if (!solo.verifiedOutcome.verified && arm.verifiedOutcome.verified) {
-		impact = "helped";
-		reasons.push("improved_verified_outcome");
-	} else if (
-		costPerVerifiedOutcomeDelta !== null &&
-		costPerVerifiedOutcomeDelta > 0
-	) {
-		impact = "hurt";
-		reasons.push("higher_cost_per_verified_outcome");
-	} else if (
-		costPerVerifiedOutcomeDelta !== null &&
-		costPerVerifiedOutcomeDelta < 0
-	) {
-		impact = "helped";
-		reasons.push("lower_cost_per_verified_outcome");
-	} else {
-		// Equal verified outcomes and equal cost per verified outcome: inspect secondary regressions.
-		if (toolFailureDelta > 0 || duplicateWorkDelta > 0 || inferenceDelta > 0) {
-			impact = "hurt";
-		} else if (
-			toolFailureDelta < 0 ||
-			duplicateWorkDelta < 0 ||
-			inferenceDelta < 0
-		) {
-			impact = "helped";
-		}
+		gaps.push("unknown_cost_prevents_efficiency_claim");
+	}
+	if (!solo.recovery.reconciledCleanly || !arm.recovery.reconciledCleanly) {
+		gaps.push("incomplete_reconciliation");
 	}
 
-	if (inferenceDelta > 0) reasons.push("coordination_inference_overhead");
-	if (duplicateWorkDelta > 0) reasons.push("extra_duplicate_work");
-	if (toolFailureDelta > 0) reasons.push("extra_tool_failures");
-	if (reasons.length === 0) reasons.push("matched_solo_economics");
+	// Record every direction independently. Summed turn times are descriptive only.
+	function compare(delta: number | null, higher: string, lower: string) {
+		if (delta === null) return;
+		if (delta > 0) regressions.push(higher);
+		if (delta < 0) gains.push(lower);
+	}
+	compare(costDelta, "higher_total_cost", "lower_total_cost");
+	compare(
+		costPerVerifiedOutcomeDelta,
+		"higher_cost_per_verified_outcome",
+		"lower_cost_per_verified_outcome",
+	);
+	compare(
+		inferenceDelta,
+		"coordination_inference_overhead",
+		"fewer_inferences",
+	);
+	compare(duplicateWorkDelta, "extra_duplicate_work", "less_duplicate_work");
+	compare(toolFailureDelta, "extra_tool_failures", "fewer_tool_failures");
+
+	let impact: StrategyDelta["impact"] = "neutral";
+	if (gaps.length) impact = "pending";
+	else if (regressions.length) impact = "hurt";
+	else if (gains.length) impact = "helped";
+	const reasons = [...gaps, ...regressions, ...gains];
+	if (!reasons.length) reasons.push("matched_solo_economics");
 
 	return {
 		strategy,
