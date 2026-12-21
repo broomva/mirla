@@ -742,7 +742,20 @@ describe("economics accounting and comparison invariants (service-free)", () => 
 		expect(fewer.reasons).toContain("lower_cost_per_verified_outcome");
 		expect(fewer.impact).toBe("hurt");
 		expect(fewer.reasons).toContain("fewer_useful_artifacts");
+		const improved = delta(cheap, {
+			...arms.solo,
+			toolFailures: { ...arms.solo.toolFailures, malformedDecisions: 1 },
+		});
+		expect(improved.impact).toBe("helped");
+		expect(improved.reasons).toContain("fewer_malformed_decisions");
 		for (const [candidate, regression] of [
+			[
+				{
+					...cheap,
+					toolFailures: { ...cheap.toolFailures, malformedDecisions: 1 },
+				},
+				"extra_malformed_decisions",
+			],
 			[
 				{ ...cheap, toolFailures: { ...cheap.toolFailures, policyDenials: 1 } },
 				"extra_policy_denials",

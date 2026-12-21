@@ -1065,6 +1065,11 @@ function computeDelta(
 		"extra_policy_denials",
 		"fewer_policy_denials",
 	);
+	compare(
+		arm.toolFailures.malformedDecisions - solo.toolFailures.malformedDecisions,
+		"extra_malformed_decisions",
+		"fewer_malformed_decisions",
+	);
 	if (solo.verifiedOutcome.verified && arm.verifiedOutcome.verified) {
 		compare(
 			solo.verifiedOutcome.usefulArtifacts -
