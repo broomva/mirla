@@ -533,6 +533,16 @@ async function runStageTurn(params: TurnParams) {
 					calls++;
 					// Decode latest private tool feedback if a search or skill load just ran.
 					const latestFeedback = ctx.recent.at(-1);
+					// Predict local tool charges from the agent receipt, independently of billing.
+					if (pendingSearch || pendingSkill) {
+						assert(latestFeedback);
+						const { name, id } = JSON.parse(latestFeedback);
+						const capability = pendingSearch ? "memory.search" : "skills.load";
+						assert.equal(name, capability);
+						assert(typeof id === "string" && id.length > 0);
+						charges.push({ operationId: id, capability, spent: 1 });
+						spent++;
+					}
 					if (latestFeedback && pendingSearch) {
 						try {
 							const parsed = JSON.parse(latestFeedback) as {
@@ -759,24 +769,6 @@ async function runStageTurn(params: TurnParams) {
 		skills: skillsService,
 	}).dispatch(new AbortController().signal, "request");
 	assert.equal(dispatchResult.status, "waiting");
-
-	// Record any tool call charges executed by createAgent during this stage.
-	const existingIds = new Set(charges.map((c) => c.operationId));
-	const newEffects =
-		await db`select f.operation_id,f.capability,b.spent::float8 as spent
- from commitment_effect f join billing_usage b using(operation_id)
- where f.task=${task} order by f.operation_id`;
-	for (const row of newEffects) {
-		if (!existingIds.has(row.operation_id)) {
-			charges.push({
-				operationId: row.operation_id,
-				capability: row.capability,
-				spent: row.spent,
-			});
-			spent += row.spent;
-			existingIds.add(row.operation_id);
-		}
-	}
 
 	function observed(assertion: string) {
 		if (arm === "raw")
@@ -1104,11 +1096,13 @@ async function runArm(
 			"contradictory",
 			"Conflicting active assertions must surface as contradictory",
 		);
+		const conflictOp = `op-conflict-${crypto.randomUUID()}`;
+		charges.push({ operationId: conflictOp, capability: "reflect", spent: 1 });
 		const conflictBlocked = await withIdleTurn(async (turn) => {
 			const draftId = await skills.reflect(
 				turn,
 				{ kind: "instruction", subject: SCHEDULE_SUBJECT, required: [] },
-				`op-conflict-${crypto.randomUUID()}`,
+				conflictOp,
 			);
 			return draftId === null;
 		});
@@ -1485,6 +1479,12 @@ async function runArm(
 			skillSupportRevision = expA.revision;
 
 			await withIdleTurn(async (turn) => {
+				const sealedOp = `op-sealed-${crypto.randomUUID()}`;
+				charges.push({
+					operationId: sealedOp,
+					capability: "reflect",
+					spent: 1,
+				});
 				sealedExcluded =
 					(await skills.reflect(
 						turn,
@@ -1493,8 +1493,14 @@ async function runArm(
 							subject: "Sealed probe topic",
 							required: [],
 						},
-						`op-sealed-${crypto.randomUUID()}`,
+						sealedOp,
 					)) === null;
+				const graderOp = `op-grader-${crypto.randomUUID()}`;
+				charges.push({
+					operationId: graderOp,
+					capability: "reflect",
+					spent: 1,
+				});
 				graderExcluded =
 					(await skills.reflect(
 						turn,
@@ -1503,7 +1509,7 @@ async function runArm(
 							subject: "Grader answer topic",
 							required: [],
 						},
-						`op-grader-${crypto.randomUUID()}`,
+						graderOp,
 					)) === null;
 				unauthorizedCapabilityBlocked =
 					(await skills.reflect(

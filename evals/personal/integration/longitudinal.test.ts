@@ -237,6 +237,13 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				rollbackAffectedRuns: 1,
 				forgottenCascadeRemovedSkill: true,
 			});
+			// Reflection is charged independently, outside the planner stage.
+			expect(skills.stages.transfer_skill.spent).toBe(
+				skills.stages.transfer_skill.calls + 2,
+			);
+			expect(skills.stages.conflict_uncertainty.spent).toBe(
+				skills.stages.conflict_uncertainty.calls + 1,
+			);
 			expect(skills.processLoss.reopen.activeSkills).toBe(1);
 			expect(skills.processLoss.reopen.rejectedTopics).toBe(1);
 			expect(skills.postForgetReopen.activeSkills).toBe(0);

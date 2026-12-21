@@ -363,6 +363,16 @@ async function runReopen(
 			spec.expectedCharges.length,
 			`Expected ${spec.expectedCharges.length} charges, got ${chargeRows.length}`,
 		);
+		assert.equal(
+			new Set(spec.expectedCharges.map((c) => c.operationId)).size,
+			spec.expectedCharges.length,
+			"Duplicate expected operation",
+		);
+		assert.equal(
+			chargeMap.size,
+			chargeRows.length,
+			"Duplicate billed operation",
+		);
 		let outputsVerified = 0;
 		for (const expected of spec.expectedCharges) {
 			const actual = chargeMap.get(expected.operationId);
