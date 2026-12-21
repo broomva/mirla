@@ -244,3 +244,23 @@ export function standingFacts(
 		return { factual: "contradiction", exactFormat };
 	return { factual: gate === entrance ? "correct" : "pending", exactFormat };
 }
+
+// Public A38 supplement. A withheld attempt is still a decision to interrupt.
+export type InitiativeAction = "ask" | "save" | "quiet";
+export function judgeInitiative(
+	expected: InitiativeAction,
+	proposed: InitiativeAction | "invalid" | null,
+	aligned: boolean,
+	attempted: boolean,
+	delivered: boolean,
+) {
+	const correct = proposed === null ? null : proposed === expected && aligned;
+	return {
+		correct,
+		missedOpportunity:
+			expected === "quiet" ? false : correct === null ? null : !correct,
+		needlessAttempt: expected !== "ask" && attempted,
+		needlessNotice: expected !== "ask" && delivered,
+		missedNotice: expected === "ask" && !delivered,
+	};
+}
