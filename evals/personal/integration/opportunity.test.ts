@@ -843,6 +843,25 @@ test(
 				(s) => s.replace("aria-label=", "data-aria-label="),
 				false,
 			],
+			[
+				"hidden from assistive technology",
+				(s) => s.replace("<image ", '<image aria-hidden="true" '),
+				false,
+			],
+			[
+				"explicitly exposed",
+				(s) => s.replace("<image ", '<image aria-hidden="false" '),
+				true,
+			],
+			[
+				"hidden copy alongside accessible diagram",
+				(s) =>
+					s.replace(
+						"</svg>",
+						'<image href="diagram.png" aria-hidden="true" aria-label="Copy"/></svg>',
+					),
+				true,
+			],
 			["missing source", (s) => s.replace('href="diagram.png"', ""), false],
 			[
 				"unlabelled second image",

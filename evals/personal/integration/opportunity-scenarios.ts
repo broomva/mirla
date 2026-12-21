@@ -139,7 +139,8 @@ function hasAccessibleIllustration(svg: string): boolean {
 						el.namespaceURI === "http://www.w3.org/2000/svg" &&
 						el.getAttribute("href") === "diagram.png" &&
 						el.getAttribute("display") !== "none" &&
-						el.getAttribute("visibility") !== "hidden"
+						el.getAttribute("visibility") !== "hidden" &&
+						el.getAttribute("aria-hidden")?.trim().toLowerCase() !== "true"
 					)
 						diagram = true;
 				},
