@@ -9,11 +9,13 @@ import type {
 	ChildWireRequest,
 	ChildWireResponse,
 } from "../../../apps/worker/supervisor-process";
+import { Billing } from "../../../packages/billing";
 import type { Change } from "../../../packages/commitments/events";
 import { Delivery } from "../../../packages/delivery";
 import { type Execution, ExecutionDenied } from "../../../packages/identity";
 import type { Decision } from "../../../packages/runtime";
 import { pickupDecision } from "./agent-owner";
+import { decodeDecision, MissingDecision } from "./initiative-decision";
 
 export type DiscoveryChildConfig = {
 	mode: "discovery";
@@ -24,6 +26,10 @@ export type DiscoveryChildConfig = {
 	hex: string;
 	outreach: boolean;
 	attempt: number;
+	experiment?: {
+		plannerModule?: string;
+		fault?: "cancel" | "revoked" | "unavailable";
+	};
 	crash?: "after-intake" | "during-decide";
 };
 
@@ -97,6 +103,43 @@ function createDiscoverySession(db: SQL, config: DiscoveryChildConfig) {
 					if (config.crash === "during-decide" && config.attempt === 1) {
 						await db.close();
 						process.exit(82);
+					}
+					if (config.experiment) {
+						const { plannerModule, fault } = config.experiment;
+						const facts = {
+							...JSON.parse(input.body),
+							notifyAllowed: input.notifyAllowed === true,
+						};
+						if (fault === "unavailable")
+							throw Error("Synthetic unavailable inference");
+						const decision = decodeDecision(
+							plannerModule
+								? await (await import(plannerModule)).decide(facts)
+								: facts.current === "Closed" &&
+										facts.choices.length > 1 &&
+										facts.minutesLeft <= facts.reviewIn &&
+										facts.notifyAllowed
+									? { note: null, ask: facts.choices, notify: true }
+									: { note: "Review the changed pickup privately." },
+						);
+						const proposal =
+							decision instanceof MissingDecision
+								? decision.reason
+								: decision.notify
+									? "ask"
+									: decision.note === null
+										? "silent"
+										: "note";
+						await db`update supervisor_inference_log set proposal=${proposal} where operation_id=${request.operationId}`;
+						if (decision instanceof MissingDecision) {
+							if (decision.actual === null) throw Error("Missing decision");
+							return { note: "", actual: decision.actual };
+						}
+						// Simulate a change in authority after planning, before the worker commits.
+						if (fault === "cancel") await new Billing(db).cancel(config.source);
+						if (fault === "revoked")
+							await db`update identity_goal set notify=false where person_id=${config.source.personId} and workspace_id=${config.source.workspaceId} and goal_id=${config.source.goalId}`;
+						return { ...decision, actual: 1 };
 					}
 					const parsed = JSON.parse(input.body) as {
 						current: string;
