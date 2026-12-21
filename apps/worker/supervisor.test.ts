@@ -2268,3 +2268,62 @@ test("event observer failures cannot strand a dispatch or prevent shutdown", asy
 		await host.stop();
 	}
 });
+
+test("concurrent intake cannot use a session detached by an earlier loss", async () => {
+	const host = createSupervisor({ enabled: true, baseBackoffMs: 500 });
+	let reads = 0;
+	host.register({
+		id: "shared",
+		open: () => ({
+			async dispatch() {
+				return { status: "idle" };
+			},
+			async next() {
+				return [];
+			},
+			receive() {
+				reads++;
+				throw new SupervisorChildLostError("lost", "receive");
+			},
+		}),
+	});
+	await host.start();
+	try {
+		await host.waitFor((s) => s.active === 0 && s.dispatches === 1, 1000);
+		const replies = await Promise.all(
+			[1, 2].map((i) =>
+				host.receive("shared", signedChange(i), new Uint8Array()),
+			),
+		);
+		expect(reads).toBe(1);
+		expect(replies[1]).toMatchObject({ status: "ignored", reason: "backoff" });
+	} finally {
+		await host.stop();
+	}
+});
+
+test("concurrent stops observe one stopped event and reject later registration", async () => {
+	let stopped = 0;
+	const host = createSupervisor({
+		enabled: true,
+		onEvent(e) {
+			if (e.type === "stopped") stopped++;
+		},
+	});
+	await host.start();
+	const seen = await Promise.all(
+		[host.stop(), host.stop()].map(async (done) => {
+			await done;
+			return stopped;
+		}),
+	);
+	expect(seen).toEqual([1, 1]);
+	expect(() =>
+		host.register({
+			id: "late",
+			open() {
+				throw Error("unused");
+			},
+		}),
+	).toThrow("stopped");
+});

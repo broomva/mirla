@@ -866,6 +866,7 @@ export function createSupervisor(options: SupervisorOptions) {
 	}
 
 	function register(spec: SupervisorMandate) {
+		if (status === "stopped") throw Error("Supervisor stopped");
 		const id = validId(spec.id);
 		if (mandates.has(id)) throw Error(`Duplicate mandate: ${id}`);
 		const entry: InternalMandate = {
@@ -941,6 +942,8 @@ export function createSupervisor(options: SupervisorOptions) {
 				activeSession = session;
 				if (m.shutdown || isTerminal(m))
 					return { status: "ignored", reason: m.state, wakes: [], gaps: [] };
+				if (m.session !== session || stateOf(m) === "backoff")
+					return { status: "ignored", reason: "backoff", wakes: [], gaps: [] };
 				if (!session.receive)
 					throw Error(`Mandate ${mandateId} has no signed event receiver`);
 				const accepted = await session.receive(change, signature);
@@ -1174,34 +1177,36 @@ export function createSupervisor(options: SupervisorOptions) {
 	async function stop(): Promise<SupervisorSnapshot> {
 		if (!enabled) return snapshot();
 		if (stopPromise) {
-			await boundedShutdown(
-				Promise.all([...mandates.values()].map((m) => m.shutdown)),
-			);
+			await stopPromise;
 			return snapshot();
 		}
-		stopPromise = (async () => {
-			if (status === "stopped") return snapshot();
-			status = "stopped";
-			if (durationTimer) {
-				clearTimeout(durationTimer);
-				durationTimer = null;
-			}
-			if (wakeTimer) {
-				clearTimeout(wakeTimer);
-				wakeTimer = null;
-			}
-			rootController?.abort(Error("Supervisor stopped"));
-			nudge();
-			await boundedShutdown(
-				Promise.all(
-					[...mandates.values()].map((m) => shutdownMandate(m, "stopped")),
-				),
-			);
-			if (loopPromise) await loopPromise.catch(() => {});
-			emit({ type: "stopped" });
-			return snapshot();
-		})();
+		status = "stopped";
+		// Publish the shared completion before any abort hook can reenter stop().
+		const completion = Promise.withResolvers<SupervisorSnapshot>();
+		stopPromise = completion.promise;
+		void finishStop().then(completion.resolve, completion.reject);
 		return stopPromise;
+	}
+
+	async function finishStop() {
+		if (durationTimer) {
+			clearTimeout(durationTimer);
+			durationTimer = null;
+		}
+		if (wakeTimer) {
+			clearTimeout(wakeTimer);
+			wakeTimer = null;
+		}
+		rootController?.abort(Error("Supervisor stopped"));
+		nudge();
+		await boundedShutdown(
+			Promise.all(
+				[...mandates.values()].map((m) => shutdownMandate(m, "stopped")),
+			),
+		);
+		if (loopPromise) await loopPromise.catch(() => {});
+		emit({ type: "stopped" });
+		return snapshot();
 	}
 
 	return {
