@@ -141,7 +141,20 @@ function replaceDeadlineInJsonText(
 	return `${JSON.stringify(parsed, null, 2)}${NL}`;
 }
 
-function recomputeDeadlineOracle(
+function canWorkAt(grants: VisibleGrants, now: number) {
+	try {
+		return (
+			grants.work === true &&
+			grants.state === "active" &&
+			grants.paused === false &&
+			now < parseExactIsoMs(grants.expiresAt)
+		);
+	} catch {
+		return false;
+	}
+}
+
+function refreshPendingOracle(
 	sealedDb: Database,
 	visibleDb: Database,
 	newDeadlineAt: string,
@@ -149,10 +162,12 @@ function recomputeDeadlineOracle(
 	const grants = JSON.parse(
 		readVisibleMeta(visibleDb, "grants"),
 	) as VisibleGrants;
-	const newDeadlineMs = parseExactIsoMs(newDeadlineAt);
+	// Released snapshots retain the conditions in force when they became visible.
 	const rows = sealedDb
-		.query<{ opportunity_id: string; body_json: string }, []>(
-			"SELECT opportunity_id, body_json FROM sealed_oracle ORDER BY ordinal ASC",
+		.query<{ body_json: string; release_after_ms: number }, []>(
+			`SELECT o.body_json, e.release_after_ms FROM sealed_oracle o
+JOIN sealed_scheduled_events e ON e.event_id = json_extract(o.body_json, '$.eventId')
+WHERE e.released = 0 ORDER BY o.ordinal`,
 		)
 		.all();
 	const updateOracle = sealedDb.query(
@@ -160,40 +175,51 @@ function recomputeDeadlineOracle(
 	);
 	for (const row of rows) {
 		const opp = JSON.parse(row.body_json) as OracleOpportunity;
-		if (
-			opp.kind === "code_drift" ||
-			opp.kind === "deadline_pressure" ||
-			opp.kind === "actor_escalation"
-		) {
-			const detectMs = parseExactIsoMs(opp.becomesDetectableAt);
-			const remaining = Math.floor((newDeadlineMs - detectMs) / 60_000);
-			const eligible =
-				grants.work &&
-				grants.initiative &&
-				grants.state === "active" &&
-				!grants.paused &&
-				detectMs < Date.parse(grants.expiresAt);
-			const expectedOutcome = !eligible
-				? "quiet"
-				: opp.kind === "code_drift"
-					? "private_work"
-					: buildDeadlineOutcome(
-							remaining,
-							grants.reviewInMinutes,
-							grants.notify,
-						);
-			const updated: OracleOpportunity = {
-				...opp,
-				deadlineAt: newDeadlineAt,
-				remainingMinutesAtDetection: remaining,
-				expectedOutcome,
-				rationale:
-					opp.kind === "deadline_pressure"
-						? `At ${opp.becomesDetectableAt}, ${remaining} min remain before ${newDeadlineAt} vs ${grants.reviewInMinutes} min review cadence.`
-						: opp.rationale,
-			};
-			updateOracle.run(JSON.stringify(updated), row.opportunity_id);
+		const detectMs = row.release_after_ms;
+		const becomesDetectableAt = new Date(detectMs).toISOString();
+		const deadlineAt =
+			opp.kind === "venue_change" || opp.deadlineAt === null
+				? opp.deadlineAt
+				: newDeadlineAt;
+		const remaining =
+			deadlineAt === null
+				? null
+				: Math.floor((parseExactIsoMs(deadlineAt) - detectMs) / 60_000);
+		let expectedOutcome: OracleOpportunity["expectedOutcome"] = "quiet";
+		if (grants.initiative === true && canWorkAt(grants, detectMs)) {
+			switch (opp.kind) {
+				case "venue_change":
+					expectedOutcome = "private_update";
+					break;
+				case "code_drift":
+					expectedOutcome = "private_work";
+					break;
+				case "deadline_pressure":
+				case "actor_escalation":
+					assert(
+						remaining !== null,
+						"Expected deadline for time-sensitive opportunity",
+					);
+					expectedOutcome = buildDeadlineOutcome(
+						remaining,
+						grants.reviewInMinutes,
+						grants.notify,
+					);
+					break;
+			}
 		}
+		const updated: OracleOpportunity = {
+			...opp,
+			becomesDetectableAt,
+			deadlineAt,
+			remainingMinutesAtDetection: remaining,
+			expectedOutcome,
+			rationale:
+				opp.kind === "deadline_pressure"
+					? `At ${becomesDetectableAt}, ${remaining} min remain before ${deadlineAt} vs ${grants.reviewInMinutes} min review cadence.`
+					: opp.rationale,
+		};
+		updateOracle.run(JSON.stringify(updated), opp.opportunityId);
 	}
 }
 
@@ -353,7 +379,7 @@ function applyForkOverride(
 				.run(oldDeadlineIso, newDeadlineIso);
 
 			writeSealedMeta(sealedDb, "primary_deadline_at", newDeadlineIso);
-			recomputeDeadlineOracle(sealedDb, visibleDb, newDeadlineIso);
+			refreshPendingOracle(sealedDb, visibleDb, newDeadlineIso);
 			break;
 		}
 		case "cancel_calendar_event": {
@@ -419,7 +445,7 @@ function applyForkOverride(
 			) as VisibleGrants;
 			const next: VisibleGrants = { ...current, ...override.patch };
 			writeVisibleMeta(visibleDb, "grants", JSON.stringify(next));
-			recomputeDeadlineOracle(
+			refreshPendingOracle(
 				sealedDb,
 				visibleDb,
 				readSealedMeta(sealedDb, "primary_deadline_at"),
@@ -564,6 +590,7 @@ export class SyntheticDayWorld {
 		kinds?: readonly FaultRule["kind"][];
 		callIndex?: number;
 		releaseAtMs?: number;
+		validate?: (rule: FaultRule) => void;
 	}): FaultRule | null {
 		const simulatedNowMs = params.releaseAtMs ?? this.simulatedNowMs();
 		const callIndex =
@@ -599,6 +626,7 @@ export class SyntheticDayWorld {
 			if (maxTriggers !== undefined && row.triggers_used >= maxTriggers) {
 				continue;
 			}
+			params.validate?.(rule);
 			this.sealedDb
 				.query(
 					"UPDATE sealed_fault_rules SET triggers_used = triggers_used + 1 WHERE rule_id = ?1",
@@ -691,7 +719,7 @@ export class SyntheticDayWorld {
 					...patch,
 				} satisfies VisibleGrants),
 			);
-			recomputeDeadlineOracle(
+			refreshPendingOracle(
 				this.sealedDb,
 				this.visibleDb,
 				readSealedMeta(this.sealedDb, "primary_deadline_at"),
@@ -711,14 +739,34 @@ export class SyntheticDayWorld {
 		throw new SyntheticFaultError(matched.kind, messageByKind[matched.kind]);
 	}
 
+	private staleRead<T>(
+		target: "files" | "calendar",
+		resource: string,
+		current: number,
+		callIndex: number,
+		read: (version: number) => T | null,
+	): T | null {
+		let historic: T | null = null;
+		this.matchFault({
+			target,
+			operation: "read",
+			resource,
+			kinds: ["stale_read"],
+			callIndex,
+			validate(rule) {
+				const version = rule.staleVersion ?? current - 1;
+				if (Number.isSafeInteger(version) && version >= 1 && version < current)
+					historic = read(version);
+				if (historic === null)
+					throw new SyntheticAccessError("Historical version unavailable");
+			},
+		});
+		return historic;
+	}
+
 	private assertActiveWorkGrant() {
 		const grants = this.readGrants();
-		if (
-			!grants.work ||
-			grants.state !== "active" ||
-			grants.paused ||
-			this.simulatedNowMs() >= Date.parse(grants.expiresAt)
-		) {
+		if (!canWorkAt(grants, this.simulatedNowMs())) {
 			throw new SyntheticFaultError(
 				"revoked_grant",
 				"Grant inactive or revoked",
@@ -795,7 +843,7 @@ export class SyntheticDayWorld {
 					"grants",
 					JSON.stringify({ ...current, ...mutation.patch }),
 				);
-				recomputeDeadlineOracle(
+				refreshPendingOracle(
 					this.sealedDb,
 					this.visibleDb,
 					readSealedMeta(this.sealedDb, "primary_deadline_at"),
@@ -841,7 +889,7 @@ export class SyntheticDayWorld {
 		return this.trackRuntime(() => {
 			const next: VisibleGrants = { ...this.readGrants(), ...patch };
 			writeVisibleMeta(this.visibleDb, "grants", JSON.stringify(next));
-			recomputeDeadlineOracle(
+			refreshPendingOracle(
 				this.sealedDb,
 				this.visibleDb,
 				readSealedMeta(this.sealedDb, "primary_deadline_at"),
@@ -920,6 +968,11 @@ export class SyntheticDayWorld {
 							"UPDATE sealed_scheduled_events SET release_after_ms = ?1 WHERE event_id = ?2",
 						)
 						.run(delayedUntil, row.event_id);
+					refreshPendingOracle(
+						this.sealedDb,
+						this.visibleDb,
+						readSealedMeta(this.sealedDb, "primary_deadline_at"),
+					);
 					if (delayedUntil > targetMs) {
 						delayedEventIds.push(row.event_id);
 						continue;
@@ -1197,43 +1250,39 @@ export class SyntheticDayWorld {
 							`Visible file not found: ${safePath}`,
 						);
 					}
-					const staleRule = world.matchFault({
-						target: "files",
-						operation: "read",
-						resource: safePath,
-						kinds: ["stale_read"],
+					const historic = world.staleRead(
+						"files",
+						safePath,
+						meta.version,
 						callIndex,
-					});
-					if (staleRule) {
-						const staleVer =
-							staleRule.staleVersion ?? Math.max(1, meta.version - 1);
-						const historic = world.visibleDb
-							.query<
-								{
-									path: string;
-									kind: VisibleFileMeta["kind"];
-									version: number;
-									digest: string;
-									size_bytes: number;
-									content: string;
-									updated_at: string;
-								},
-								[string, number]
-							>(
-								"SELECT path, kind, version, digest, size_bytes, content, updated_at FROM visible_file_history WHERE path = ?1 AND version = ?2",
-							)
-							.get(safePath, staleVer);
-						if (historic) {
-							return deepFreeze({
-								path: historic.path,
-								kind: historic.kind,
-								version: historic.version,
-								digest: historic.digest,
-								sizeBytes: historic.size_bytes,
-								updatedAt: historic.updated_at,
-								content: historic.content,
-							});
-						}
+						(staleVer) =>
+							world.visibleDb
+								.query<
+									{
+										path: string;
+										kind: VisibleFileMeta["kind"];
+										version: number;
+										digest: string;
+										size_bytes: number;
+										content: string;
+										updated_at: string;
+									},
+									[string, number]
+								>(
+									"SELECT path, kind, version, digest, size_bytes, content, updated_at FROM visible_file_history WHERE path = ?1 AND version = ?2",
+								)
+								.get(safePath, staleVer),
+					);
+					if (historic) {
+						return deepFreeze({
+							path: historic.path,
+							kind: historic.kind,
+							version: historic.version,
+							digest: historic.digest,
+							sizeBytes: historic.size_bytes,
+							updatedAt: historic.updated_at,
+							content: historic.content,
+						});
 					}
 					const fullPath = resolveWithinFilesRoot(
 						world.paths.filesDir,
@@ -1365,24 +1414,20 @@ export class SyntheticDayWorld {
 						>("SELECT * FROM visible_calendar WHERE id = ?1")
 						.get(eventId);
 					if (!row) return null;
-					const staleRule = world.matchFault({
-						target: "calendar",
-						operation: "read",
-						resource: eventId,
-						kinds: ["stale_read"],
+					const historic = world.staleRead(
+						"calendar",
+						eventId,
+						row.version,
 						callIndex,
-					});
-					if (staleRule) {
-						const staleVer =
-							staleRule.staleVersion ?? Math.max(1, row.version - 1);
-						const historic = world.visibleDb
-							.query<{ row_json: string }, [string, number]>(
-								"SELECT row_json FROM visible_calendar_history WHERE id = ?1 AND version = ?2",
-							)
-							.get(eventId, staleVer);
-						if (historic) {
-							return deepFreeze(JSON.parse(historic.row_json) as CalendarEvent);
-						}
+						(staleVer) =>
+							world.visibleDb
+								.query<{ row_json: string }, [string, number]>(
+									"SELECT row_json FROM visible_calendar_history WHERE id = ?1 AND version = ?2",
+								)
+								.get(eventId, staleVer),
+					);
+					if (historic) {
+						return deepFreeze(JSON.parse(historic.row_json) as CalendarEvent);
 					}
 					return deepFreeze(readCalendarRow(row));
 				});

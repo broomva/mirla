@@ -1237,3 +1237,105 @@ test("release faults use the event's delivery time for both jumps and small step
 		expect(run("jump", 1)).toEqual(stepped);
 	});
 });
+
+test("released expectations survive later grants and deadline forks", async () => {
+	await withSyntheticDayRoot(async (rootDir) => {
+		const world = createSyntheticDay({ rootDir, personKey: "alex", seed: 28 });
+		try {
+			world.advanceBy(300 * 60_000);
+			const history = world
+				.sealedSnapshot()
+				.oracle.filter((o) => o.eventId <= "evt-04");
+			world.updateGrants({ state: "revoked" });
+			const fork = forkSyntheticDay(world, {
+				branchId: "late",
+				overrides: [
+					{
+						kind: "deadline_change",
+						newDeadlineAt: "2026-12-15T15:00:00.000Z",
+					},
+				],
+			});
+			fork.close();
+			const oracle = observeSyntheticDay(fork.location).sealed.oracle;
+			expect(oracle.filter((o) => o.eventId <= "evt-04")).toEqual(history);
+			expect(oracle.find((o) => o.eventId === "evt-05")?.expectedOutcome).toBe(
+				"quiet",
+			);
+		} finally {
+			world.close();
+		}
+	});
+});
+
+test("venue work needs authority at actual release and keeps its own deadline", async () => {
+	await withSyntheticDayRoot(async (rootDir) => {
+		const world = createSyntheticDay({ rootDir, personKey: "alex", seed: 28 });
+		try {
+			const venue = () =>
+				world.sealedSnapshot().oracle.find((o) => o.kind === "venue_change");
+			const original = venue();
+			world.updateGrants({ paused: true });
+			expect(venue()?.expectedOutcome).toBe("quiet");
+			world.updateGrants({
+				paused: false,
+				expiresAt: "2026-12-15T10:30:00.000Z",
+			});
+			expect(venue()).toEqual(original);
+			world.addFault({
+				id: "venue-delay",
+				kind: "delayed_delivery",
+				target: "events",
+				eventId: "evt-02",
+				delayMs: 30 * 60_000,
+			});
+			world.advanceBy(150 * 60_000);
+			world.updateGrants({ expiresAt: "2026-12-16T12:00:00.000Z" });
+			expect(venue()).toMatchObject({
+				expectedOutcome: "quiet",
+				deadlineAt: original?.deadlineAt,
+				becomesDetectableAt: "2026-12-15T10:30:00.000Z",
+				remainingMinutesAtDetection: 180,
+			});
+		} finally {
+			world.close();
+		}
+	});
+});
+
+test("invalid expiry blocks writes and missing history cannot simulate a stale read", async () => {
+	await withSyntheticDayRoot(async (rootDir) => {
+		const world = createSyntheticDay({ rootDir, personKey: "alex", seed: 28 });
+		try {
+			const adapter = world.adapter();
+			world.updateGrants({ expiresAt: "invalid" });
+			await expect(
+				adapter.files.write("notes/day-plan.md", "unauthorized"),
+			).rejects.toMatchObject({ code: "revoked_grant" });
+			expect(
+				world
+					.sealedSnapshot()
+					.oracle.every((o) => o.expectedOutcome === "quiet"),
+			).toBe(true);
+			for (const target of ["files", "calendar"] as const) {
+				world.addFault({
+					id: `missing-${target}`,
+					kind: "stale_read",
+					target,
+					operation: "read",
+					staleVersion: 99,
+					maxTriggers: 1,
+				});
+			}
+			await expect(adapter.files.read("notes/day-plan.md")).rejects.toThrow(
+				"Historical version unavailable",
+			);
+			await expect(adapter.calendar.get("cal-venue-review")).rejects.toThrow(
+				"Historical version unavailable",
+			);
+			expect(world.sealedSnapshot().faultReceipts).toHaveLength(0);
+		} finally {
+			world.close();
+		}
+	});
+});
