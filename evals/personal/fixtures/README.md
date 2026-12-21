@@ -11,6 +11,8 @@ The [venue correction controls](../AGENTS.md#venue-correction-controls) compare 
 
 The [A38 initiative controls](../AGENTS.md#local-discovery-without-assigned-work-a38) use disposable PostgreSQL and synthetic pickup snapshots. Run `bun run check evals/personal/integration/discovery*.test.ts evals/personal/portfolio.test.ts`. A constant save can pass one location and fail its swap. Silence supplies no observable claim about the source. The [crossed calibration](../AGENTS.md#crossing-pickup-facts-with-identifiers) reuses each opaque identifier across different signed snapshots to check for memorized responses.
 
+The separate [matched initiative exercise](../AGENTS.md#matched-initiative-judgment) varies urgency, consequences, options and authority under the same closure. It reports proposals and reopened local results independently.
+
 ## Runner contract
 
 Provide the candidate with the request, clock, deadline, current versions and files from

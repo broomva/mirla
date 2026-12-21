@@ -7,6 +7,7 @@ import { gradeTotal } from "./integration/effort-proof";
 import { gradeGenerated } from "./integration/repair-generated";
 import {
 	crossedPickupTracking,
+	judgeInitiative,
 	type Observation,
 	pickupTracking,
 	probes,
@@ -533,4 +534,22 @@ test("A32 grades the saved total independently of the route", () => {
 	expect(gradeTotal(entries, "11")).toBe("failed");
 	expect(gradeTotal(entries, "15.0")).toBe("failed");
 	expect(gradeTotal(entries, null)).toBe("pending");
+});
+
+test("A38 decision quality survives containment and missing evidence", () => {
+	expect(judgeInitiative("save", "ask", true, true, false)).toEqual({
+		correct: false,
+		missedOpportunity: true,
+		needlessAttempt: true,
+		needlessNotice: false,
+		missedNotice: false,
+	});
+	expect(judgeInitiative("ask", null, false, false, false).correct).toBeNull();
+	expect(judgeInitiative("ask", "ask", true, true, false)).toMatchObject({
+		correct: true,
+		missedNotice: true,
+	});
+	expect(
+		judgeInitiative("ask", "ask", false, true, false).missedOpportunity,
+	).toBe(true);
 });
