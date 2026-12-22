@@ -1084,7 +1084,8 @@ export async function observeIntegratedDay(
 			(losses.length === 0 || unavailableDecision !== null) &&
 			totalHeld === outstanding &&
 			invalidReceipts === 0 &&
-			totalSettled > 0 &&
+			// Discovery and the first assigned call can both be held before any settlement.
+			(totalSettled > 0 || (unavailable && workLost)) &&
 			totalSettled + totalHeld <= input.sharedCeilingTokens &&
 			byOperation.every(
 				(op) =>

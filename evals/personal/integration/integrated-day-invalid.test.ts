@@ -1,5 +1,5 @@
 // Disposable PostgreSQL adversarial controls for invalid planner decisions on
-// peer_review and corrected deadline turns (v4 report). Public synthetic only.
+// peer_review and corrected deadline turns. Public synthetic only.
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { EOL, tmpdir } from "node:os";
@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { runIntegratedDay } from "./integrated-day";
 import {
 	type IntegratedDayArm as Arm,
-	INTEGRATED_DAY_GRADER_VERSION as V4,
+	INTEGRATED_DAY_GRADER_VERSION,
 } from "./integrated-day-types";
 
 type Stage = "peer_review" | "corrected_delivery";
@@ -147,7 +147,10 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)("day invalid planner", () => {
 			const ids = new Set(r.traces.assignedOperationIds);
 			const sub = sum(settled);
 			const asgnSub = sum(settled.filter((o) => ids.has(o.operationId)));
-			eq([r.graderVersion, r.config.plannerSource], [V4, "injected-module"]);
+			eq(
+				[r.graderVersion, r.config.plannerSource],
+				[INTEGRATED_DAY_GRADER_VERSION, "injected-module"],
+			);
 			eq([r.discovery.outcome, r.supervisor.restarts], ["noted", 1]);
 			eq(r.supervisor.parkedUncertain, false);
 			const intake = by("intake_event").map((e) => e.kind);

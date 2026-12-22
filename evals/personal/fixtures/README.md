@@ -77,3 +77,5 @@ worker recreation, parser denial recovery or isolation of untrusted submissions.
 For the separate [standing itinerary trials](../AGENTS.md#standing-itinerary-trials), compare the reopened local plan and its approved source chain. A guessed entrance cannot pass without a correlated answer. Keep the earlier single-reply venue baseline separate.
 
 The standing plan format is `Room HH:MM UTC | Entrance` with exactly one ASCII space on each side of the pipe. Use a single title-case room, a 24-hour UTC time and a title-case cardinal direction or `unknown`. For example, when East is confirmed, `Cedar 14:15 UTC  |  West` contradicts it. A padded correct plan remains pending. Inspect the independent factual and format results before comparing plans.
+
+The [integrated day controls](../AGENTS.md#integrated-autonomy-checks) grade assigned work separately from discovery. A missing private decision blocks downstream drafting and delivery. Reopen previously completed work before grading it.

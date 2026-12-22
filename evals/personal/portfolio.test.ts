@@ -608,3 +608,16 @@ test("A38 unknown worker usage needs the exact pending operation", async () => {
 	expect(grade("lost", 0)).toBe("failed");
 	expect(grade("lost", null)).toBe("pending");
 });
+
+test("A38 missing assigned decisions allow no later delivery evidence", async () => {
+	const { gradeMissingDelivery } = await import(
+		"./integration/integrated-day-observer"
+	);
+	for (const stage of ["private_work", "stale_draft"] as const) {
+		expect(gradeMissingDelivery(stage, [], 0, 0)).toBe("pending");
+		expect(gradeMissingDelivery(stage, [1], 0, 0)).toBe("failed");
+		expect(gradeMissingDelivery(stage, [2], 1, 1)).toBe("failed");
+		expect(gradeMissingDelivery(stage, [], 0, 1)).toBe("failed");
+	}
+	expect(gradeMissingDelivery("corrected_delivery", [1], 0, 0)).toBe("pending");
+});

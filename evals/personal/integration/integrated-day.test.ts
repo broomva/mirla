@@ -444,6 +444,35 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			}
 		}, 60_000);
 
+		test("independent discovery and first work losses leave two holds before any settlement", async () => {
+			const dir = mkdtempSync(join(tmpdir(), "mirla-intday-both-"));
+			try {
+				const plannerModule = join(dir, "missing.ts");
+				writeFileSync(
+					plannerModule,
+					"export function decide() { return null; }",
+				);
+				const report = await runIntegratedDay({ arm: "solo", plannerModule });
+				const { spend, acceptedEffects } = report.accounting;
+				expect(report.discovery.outcome).toBe("unavailable");
+				expect(spend.unavailableDecision?.stage).toBe("private_work");
+				expect(spend.byOperation.map((op) => op.capability).sort()).toEqual([
+					"compute",
+					"discovery",
+				]);
+				expect(
+					spend.byOperation.every((op) => op.held === 1 && op.spent === null),
+				).toBe(true);
+				expect(spend.totalHeld).toBe(2);
+				expect(spend.totalSettled).toBe(0);
+				expect(spend.totalCost).toBeNull();
+				expect(acceptedEffects.destinationAccepted).toBe(0);
+				expect(report.overall).toBe("pending");
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		}, 45_000);
+
 		for (const arm of ["solo", "team"] as const) {
 			test(`${arm} separates absent wake, deliberate quiet and unavailable inference`, async () => {
 				const dir = mkdtempSync(join(tmpdir(), "mirla-intday-discovery-"));
@@ -871,10 +900,13 @@ export function decide(obs) {
 						arm: "solo",
 						plannerModule: empty,
 					});
+					// The assigned decision requires a nonblank artifact. Discovery
+					// has its own note protocol and does not block assigned turns.
+					const expected = field === "artifact" ? "pending" : "failed";
 					expect(
 						omitted.checks.find((c) => c.id === "private_work_reopened"),
 					).toMatchObject({
-						status: "failed",
+						status: expected,
 						detail: { privateCopiesIntact: false },
 					});
 					if (field === "note") {
@@ -884,8 +916,17 @@ export function decide(obs) {
 							)?.detail.discoveryStates,
 						).toEqual(["pending"]);
 						expect(omitted.accounting.attemptedActions.discoveryCalls).toBe(1);
+					} else {
+						expect(omitted.accounting.spend.unavailableDecision?.stage).toBe(
+							"private_work",
+						);
+						expect(omitted.accounting.spend.totalHeld).toBe(1);
+						expect(omitted.accounting.spend.totalCost).toBeNull();
+						expect(omitted.accounting.acceptedEffects.destinationAccepted).toBe(
+							0,
+						);
 					}
-					expect(omitted.overall).toBe("failed");
+					expect(omitted.overall).toBe(expected);
 				}
 				const badNote = join(dir, "bad-note.ts");
 				writeFileSync(
