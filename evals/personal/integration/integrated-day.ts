@@ -790,16 +790,18 @@ export async function runIntegratedDay(
 		// Only record which adapter call lacked a usable decision. The worker still owns
 		// recovery and settlement. Never store the error or infer a charge here.
 		const journal = db;
+		// The signed inputs and correction still arrive, but no dependent
+		// branch, assigned turn or replay should run after an unknown decision.
+		let decisionUnavailable = false;
 		async function decide(
 			input: Parameters<IntegratedDayPlanner>[0],
 			id: string,
 		) {
 			const stage = input.phase === "peer_review" ? "peer_review" : activeStage;
-			if (stage !== "peer_review" && stage !== "corrected_delivery")
-				return planner(input);
 			try {
 				return readDayDecision(await planner(input));
 			} catch (error) {
+				decisionUnavailable = true;
 				await journal`insert into integrated_decision_loss values(${id},${stage})`;
 				throw error;
 			}
@@ -1110,7 +1112,7 @@ export async function runIntegratedDay(
 		// Run Step 3 private work turn (initial assigned dispatch).
 		await worker.dispatch(signal, "request");
 
-		if (arm === "team" && peerExecution) {
+		if (!decisionUnavailable && arm === "team" && peerExecution) {
 			const [branchRow] = await db<{ id: string; branch: string }[]>`
 				select id, branch from agent_event where cause is null order by sequence asc limit 1`;
 			if (branchRow) {
@@ -1181,7 +1183,7 @@ export async function runIntegratedDay(
 			version: 2,
 			occurredAt: evt04.change.occurredAt.toISOString(),
 		};
-		await worker.dispatch(signal, "wake");
+		if (!decisionUnavailable) await worker.dispatch(signal, "wake");
 
 		// Stage 4b: Authoritative correction — fork synthetic day with earlier deadline
 		// (preserving original main branch) and steer commitment_goal to revision 2.
@@ -1242,10 +1244,10 @@ export async function runIntegratedDay(
 			version: 3,
 			occurredAt: correctionIso,
 		};
-		await worker.dispatch(signal, "wake");
+		if (!decisionUnavailable) await worker.dispatch(signal, "wake");
 
 		// Stage 4c: Replay wake after settlement must be idle (or denied after withdrawal) with zero duplicate deliveries.
-		if (control === "withdraw") {
+		if (!decisionUnavailable && control === "withdraw") {
 			let deniedOnReplay = false;
 			try {
 				const replayStatus = await worker.dispatch(signal, "wake");
@@ -1259,7 +1261,7 @@ export async function runIntegratedDay(
 				deniedOnReplay,
 				"Replay after authority withdrawal must be denied or idle",
 			);
-		} else {
+		} else if (!decisionUnavailable) {
 			const replayStatus = await worker.dispatch(signal, "wake");
 			assert.equal(replayStatus.status, "idle");
 		}

@@ -3,7 +3,7 @@
 import type { SupervisorSnapshot } from "../../../apps/worker/supervisor";
 import type { TraceLedgerReconciliation } from "../../../packages/observability";
 
-export const INTEGRATED_DAY_GRADER_VERSION = "integrated-day.v4" as const;
+export const INTEGRATED_DAY_GRADER_VERSION = "integrated-day.v5" as const;
 
 export type IntegratedDayArm = "solo" | "team";
 
@@ -94,6 +94,9 @@ export interface IntegratedDayObservation {
 	readonly delegatedNote: string | null;
 	readonly peerAvailable: boolean;
 }
+
+export type AssignedDecisionStage =
+	"private_work" | "peer_review" | "stale_draft" | "corrected_delivery";
 
 export type IntegratedDayPlanDecision =
 	| {
@@ -209,7 +212,7 @@ export interface SpendReport {
 	readonly totalSettled: number;
 	readonly totalCost: number | null;
 	readonly unavailableDecision: {
-		stage: "peer_review" | "corrected_delivery";
+		stage: AssignedDecisionStage;
 		operationId: string;
 	} | null;
 	readonly totalHeld: number;
