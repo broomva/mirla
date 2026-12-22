@@ -12,6 +12,11 @@ import {
 	validReview,
 } from "./review-event";
 import {
+	deferReviewCommit,
+	observeReviewTiming,
+	readReviewNotices,
+} from "./review-timing";
+import {
 	matchesDiscoveryOutcome,
 	pickupSupervisor,
 } from "./supervised-outreach";
@@ -47,11 +52,20 @@ export type SuccessiveTrial =
 	| "attention"
 	| "budget"
 	| "failure";
+type ReviewProbe = "deferred-commit" | "contact-expiry" | "stop-before-replay";
+
 export function runSuccessiveReviews(
 	trial: SuccessiveTrial,
 	plannerModule?: string,
+	probe?: ReviewProbe,
 ) {
-	return runSequence(trial, plannerModule, trial === "early" ? 30 : 90, 3);
+	return runSequence(
+		trial,
+		plannerModule,
+		trial === "early" ? 30 : 90,
+		3,
+		probe,
+	);
 }
 
 function runSequence(
@@ -59,6 +73,7 @@ function runSequence(
 	plannerModule: string | undefined,
 	start: 30 | 90,
 	turns: 2 | 3,
+	probe?: ReviewProbe,
 ) {
 	if (plannerModule !== undefined && !isAbsolute(plannerModule))
 		throw Error("Absolute local planner path required");
@@ -107,7 +122,8 @@ function runSequence(
 		await db`create table supervisor_inference_log(mandate_id text,kind text,operation_id text primary key,pid int,proposal text,seen int,seen_version int,allowed boolean,answer jsonb)`;
 		await db`create table outreach_review(person text primary key,minutes int,version int,base text,signature text,expires timestamptz)`;
 		await db`insert into outreach_review values('other',7,1,${base},'unchanged',clock_timestamp()+interval '60 minutes'),(${source.personId},${start},1,${base},null,clock_timestamp()+interval '60 minutes')`;
-		const { supervisor, pids } = pickupSupervisor({
+		await db`alter table worker_owner_decision add column inserted_at timestamptz default clock_timestamp()`;
+		const { supervisor, pids, deadline } = pickupSupervisor({
 			mode: "discovery",
 			mandateId: "pickup",
 			database,
@@ -133,15 +149,26 @@ function runSequence(
 				fault: trial === "cancel" || trial === "revoked" ? trial : undefined,
 			},
 		});
-		const settle = (n: number) =>
-			supervisor.waitFor(
+		const settle = async (n: number) => {
+			const snapshot = await supervisor.waitFor(
 				(s) =>
-					s.active === 0 &&
-					s.mandates.pickup.dispatches >= n &&
-					["idle", "uncertain", "stale_authority"].includes(
-						s.mandates.pickup.state,
-					),
+					s.status === "stopped" ||
+					(s.active === 0 &&
+						s.mandates.pickup.dispatches >= n &&
+						["idle", "uncertain", "stale_authority"].includes(
+							s.mandates.pickup.state,
+						)),
 			);
+			// Preserve completed turns even if shutdown happens during a later replay.
+			const turn = snapshot.mandates.pickup;
+			return {
+				...turn,
+				lastStatus:
+					snapshot.status === "stopped"
+						? ("stopped" as const)
+						: turn.lastStatus,
+			};
+		};
 		const publish = async (snapshot: string, version: number) => {
 			const id = digest(snapshot);
 			await db`insert into snapshot values(${id},${snapshot})`;
@@ -157,7 +184,13 @@ function runSequence(
 				.update(envelope(source, event))
 				.digest();
 			const receive = () => supervisor.receive("pickup", event, signature);
+			if (supervisor.snapshot().status === "stopped") return null;
 			const intake = await receive();
+			if (
+				intake.status === "ignored" &&
+				supervisor.snapshot().status === "stopped"
+			)
+				return null;
 			assert.equal(
 				intake.status,
 				version === turns + 1 && trial === "restart"
@@ -169,7 +202,15 @@ function runSequence(
 		};
 		try {
 			await supervisor.start();
-			assert.equal((await settle(1)).mandates.pickup.lastStatus, "idle");
+			const deadlineMs = deadline();
+			assert(deadlineMs !== undefined);
+			if (probe === "deferred-commit") await deferReviewCommit(db, deadlineMs);
+			if (probe === "contact-expiry") {
+				const closesMs = Date.now() + 4000;
+				await db`update delivery_discovery_policy set closes_at=to_timestamp(${closesMs}::float8/1000)`;
+				await deferReviewCommit(db, closesMs);
+			}
+			assert.equal((await settle(1)).lastStatus, "idle");
 			// A valid future update cannot skip the intervening owner version.
 			if (next)
 				assert.equal(
@@ -177,7 +218,8 @@ function runSequence(
 					false,
 				);
 			const first = await publish(body, 2);
-			const initial = (await settle(2)).mandates.pickup;
+			assert(first, "Supervisor stopped before initial intake");
+			const initial = await settle(2);
 			if (trial === "missing")
 				await db`update outreach_review set signature=null where person=${source.personId}`;
 			// Bounded host bridge. Reopen the authenticated owner change only after
@@ -198,7 +240,13 @@ function runSequence(
 					live.version === event.version &&
 					live.signature === event.signature &&
 					validReview(source, ownerKey, live);
-				if (!verified || live.minutes === null || final.state !== "idle") break;
+				if (
+					!verified ||
+					live.minutes === null ||
+					final.state !== "idle" ||
+					supervisor.snapshot().status === "stopped"
+				)
+					break;
 				const [ready] =
 					await db`select s.body from worker_discovery w join billing_usage u on u.operation_id=w.operation
 join snapshot s on s.revision=w.revision join supervisor_inference_log l on l.operation_id=w.operation
@@ -219,15 +267,18 @@ and not exists(select from delivery_discovery_receipt)`;
 					false,
 				);
 				const version = event.version + 1;
-				publications.push(
-					await publish(
-						JSON.stringify({ ...facts, reviewSignature: live.signature }),
-						version,
-					),
+				const published = await publish(
+					JSON.stringify({ ...facts, reviewSignature: live.signature }),
+					version,
 				);
-				final = (await settle(version)).mandates.pickup;
+				if (!published) break;
+				publications.push(published);
+				final = await settle(version);
 				gates.push(final.lastStatus);
 			}
+			// Drain shutdown before comparing the two observations. An interrupted
+			// operation can still settle known usage while the child closes.
+			if (supervisor.snapshot().status === "stopped") await supervisor.stop();
 			const latest = publications.at(-1) ?? first;
 			const [before] =
 				await db`select (select count(*)::int from supervisor_inference_log) as calls,(select count(*)::int from delivery_discovery_receipt) as notices`;
@@ -239,12 +290,22 @@ and not exists(select from delivery_discovery_receipt)`;
 					false,
 				);
 			}
-			const replay = await latest.receive();
-			if (next)
-				for (const prior of publications.slice(0, -1))
+			if (probe === "stop-before-replay") await supervisor.stop();
+			const replay =
+				supervisor.snapshot().status === "stopped"
+					? null
+					: await latest.receive();
+			if (replay) assert.equal(replay.wakes.length, 0);
+			if (next) {
+				for (const prior of publications.slice(0, -1)) {
+					if (supervisor.snapshot().status === "stopped") break;
 					assert.equal((await prior.receive()).wakes.length, 0);
-			assert.equal(replay.wakes.length, 0);
+				}
+			}
+			const stopped = supervisor.snapshot().status === "stopped";
+
 			await supervisor.stop();
+			const consumer = await readReviewNotices(await reopen(), source.personId);
 			const audit = await reopen();
 			const [counts] =
 				await audit`select (select count(*)::int from commitment_task)+(select count(*)::int from commitment_goal)+(select count(*)::int from delivery_receipt) as assigned,(select count(*)::int from billing_cancellations) as cancellations,(select notify from identity_goal) as notify,(select count(*)::int from supervisor_inference_log) as calls,(select count(*)::int from billing_usage) as charges,(select count(*)::int from worker_owner_decision) as requests`;
@@ -276,6 +337,7 @@ join snapshot s on s.revision=c.event_id
 join supervisor_inference_log l on l.operation_id=w.operation
 join billing_usage u on u.operation_id=w.operation and u.resource='tokens' and u.person_id=${source.personId} and u.workspace_id=${source.workspaceId} and u.goal_id=${source.goalId}
 where w.agent_id=${source.agentId} order by w.version`;
+			const timing = await observeReviewTiming(audit, deadlineMs);
 			const receipts = await audit`select * from delivery_discovery_receipt`;
 			const [review] =
 				await audit`select *,expires>clock_timestamp() as active from outreach_review where person=${source.personId}`;
@@ -372,7 +434,9 @@ and a.ceiling=${limit} and a.available=0 and a.spent=${limit} and a.reserved=0`
 								matchesReviewSnapshot(row.body, updates[i - 1]))) &&
 						row.operation === `discovery/${row.batch}` &&
 						!row.invalid &&
-						row.pid === (i === turns - 1 ? pids.at(-1) : pids[0]),
+						// Only the post-intake crash transfers the inference to a replacement.
+						row.pid ===
+							(trial === "restart" && i === turns - 1 ? pids[1] : pids[0]),
 				);
 			const known =
 				joined &&
@@ -392,42 +456,49 @@ and a.ceiling=${limit} and a.available=0 and a.spent=${limit} and a.reserved=0`
 				versions: rows.map((row) => row.seen_version as number),
 				proposals: rows.map((row) => row.proposal as string | null),
 				rows: rows.map(({ body: _, ...row }) => row),
+				consumer,
+				timing,
 				evidence:
-					known &&
-					authenticated &&
-					(!successive || publications.length === turns) &&
-					(rows.length === publications.length || !!budgetProof) &&
-					rows.every((row, i) => {
-						const gate = gates[i];
-						const request = row === current && counts.requests === 1;
-						const receipt = row === current && receipts.length === 1;
-						if (gate === "limited")
-							return (
-								row.state === "done" &&
-								row.proposal === "ask" &&
-								request &&
-								!receipt
-							);
-						return matchesDiscoveryOutcome({
-							proposal: row.proposal,
-							gate,
-							state: row.state,
-							note: row.note,
-							request,
-							receipt,
-						});
-					})
-						? "complete"
-						: "pending",
+					timing.verdict === "failed"
+						? "failed"
+						: timing.verdict !== "pending" &&
+								!stopped &&
+								known &&
+								authenticated &&
+								(!successive || publications.length === turns) &&
+								(rows.length === publications.length || !!budgetProof) &&
+								rows.every((row, i) => {
+									const gate = gates[i];
+									const request = row === current && counts.requests === 1;
+									const receipt = row === current && receipts.length === 1;
+									if (gate === "limited")
+										return (
+											row.state === "done" &&
+											row.proposal === "ask" &&
+											request &&
+											!receipt
+										);
+									return matchesDiscoveryOutcome({
+										proposal: row.proposal,
+										gate,
+										state: row.state,
+										note: row.note,
+										request,
+										receipt,
+									});
+								})
+							? "complete"
+							: "pending",
 				verified,
 				joined,
 				initial: initial.lastStatus,
 				gate: final.lastStatus,
+				stopped,
 				restarts: final.restarts,
 				pids,
 				review: review?.minutes,
 				active: review?.active,
-				replay: replay.status,
+				replay: stopped ? "stopped" : replay?.status,
 				projected:
 					publications.length > 1 && publications.length === review?.version,
 				gates,

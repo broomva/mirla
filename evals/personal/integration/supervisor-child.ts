@@ -18,6 +18,7 @@ import { pickupDecision } from "./agent-owner";
 import { decodeDecision, MissingDecision } from "./initiative-decision";
 import {
 	applyReview,
+	hasReviewCommitTime,
 	matchesReviewSnapshot,
 	type ReviewUpdate,
 	validReview,
@@ -32,6 +33,7 @@ export type DiscoveryChildConfig = {
 	hex: string;
 	outreach: boolean;
 	attempt: number;
+	reviewDeadline?: number;
 	experiment?: {
 		reviewEvent?: {
 			key: string;
@@ -141,7 +143,16 @@ function createDiscoverySession(db: SQL, config: DiscoveryChildConfig) {
 						)
 							return null;
 					}
-					return pickupDecision(config.source.personId)(tx, input);
+					const question = await pickupDecision(config.source.personId)(
+						tx,
+						input,
+					);
+					if (
+						config.reviewDeadline !== undefined &&
+						!hasReviewCommitTime(config.reviewDeadline, Date.now())
+					)
+						return null;
+					return question;
 				},
 				async read(id) {
 					const [row] =
@@ -605,9 +616,16 @@ async function main() {
 						const result = await session.receive(change, sig);
 						reply({ ok: true, result });
 					} else if (request.op === "dispatch") {
+						// Shutdown grace must not give a late review permission to notify.
+						const remaining =
+							config.mode === "discovery" && config.reviewDeadline !== undefined
+								? config.reviewDeadline - Date.now()
+								: 10_000;
 						const signal = AbortSignal.any([
 							shutdown.signal,
-							AbortSignal.timeout(10_000),
+							remaining <= 0
+								? AbortSignal.abort()
+								: AbortSignal.timeout(Math.min(10_000, remaining)),
 						]);
 						const result = await session.dispatch(signal, request.mode);
 						reply({ ok: true, result });

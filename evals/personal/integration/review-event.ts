@@ -84,3 +84,9 @@ export function matchesReviewSnapshot(body: string, review: ReviewUpdate) {
 		digest(JSON.stringify(facts)) === review.base
 	);
 }
+
+// Reserve time for the private question, local notice and journal transaction.
+// This admission margin cannot guarantee PostgreSQL commit latency.
+export function hasReviewCommitTime(deadlineMs: number, nowMs: number) {
+	return deadlineMs - nowMs > 250;
+}
