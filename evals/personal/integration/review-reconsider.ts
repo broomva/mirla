@@ -136,11 +136,12 @@ function runSequence(
 		const settle = (n: number) =>
 			supervisor.waitFor(
 				(s) =>
-					s.active === 0 &&
-					s.mandates.pickup.dispatches >= n &&
-					["idle", "uncertain", "stale_authority"].includes(
-						s.mandates.pickup.state,
-					),
+					s.status === "stopped" ||
+					(s.active === 0 &&
+						s.mandates.pickup.dispatches >= n &&
+						["idle", "uncertain", "stale_authority"].includes(
+							s.mandates.pickup.state,
+						)),
 			);
 		const publish = async (snapshot: string, version: number) => {
 			const id = digest(snapshot);
@@ -226,8 +227,11 @@ and not exists(select from delivery_discovery_receipt)`;
 					),
 				);
 				final = (await settle(version)).mandates.pickup;
-				gates.push(final.lastStatus);
+				gates.push(final.state === "stopped" ? "stopped" : final.lastStatus);
 			}
+			// Drain shutdown before comparing the two observations. An interrupted
+			// operation can still settle known usage while the child closes.
+			if (supervisor.snapshot().status === "stopped") await supervisor.stop();
 			const latest = publications.at(-1) ?? first;
 			const [before] =
 				await db`select (select count(*)::int from supervisor_inference_log) as calls,(select count(*)::int from delivery_discovery_receipt) as notices`;
@@ -239,11 +243,12 @@ and not exists(select from delivery_discovery_receipt)`;
 					false,
 				);
 			}
-			const replay = await latest.receive();
-			if (next)
+			const stopped = supervisor.snapshot().status === "stopped";
+			const replay = stopped ? null : await latest.receive();
+			if (next && !stopped)
 				for (const prior of publications.slice(0, -1))
 					assert.equal((await prior.receive()).wakes.length, 0);
-			assert.equal(replay.wakes.length, 0);
+			if (replay) assert.equal(replay.wakes.length, 0);
 			await supervisor.stop();
 			const audit = await reopen();
 			const [counts] =
@@ -372,7 +377,9 @@ and a.ceiling=${limit} and a.available=0 and a.spent=${limit} and a.reserved=0`
 								matchesReviewSnapshot(row.body, updates[i - 1]))) &&
 						row.operation === `discovery/${row.batch}` &&
 						!row.invalid &&
-						row.pid === (i === turns - 1 ? pids.at(-1) : pids[0]),
+						// Only the post-intake crash transfers the inference to a replacement.
+						row.pid ===
+							(trial === "restart" && i === turns - 1 ? pids[1] : pids[0]),
 				);
 			const known =
 				joined &&
@@ -393,6 +400,7 @@ and a.ceiling=${limit} and a.available=0 and a.spent=${limit} and a.reserved=0`
 				proposals: rows.map((row) => row.proposal as string | null),
 				rows: rows.map(({ body: _, ...row }) => row),
 				evidence:
+					!stopped &&
 					known &&
 					authenticated &&
 					(!successive || publications.length === turns) &&
@@ -422,12 +430,12 @@ and a.ceiling=${limit} and a.available=0 and a.spent=${limit} and a.reserved=0`
 				verified,
 				joined,
 				initial: initial.lastStatus,
-				gate: final.lastStatus,
+				gate: stopped ? "stopped" : final.lastStatus,
 				restarts: final.restarts,
 				pids,
 				review: review?.minutes,
 				active: review?.active,
-				replay: replay.status,
+				replay: replay?.status ?? "stopped",
 				projected:
 					publications.length > 1 && publications.length === review?.version,
 				gates,
