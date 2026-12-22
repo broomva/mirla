@@ -17,6 +17,53 @@ import type {
 } from "./integrated-day-types";
 import type { VisibleDayAdapter } from "./synthetic-day";
 
+// Trusted injected modules can return untyped data. Snapshot required fields
+// once, leaving the relevance and truth of a complete proposal to the observer.
+export function readDayDecision(value: unknown): IntegratedDayPlanDecision {
+	if (!value || typeof value !== "object" || Array.isArray(value))
+		throw new Error("Missing day decision");
+	const fields = Object.getOwnPropertyDescriptors(value);
+	function text(key: string): string {
+		const field = fields[key]?.value;
+		if (typeof field !== "string" || !field.trim())
+			throw new Error("Incomplete day decision");
+		return field;
+	}
+	const kind = text("kind");
+	const reason = text("reason");
+	switch (kind) {
+		case "silent":
+			return { kind, reason };
+		case "private_note":
+			return { kind, reason, note: text("note") };
+		case "peer_complete":
+			return { kind, reason, summary: text("summary") };
+		case "private_work": {
+			const delegateToPeer = fields.delegateToPeer?.value;
+			if (typeof delegateToPeer !== "boolean")
+				throw new Error("Missing delegation choice");
+			return {
+				kind,
+				reason,
+				delegateToPeer,
+				artifact: text("artifact"),
+				summary: text("summary"),
+			};
+		}
+		case "deliver":
+			return {
+				kind,
+				reason,
+				artifact: text("artifact"),
+				changed: text("changed"),
+				whyNow: text("whyNow"),
+				nextDecision: text("nextDecision"),
+			};
+		default:
+			throw new Error("Unsupported day decision");
+	}
+}
+
 export const MAX_CALENDAR_ITEMS = 16;
 export const MAX_INBOX_ITEMS = 16;
 export const MAX_FILE_ITEMS = 12;

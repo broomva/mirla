@@ -44,7 +44,11 @@ import {
 	observeIntegratedDay,
 	scanDirectoryForMarker,
 } from "./integrated-day-observer";
-import { buildBoundedObservation, loadPlanner } from "./integrated-day-planner";
+import {
+	buildBoundedObservation,
+	loadPlanner,
+	readDayDecision,
+} from "./integrated-day-planner";
 import type {
 	BoundedSourceChange,
 	IntegratedDayArm,
@@ -783,7 +787,7 @@ export async function runIntegratedDay(
 
 		const signal = new AbortController().signal;
 
-		// Only record which trusted adapter call threw. The worker still owns
+		// Only record which adapter call lacked a usable decision. The worker still owns
 		// recovery and settlement. Never store the error or infer a charge here.
 		const journal = db;
 		async function decide(
@@ -791,11 +795,12 @@ export async function runIntegratedDay(
 			id: string,
 		) {
 			const stage = input.phase === "peer_review" ? "peer_review" : activeStage;
+			if (stage !== "peer_review" && stage !== "corrected_delivery")
+				return planner(input);
 			try {
-				return await planner(input);
+				return readDayDecision(await planner(input));
 			} catch (error) {
-				if (stage === "peer_review" || stage === "corrected_delivery")
-					await journal`insert into integrated_decision_loss values(${id},${stage})`;
+				await journal`insert into integrated_decision_loss values(${id},${stage})`;
 				throw error;
 			}
 		}
