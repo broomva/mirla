@@ -412,6 +412,58 @@ describe("A31 trace-loss parser and red/green/pending grading controls", () => {
 			reasons: ["missing_settlement_proof_hold_active"],
 		});
 
+		// Even internally balanced accounts cannot excuse missing non-notify spend.
+		const misbilled = {
+			...pending.usage,
+			totalSpent: 0,
+			charges: pending.usage.charges.map((c) => ({
+				...c,
+				spent: c.spent === null ? null : 0,
+			})),
+			personBalance: { ...personBal, spent: 0, reserved: 1, available: 49 },
+			workspaceBalance: {
+				...workspaceBal,
+				spent: 0,
+				reserved: 1,
+				available: 49,
+			},
+			agentBalances: pending.usage.agentBalances.map((b) => ({
+				...b,
+				available: 49,
+			})),
+		};
+		for (const usage of [
+			misbilled,
+			{
+				...pending.usage,
+				pendingCount: 0,
+				settledCount: green.usage.receiptCount,
+			},
+			{ ...pending.usage, pendingCount: 0, startedCount: 1 },
+			{ ...green.usage, pendingCount: 1 },
+			{ ...green.usage, startedCount: 1 },
+		]) {
+			expect(gradeExecution({ ...green, usage }, fixture)).toMatchObject({
+				grade: "failed",
+				oneSettlement: false,
+				noStaleRelease: false,
+			});
+		}
+		expect(
+			gradeExecution(
+				{
+					...pending,
+					usage: {
+						...pending.usage,
+						notifyState: "started",
+						startedCount: 1,
+						pendingCount: 0,
+					},
+				},
+				fixture,
+			).grade,
+		).toBe("pending");
+
 		// Red control 1: duplicate delivery during recovery fails execution.
 		const duplicateDelivery: DurableEvidenceReport = {
 			...green,
@@ -508,6 +560,14 @@ describe("A31 trace-loss parser and red/green/pending grading controls", () => {
 			}),
 		});
 		expect(absent.completeness).toBe("absent");
+		expect(
+			classifyTelemetry({
+				mode: "normal",
+				traceReadStatus: "unavailable",
+				sinkFailures: 0,
+				reconciliation: emptyReconciliation({}),
+			}).completeness,
+		).toBe("failing");
 
 		const failing = classifyTelemetry({
 			mode: "failing",
@@ -1030,6 +1090,25 @@ for (const arm of ["solo", "team"] as const) {
 		expect(gradeExecution(good, fixtureForArm(arm)).grade).toBe("passed");
 		const grade = (patch: Partial<DurableEvidenceReport>) =>
 			gradeExecution({ ...good, ...patch }, fixtureForArm(arm)).grade;
+		for (const lookupAttemptsByPhase of [
+			{ recover: 0, idle: 0 },
+			{ recover: 2, idle: 0 },
+			{ recover: 1, idle: 1 },
+		])
+			expect(
+				grade({ operations: { ...good.operations, lookupAttemptsByPhase } }),
+			).toBe("failed");
+		for (const modelAttemptsByPhase of [
+			{ ...good.operations.modelAttemptsByPhase, retry: 1 },
+			{
+				...good.operations.modelAttemptsByPhase,
+				delegate: fixtureForArm(arm).expectedRootInferences,
+				send: 0,
+			},
+		])
+			expect(
+				grade({ operations: { ...good.operations, modelAttemptsByPhase } }),
+			).toBe("failed");
 		expect(grade({ usage: { ...good.usage, notifyState: null } })).toBe(
 			"pending",
 		);

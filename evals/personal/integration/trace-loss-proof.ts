@@ -434,8 +434,10 @@ export async function reopenDurableEvidence(params: {
 			phase: string;
 			kind: string;
 			count: number;
+			matchesNotify: boolean;
 		}> = await db`
-			select phase, kind, count(*)::int as count
+			select phase, kind, count(*)::int as count,
+			       bool_and(operation_id is not distinct from ${notifyOpId}) as "matchesNotify"
 			from trace_loss_attempt
 			group by phase, kind`;
 
@@ -460,6 +462,7 @@ export async function reopenDurableEvidence(params: {
 		].sort();
 
 		const idsConsistent =
+			attemptRows.every((row) => row.kind !== "lookup" || row.matchesNotify) &&
 			commitmentEffectIds.length === billingUsageIds.length &&
 			commitmentEffectIds.length === uniqueOperationIds.length &&
 			commitmentEffectIds.every((id, index) => id === billingUsageIds[index]) &&
@@ -578,8 +581,8 @@ export function classifyTelemetry(input: {
 	) {
 		completeness = "mismatched";
 	} else if (
-		input.sinkFailures > 0 &&
-		reconciliation.totals.traceEvents === 0
+		input.traceReadStatus === "unavailable" ||
+		(input.sinkFailures > 0 && reconciliation.totals.traceEvents === 0)
 	) {
 		completeness = "failing";
 	} else if (reconciliation.totals.traceEvents === 0) {
@@ -793,17 +796,22 @@ export function gradeExecution(
 		failureReasons.push("destination_verification_failed");
 	}
 
+	const recoveries = durable.processes.filter(
+		(proc) => proc.phase === "recover",
+	);
 	const operationIdsVerified =
 		operations.idsConsistent &&
 		operations.notifyOperationId !== null &&
-		durable.processes.some((proc) => proc.phase === "recover") &&
-		durable.processes
-			.filter((proc) => proc.phase === "recover")
-			.every(
-				(proc) =>
-					proc.lookups.length === 1 &&
-					proc.lookups[0] === operations.notifyOperationId,
-			) &&
+		recoveries.length > 0 &&
+		operations.lookupAttemptsByPhase.recover === recoveries.length &&
+		Object.entries(operations.lookupAttemptsByPhase).every(
+			([phase, n]) => phase === "recover" || n === 0,
+		) &&
+		recoveries.every(
+			(proc) =>
+				proc.lookups.length === 1 &&
+				proc.lookups[0] === operations.notifyOperationId,
+		) &&
 		operations.notifyOperationId === destination.operationId &&
 		operations.notifyOperationId === usage.notifyOperationId &&
 		operations.uniqueOperationIds.includes(operations.notifyOperationId) &&
@@ -837,18 +845,15 @@ export function gradeExecution(
 		failureReasons.push("duplicate_or_missing_effect");
 	}
 
-	const recoveryInferences = operations.modelAttemptsByPhase.recover ?? 0;
-	const idleInferences = operations.modelAttemptsByPhase.idle ?? 0;
-	const rootInferences =
-		(operations.modelAttemptsByPhase.delegate ?? 0) +
-		(operations.modelAttemptsByPhase.send ?? 0);
-	const peerInferences = operations.modelAttemptsByPhase.peer ?? 0;
-
+	const models = operations.modelAttemptsByPhase;
+	const delegateCalls = fixture.arm === "team" ? 2 : 0;
 	const noRepeatedInference =
-		recoveryInferences === 0 &&
-		idleInferences === 0 &&
-		rootInferences === fixture.expectedRootInferences &&
-		peerInferences === fixture.expectedPeerInferences;
+		(models.delegate ?? 0) === delegateCalls &&
+		models.send === fixture.expectedRootInferences - delegateCalls &&
+		(models.peer ?? 0) === fixture.expectedPeerInferences &&
+		Object.entries(models).every(
+			([phase, n]) => ["delegate", "send", "peer"].includes(phase) || n === 0,
+		);
 	if (!noRepeatedInference) {
 		failureReasons.push("repeated_inference");
 	}
@@ -859,6 +864,21 @@ export function gradeExecution(
 	if (usage.notifyState === null) pendingReasons.push("missing_notify_state");
 	else if (!notifySettled && !notifyPending)
 		failureReasons.push("unexpected_notify_state");
+
+	// Notification costs zero even after settlement. The other operations
+	// must already be settled at the expected cost while proof is withheld.
+	const accountingConsistent =
+		usage.totalSpent === fixture.expectedTotalSpent &&
+		[usage.settledCount, usage.pendingCount, usage.startedCount].every(
+			amount,
+		) &&
+		usage.settledCount + usage.pendingCount + usage.startedCount ===
+			fixture.expectedTotalReceipts &&
+		(usage.notifyState === null ||
+			(usage.pendingCount === Number(usage.notifyState === "pending") &&
+				usage.startedCount === Number(usage.notifyState === "started") &&
+				usage.totalHeld === Number(notifyPending)));
+	if (!accountingConsistent) failureReasons.push("receipt_accounting_mismatch");
 
 	// A hold released without verified settlement evidence or an unrejected stale
 	// lease is a hard failure (stale release).
@@ -882,7 +902,10 @@ export function gradeExecution(
 		holdIntactWhilePending &&
 		usage.settlementTransitions <= 1;
 	const noStaleRelease =
-		fenced && balancesHealthy === true && (notifySettled || notifyPending);
+		accountingConsistent &&
+		fenced &&
+		balancesHealthy === true &&
+		(notifySettled || notifyPending);
 	if (balancesHealthy === false)
 		failureReasons.push("balance_reconciliation_mismatch");
 	if (!fenced) {
@@ -904,6 +927,7 @@ export function gradeExecution(
 	}
 
 	const oneSettlement =
+		accountingConsistent &&
 		notifySettled &&
 		usage.notifyHeld === 0 &&
 		usage.notifySpent === 0 &&
