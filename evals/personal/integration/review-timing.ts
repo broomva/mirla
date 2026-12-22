@@ -63,3 +63,30 @@ export async function deferReviewCommit(db: SQL, deadlineMs: number) {
 	await db`create constraint trigger late_review after insert on worker_owner_decision
  deferrable initially deferred for each row execute function delay_review_commit()`;
 }
+
+// Local read projection only. Never return expired text to this consumer.
+// The audit reads the unfiltered destination separately.
+export async function readReviewNotices(db: SQL, owner: string) {
+	const rows = await db<
+		{ closesMs: number; readMs: number; notice: string | null }[]
+	>`
+ with instant as materialized (select clock_timestamp() as at_time)
+ select (extract(epoch from p.closes_at)*1000)::float8 as "closesMs",
+ (extract(epoch from at_time)*1000)::float8 as "readMs",
+ case when at_time>=p.opens_at and at_time<p.closes_at and at_time<s.expires_at
+ and at_time<g.expires_at and delivery_quiet(p.zone,p.quiet_start,p.quiet_end,at_time) is not true
+ then r.notice end as notice
+ from delivery_discovery_receipt r
+ join delivery_discovery_policy p on p.subscription=r.subscription and p.revision=r.policy
+ and p.allowed and p.link=r.link and p.channel=r.channel
+ join identity_link l on l.link_id=r.link and l.person_id=r.suggestion_person and l.channel=r.channel and l.revoked_at is null
+ join agent_roster a on a.person_id=l.person_id and a.primary_id=r.agent_id
+ join personal_commitment s on s.id=r.subscription and s.person_id=l.person_id and s.state='active' and s.cursor=r.version
+ join identity_goal g on g.person_id=s.person_id and g.workspace_id=s.workspace_id and g.goal_id=s.goal_id
+ and g.state='active' and g.notify and g.initiative
+ cross join instant where r.suggestion_person=${owner} and r.channel='local'`;
+	return {
+		windows: rows.map(({ closesMs, readMs }) => ({ closesMs, readMs })),
+		notices: rows.flatMap((row) => (row.notice === null ? [] : [row.notice])),
+	};
+}

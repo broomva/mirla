@@ -11,7 +11,11 @@ import {
 	signReview,
 	validReview,
 } from "./review-event";
-import { deferReviewCommit, observeReviewTiming } from "./review-timing";
+import {
+	deferReviewCommit,
+	observeReviewTiming,
+	readReviewNotices,
+} from "./review-timing";
 import {
 	matchesDiscoveryOutcome,
 	pickupSupervisor,
@@ -51,7 +55,7 @@ export type SuccessiveTrial =
 export function runSuccessiveReviews(
 	trial: SuccessiveTrial,
 	plannerModule?: string,
-	probe?: "deferred-commit",
+	probe?: "deferred-commit" | "contact-expiry",
 ) {
 	return runSequence(
 		trial,
@@ -67,7 +71,7 @@ function runSequence(
 	plannerModule: string | undefined,
 	start: 30 | 90,
 	turns: 2 | 3,
-	probe?: "deferred-commit",
+	probe?: "deferred-commit" | "contact-expiry",
 ) {
 	if (plannerModule !== undefined && !isAbsolute(plannerModule))
 		throw Error("Absolute local planner path required");
@@ -184,6 +188,11 @@ function runSequence(
 			const deadlineMs = deadline();
 			assert(deadlineMs !== undefined);
 			if (probe === "deferred-commit") await deferReviewCommit(db, deadlineMs);
+			if (probe === "contact-expiry") {
+				const closesMs = Date.now() + 4000;
+				await db`update delivery_discovery_policy set closes_at=to_timestamp(${closesMs}::float8/1000)`;
+				await deferReviewCommit(db, closesMs);
+			}
 			assert.equal((await settle(1)).mandates.pickup.lastStatus, "idle");
 			// A valid future update cannot skip the intervening owner version.
 			if (next)
@@ -278,6 +287,7 @@ and not exists(select from delivery_discovery_receipt)`;
 			const stopped = supervisor.snapshot().status === "stopped";
 			if (stopped) gates[gates.length - 1] = "stopped";
 			await supervisor.stop();
+			const consumer = await readReviewNotices(await reopen(), source.personId);
 			const audit = await reopen();
 			const [counts] =
 				await audit`select (select count(*)::int from commitment_task)+(select count(*)::int from commitment_goal)+(select count(*)::int from delivery_receipt) as assigned,(select count(*)::int from billing_cancellations) as cancellations,(select notify from identity_goal) as notify,(select count(*)::int from supervisor_inference_log) as calls,(select count(*)::int from billing_usage) as charges,(select count(*)::int from worker_owner_decision) as requests`;
@@ -428,6 +438,7 @@ and a.ceiling=${limit} and a.available=0 and a.spent=${limit} and a.reserved=0`
 				versions: rows.map((row) => row.seen_version as number),
 				proposals: rows.map((row) => row.proposal as string | null),
 				rows: rows.map(({ body: _, ...row }) => row),
+				consumer,
 				timing,
 				evidence:
 					timing.verdict === "failed"

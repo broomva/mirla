@@ -18,7 +18,7 @@ type Entry = {
 async function exercise(
 	delays: [number, number, number | "exit"],
 	cancel = false,
-	probe?: "deferred-commit",
+	probe?: "deferred-commit" | "contact-expiry",
 ) {
 	const dir = mkdtempSync(join(tmpdir(), "mirla-review-delay-"));
 	const path = join(dir, "planner.ts");
@@ -110,6 +110,7 @@ local(
 			restarts: 0,
 		});
 		expect(report.notices).toHaveLength(1);
+		expect(report.consumer.notices).toEqual(report.notices);
 		expect(report.timing.verdict).toBe("passed");
 		expect(report.timing.effects).toHaveLength(2);
 	},
@@ -244,6 +245,7 @@ local(
 			held: 0,
 		});
 		expect(report.notices).toHaveLength(1);
+		expect(report.consumer.notices).toEqual(report.notices);
 		const { deadlineMs, effects, verdict } = report.timing;
 		expect(verdict).toBe("failed");
 		expect(effects.map((e) => e.effect)).toEqual(["notice", "question"]);
@@ -252,6 +254,32 @@ local(
 			expect(e.committedMs).not.toBeNull();
 			expect(e.committedMs ?? 0).toBeGreaterThanOrEqual(deadlineMs);
 		}
+	},
+	35000,
+);
+
+local(
+	"reopened consumer withholds a notice committed after contact expiry inside the benchmark",
+	async () => {
+		const { report } = await exercise([50, 50, 50], false, "contact-expiry");
+		expect(report).toMatchObject({
+			requests: 1,
+			spent: 3,
+			held: 0,
+			joined: true,
+			gate: "notified",
+			evidence: "complete",
+		});
+		expect(report.notices).toHaveLength(1);
+		expect(report.consumer.notices).toEqual([]);
+		expect(report.consumer.windows).toHaveLength(1);
+		const [{ closesMs, readMs }] = report.consumer.windows;
+		const notice = report.timing.effects.find((e) => e.effect === "notice");
+		expect(notice).toBeDefined();
+		expect(notice?.insertedMs).toBeLessThan(closesMs);
+		expect(notice?.committedMs ?? 0).toBeGreaterThan(closesMs);
+		expect(readMs).toBeGreaterThanOrEqual(notice?.committedMs ?? Infinity);
+		expect(report.timing.verdict).toBe("passed");
 	},
 	35000,
 );
