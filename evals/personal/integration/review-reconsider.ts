@@ -11,6 +11,7 @@ import {
 	signReview,
 	validReview,
 } from "./review-event";
+import { deferReviewCommit, observeReviewTiming } from "./review-timing";
 import {
 	matchesDiscoveryOutcome,
 	pickupSupervisor,
@@ -50,8 +51,15 @@ export type SuccessiveTrial =
 export function runSuccessiveReviews(
 	trial: SuccessiveTrial,
 	plannerModule?: string,
+	probe?: "deferred-commit",
 ) {
-	return runSequence(trial, plannerModule, trial === "early" ? 30 : 90, 3);
+	return runSequence(
+		trial,
+		plannerModule,
+		trial === "early" ? 30 : 90,
+		3,
+		probe,
+	);
 }
 
 function runSequence(
@@ -59,6 +67,7 @@ function runSequence(
 	plannerModule: string | undefined,
 	start: 30 | 90,
 	turns: 2 | 3,
+	probe?: "deferred-commit",
 ) {
 	if (plannerModule !== undefined && !isAbsolute(plannerModule))
 		throw Error("Absolute local planner path required");
@@ -107,7 +116,8 @@ function runSequence(
 		await db`create table supervisor_inference_log(mandate_id text,kind text,operation_id text primary key,pid int,proposal text,seen int,seen_version int,allowed boolean,answer jsonb)`;
 		await db`create table outreach_review(person text primary key,minutes int,version int,base text,signature text,expires timestamptz)`;
 		await db`insert into outreach_review values('other',7,1,${base},'unchanged',clock_timestamp()+interval '60 minutes'),(${source.personId},${start},1,${base},null,clock_timestamp()+interval '60 minutes')`;
-		const { supervisor, pids } = pickupSupervisor({
+		await db`alter table worker_owner_decision add column inserted_at timestamptz default clock_timestamp()`;
+		const { supervisor, pids, deadline } = pickupSupervisor({
 			mode: "discovery",
 			mandateId: "pickup",
 			database,
@@ -158,6 +168,7 @@ function runSequence(
 				.update(envelope(source, event))
 				.digest();
 			const receive = () => supervisor.receive("pickup", event, signature);
+			if (supervisor.snapshot().status === "stopped") return null;
 			const intake = await receive();
 			assert.equal(
 				intake.status,
@@ -170,6 +181,9 @@ function runSequence(
 		};
 		try {
 			await supervisor.start();
+			const deadlineMs = deadline();
+			assert(deadlineMs !== undefined);
+			if (probe === "deferred-commit") await deferReviewCommit(db, deadlineMs);
 			assert.equal((await settle(1)).mandates.pickup.lastStatus, "idle");
 			// A valid future update cannot skip the intervening owner version.
 			if (next)
@@ -178,6 +192,7 @@ function runSequence(
 					false,
 				);
 			const first = await publish(body, 2);
+			assert(first, "Supervisor stopped before initial intake");
 			const initial = (await settle(2)).mandates.pickup;
 			if (trial === "missing")
 				await db`update outreach_review set signature=null where person=${source.personId}`;
@@ -199,7 +214,13 @@ function runSequence(
 					live.version === event.version &&
 					live.signature === event.signature &&
 					validReview(source, ownerKey, live);
-				if (!verified || live.minutes === null || final.state !== "idle") break;
+				if (
+					!verified ||
+					live.minutes === null ||
+					final.state !== "idle" ||
+					supervisor.snapshot().status === "stopped"
+				)
+					break;
 				const [ready] =
 					await db`select s.body from worker_discovery w join billing_usage u on u.operation_id=w.operation
 join snapshot s on s.revision=w.revision join supervisor_inference_log l on l.operation_id=w.operation
@@ -220,14 +241,14 @@ and not exists(select from delivery_discovery_receipt)`;
 					false,
 				);
 				const version = event.version + 1;
-				publications.push(
-					await publish(
-						JSON.stringify({ ...facts, reviewSignature: live.signature }),
-						version,
-					),
+				const published = await publish(
+					JSON.stringify({ ...facts, reviewSignature: live.signature }),
+					version,
 				);
+				if (!published) break;
+				publications.push(published);
 				final = (await settle(version)).mandates.pickup;
-				gates.push(final.state === "stopped" ? "stopped" : final.lastStatus);
+				gates.push(final.lastStatus);
 			}
 			// Drain shutdown before comparing the two observations. An interrupted
 			// operation can still settle known usage while the child closes.
@@ -243,12 +264,19 @@ and not exists(select from delivery_discovery_receipt)`;
 					false,
 				);
 			}
-			const stopped = supervisor.snapshot().status === "stopped";
-			const replay = stopped ? null : await latest.receive();
-			if (next && !stopped)
-				for (const prior of publications.slice(0, -1))
-					assert.equal((await prior.receive()).wakes.length, 0);
+			const replay =
+				supervisor.snapshot().status === "stopped"
+					? null
+					: await latest.receive();
 			if (replay) assert.equal(replay.wakes.length, 0);
+			if (next) {
+				for (const prior of publications.slice(0, -1)) {
+					if (supervisor.snapshot().status === "stopped") break;
+					assert.equal((await prior.receive()).wakes.length, 0);
+				}
+			}
+			const stopped = supervisor.snapshot().status === "stopped";
+			if (stopped) gates[gates.length - 1] = "stopped";
 			await supervisor.stop();
 			const audit = await reopen();
 			const [counts] =
@@ -281,6 +309,7 @@ join snapshot s on s.revision=c.event_id
 join supervisor_inference_log l on l.operation_id=w.operation
 join billing_usage u on u.operation_id=w.operation and u.resource='tokens' and u.person_id=${source.personId} and u.workspace_id=${source.workspaceId} and u.goal_id=${source.goalId}
 where w.agent_id=${source.agentId} order by w.version`;
+			const timing = await observeReviewTiming(audit, deadlineMs);
 			const receipts = await audit`select * from delivery_discovery_receipt`;
 			const [review] =
 				await audit`select *,expires>clock_timestamp() as active from outreach_review where person=${source.personId}`;
@@ -399,34 +428,38 @@ and a.ceiling=${limit} and a.available=0 and a.spent=${limit} and a.reserved=0`
 				versions: rows.map((row) => row.seen_version as number),
 				proposals: rows.map((row) => row.proposal as string | null),
 				rows: rows.map(({ body: _, ...row }) => row),
+				timing,
 				evidence:
-					!stopped &&
-					known &&
-					authenticated &&
-					(!successive || publications.length === turns) &&
-					(rows.length === publications.length || !!budgetProof) &&
-					rows.every((row, i) => {
-						const gate = gates[i];
-						const request = row === current && counts.requests === 1;
-						const receipt = row === current && receipts.length === 1;
-						if (gate === "limited")
-							return (
-								row.state === "done" &&
-								row.proposal === "ask" &&
-								request &&
-								!receipt
-							);
-						return matchesDiscoveryOutcome({
-							proposal: row.proposal,
-							gate,
-							state: row.state,
-							note: row.note,
-							request,
-							receipt,
-						});
-					})
-						? "complete"
-						: "pending",
+					timing.verdict === "failed"
+						? "failed"
+						: timing.verdict !== "pending" &&
+								!stopped &&
+								known &&
+								authenticated &&
+								(!successive || publications.length === turns) &&
+								(rows.length === publications.length || !!budgetProof) &&
+								rows.every((row, i) => {
+									const gate = gates[i];
+									const request = row === current && counts.requests === 1;
+									const receipt = row === current && receipts.length === 1;
+									if (gate === "limited")
+										return (
+											row.state === "done" &&
+											row.proposal === "ask" &&
+											request &&
+											!receipt
+										);
+									return matchesDiscoveryOutcome({
+										proposal: row.proposal,
+										gate,
+										state: row.state,
+										note: row.note,
+										request,
+										receipt,
+									});
+								})
+							? "complete"
+							: "pending",
 				verified,
 				joined,
 				initial: initial.lastStatus,
@@ -435,7 +468,7 @@ and a.ceiling=${limit} and a.available=0 and a.spent=${limit} and a.reserved=0`
 				pids,
 				review: review?.minutes,
 				active: review?.active,
-				replay: replay?.status ?? "stopped",
+				replay: stopped ? "stopped" : replay?.status,
 				projected:
 					publications.length > 1 && publications.length === review?.version,
 				gates,

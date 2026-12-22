@@ -162,7 +162,7 @@ trap 'exit 129' HUP
 echo "Starting disposable PostgreSQL" >&"$diagnostics"
 initdb -D "$data" -U synthetic --auth-local=trust --auth-host=reject --encoding=UTF8 --locale=C >/dev/null
 export MIRLA_TEST_SOCKET="$socket" PGPORT=5432
-pg_ctl -D "$data" -l "$socket/server.log" -o "-k $socket -c listen_addresses='' -p $PGPORT" -w start >&"$diagnostics" || {
+pg_ctl -D "$data" -l "$socket/server.log" -o "-k $socket -c track_commit_timestamp=on -c listen_addresses='' -p $PGPORT" -w start >&"$diagnostics" || {
   if [[ -r $socket/server.log ]]; then
     tail -n 12 "$socket/server.log" | sed "s|$socket|<temporary directory>|g" >&2
   fi

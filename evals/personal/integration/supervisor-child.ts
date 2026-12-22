@@ -18,6 +18,7 @@ import { pickupDecision } from "./agent-owner";
 import { decodeDecision, MissingDecision } from "./initiative-decision";
 import {
 	applyReview,
+	hasReviewCommitTime,
 	matchesReviewSnapshot,
 	type ReviewUpdate,
 	validReview,
@@ -142,12 +143,16 @@ function createDiscoverySession(db: SQL, config: DiscoveryChildConfig) {
 						)
 							return null;
 					}
+					const question = await pickupDecision(config.source.personId)(
+						tx,
+						input,
+					);
 					if (
 						config.reviewDeadline !== undefined &&
-						Date.now() >= config.reviewDeadline
+						!hasReviewCommitTime(config.reviewDeadline, Date.now())
 					)
 						return null;
-					return pickupDecision(config.source.personId)(tx, input);
+					return question;
 				},
 				async read(id) {
 					const [row] =

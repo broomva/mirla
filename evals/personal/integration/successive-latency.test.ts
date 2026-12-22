@@ -2,7 +2,9 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hasReviewCommitTime } from "./review-event";
 import { runSuccessiveReviews } from "./review-reconsider";
+import { gradeReviewTiming } from "./review-timing";
 
 type Entry = {
 	event: "start" | "return";
@@ -16,6 +18,7 @@ type Entry = {
 async function exercise(
 	delays: [number, number, number | "exit"],
 	cancel = false,
+	probe?: "deferred-commit",
 ) {
 	const dir = mkdtempSync(join(tmpdir(), "mirla-review-delay-"));
 	const path = join(dir, "planner.ts");
@@ -39,6 +42,7 @@ async function exercise(
 		const report = await runSuccessiveReviews(
 			cancel ? "lateCancel" : "urgent",
 			path,
+			probe,
 		);
 		const elapsedMs = performance.now() - started;
 		const entries: Entry[] = readFileSync(log, "utf8")
@@ -84,6 +88,12 @@ async function exercise(
 	}
 }
 
+test("review questions require time to commit before supervisor shutdown", () => {
+	expect(hasReviewCommitTime(20000, 19749)).toBe(true);
+	for (const now of [19750, 19982, 20000, 20001])
+		expect(hasReviewCommitTime(20000, now)).toBe(false);
+});
+
 const local = test.skipIf(!process.env.MIRLA_TEST_SOCKET);
 local(
 	"three delayed decisions fit the run and only the current ask reaches local Delivery",
@@ -100,6 +110,8 @@ local(
 			restarts: 0,
 		});
 		expect(report.notices).toHaveLength(1);
+		expect(report.timing.verdict).toBe("passed");
+		expect(report.timing.effects).toHaveLength(2);
 	},
 	35000,
 );
@@ -145,7 +157,7 @@ local(
 	30000,
 );
 
-for (const delay of ["exit", 14000] as const)
+for (const delay of ["exit", 20000] as const)
 	local(
 		`unanswered inference after ${delay === "exit" ? "child exit" : "RPC timeout"} retains one hold without another call`,
 		async () => {
@@ -194,7 +206,51 @@ local(
 			expect(report).toMatchObject({ spent: 3, held: 0 });
 		} else {
 			expect(last.state).toBe("started");
+			expect(last.billing).toBe("started");
 			expect(report).toMatchObject({ spent: null, held: 1 });
+		}
+	},
+	35000,
+);
+
+test("missing commit evidence never substitutes admission time for completion", () => {
+	const missing = {
+		effect: "question",
+		insertedMs: 100,
+		committedMs: null,
+	} as const;
+	const late = { effect: "notice", insertedMs: 105, committedMs: 200 } as const;
+	expect(gradeReviewTiming([missing], 200)).toBe("pending");
+	expect(gradeReviewTiming([missing, late], 200)).toBe("failed");
+	expect(gradeReviewTiming([missing, late], 201)).toBe("pending");
+	expect(gradeReviewTiming([late], 201)).toBe("passed");
+});
+
+local(
+	"deferred transaction keeps both effects visible and fails timing after timely admission",
+	async () => {
+		const { report, returned } = await exercise(
+			[6000, 6000, 1000],
+			false,
+			"deferred-commit",
+		);
+		expect(returned).toBe(true);
+		expect(report).toMatchObject({
+			gate: "stopped",
+			evidence: "failed",
+			requests: 1,
+			noticeVersion: 4,
+			spent: 3,
+			held: 0,
+		});
+		expect(report.notices).toHaveLength(1);
+		const { deadlineMs, effects, verdict } = report.timing;
+		expect(verdict).toBe("failed");
+		expect(effects.map((e) => e.effect)).toEqual(["notice", "question"]);
+		for (const e of effects) {
+			expect(e.insertedMs).toBeLessThan(deadlineMs - 250);
+			expect(e.committedMs).not.toBeNull();
+			expect(e.committedMs ?? 0).toBeGreaterThanOrEqual(deadlineMs);
 		}
 	},
 	35000,

@@ -325,13 +325,13 @@ export function matchesDiscoveryOutcome({
 	}
 }
 
-export function pickupSupervisor(setup: Omit<DiscoveryChildConfig, "attempt">) {
+export function pickupSupervisor(
+	setup: Omit<DiscoveryChildConfig, "attempt" | "reviewDeadline">,
+) {
 	const pids: number[] = [];
 	const maxDurationMs = 20_000;
 	// A replacement inherits the original cutoff, including child startup.
-	const reviewDeadline = setup.experiment?.reviewEvent
-		? Date.now() + maxDurationMs
-		: undefined;
+	let reviewDeadline: number | undefined;
 	const supervisor = createSupervisor({
 		enabled: true,
 		maxConcurrent: 1,
@@ -339,6 +339,10 @@ export function pickupSupervisor(setup: Omit<DiscoveryChildConfig, "attempt">) {
 		baseBackoffMs: 25,
 		maxBackoffMs: 100,
 		maxDurationMs,
+		onEvent(event) {
+			if (event.type === "started" && setup.experiment?.reviewEvent)
+				reviewDeadline = Date.now() + maxDurationMs;
+		},
 		shutdownTimeoutMs: 1500,
 	});
 	supervisor.register({
@@ -360,5 +364,5 @@ export function pickupSupervisor(setup: Omit<DiscoveryChildConfig, "attempt">) {
 			return child;
 		},
 	});
-	return { supervisor, pids };
+	return { supervisor, pids, deadline: () => reviewDeadline };
 }
