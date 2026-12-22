@@ -225,7 +225,10 @@ export async function runTraceLossScenario(
 	await admin`create database ${admin(database)}`.simple();
 
 	cleanup.defer(async () => {
-		await admin`drop database if exists ${admin(database)} with (force)`.simple();
+		// Let PostgreSQL drain closing clients after pool.end(). FORCE can
+		// interrupt a closing socket and leak a fatal error into the next test.
+		// An actual leaked session must still fail teardown.
+		await admin`drop database if exists ${admin(database)}`.simple();
 	});
 	const db = new SQL({
 		path: socket,
