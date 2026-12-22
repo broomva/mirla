@@ -70,6 +70,17 @@ export interface AgentBalanceSnapshot {
 }
 
 export interface ReopenedUsageSummary {
+	readonly rootAgentId: string | null;
+	readonly peerAgentId: string | null;
+	readonly charges: readonly {
+		readonly operationId: string;
+		readonly actorId: string | null;
+		readonly rootId: string | null;
+		readonly child: boolean;
+		readonly spent: number | null;
+		readonly held: number | null;
+		readonly resource: string | null;
+	}[];
 	readonly receiptCount: number;
 	readonly settledCount: number;
 	readonly pendingCount: number;

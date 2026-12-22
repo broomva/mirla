@@ -35,6 +35,20 @@ function syntheticPassingDurable(arm: "solo" | "team"): DurableEvidenceReport {
 		(_, idx) => (idx === 0 ? notifyOp : `op-${idx}`),
 	).sort();
 	const headRev = crypto.randomUUID();
+	const rootAgentId = crypto.randomUUID();
+	const peerAgentId = arm === "team" ? crypto.randomUUID() : null;
+	const charges = effectIds.map((operationId, i) => {
+		const child = i < fixture.expectedPeerOperations;
+		return {
+			operationId,
+			actorId: child ? peerAgentId : rootAgentId,
+			rootId: rootAgentId,
+			child,
+			resource: "tokens",
+			spent: i < fixture.expectedTotalSpent ? 1 : 0,
+			held: 0,
+		};
+	});
 	return {
 		workspace: {
 			projectId: crypto.randomUUID(),
@@ -52,6 +66,9 @@ function syntheticPassingDurable(arm: "solo" | "team"): DurableEvidenceReport {
 			artifactMatchesHead: true,
 		},
 		usage: {
+			rootAgentId,
+			peerAgentId,
+			charges,
 			receiptCount: fixture.expectedTotalReceipts,
 			settledCount: fixture.expectedTotalReceipts,
 			pendingCount: 0,
@@ -85,12 +102,18 @@ function syntheticPassingDurable(arm: "solo" | "team"): DurableEvidenceReport {
 				spent: fixture.expectedTotalSpent,
 				available: 50 - fixture.expectedTotalSpent,
 			},
-			agentBalances: Array.from({ length: arm === "team" ? 2 : 1 }, () => ({
-				agentId: crypto.randomUUID(),
-				resource: "tokens",
-				ceiling: 50,
-				available: 50 - fixture.expectedTotalSpent,
-			})),
+			agentBalances: [rootAgentId, ...(peerAgentId ? [peerAgentId] : [])].map(
+				(agentId) => ({
+					agentId,
+					resource: "tokens",
+					ceiling: 50,
+					available:
+						50 -
+						(agentId === rootAgentId
+							? fixture.expectedTotalSpent
+							: fixture.expectedPeerOperations),
+				}),
+			),
 			peerOperationCount: fixture.expectedPeerOperations,
 		},
 		destination: {
@@ -216,6 +239,80 @@ describe("A31 trace-loss parser and red/green/pending grading controls", () => {
 		}
 	});
 
+	for (const arm of ["solo", "team"] as const)
+		test(`${arm} reconciles shared balances and distinct actor charges`, () => {
+			const report = syntheticPassingDurable(arm);
+			const u = report.usage;
+			const grade = (patch: Partial<typeof u>) =>
+				gradeExecution(
+					{ ...report, usage: { ...u, ...patch } },
+					fixtureForArm(arm),
+				).grade;
+			const [root, peer] = u.agentBalances;
+			if (!u.personBalance || !u.workspaceBalance)
+				throw Error("Missing fixture balances");
+			expect(
+				grade({
+					personBalance: {
+						...u.personBalance,
+						available: u.personBalance.ceiling + 1,
+					},
+				}),
+			).toBe("failed");
+			expect(
+				grade({ workspaceBalance: { ...u.workspaceBalance, available: 1 } }),
+			).toBe("failed");
+			expect(
+				grade({
+					agentBalances: u.agentBalances.map((b) => ({ ...b, available: 1 })),
+				}),
+			).toBe("failed");
+			expect(grade({ agentBalances: [] })).toBe("pending");
+			expect(
+				grade({
+					agentBalances: u.agentBalances
+						.map((b) => ({
+							...b,
+							ceiling: b.ceiling - b.available,
+							available: 0,
+						}))
+						.reverse(),
+					charges: [...u.charges].reverse(),
+				}),
+			).toBe("passed");
+			if (arm === "team") {
+				expect(grade({ agentBalances: [root, root] })).toBe("failed");
+				expect(
+					grade({ agentBalances: [root, { ...peer, agentId: "foreign" }] }),
+				).toBe("failed");
+				expect(
+					grade({
+						agentBalances: [
+							{
+								...root,
+								available: root.available + peer.ceiling - peer.available,
+							},
+							peer,
+						],
+					}),
+				).toBe("failed");
+				expect(
+					grade({
+						charges: u.charges.map((c) =>
+							c.child ? { ...c, rootId: peer.agentId } : c,
+						),
+					}),
+				).toBe("failed");
+				expect(
+					grade({
+						charges: u.charges.map((c) =>
+							c.child ? { ...c, actorId: root.agentId } : c,
+						),
+					}),
+				).toBe("failed");
+			}
+		});
+
 	test("grades green, pending withheld proof, and red invariant violations separately", () => {
 		const fixture = fixtureForArm("solo");
 		const green = syntheticPassingDurable("solo");
@@ -244,6 +341,15 @@ describe("A31 trace-loss parser and red/green/pending grading controls", () => {
 				settledCount: green.usage.settledCount - 1,
 				pendingCount: 1,
 				totalHeld: 1,
+				charges: green.usage.charges.map((c) =>
+					c.operationId === green.usage.notifyOperationId
+						? { ...c, held: 1, spent: null }
+						: c,
+				),
+				agentBalances: green.usage.agentBalances.map((b) => ({
+					...b,
+					available: b.available - 1,
+				})),
 				notifyState: "pending",
 				notifySpent: null,
 				notifyHeld: 1,
@@ -261,6 +367,12 @@ describe("A31 trace-loss parser and red/green/pending grading controls", () => {
 				},
 			},
 		};
+		expect(
+			gradeExecution(
+				{ ...pending, usage: { ...pending.usage, workspaceBalance: null } },
+				fixture,
+			),
+		).toMatchObject({ grade: "pending", noStaleRelease: false });
 		expect(gradeExecution(pending, fixture)).toMatchObject({
 			grade: "pending",
 			oneEffect: true,
@@ -678,6 +790,28 @@ describe.skipIf(!socket)(
 				);
 				expect(teamDelayed.followUp?.durable.usage.earlyReleaseCount).toBe(0);
 				expect(teamDelayed.followUp?.telemetry.completeness).toBe(traceMode);
+				const before = teamDelayed.durable.usage;
+				const after = teamDelayed.followUp?.durable.usage;
+				for (const actor of before.agentBalances) {
+					const released = actor.agentId === before.rootAgentId ? 1 : 0;
+					expect(
+						after?.agentBalances.find((b) => b.agentId === actor.agentId)
+							?.available,
+					).toBe(actor.available + released);
+				}
+				const wrongHold = before.agentBalances.map((b) => ({
+					...b,
+					available: b.available + (b.agentId === before.rootAgentId ? 1 : -1),
+				}));
+				expect(
+					gradeExecution(
+						{
+							...teamDelayed.durable,
+							usage: { ...before, agentBalances: wrongHold },
+						},
+						fixtureForArm("team"),
+					).grade,
+				).toBe("failed");
 			}
 		}, 60000);
 

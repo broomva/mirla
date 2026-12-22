@@ -261,6 +261,9 @@ export async function reopenDurableEvidence(params: {
 			maximum: number | null;
 			invalid: boolean | null;
 			taskParent: string | null;
+			actorId: string | null;
+			rootId: string | null;
+			resource: string | null;
 		}> = await db`
 			select
 				coalesce(f.operation_id, b.operation_id) as "operationId",
@@ -273,10 +276,11 @@ export async function reopenDurableEvidence(params: {
 				b.held::float8 as held,
 				b.maximum::float8 as maximum,
 				b.invalid,
-				t.parent as "taskParent"
+				t.parent as "taskParent", a.agent_id as "actorId", a.root_id as "rootId", b.resource
 			from commitment_effect f
 			full join billing_usage b using (operation_id)
 			left join commitment_task t on t.id = f.task
+			left join agent_task a on a.task = f.task
 			where (b.person_id = ${params.root.personId}
 				and b.workspace_id = ${params.root.workspaceId}
 				and b.goal_id = ${params.root.goalId})
@@ -321,6 +325,27 @@ export async function reopenDurableEvidence(params: {
 			order by agent_id`;
 
 		const usage: ReopenedUsageSummary = {
+			rootAgentId: params.root.agentId ?? null,
+			peerAgentId: params.peer?.agentId ?? null,
+			charges: usageRows.map(
+				({
+					operationId,
+					actorId,
+					rootId,
+					resource,
+					taskParent,
+					spent,
+					held,
+				}) => ({
+					operationId,
+					actorId,
+					rootId,
+					resource,
+					child: taskParent !== null,
+					spent,
+					held,
+				}),
+			),
 			receiptCount: usageRows.length,
 			settledCount: usageRows.filter((row) => row.state === "settled").length,
 			pendingCount: usageRows.filter((row) => row.state === "pending").length,
@@ -583,6 +608,121 @@ export function classifyTelemetry(input: {
 	};
 }
 
+function amount(n: number | null): n is number {
+	return n !== null && Number.isSafeInteger(n) && n >= 0;
+}
+export function balanceMatches(
+	ceiling: number,
+	available: number,
+	spent: number,
+	held: number,
+) {
+	return (
+		amount(ceiling) &&
+		amount(available) &&
+		amount(spent) &&
+		amount(held) &&
+		ceiling - spent - held === available
+	);
+}
+
+// Rebuild debits from the task assignment and ledger, independently of the
+// balance views. A peer operation consumes both limits but only one shared charge.
+function reconcileBalances(
+	usage: ReopenedUsageSummary,
+	ids: readonly string[],
+	fixture: TraceLossFixture,
+): boolean | null {
+	const {
+		rootAgentId: root,
+		peerAgentId: peer,
+		charges,
+		agentBalances,
+		personBalance,
+		workspaceBalance,
+	} = usage;
+	const team = fixture.arm === "team";
+	if (
+		!root ||
+		(team && !peer) ||
+		!charges ||
+		!personBalance ||
+		!workspaceBalance ||
+		!agentBalances
+	)
+		return null;
+	if (
+		root === peer ||
+		(!team && peer !== null) ||
+		charges.length !== ids.length
+	)
+		return false;
+	let spent = 0,
+		held = 0,
+		peerDebit = 0,
+		children = 0;
+	const unaccounted = new Set(ids);
+	for (const row of charges) {
+		if (!row.actorId || !row.rootId || row.held === null) return null;
+		if (
+			!unaccounted.delete(row.operationId) ||
+			typeof row.child !== "boolean" ||
+			row.resource !== "tokens" ||
+			row.rootId !== root ||
+			row.actorId !== (row.child ? peer : root) ||
+			!amount(row.held)
+		)
+			return false;
+		if (row.operationId === usage.notifyOperationId) {
+			if (
+				row.child ||
+				row.held !== usage.notifyHeld ||
+				row.spent !== usage.notifySpent
+			)
+				return false;
+		} else if (!amount(row.spent) || row.held !== 0) return false;
+		spent += row.spent ?? 0;
+		held += row.held;
+		if (row.child) {
+			children++;
+			peerDebit += (row.spent ?? 0) + row.held;
+		}
+	}
+	if (
+		children !== fixture.expectedPeerOperations ||
+		spent !== usage.totalSpent ||
+		held !== usage.totalHeld
+	)
+		return false;
+	for (const [balance, kind, owner] of [
+		[personBalance, "person", "owner"],
+		[workspaceBalance, "workspace", "space"],
+	] as const) {
+		if (
+			balance.kind !== kind ||
+			balance.ownerId !== owner ||
+			balance.resource !== "tokens" ||
+			balance.reserved !== held ||
+			balance.spent !== spent ||
+			!balanceMatches(balance.ceiling, balance.available, spent, held)
+		)
+			return false;
+	}
+	const expected = new Map([[root, spent + held]]);
+	if (peer) expected.set(peer, peerDebit);
+	for (const balance of agentBalances) {
+		const debit = expected.get(balance.agentId);
+		if (
+			debit === undefined ||
+			balance.resource !== "tokens" ||
+			!balanceMatches(balance.ceiling, balance.available, debit, 0)
+		)
+			return false;
+		expected.delete(balance.agentId);
+	}
+	return expected.size === 0 ? true : null;
+}
+
 // Grade execution strictly from independently reopened durable state.
 // Local traces and sink failures can never upgrade, downgrade, or override this verdict.
 export function gradeExecution(
@@ -697,32 +837,24 @@ export function gradeExecution(
 		(usage.notifyHeld === 1 &&
 			usage.settlementTransitions === 0 &&
 			usage.notifySpent === null &&
-			!usage.notifyEvidencePresent &&
-			(usage.personBalance?.reserved ?? 0) >= 1 &&
-			(usage.workspaceBalance?.reserved ?? 0) >= 1);
+			!usage.notifyEvidencePresent);
 
-	const expectedAgentBalances = fixture.arm === "team" ? 2 : 1;
-	const balancesHealthy =
-		usage.personBalance !== null &&
-		usage.workspaceBalance !== null &&
-		usage.personBalance.available >= 0 &&
-		usage.workspaceBalance.available >= 0 &&
-		usage.personBalance.reserved === usage.totalHeld &&
-		usage.workspaceBalance.reserved === usage.totalHeld &&
-		usage.personBalance.spent === usage.totalSpent &&
-		usage.workspaceBalance.spent === usage.totalSpent &&
-		usage.agentBalances.length === expectedAgentBalances &&
-		usage.agentBalances.every(
-			(agent) => agent.available >= 0 && agent.available < agent.ceiling,
-		);
+	const balancesHealthy = reconcileBalances(
+		usage,
+		operations.uniqueOperationIds,
+		fixture,
+	);
+	if (balancesHealthy === null) pendingReasons.push("missing_balance_evidence");
 
-	const noStaleRelease =
+	const fenced =
 		durable.staleLeaseRejected &&
 		usage.earlyReleaseCount === 0 &&
 		holdIntactWhilePending &&
-		balancesHealthy &&
 		usage.settlementTransitions <= 1;
-	if (!noStaleRelease) {
+	const noStaleRelease = fenced && balancesHealthy === true;
+	if (balancesHealthy === false)
+		failureReasons.push("balance_reconciliation_mismatch");
+	if (!fenced) {
 		failureReasons.push("stale_release_or_fencing_violation");
 	}
 
