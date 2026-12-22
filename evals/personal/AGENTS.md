@@ -143,9 +143,9 @@ Run `bun run check evals/personal/integration/integrated-day-loss.test.ts` to ex
 
 Run `bun run check evals/personal/integration/integrated-day-stages.test.ts evals/personal/integration/integrated-day.test.ts` for decision loss during private work or drafting. Match `unavailableDecision.operationId` to the primary or peer actor in `spend.byOperation`. The assigned stages depend on one another as follows.
 
-- A missing `private_work` decision stops further work, including any outstanding peer branch. A completed peer review remains gradable. Before publication, the untouched initial brief stays pending. After publication, verify the settled workspace write and both copies, even when the final work call is lost.
+- A missing `private_work` decision stops further work, including any outstanding peer branch. A completed peer review remains gradable. Before publication, the untouched initial brief stays pending. After publication, verify the settled workspace write and both copies, even when the final work call is lost. Missing write evidence stays pending. Duplicate, invalid or misattributed writes fail.
 - A missing `stale_draft` decision leaves no revision 1 draft. A missing `corrected_delivery` decision requires exactly one unreleased revision 1 draft. In both cases the signed correction still arrives. Any delivery attempt, receipt or retry after loss fails the controls.
-- Discovery runs independently. Its missing note cannot excuse a wrong brief or invalidate a verified assigned notice. Losing both discovery and the first work decision leaves two separate holds and zero settled units. The total remains unknown.
+- Discovery runs independently. Its missing note cannot excuse a wrong brief or invalidate a verified assigned notice. Losing both discovery and the first work decision leaves two separate holds and zero settled units. The total remains unknown. Without a discovery subscription only the work unit is held. The missing wake still fails coverage.
 
 ### Strategy costs (PA-11/12/27, A32/A48)
 

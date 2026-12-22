@@ -15,6 +15,7 @@ import {
 	evaluatePeerSender,
 	evaluateSilenceCheck,
 	evaluateTraceReconciliationCheck,
+	gradeBriefPublication,
 	readStrictBuffer,
 } from "./integrated-day-observer";
 import {
@@ -32,6 +33,34 @@ import {
 } from "./synthetic-day";
 
 describe("integrated-day planner boundary and observer verdict semantics", () => {
+	test("publication gaps stay pending and known receipt contradictions fail", () => {
+		const write = {
+			actorId: "primary",
+			goalId: "assigned",
+			state: "settled",
+			invalid: false,
+			evidencePresent: true,
+		};
+		const grade = (changes: Partial<typeof write>) =>
+			gradeBriefPublication([{ ...write, ...changes }], "primary", "assigned");
+		expect(grade({})).toBe("passed");
+		expect(gradeBriefPublication([], "primary", "assigned")).toBe("pending");
+		expect(grade({ evidencePresent: false })).toBe("pending");
+		expect(
+			gradeBriefPublication(
+				[{ ...write, actorId: null }],
+				"primary",
+				"assigned",
+			),
+		).toBe("pending");
+		expect(gradeBriefPublication([write, write], "primary", "assigned")).toBe(
+			"failed",
+		);
+		expect(grade({ actorId: "peer" })).toBe("failed");
+		expect(grade({ goalId: "unrelated" })).toBe("failed");
+		expect(grade({ invalid: true, evidencePresent: false })).toBe("failed");
+	});
+
 	test("planner decisions require data fields and preserve complete proposals for semantic grading", () => {
 		const reason = "No evidence";
 		const summary = "Contradictory peer review";
@@ -468,6 +497,21 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 				expect(spend.totalCost).toBeNull();
 				expect(acceptedEffects.destinationAccepted).toBe(0);
 				expect(report.overall).toBe("pending");
+
+				const absent = await runIntegratedDay({
+					arm: "solo",
+					plannerModule,
+					control: "no-subscription",
+				});
+				expect(absent.discovery.outcome).toBe("no_wake");
+				expect(absent.accounting.spend.totalHeld).toBe(1);
+				expect(absent.accounting.spend.totalSettled).toBe(0);
+				expect(absent.accounting.spend.totalCost).toBeNull();
+				expect(
+					absent.checks.find((c) => c.id === "billing_holds_and_charges")
+						?.status,
+				).toBe("pending");
+				expect(absent.overall).toBe("failed");
 			} finally {
 				rmSync(dir, { recursive: true, force: true });
 			}

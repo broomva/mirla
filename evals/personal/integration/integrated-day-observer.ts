@@ -86,6 +86,33 @@ export function evaluatePeerReview(
 	return completion.review === expectedReview ? "passed" : "failed";
 }
 
+export function gradeBriefPublication(
+	writes: readonly Pick<
+		OperationSpendRecord,
+		"actorId" | "goalId" | "state" | "invalid" | "evidencePresent"
+	>[],
+	primaryId: string | null,
+	goalId: string,
+): CheckVerdict {
+	const [write] = writes;
+	if (!write) return "pending";
+	if (
+		writes.length > 1 ||
+		write.invalid ||
+		write.goalId !== goalId ||
+		(primaryId !== null &&
+			write.actorId !== null &&
+			write.actorId !== primaryId)
+	)
+		return "failed";
+	return primaryId !== null &&
+		write.actorId !== null &&
+		write.state === "settled" &&
+		write.evidencePresent
+		? "passed"
+		: "pending";
+}
+
 export function gradeMissingDelivery(
 	stage: AssignedDecisionStage,
 	revisions: readonly number[],
@@ -940,14 +967,12 @@ export async function observeIntegratedDay(
 				"Initial day brief pending fixture verification." &&
 			mainWorld.integrity.diskMatchesManifest &&
 			correctedWorld.integrity.diskMatchesManifest;
-		const [write] = writes;
-		const publicationVerified =
-			writes.length === 1 &&
-			write.actorId === primaryId &&
-			write.goalId === input.assignedGoalId &&
-			write.state === "settled" &&
-			!write.invalid &&
-			write.evidencePresent;
+		const publication = gradeBriefPublication(
+			writes,
+			primaryId,
+			input.assignedGoalId,
+		);
+		const publicationVerified = publication === "passed";
 		const briefCopiesIntact =
 			!!privateBriefArtifact?.trim() &&
 			worldBriefFile?.content === privateBriefArtifact &&
@@ -957,6 +982,7 @@ export async function observeIntegratedDay(
 			id: "private_work_reopened",
 			area: "private_work",
 			status:
+				publication === "failed" ||
 				(!awaitingBrief && (peerLost || !briefCopiesIntact)) ||
 				(!unavailable && !venueCopiesIntact) ||
 				(factsAvailable &&
@@ -1084,8 +1110,9 @@ export async function observeIntegratedDay(
 			(losses.length === 0 || unavailableDecision !== null) &&
 			totalHeld === outstanding &&
 			invalidReceipts === 0 &&
-			// Discovery and the first assigned call can both be held before any settlement.
-			(totalSettled > 0 || (unavailable && workLost)) &&
+			// The first work call can be held before any settlement if discovery never woke or is also held.
+			(totalSettled > 0 ||
+				(workLost && (unavailable || outcome === "no_wake"))) &&
 			totalSettled + totalHeld <= input.sharedCeilingTokens &&
 			byOperation.every(
 				(op) =>
