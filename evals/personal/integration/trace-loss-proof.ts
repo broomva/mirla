@@ -400,7 +400,9 @@ export async function reopenDurableEvidence(params: {
 			evidence: firstReceipt?.evidence ?? null,
 			artifact: matchedResult?.artifact ?? null,
 			artifactMatchesHead:
-				headText !== null && matchedResult?.artifact === headText,
+				headText !== null &&
+				matchedResult?.evidence === headRow?.revisionId &&
+				matchedResult?.artifact === headText,
 		};
 
 		const attemptRows: Array<{
@@ -454,9 +456,12 @@ export async function reopenDurableEvidence(params: {
 		const pids = params.processes.map((proc) => proc.pid);
 		const distinctProcessPids =
 			pids.length >= 2 && new Set(pids).size === pids.length;
-		const staleLeaseRejected = params.processes.some(
-			(proc) => proc.phase === "recover" && proc.staleLeaseRejected,
+		const recoveries = params.processes.filter(
+			(proc) => proc.phase === "recover",
 		);
+		const staleLeaseRejected =
+			recoveries.length > 0 &&
+			recoveries.every((proc) => proc.staleLeaseRejected);
 
 		return {
 			workspace: reopenedWorkspace,
@@ -620,6 +625,25 @@ export function gradeExecution(
 
 	const operationIdsVerified =
 		operations.idsConsistent &&
+		operations.notifyOperationId !== null &&
+		durable.processes.some((proc) => proc.phase === "recover") &&
+		durable.processes
+			.filter((proc) => proc.phase === "recover")
+			.every(
+				(proc) =>
+					proc.lookups.length === 1 &&
+					proc.lookups[0] === operations.notifyOperationId,
+			) &&
+		operations.notifyOperationId === destination.operationId &&
+		operations.notifyOperationId === usage.notifyOperationId &&
+		operations.uniqueOperationIds.includes(operations.notifyOperationId) &&
+		new Set(operations.uniqueOperationIds).size === usage.receiptCount &&
+		operations.uniqueOperationIds.length === usage.receiptCount &&
+		[operations.billingUsageIds, operations.commitmentEffectIds].every(
+			(ids) =>
+				ids.length === usage.receiptCount &&
+				ids.every((id, i) => id === operations.uniqueOperationIds[i]),
+		) &&
 		usage.receiptCount === fixture.expectedTotalReceipts &&
 		usage.peerOperationCount === fixture.expectedPeerOperations &&
 		usage.invalidCount === 0 &&
@@ -628,22 +652,16 @@ export function gradeExecution(
 		failureReasons.push("operation_id_or_ledger_mismatch");
 	}
 
-	const deliverySendAttempts = operations.deliveryAttemptsByPhase.send ?? 0;
-	const deliveryRecoverAttempts =
-		operations.deliveryAttemptsByPhase.recover ?? 0;
-	const deliveryIdleAttempts = operations.deliveryAttemptsByPhase.idle ?? 0;
-	const revisionSendAttempts = operations.revisionAttemptsByPhase.send ?? 0;
-	const revisionRecoverAttempts =
-		operations.revisionAttemptsByPhase.recover ?? 0;
-
+	const sentOnce = (attempts: Readonly<Record<string, number>>) =>
+		attempts.send === 1 &&
+		Object.entries(attempts).every(
+			([phase, count]) => phase === "send" || count === 0,
+		);
 	const oneEffect =
 		destination.receiptCount === 1 &&
 		destination.acceptedCount === 1 &&
-		deliverySendAttempts === 1 &&
-		deliveryRecoverAttempts === 0 &&
-		deliveryIdleAttempts === 0 &&
-		revisionSendAttempts === 1 &&
-		revisionRecoverAttempts === 0 &&
+		sentOnce(operations.deliveryAttemptsByPhase) &&
+		sentOnce(operations.revisionAttemptsByPhase) &&
 		workspace.revisionCount === 2;
 	if (!oneEffect) {
 		failureReasons.push("duplicate_or_missing_effect");
@@ -668,12 +686,16 @@ export function gradeExecution(
 	const notifyPending =
 		usage.notifyState === "pending" || usage.notifyState === "started";
 	const notifySettled = usage.notifyState === "settled";
+	if (usage.notifyState === null) pendingReasons.push("missing_notify_state");
+	else if (!notifySettled && !notifyPending)
+		failureReasons.push("unexpected_notify_state");
 
 	// A hold released without verified settlement evidence or an unrejected stale
 	// lease is a hard failure (stale release).
 	const holdIntactWhilePending =
 		!notifyPending ||
 		(usage.notifyHeld === 1 &&
+			usage.settlementTransitions === 0 &&
 			usage.notifySpent === null &&
 			!usage.notifyEvidencePresent &&
 			(usage.personBalance?.reserved ?? 0) >= 1 &&
@@ -746,7 +768,7 @@ export function gradeExecution(
 		};
 	}
 
-	if (pendingReasons.length > 0) {
+	if (pendingReasons.length > 0 || !oneSettlement) {
 		return {
 			grade: "pending",
 			oneEffect,
@@ -810,6 +832,16 @@ export function compareTraceModes(params: {
 		distinctProcessPids: report.durable.distinctProcessPids,
 	});
 
+	for (const mode of ["normal", "absent", "failing"] as const) {
+		const report = params[mode];
+		if (
+			report.arm !== params.arm ||
+			report.traceMode !== mode ||
+			report.faultMode !== params.faultMode ||
+			report.proofMode !== "available"
+		)
+			parityFailures.push(`unmatched_conditions:${mode}`);
+	}
 	const baseline = JSON.stringify(durableSignature(params.normal));
 	for (const candidate of reports.slice(1)) {
 		if (JSON.stringify(durableSignature(candidate)) !== baseline) {
@@ -819,23 +851,24 @@ export function compareTraceModes(params: {
 		}
 	}
 
+	const telemetryFailures: string[] = [];
 	if (params.absent.telemetry.completeness !== "absent") {
-		parityFailures.push(
+		telemetryFailures.push(
 			`expected_absent_telemetry_got_${params.absent.telemetry.completeness}`,
 		);
 	}
 	if (params.failing.telemetry.completeness !== "failing") {
-		parityFailures.push(
+		telemetryFailures.push(
 			`expected_failing_telemetry_got_${params.failing.telemetry.completeness}`,
 		);
 	}
 	if (params.failing.telemetry.sinkFailures <= 0) {
-		parityFailures.push("expected_failing_sink_failures_positive");
+		telemetryFailures.push("expected_failing_sink_failures_positive");
 	}
 	const expectedNormalCompleteness: TelemetryCompleteness =
 		params.faultMode === "worker-exit-after-commit" ? "partial" : "complete";
 	if (params.normal.telemetry.completeness !== expectedNormalCompleteness) {
-		parityFailures.push(
+		telemetryFailures.push(
 			`expected_normal_telemetry_${expectedNormalCompleteness}_got_${params.normal.telemetry.completeness}`,
 		);
 	}
@@ -845,6 +878,7 @@ export function compareTraceModes(params: {
 		faultMode: params.faultMode,
 		durableParity: parityFailures.length === 0,
 		parityFailures,
+		telemetryFailures,
 		normal: params.normal,
 		absent: params.absent,
 		failing: params.failing,

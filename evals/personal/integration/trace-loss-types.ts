@@ -172,6 +172,7 @@ export interface TraceModeComparison {
 	readonly arm: TraceLossArm;
 	readonly faultMode: TraceLossFault;
 	readonly durableParity: boolean;
+	readonly telemetryFailures: readonly string[];
 	readonly parityFailures: readonly string[];
 	readonly normal: TraceLossReport;
 	readonly absent: TraceLossReport;

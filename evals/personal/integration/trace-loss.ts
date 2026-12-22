@@ -103,14 +103,12 @@ async function spawnPhase(params: {
 		baseArtifactVersion: params.baseArtifactVersion,
 		staleLease: params.staleLease,
 	});
-	const child = Bun.spawn(
-		[process.execPath, "--no-env-file", CHILD_PATH, payload],
-		{
-			env: { ...process.env, MIRLA_TEST_SOCKET: params.socket },
-			stdout: "pipe",
-			stderr: "pipe",
-		},
-	);
+	const child = Bun.spawn([process.execPath, "--no-env-file", CHILD_PATH], {
+		stdin: new Blob([payload]),
+		env: { PATH: process.env.PATH, MIRLA_TEST_SOCKET: params.socket },
+		stdout: "pipe",
+		stderr: "pipe",
+	});
 	const { exitCode, stdout, stderr } = await bounded(
 		child,
 		async () => {
@@ -124,9 +122,9 @@ async function spawnPhase(params: {
 		15000,
 	);
 	const expectedExit = params.expectedExitCode ?? 0;
-	if (exitCode !== expectedExit) {
+	if (exitCode !== expectedExit || stderr) {
 		throw Error(
-			`trace-loss child phase ${params.phase} exited with ${exitCode} (expected ${expectedExit}): ${stderr.trim()}`,
+			`trace-loss child phase ${params.phase} exited with ${exitCode} (expected ${expectedExit})`,
 		);
 	}
 	return parseProcessReceipt(stdout, child.pid, params.phase, exitCode);
@@ -213,16 +211,22 @@ export async function runTraceLossScenario(
 	const proofMode: TraceLossProofMode = options.proofMode ?? "available";
 	const fixture = fixtureForArm(options.arm);
 	const database = `trace_loss_${crypto.randomUUID().replaceAll("-", "")}`;
+	await using cleanup = new AsyncDisposableStack();
 	const tempDir = mkdtempSync(join(tmpdir(), "mirla-trace-loss-"));
 
+	cleanup.defer(() => rmSync(tempDir, { recursive: true, force: true }));
 	const admin = new SQL({
 		path: socket,
 		database: "postgres",
 		username: "synthetic",
 		port: 5432,
 	});
+	cleanup.defer(() => admin.close());
 	await admin`create database ${admin(database)}`.simple();
 
+	cleanup.defer(async () => {
+		await admin`drop database if exists ${admin(database)} with (force)`.simple();
+	});
 	const db = new SQL({
 		path: socket,
 		database,
@@ -230,6 +234,7 @@ export async function runTraceLossScenario(
 		port: 5432,
 		max: 3,
 	});
+	cleanup.defer(() => db.close());
 	const { Pool } = createRequire(
 		import.meta.resolve("../../../packages/identity/index.ts"),
 	)("pg") as {
@@ -245,7 +250,8 @@ export async function runTraceLossScenario(
 		max: 2,
 	});
 
-	try {
+	cleanup.defer(() => pool.end());
+	{
 		for (const migration of PACKAGE_MIGRATIONS) {
 			await db.file(`${import.meta.dir}/../../../packages/${migration}`);
 		}
@@ -669,12 +675,6 @@ export async function runTraceLossScenario(
 			durable,
 			...(followUp ? { followUp } : {}),
 		};
-	} finally {
-		await pool.end();
-		await db.close();
-		await admin`drop database ${admin(database)}`.simple();
-		await admin.close();
-		rmSync(tempDir, { recursive: true, force: true });
 	}
 }
 

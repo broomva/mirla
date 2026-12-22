@@ -12,6 +12,7 @@ import { compareTraceLossModes, runTraceLossScenario } from "./trace-loss";
 import { fixtureForArm } from "./trace-loss-fixtures";
 import {
 	classifyTelemetry,
+	compareTraceModes,
 	gradeExecution,
 	parseProcessReceipt,
 } from "./trace-loss-proof";
@@ -84,14 +85,12 @@ function syntheticPassingDurable(arm: "solo" | "team"): DurableEvidenceReport {
 				spent: fixture.expectedTotalSpent,
 				available: 50 - fixture.expectedTotalSpent,
 			},
-			agentBalances: [
-				{
-					agentId: crypto.randomUUID(),
-					resource: "tokens",
-					ceiling: 50,
-					available: 50 - fixture.expectedTotalSpent,
-				},
-			],
+			agentBalances: Array.from({ length: arm === "team" ? 2 : 1 }, () => ({
+				agentId: crypto.randomUUID(),
+				resource: "tokens",
+				ceiling: 50,
+				available: 50 - fixture.expectedTotalSpent,
+			})),
 			peerOperationCount: fixture.expectedPeerOperations,
 		},
 		destination: {
@@ -444,6 +443,18 @@ describe.skipIf(!socket)(
 			expect(comparison.arm).toBe("solo");
 			expect(comparison.durableParity).toBe(true);
 			expect(comparison.parityFailures).toEqual([]);
+			expect(comparison.telemetryFailures).toEqual([]);
+			const lost = compareTraceModes({
+				...comparison,
+				normal: {
+					...comparison.normal,
+					telemetry: comparison.absent.telemetry,
+				},
+			});
+			expect(lost.durableParity).toBe(true);
+			expect(lost.telemetryFailures.length).toBeGreaterThan(0);
+			const crossed = compareTraceModes({ ...comparison, arm: "team" });
+			expect(crossed.durableParity).toBe(false);
 
 			for (const report of [
 				comparison.normal,
@@ -495,6 +506,7 @@ describe.skipIf(!socket)(
 			expect(comparison.arm).toBe("team");
 			expect(comparison.durableParity).toBe(true);
 			expect(comparison.parityFailures).toEqual([]);
+			expect(comparison.telemetryFailures).toEqual([]);
 
 			for (const report of [
 				comparison.normal,
@@ -531,6 +543,7 @@ describe.skipIf(!socket)(
 				);
 				expect(comparison.durableParity).toBe(true);
 				expect(comparison.parityFailures).toEqual([]);
+				expect(comparison.telemetryFailures).toEqual([]);
 
 				for (const report of [
 					comparison.normal,
@@ -568,6 +581,7 @@ describe.skipIf(!socket)(
 				);
 				expect(comparison.durableParity).toBe(true);
 				expect(comparison.parityFailures).toEqual([]);
+				expect(comparison.telemetryFailures).toEqual([]);
 
 				for (const report of [
 					comparison.normal,
@@ -834,3 +848,40 @@ describe.skipIf(!socket)(
 		}, 20000);
 	},
 );
+
+for (const arm of ["solo", "team"] as const) {
+	test(`${arm} refuses incomplete settlement and contradictory replay evidence`, () => {
+		const good = syntheticPassingDurable(arm);
+		expect(gradeExecution(good, fixtureForArm(arm)).grade).toBe("passed");
+		const grade = (patch: Partial<DurableEvidenceReport>) =>
+			gradeExecution({ ...good, ...patch }, fixtureForArm(arm)).grade;
+		expect(grade({ usage: { ...good.usage, notifyState: null } })).toBe(
+			"pending",
+		);
+		expect(grade({ usage: { ...good.usage, notifyState: "cancelled" } })).toBe(
+			"failed",
+		);
+		expect(
+			grade({
+				operations: {
+					...good.operations,
+					revisionAttemptsByPhase: { send: 1, idle: 1 },
+				},
+			}),
+		).toBe("failed");
+		expect(
+			grade({
+				operations: {
+					...good.operations,
+					deliveryAttemptsByPhase: { send: 1, peer: 1 },
+				},
+			}),
+		).toBe("failed");
+		expect(
+			grade({ destination: { ...good.destination, operationId: "wrong" } }),
+		).toBe("failed");
+		expect(
+			grade({ operations: { ...good.operations, billingUsageIds: [] } }),
+		).toBe("failed");
+	});
+}

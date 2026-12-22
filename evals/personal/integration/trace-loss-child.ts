@@ -436,8 +436,7 @@ async function runChild(input: ChildInput): Promise<void> {
 									artifact: staged.revisionId,
 								};
 							} catch (error) {
-								toolError =
-									error instanceof Error ? error.message : String(error);
+								toolError = "Revision failed";
 								throw error;
 							}
 						},
@@ -555,7 +554,12 @@ async function runChild(input: ChildInput): Promise<void> {
 					error: toolError,
 				});
 			} catch (error) {
-				if (input.faultMode === "billing-settle-fault") {
+				if (
+					input.faultMode === "billing-settle-fault" &&
+					faultInjected &&
+					error instanceof Error &&
+					error.message.includes("Injected billing settlement fault")
+				) {
 					emitReceipt({
 						phase: "send",
 						pid: process.pid,
@@ -568,7 +572,7 @@ async function runChild(input: ChildInput): Promise<void> {
 						lookups: [],
 						sinkFailures: sink?.failures() ?? 0,
 						faultInjected: true,
-						error: error instanceof Error ? error.message : String(error),
+						error: "Injected billing settlement fault",
 					});
 					return;
 				}
@@ -783,7 +787,7 @@ async function runChild(input: ChildInput): Promise<void> {
 }
 
 if (import.meta.main) {
-	const raw = process.argv[2];
+	const raw = await Bun.stdin.text();
 	assert(raw, "Missing trace-loss child payload");
 	const input = JSON.parse(raw) as ChildInput;
 	await runChild(input);
