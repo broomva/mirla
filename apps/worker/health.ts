@@ -278,7 +278,7 @@ export interface ShortHealthIdleReceipt {
 	readonly observedAt: number;
 	readonly durationMs: number;
 	readonly supervisorIdle: ShortIdleMeasurement | null;
-	readonly modelSpendDelta: number;
+	readonly modelSpendDelta: number | null;
 	readonly unsolicitedNoticesDelta: number | null;
 	readonly restartsDelta: number;
 	readonly dbWritesDelta: number | null;
@@ -866,7 +866,19 @@ export function createOperationalHealthObserver(
 				mandates.every((m) => m.state === "idle" && !m.cleanupPending)
 			);
 		}
-		const beforeSnap = input.supervisor.snapshot();
+		const unavailable = () =>
+			pendingShortIdle(
+				input.scopeId,
+				scope,
+				clock().getTime(),
+				"short_idle_probe_failed",
+			);
+		const initial = await withBound(
+			() => input.supervisor.snapshot(),
+			maxProbeMs,
+		);
+		if (!initial.ok) return unavailable();
+		const beforeSnap = initial.value;
 		if (!ready(beforeSnap))
 			return pendingShortIdle(
 				input.scopeId,
@@ -878,17 +890,32 @@ export function createOperationalHealthObserver(
 			(sum, m) => sum + m.restarts,
 			0,
 		);
-		const beforeCounters = await input.readCounters();
-		const supervisorIdle = await input.supervisor.measureIdle(durationMs);
-		const afterSnap = input.supervisor.snapshot();
+		const before = await withBound(() => input.readCounters(), maxProbeMs);
+		if (!before.ok) return unavailable();
+		const beforeCounters = before.value;
+		const measured = await withBound(
+			() => input.supervisor.measureIdle(durationMs),
+			durationMs + maxProbeMs,
+		);
+		const supervisorIdle = measured.ok ? measured.value : null;
+		const final = await withBound(
+			() => input.supervisor.snapshot(),
+			maxProbeMs,
+		);
+		const afterSnap = final.ok ? final.value : beforeSnap;
 		const afterRestarts = Object.values(afterSnap.mandates).reduce(
 			(sum, m) => sum + m.restarts,
 			0,
 		);
-		const afterCounters = await input.readCounters();
+		const after = await withBound(() => input.readCounters(), maxProbeMs);
+		const afterCounters = after.ok
+			? after.value
+			: { modelSpend: null, unsolicitedNotices: null, dbWrites: null };
 
 		const modelSpendDelta =
-			afterCounters.modelSpend - beforeCounters.modelSpend;
+			afterCounters.modelSpend == null
+				? null
+				: afterCounters.modelSpend - beforeCounters.modelSpend;
 		const unsolicitedNoticesDelta =
 			afterCounters.unsolicitedNotices == null ||
 			beforeCounters.unsolicitedNotices == null
@@ -906,6 +933,7 @@ export function createOperationalHealthObserver(
 		const failureReasons: string[] = [];
 		const missingProofs: string[] = [];
 		if (
+			!final.ok ||
 			!ready(afterSnap) ||
 			Object.keys(beforeSnap.mandates).length !==
 				Object.keys(afterSnap.mandates).length ||
@@ -1170,7 +1198,7 @@ export function createOperationalHealthObserver(
 						entityKey: mandate.id,
 						mandateId: mandate.id,
 						condition: "lost_worker",
-						sinceAt: lastSeenAt,
+						sinceAt: ageMs === null ? null : lastSeenAt,
 						ageMs,
 						evidenceState,
 						detail,
@@ -1194,7 +1222,7 @@ export function createOperationalHealthObserver(
 						entityKey: mandate.id,
 						mandateId: mandate.id,
 						condition: "expired_authority",
-						sinceAt: lastSeenAt,
+						sinceAt: ageMs === null ? null : lastSeenAt,
 						ageMs,
 						evidenceState: "present",
 						detail,
@@ -1218,7 +1246,7 @@ export function createOperationalHealthObserver(
 						entityKey: mandate.id,
 						mandateId: mandate.id,
 						condition: "uncertain_operation",
-						sinceAt: lastSeenAt,
+						sinceAt: ageMs === null ? null : lastSeenAt,
 						ageMs,
 						evidenceState: "present",
 						detail,
@@ -1319,7 +1347,7 @@ export function createOperationalHealthObserver(
 								mandateId: source.mandateId,
 								agentId: source.agentId,
 								condition: "disconnected_source",
-								sinceAt: source.lastCheckedAt,
+								sinceAt: ageMs === null ? null : source.lastCheckedAt,
 								ageMs,
 								evidenceState: freshness === "fresh" ? "present" : freshness,
 								detail,
@@ -1392,11 +1420,11 @@ export function createOperationalHealthObserver(
 						nowMs,
 						dependencyFreshnessMs,
 					);
-					const effectiveStatus: DependencyStatus =
-						dep.status === "ok" && freshness === "stale"
-							? "stale"
-							: dep.status === "ok" && freshness === "missing"
-								? "missing"
+					const effectiveStatus =
+						freshness === "missing" || dep.status === "missing"
+							? "missing"
+							: freshness === "stale"
+								? "stale"
 								: dep.status;
 					if (effectiveStatus === "stale") {
 						evidenceGaps.push({
@@ -1404,7 +1432,7 @@ export function createOperationalHealthObserver(
 							entityKey: dep.name,
 							state: "stale",
 							ageMs,
-							reason: `Dependency ${dep.name} observation stale (${ageMs}ms > ${dependencyFreshnessMs}ms)`,
+							reason: `Dependency ${dep.name} observation stale`,
 						});
 					} else if (effectiveStatus === "missing") {
 						evidenceGaps.push({
@@ -1442,10 +1470,18 @@ export function createOperationalHealthObserver(
 						nowMs,
 						dependencyFreshnessMs,
 					);
-					const expiredByClock =
-						auth.expiresAt !== undefined &&
-						auth.expiresAt !== null &&
-						auth.expiresAt <= nowMs;
+					const expiry = auth.expiresAt;
+					const validExpiry =
+						expiry != null && Number.isFinite(expiry) && expiry >= 0;
+					if (expiry != null && !validExpiry)
+						evidenceGaps.push({
+							surface: "authority",
+							entityKey: auth.entityKey,
+							state: "missing",
+							ageMs: null,
+							reason: "Invalid expiry timestamp",
+						});
+					const expiredByClock = validExpiry && expiry <= nowMs;
 					if (auth.valid == null || freshness === "missing") {
 						evidenceGaps.push({
 							surface: "authority",
@@ -1481,12 +1517,20 @@ export function createOperationalHealthObserver(
 							goalId: auth.goalId,
 							agentId: auth.agentId,
 							condition: "expired_authority",
-							sinceAt: auth.expiresAt ?? auth.observedAt,
+							sinceAt:
+								ageMs === null
+									? null
+									: expiredByClock &&
+											auth.expiresAt != null &&
+											auth.expiresAt >= 0
+										? auth.expiresAt
+										: auth.observedAt,
 							ageMs,
 							evidenceState: freshness === "fresh" ? "present" : freshness,
 							detail,
 						});
-					} else if (freshness === "stale") {
+					}
+					if (freshness === "stale") {
 						evidenceGaps.push({
 							surface: "authority",
 							entityKey: auth.entityKey,
@@ -1534,10 +1578,18 @@ export function createOperationalHealthObserver(
 							`approval_timestamp_missing:${approval.entityKey}`,
 						);
 					}
-					const expired =
-						approval.expiresAt !== undefined &&
-						approval.expiresAt !== null &&
-						approval.expiresAt <= nowMs;
+					const expiry = approval.expiresAt;
+					const validExpiry =
+						expiry != null && Number.isFinite(expiry) && expiry >= 0;
+					if (expiry != null && !validExpiry)
+						evidenceGaps.push({
+							surface: "approval",
+							entityKey: approval.entityKey,
+							state: "missing",
+							ageMs: null,
+							reason: "Invalid expiry timestamp",
+						});
+					const expired = validExpiry && expiry <= nowMs;
 					if ((ageMs !== null && ageMs > approvalOverdueMs) || expired) {
 						const detail = sanitizeDetail(
 							approval.detail,
@@ -1706,12 +1758,13 @@ export function createOperationalHealthObserver(
 							goalId: budget.goalId,
 							agentId: budget.agentId,
 							condition: "depleted_budget",
-							sinceAt: budget.observedAt,
+							sinceAt: ageMs === null ? null : budget.observedAt,
 							ageMs,
 							evidenceState: freshness === "fresh" ? "present" : freshness,
 							detail,
 						});
-					} else if (freshness === "stale") {
+					}
+					if (freshness === "stale") {
 						evidenceGaps.push({
 							surface: "budget",
 							entityKey: `${budget.entityKey}:${budget.resource}`,
@@ -1855,6 +1908,7 @@ export function createOperationalHealthObserver(
 				);
 			if (incomplete || missing) {
 				existing.evidenceState = "missing";
+				existing.ageMs = null;
 				const block = priorBlocks.get(key);
 				if (block)
 					blockedWork.push({ ...block, ageMs: null, evidenceState: "missing" });
@@ -1970,12 +2024,16 @@ export function createOperationalHealthObserver(
 			.map((finding) => ({ ...finding }));
 
 		const receipt = input.shortIdle;
-		const validIdle =
+		const scopedIdle =
 			receipt &&
 			receipt.scope === scope &&
 			receipt.scopeId === input.scopeId &&
-			receipt.horizon === "short" &&
-			classifyFreshness(receipt.observedAt, nowMs, dependencyFreshnessMs)
+			receipt.horizon === "short"
+				? assessShortIdle(receipt)
+				: null;
+		const validIdle =
+			scopedIdle &&
+			classifyFreshness(scopedIdle.observedAt, nowMs, dependencyFreshnessMs)
 				.freshness === "fresh";
 		if (receipt && !validIdle)
 			evidenceGaps.push({
@@ -1985,14 +2043,15 @@ export function createOperationalHealthObserver(
 				ageMs: null,
 				reason: "Short idle receipt scope, horizon or timestamp invalid",
 			});
-		const shortIdle = validIdle
-			? assessShortIdle(receipt)
-			: pendingShortIdle(
-					input.scopeId,
-					scope,
-					nowMs,
-					receipt ? "invalid_short_idle" : "short_idle_not_measured",
-				);
+		const shortIdle =
+			scopedIdle && (validIdle || scopedIdle.status === "failed")
+				? scopedIdle
+				: pendingShortIdle(
+						input.scopeId,
+						scope,
+						nowMs,
+						receipt ? "invalid_short_idle" : "short_idle_not_measured",
+					);
 		const elapsedIdle = pendingElapsedIdle(
 			scope,
 			DEFAULT_ELAPSED_DAY_MS,

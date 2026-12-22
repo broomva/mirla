@@ -182,3 +182,5 @@ The observer checks supplied short idle measurements again. Positive writes, res
 An idle status requires evidence of both spend and notices. A complete approval inventory can clear a finalized request while another request lacks an age. A buffered response after process exit cannot restore liveness.
 
 Billing rows do not date the start of a hold. Discovery’s last inspection can change during recovery. Both leave the original hold age unknown.
+
+Short idle reads use the probe timeout plus the requested observation window for the supervisor measurement. A failed read leaves proof pending. A stale failure still records the violation. Discovery delivery is optional, but an installed policy with no destination table cannot establish zero notices.

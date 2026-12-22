@@ -65,6 +65,17 @@ async function tableExists(tx: TransactionSQL, name: string) {
 	return row?.exists === true;
 }
 
+// Discovery delivery is optional. Its policy or destination indicates the route is installed.
+async function discoveryCoverage(
+	tx: TransactionSQL,
+	hasReceipts: boolean,
+	hasEvents: boolean,
+) {
+	return hasReceipts
+		? hasEvents
+		: !(await tableExists(tx, "delivery_discovery_policy"));
+}
+
 function asMs(value: Date | string | number | null | undefined): number | null {
 	if (value === null || value === undefined) return null;
 	const ms =
@@ -835,7 +846,7 @@ export async function probePostgresHealth(
 		const unsolicitedNotices =
 			hasDelivery &&
 			hasGoals &&
-			(!hasAgents || (hasDiscoveryDelivery && hasEvents))
+			(await discoveryCoverage(tx, hasDiscoveryDelivery, hasEvents))
 				? delta(totalNotices, config.baselineNotices)
 				: null;
 		return {
@@ -912,9 +923,9 @@ export async function captureIdleCounters(
 			`;
 			notices += Number(d?.cnt ?? 0);
 		}
-		const discoveryAvailable =
-			(await tableExists(tx, "delivery_discovery_receipt")) &&
-			(await tableExists(tx, "personal_commitment"));
+		const hasReceipts = await tableExists(tx, "delivery_discovery_receipt");
+		const hasEvents = await tableExists(tx, "personal_commitment");
+		const discoveryAvailable = hasReceipts && hasEvents;
 		if (discoveryAvailable) {
 			const [dd] = await tx`
 				select count(*)::int as cnt
@@ -940,7 +951,7 @@ export async function captureIdleCounters(
 			modelSpend: Number(spend?.spent ?? 0),
 			unsolicitedNotices:
 				assignedAvailable &&
-				(discoveryAvailable || !(await tableExists(tx, "agent_assignment")))
+				(await discoveryCoverage(tx, hasReceipts, hasEvents))
 					? notices
 					: null,
 			effectsCount,

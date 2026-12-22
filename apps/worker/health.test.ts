@@ -725,6 +725,15 @@ describe("Operational health — service-free contracts and red/green controls",
 				},
 			});
 			expect(shortRed.status).toBe("failed");
+			const staleFailure = await health.observe({
+				scopeId: "solo-horizons",
+				supervisor: () => supervisor.snapshot(),
+				probe: makeHealthyProbe(Date.now()),
+				shortIdle: { ...shortRed, observedAt: 0 },
+			});
+			expect(staleFailure.overallStatus).toBe("unhealthy");
+			expect(staleFailure.shortIdle.modelSpendDelta).toBe(5);
+			expect(staleFailure.invariants.noUnsolicitedNotices).toBe(false);
 			expect(shortRed.failureReasons).toContain(
 				"short_idle_model_spend_nonzero",
 			);
@@ -2244,6 +2253,12 @@ describe.skipIf(!socket)(
 					resource: "tokens",
 					actual: 0,
 				});
+				await db`alter table delivery_discovery_receipt rename to unavailable_discovery_receipt`;
+				expect((await inspectTeam()).unsolicitedNotices).toBeNull();
+				expect(
+					(await captureIdleCounters(db, team.primaryExec)).unsolicitedNotices,
+				).toBeNull();
+				await db`alter table unavailable_discovery_receipt rename to delivery_discovery_receipt`;
 				await db`alter table delivery_receipt rename to unavailable_receipt`;
 				expect(
 					(await captureIdleCounters(db, team.primaryExec)).unsolicitedNotices,
@@ -2777,5 +2792,123 @@ test("undated authority and budget faults remain critical with missing evidence"
 			"missing",
 		]);
 		expect(rows.map((row) => row.ageMs)).toEqual([null, null]);
+	}
+});
+
+test("critical findings preserve stale evidence and never publish invalid block times", async () => {
+	const now = Date.now(),
+		base = makeHealthyProbe(now);
+	for (const observedAt of [now - 90000, now + 1, -1, Number.NaN]) {
+		const expected = observedAt === now - 90000 ? "stale" : "missing";
+		const observe = observeLocalHealth(now);
+		const snap = await observe({
+			...base,
+			authorities: [
+				{
+					entityKey: "owner",
+					valid: false,
+					observedAt,
+					expiresAt: now + 10000,
+				},
+			],
+			budgets: base.budgets?.map((b) => ({
+				...b,
+				spent: b.ceiling,
+				available: 0,
+				observedAt,
+			})),
+			dependencies: base.dependencies?.map((d) => ({
+				...d,
+				status: "unavailable",
+				observedAt,
+			})),
+		});
+		expect(snap.overallStatus).toBe("unhealthy");
+		expect(snap.evidenceState).toBe(expected);
+		for (const surface of ["authority", "budget", "dependency"])
+			expect(
+				snap.evidenceGaps.some(
+					(g) => g.surface === surface && g.state === expected,
+				),
+			).toBe(true);
+		expect(snap.blockedWork.map((b) => b.sinceAt)).toEqual(
+			expected === "missing" ? [null, null] : [observedAt, observedAt],
+		);
+		const retained = await observe({
+			...base,
+			authorities: null,
+			budgets: null,
+		});
+		expect(retained.activeFindings.map((f) => f.ageMs)).toEqual([null, null]);
+		expect(retained.blockedWork.map((b) => b.ageMs)).toEqual([null, null]);
+	}
+});
+
+test("bounded idle probes keep missing evidence pending and observed spend failed", async () => {
+	const health = createOperationalHealthObserver({
+		scope: "solo",
+		maxProbeMs: 20,
+	});
+	const input = {
+		scopeId: "scope",
+		durationMs: 50,
+		supervisor: {
+			snapshot: () => makeHealthySupervisorSnapshot(),
+			measureIdle: () => new Promise<never>(() => {}),
+		},
+	};
+	const stalled = await health.measureShortIdle({
+		...input,
+		readCounters: () => new Promise<never>(() => {}),
+	});
+	expect(stalled.status).toBe("pending");
+	let spend = 0;
+	const partial = await health.measureShortIdle({
+		...input,
+		readCounters: () => ({
+			modelSpend: spend++,
+			unsolicitedNotices: 0,
+			dbWrites: 0,
+		}),
+	});
+	expect(partial.status).toBe("failed");
+	expect(partial.modelSpendDelta).toBe(1);
+	expect(partial.evidenceState).toBe("missing");
+	const rejected = await health.measureShortIdle({
+		...input,
+		readCounters: () => {
+			throw Error("PRIVATE_MARKER");
+		},
+	});
+	expect(rejected.status).toBe("pending");
+	expect(JSON.stringify(rejected)).not.toContain("PRIVATE_MARKER");
+});
+
+test("invalid expiration cannot clear an unresolved authority or approval", async () => {
+	const now = Date.now(),
+		base = makeHealthyProbe(now);
+	for (const expiresAt of [NaN, Infinity, -1]) {
+		const observe = observeLocalHealth(now);
+		const sample = (expiry: number) => ({
+			...base,
+			authorities: [
+				{ entityKey: "owner", valid: true, observedAt: now, expiresAt: expiry },
+			],
+			approvals: [
+				{
+					entityKey: "request",
+					pending: true,
+					requestedAt: now,
+					expiresAt: expiry,
+				},
+			],
+		});
+		expect((await observe(sample(now))).activeFindings).toHaveLength(2);
+		const invalid = await observe(sample(expiresAt));
+		expect(invalid.activeFindings).toHaveLength(2);
+		expect(invalid.evidenceState).toBe("missing");
+		expect((await observe(sample(now + 10000))).overallStatus).toBe(
+			"healthy_idle",
+		);
 	}
 });
