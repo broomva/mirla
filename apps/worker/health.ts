@@ -199,6 +199,8 @@ export interface HealthProbeData {
 	readonly idleModelSpend?: number | null;
 	readonly unsolicitedNotices?: number | null;
 	readonly protectedDetailsWithheld?: boolean;
+	/** True attests exhaustive coverage of that collection for this scope.
+	 * Omission only covers the supplied rows. False records a known gap. */
 	readonly requiredEvidencePresent?: {
 		readonly process?: boolean;
 		readonly sources?: boolean;
@@ -615,6 +617,7 @@ interface InternalFinding {
 }
 
 interface CandidateFinding {
+	fromSupervisor?: boolean;
 	condition: HealthCondition;
 	severity: "warning" | "critical";
 	entityKey: string;
@@ -865,8 +868,15 @@ export function createOperationalHealthObserver(
 		scopeId: string,
 		condition: HealthCondition,
 		entityKey: string,
+		fromSupervisor = false,
 	) {
-		return `${scope}:${scopeId}:${condition}:${entityKey}`;
+		return JSON.stringify([
+			scope,
+			scopeId,
+			fromSupervisor,
+			condition,
+			entityKey,
+		]);
 	}
 
 	async function observe(
@@ -1071,6 +1081,7 @@ export function createOperationalHealthObserver(
 					const evidenceState: EvidenceState =
 						effectiveFreshness === "stale" ? "stale" : "present";
 					candidates.push({
+						fromSupervisor: true,
 						condition: "lost_worker",
 						severity: exhausted ? "critical" : "warning",
 						entityKey: mandate.id,
@@ -1096,6 +1107,7 @@ export function createOperationalHealthObserver(
 				if (mandate.state === "stale_authority") {
 					const detail = `Mandate ${mandate.id} parked in stale_authority (${mandate.lastStatus ?? "denied"})`;
 					candidates.push({
+						fromSupervisor: true,
 						condition: "expired_authority",
 						severity: "critical",
 						entityKey: mandate.id,
@@ -1119,6 +1131,7 @@ export function createOperationalHealthObserver(
 				if (mandate.state === "uncertain") {
 					const detail = `Mandate ${mandate.id} parked with uncertain operation (${mandate.lastStatus ?? "uncertain"})`;
 					candidates.push({
+						fromSupervisor: true,
 						condition: "uncertain_operation",
 						severity: "critical",
 						entityKey: mandate.id,
@@ -1545,7 +1558,8 @@ export function createOperationalHealthObserver(
 							budget.reserved,
 							budget.spent,
 							budget.available,
-						].every(Number.isSafeInteger)
+						].every((n) => Number.isSafeInteger(n) && n >= 0) ||
+						budget.ceiling - budget.reserved - budget.spent !== budget.available
 					) {
 						evidenceGaps.push({
 							surface: "budget",
@@ -1625,6 +1639,7 @@ export function createOperationalHealthObserver(
 
 		// Deduplicated local status reconciliation
 		const seenKeys = new Set<string>();
+		let capacityBlocked = false;
 		if (candidates.length > maxFindings)
 			evidenceGaps.push({
 				surface: "dependency",
@@ -1639,6 +1654,7 @@ export function createOperationalHealthObserver(
 				input.scopeId,
 				candidate.condition,
 				candidate.entityKey,
+				candidate.fromSupervisor,
 			);
 			if (seenKeys.has(dedupeKey)) {
 				dedupedObservations++;
@@ -1648,8 +1664,9 @@ export function createOperationalHealthObserver(
 			const existing = activeFindings.get(dedupeKey);
 			if (!existing) {
 				if (activeFindings.size >= maxFindings) {
-					const oldestKey = activeFindings.keys().next().value;
-					if (oldestKey !== undefined) activeFindings.delete(oldestKey);
+					// Never evict unresolved evidence to make room for another fault.
+					capacityBlocked = true;
+					continue;
 				}
 				const created: InternalFinding = {
 					dedupeKey,
@@ -1708,14 +1725,67 @@ export function createOperationalHealthObserver(
 			}
 		}
 
-		// Resolve findings ONLY when evidence for their condition is present (never resolve on missing evidence!).
+		// Missing entities are not proof of recovery. A complete inventory can
+		// retire an absent entity, including a resolved approval or settled receipt.
+		const coverage = probeData?.requiredEvidencePresent;
+		function missingSurface(f: InternalFinding): EvidenceGap["surface"] | null {
+			const id = f.entityKey;
+			if (f.dedupeKey === conditionKey(input.scopeId, f.condition, id, true)) {
+				return processes.some(
+					(p) => p.mandateId === id && p.freshness === "fresh",
+				)
+					? null
+					: "process";
+			}
+			switch (f.condition) {
+				case "disconnected_source":
+					return coverage?.sources === true ||
+						sources.some((s) => s.sourceId === id && s.freshness === "fresh")
+						? null
+						: "source";
+				case "expired_authority":
+					return coverage?.authority === true ||
+						probeData?.authorities?.some((a) => a.entityKey === id)
+						? null
+						: "authority";
+				case "depleted_budget":
+					return coverage?.budgets === true ||
+						probeData?.budgets?.some(
+							(b) => `${b.entityKey}:${b.resource}` === id,
+						)
+						? null
+						: "budget";
+				case "overdue_approval":
+					return coverage?.approvals === true ||
+						probeData?.approvals?.some((a) => a.entityKey === id)
+						? null
+						: "approval";
+				case "uncertain_operation":
+					return coverage?.uncertainOperations === true ||
+						probeData?.uncertainOperations?.some((o) => o.operationId === id)
+						? null
+						: "uncertain_operation";
+				case "lost_worker":
+					return "process";
+			}
+		}
+		const incomplete = evidenceGaps.length > 0;
+
 		for (const [key, existing] of [...activeFindings.entries()]) {
 			if (existing.scopeId !== input.scopeId) continue;
 			if (seenKeys.has(key)) continue;
-			if (
-				missingConditions.has(existing.condition) ||
-				evidenceGaps.length > 0
-			) {
+			const missing = missingSurface(existing);
+			if (missing && !incomplete) {
+				evidenceGaps.push({
+					surface: missing,
+					entityKey: existing.entityKey,
+					state: "missing",
+					ageMs: null,
+					reason: "Previously blocked entity missing from partial observation",
+				});
+				pendingProofs.push(`missing_entity:${missing}:${existing.entityKey}`);
+			}
+			if (missingConditions.has(existing.condition) || incomplete || missing) {
 				existing.evidenceState = "missing";
 				continue;
 			}
@@ -1732,6 +1802,17 @@ export function createOperationalHealthObserver(
 			});
 		}
 
+		if (capacityBlocked) {
+			evidenceGaps.push({
+				surface: "dependency",
+				entityKey: input.scopeId,
+				state: "missing",
+				ageMs: null,
+				reason:
+					"Active finding capacity reached. Recheck after reconciliation.",
+			});
+			pendingProofs.push("finding_capacity_reached");
+		}
 		const scopedActive = [...activeFindings.values()]
 			.filter((finding) => finding.scopeId === input.scopeId)
 			.map((finding) => ({ ...finding }));
@@ -1774,8 +1855,23 @@ export function createOperationalHealthObserver(
 		const hasDegradedDep = dependencies.some((d) => d.status === "degraded");
 		const anyRunning = processes.some((p) => p.state === "running");
 
+		function idleZero(measured: number | null | undefined, delta: number) {
+			if (delta > 0) return false;
+			if (measured != null) return measured === 0;
+			return shortIdle.status === "passed" ? delta === 0 : null;
+		}
+		const zeroIdleModelSpend = idleZero(
+			probeData?.idleModelSpend,
+			shortIdle.modelSpendDelta,
+		);
+		const noUnsolicitedNotices = idleZero(
+			probeData?.unsolicitedNotices,
+			shortIdle.unsolicitedNoticesDelta,
+		);
 		let overallStatus: OverallHealthStatus;
 		if (
+			zeroIdleModelSpend === false ||
+			noUnsolicitedNotices === false ||
 			hasCritical ||
 			hasUnavailableDep ||
 			!boundedRestartsRespected ||
@@ -1792,31 +1888,6 @@ export function createOperationalHealthObserver(
 		} else {
 			overallStatus = "healthy_idle";
 		}
-
-		const zeroIdleModelSpend =
-			shortIdle.modelSpendDelta > 0
-				? false
-				: probeData?.idleModelSpend !== undefined &&
-						probeData.idleModelSpend !== null
-					? probeData.idleModelSpend === 0
-					: shortIdle.status === "passed"
-						? shortIdle.modelSpendDelta === 0
-						: shortIdle.status === "failed" && shortIdle.modelSpendDelta > 0
-							? false
-							: null;
-
-		const noUnsolicitedNotices =
-			shortIdle.unsolicitedNoticesDelta > 0
-				? false
-				: probeData?.unsolicitedNotices !== undefined &&
-						probeData.unsolicitedNotices !== null
-					? probeData.unsolicitedNotices === 0
-					: shortIdle.status === "passed"
-						? shortIdle.unsolicitedNoticesDelta === 0
-						: shortIdle.status === "failed" &&
-								shortIdle.unsolicitedNoticesDelta > 0
-							? false
-							: null;
 
 		const expiredAccessBlocked = scopedActive.some(
 			(f) => f.condition === "expired_authority",

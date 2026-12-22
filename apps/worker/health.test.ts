@@ -60,6 +60,7 @@ function makeHealthySupervisorSnapshot(
 function makeHealthyProbe(nowMs: number): HealthProbeData {
 	return {
 		observedAt: nowMs,
+		requiredEvidencePresent: { approvals: true, uncertainOperations: true },
 		sources: [
 			{
 				sourceId: "calendar-main",
@@ -2152,4 +2153,141 @@ test("incomplete observations preserve unresolved faults and discard diagnostics
 	await expect(
 		health.observe({ ...request, scopeId: "two", probe }),
 	).rejects.toThrow("separate health observer");
+});
+
+function observeLocalHealth(now: number, maxFindings = 128) {
+	const health = createOperationalHealthObserver({
+		scope: "solo",
+		maxFindings,
+		clock: () => new Date(now),
+	});
+	health.recordProcessSignal("primary", {
+		pid: 1,
+		alive: true,
+		lastSeenAt: now,
+	});
+	return (probe: HealthProbeData) =>
+		health.observe({
+			scopeId: "scope",
+			supervisor: makeHealthySupervisorSnapshot(),
+			probe,
+		});
+}
+
+test("known idle activity and contradictory balances prevent healthy status", async () => {
+	const now = Date.now();
+	const observe = observeLocalHealth(now);
+	const base = makeHealthyProbe(now);
+	for (const patch of [{ idleModelSpend: 1 }, { unsolicitedNotices: 1 }]) {
+		const snap = await observe({ ...base, ...patch });
+		expect(snap.overallStatus).toBe("unhealthy");
+		expect([
+			snap.invariants.zeroIdleModelSpend,
+			snap.invariants.noUnsolicitedNotices,
+		]).toContain(false);
+	}
+	for (const patch of [
+		{ spent: -1, available: 1001 },
+		{ available: 1001 },
+		{ available: 989 },
+		{ reserved: -1, available: 991 },
+		{ ceiling: 999 },
+	]) {
+		const snap = await observe({
+			...base,
+			budgets: base.budgets?.map((b) => ({ ...b, ...patch })),
+		});
+		expect(snap.evidenceGaps.some((g) => g.surface === "budget")).toBe(true);
+		expect(snap.overallStatus).toBe("incomplete");
+	}
+	const exhausted = await observe({
+		...base,
+		budgets: base.budgets?.map((b) => ({ ...b, available: 0, reserved: 990 })),
+	});
+	expect(exhausted.evidenceState).toBe("present");
+	expect(exhausted.activeFindings[0].condition).toBe("depleted_budget");
+	expect((await observe(base)).overallStatus).toBe("healthy_idle");
+});
+
+test("partial inventories cannot resolve absent entities", async () => {
+	const now = Date.now();
+	const observe = observeLocalHealth(now);
+	const base = makeHealthyProbe(now);
+	const partial = { ...base, requiredEvidencePresent: {} };
+	const observed = await observe({
+		...base,
+		sources: base.sources?.map((s) => ({
+			...s,
+			sourceId: "travel",
+			connected: false,
+		})),
+		budgets: base.budgets?.map((b) => ({
+			...b,
+			entityKey: "workspace:two",
+			spent: 1000,
+			available: 0,
+		})),
+		authorities: base.authorities?.map((a) => ({
+			...a,
+			entityKey: "peer",
+			valid: false,
+		})),
+		approvals: [
+			{ entityKey: "request", requestedAt: now - 600000, pending: true },
+		],
+		uncertainOperations: [
+			{ operationId: "op", state: "pending", observedAt: now },
+		],
+	});
+	expect(observed.activeFindings).toHaveLength(5);
+	for (const sample of [
+		partial,
+		{ ...partial, requiredEvidencePresent: { sources: false } },
+	]) {
+		const snap = await observe(sample);
+		expect(snap.activeFindings).toHaveLength(5);
+		expect(snap.evidenceState).toBe("missing");
+		expect(
+			snap.recentTransitions.some((t) => t.transition === "resolved"),
+		).toBe(false);
+	}
+	const complete = await observe({
+		...base,
+		requiredEvidencePresent: {
+			authority: true,
+			budgets: true,
+			approvals: true,
+			uncertainOperations: true,
+		},
+	});
+	expect(complete.activeFindings.map((f) => f.entityKey)).toEqual(["travel"]);
+	const restored = await observe({
+		...base,
+		sources: base.sources?.map((s) => ({ ...s, sourceId: "travel" })),
+	});
+	expect(restored.overallStatus).toBe("healthy_idle");
+	expect(
+		restored.recentTransitions.filter((t) => t.transition === "resolved"),
+	).toHaveLength(5);
+});
+
+test("capacity pressure cannot evict a missing source", async () => {
+	const now = Date.now();
+	const observe = observeLocalHealth(now, 1);
+	const base = makeHealthyProbe(now);
+	const disconnected = (sourceId: string) => ({
+		...base,
+		sources: base.sources?.map((s) => ({ ...s, sourceId, connected: false })),
+	});
+	await observe(disconnected("travel"));
+	const full = await observe(disconnected("calendar-main"));
+	expect(full.pendingProofs).toContain("finding_capacity_reached");
+	expect((await observe(base)).activeFindings.map((f) => f.entityKey)).toEqual([
+		"travel",
+	]);
+	const complete = await observe({
+		...base,
+		requiredEvidencePresent: { sources: true },
+	});
+	expect(complete.overallStatus).toBe("healthy_idle");
 });
