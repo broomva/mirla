@@ -989,13 +989,18 @@ export function createOperationalHealthObserver(
 		// 1. Process freshness & lost_worker detection
 		const processes: ProcessFreshnessObservation[] = [];
 		let boundedRestartsRespected = true;
-		if (supervisorSnap && !Object.keys(supervisorSnap.mandates).length) {
+		if (
+			probeData?.requiredEvidencePresent?.process === false ||
+			(supervisorSnap &&
+				(!Object.keys(supervisorSnap.mandates).length ||
+					supervisorSnap.status !== "running"))
+		) {
 			evidenceGaps.push({
 				surface: "process",
 				entityKey: input.scopeId,
 				state: "missing",
 				ageMs: null,
-				reason: "No mandate observed",
+				reason: "Running supervisor and process evidence required",
 			});
 			missingConditions.add("lost_worker");
 		}
@@ -1043,10 +1048,7 @@ export function createOperationalHealthObserver(
 						ageMs,
 						reason: `Process signal stale (${ageMs}ms > ${processFreshnessMs}ms)`,
 					});
-				} else if (
-					effectiveFreshness === "missing" &&
-					(mandate.state === "running" || mandate.spawns > 0)
-				) {
+				} else if (effectiveFreshness === "missing") {
 					evidenceGaps.push({
 						surface: "process",
 						entityKey: mandate.id,
@@ -1058,15 +1060,10 @@ export function createOperationalHealthObserver(
 				}
 
 				const isChildLost =
-					(mandate.state === "backoff" &&
-						mandate.lastStatus === "child_lost") ||
-					(mandate.state === "exhausted" &&
-						(mandate.lastStatus === "exhausted" ||
-							mandate.lastStatus === "child_lost" ||
-							mandate.restarts >= maxRestarts)) ||
-					(signal?.alive === false &&
-						mandate.state !== "stopped" &&
-						mandate.state !== "cancelled") ||
+					mandate.state === "backoff" ||
+					mandate.state === "exhausted" ||
+					mandate.state === "stopped" ||
+					(signal?.alive === false && mandate.state !== "cancelled") ||
 					mandate.cleanupPending ||
 					(mandate.state === "running" && effectiveFreshness === "stale");
 
@@ -1171,7 +1168,8 @@ export function createOperationalHealthObserver(
 				});
 				pendingProofs.push("source_evidence_missing");
 				missingConditions.add("disconnected_source");
-			} else {
+			}
+			if (probeData.sources) {
 				for (const source of probeData.sources) {
 					const { ageMs, freshness } = classifyFreshness(
 						source.lastCheckedAt,
@@ -1194,7 +1192,22 @@ export function createOperationalHealthObserver(
 							: undefined,
 					});
 
-					if (source.connected === null || source.grantActive === null) {
+					const gapCount = source.gapCount === undefined ? 0 : source.gapCount;
+					const validCount = Number.isSafeInteger(gapCount) && gapCount >= 0;
+					if (!validCount) {
+						evidenceGaps.push({
+							surface: "source",
+							entityKey: source.sourceId,
+							state: "missing",
+							ageMs,
+							reason: "Source gap count must be a nonnegative safe integer",
+						});
+						pendingProofs.push(`source_gap_count_invalid:${source.sourceId}`);
+					}
+					if (
+						typeof source.connected !== "boolean" ||
+						typeof source.grantActive !== "boolean"
+					) {
 						evidenceGaps.push({
 							surface: "source",
 							entityKey: source.sourceId,
@@ -1204,10 +1217,10 @@ export function createOperationalHealthObserver(
 						});
 						pendingProofs.push(`source_state_missing:${source.sourceId}`);
 						missingConditions.add("disconnected_source");
-					} else if (
-						source.connected === false ||
-						source.grantActive === false
-					) {
+					}
+					const disconnected =
+						source.connected === false || source.grantActive === false;
+					if (disconnected) {
 						const detail = sanitizeDetail(
 							source.detail,
 							source.grantActive === false
@@ -1220,7 +1233,7 @@ export function createOperationalHealthObserver(
 							entityKey: source.sourceId,
 							mandateId: source.mandateId,
 							agentId: source.agentId,
-							evidenceState: freshness === "stale" ? "stale" : "present",
+							evidenceState: freshness === "fresh" ? "present" : freshness,
 							ageMs,
 							detail,
 							recovery: recoveryFor("disconnected_source"),
@@ -1233,11 +1246,12 @@ export function createOperationalHealthObserver(
 								condition: "disconnected_source",
 								sinceAt: source.lastCheckedAt,
 								ageMs,
-								evidenceState: freshness === "stale" ? "stale" : "present",
+								evidenceState: freshness === "fresh" ? "present" : freshness,
 								detail,
 							});
 						}
-					} else if (freshness === "stale") {
+					}
+					if (freshness === "stale") {
 						evidenceGaps.push({
 							surface: "source",
 							entityKey: source.sourceId,
@@ -1245,7 +1259,12 @@ export function createOperationalHealthObserver(
 							ageMs,
 							reason: `Source ${source.sourceId} freshness stale (${ageMs}ms > ${sourceFreshnessMs}ms)`,
 						});
-						if (source.subscriptionActive && (source.gapCount ?? 0) > 0) {
+						if (
+							!disconnected &&
+							source.subscriptionActive &&
+							validCount &&
+							gapCount > 0
+						) {
 							const detail = `Source ${source.sourceId} stale with ${source.gapCount} missing change gap(s)`;
 							candidates.push({
 								condition: "disconnected_source",
@@ -1259,7 +1278,7 @@ export function createOperationalHealthObserver(
 								recovery: recoveryFor("disconnected_source"),
 							});
 						}
-					} else if (freshness === "missing" && source.subscriptionActive) {
+					} else if (freshness === "missing") {
 						evidenceGaps.push({
 							surface: "source",
 							entityKey: source.sourceId,
@@ -1290,7 +1309,8 @@ export function createOperationalHealthObserver(
 					reason: "Dependency status evidence missing",
 				});
 				pendingProofs.push("dependency_evidence_missing");
-			} else {
+			}
+			if (probeData.dependencies) {
 				for (const dep of probeData.dependencies) {
 					const { ageMs, freshness } = classifyFreshness(
 						dep.observedAt,
@@ -1339,7 +1359,8 @@ export function createOperationalHealthObserver(
 				});
 				pendingProofs.push("authority_evidence_missing");
 				missingConditions.add("expired_authority");
-			} else {
+			}
+			if (probeData.authorities) {
 				for (const auth of probeData.authorities) {
 					const { ageMs, freshness } = classifyFreshness(
 						auth.observedAt,
@@ -1350,7 +1371,7 @@ export function createOperationalHealthObserver(
 						auth.expiresAt !== undefined &&
 						auth.expiresAt !== null &&
 						auth.expiresAt <= nowMs;
-					if (auth.valid == null || (auth.valid && freshness === "missing")) {
+					if (auth.valid == null || freshness === "missing") {
 						evidenceGaps.push({
 							surface: "authority",
 							entityKey: auth.entityKey,
@@ -1360,7 +1381,8 @@ export function createOperationalHealthObserver(
 						});
 						pendingProofs.push(`authority_missing:${auth.entityKey}`);
 						missingConditions.add("expired_authority");
-					} else if (auth.valid === false || expiredByClock) {
+					}
+					if (auth.valid === false || expiredByClock) {
 						const detail = sanitizeDetail(
 							auth.reason,
 							expiredByClock
@@ -1417,29 +1439,33 @@ export function createOperationalHealthObserver(
 				});
 				pendingProofs.push("approval_evidence_missing");
 				missingConditions.add("overdue_approval");
-			} else {
+			}
+			if (probeData.approvals) {
 				for (const approval of probeData.approvals) {
 					if (!approval.pending) continue;
-					if (approval.requestedAt === null) {
+					const { ageMs } = classifyFreshness(
+						approval.requestedAt,
+						nowMs,
+						approvalOverdueMs,
+					);
+					if (ageMs === null) {
 						evidenceGaps.push({
 							surface: "approval",
 							entityKey: approval.entityKey,
 							state: "missing",
 							ageMs: null,
-							reason: `Pending approval ${approval.entityKey} missing requestedAt timestamp`,
+							reason: `Pending approval ${approval.entityKey} missing valid requestedAt timestamp`,
 						});
 						pendingProofs.push(
 							`approval_timestamp_missing:${approval.entityKey}`,
 						);
 						missingConditions.add("overdue_approval");
-						continue;
 					}
-					const ageMs = Math.max(0, nowMs - approval.requestedAt);
 					const expired =
 						approval.expiresAt !== undefined &&
 						approval.expiresAt !== null &&
 						approval.expiresAt <= nowMs;
-					if (ageMs > approvalOverdueMs || expired) {
+					if ((ageMs !== null && ageMs > approvalOverdueMs) || expired) {
 						const detail = sanitizeDetail(
 							approval.detail,
 							expired
@@ -1464,7 +1490,7 @@ export function createOperationalHealthObserver(
 							goalId: approval.goalId,
 							agentId: approval.agentId,
 							condition: "overdue_approval",
-							sinceAt: approval.requestedAt,
+							sinceAt: ageMs === null ? null : approval.requestedAt,
 							ageMs,
 							evidenceState: "present",
 							detail,
@@ -1488,10 +1514,24 @@ export function createOperationalHealthObserver(
 				});
 				pendingProofs.push("uncertain_operation_evidence_missing");
 				missingConditions.add("uncertain_operation");
-			} else {
+			}
+			if (probeData.uncertainOperations) {
 				for (const op of probeData.uncertainOperations) {
-					const ageMs =
-						op.observedAt !== null ? Math.max(0, nowMs - op.observedAt) : null;
+					const { ageMs } = classifyFreshness(
+						op.observedAt,
+						nowMs,
+						uncertainAgeMs,
+					);
+					if (ageMs === null) {
+						evidenceGaps.push({
+							surface: "uncertain_operation",
+							entityKey: op.operationId,
+							state: "missing",
+							ageMs,
+							reason: "Invalid operation observation time",
+						});
+						pendingProofs.push(`operation_timestamp_missing:${op.operationId}`);
+					}
 					if (
 						op.state === "pending" ||
 						op.state === "invalid" ||
@@ -1509,7 +1549,7 @@ export function createOperationalHealthObserver(
 							mandateId: op.mandateId,
 							goalId: op.goalId,
 							agentId: op.agentId,
-							evidenceState: op.observedAt === null ? "missing" : "present",
+							evidenceState: ageMs === null ? "missing" : "present",
 							ageMs,
 							detail,
 							recovery: recoveryFor("uncertain_operation"),
@@ -1520,9 +1560,9 @@ export function createOperationalHealthObserver(
 							goalId: op.goalId,
 							agentId: op.agentId,
 							condition: "uncertain_operation",
-							sinceAt: op.observedAt,
+							sinceAt: ageMs === null ? null : op.observedAt,
 							ageMs,
-							evidenceState: op.observedAt === null ? "missing" : "present",
+							evidenceState: ageMs === null ? "missing" : "present",
 							detail,
 						});
 					}
@@ -1544,7 +1584,8 @@ export function createOperationalHealthObserver(
 				});
 				pendingProofs.push("budget_evidence_missing");
 				missingConditions.add("depleted_budget");
-			} else {
+			}
+			if (probeData.budgets) {
 				for (const budget of probeData.budgets) {
 					const { ageMs, freshness } = classifyFreshness(
 						budget.observedAt,
@@ -1638,29 +1679,105 @@ export function createOperationalHealthObserver(
 		}
 
 		// Deduplicated local status reconciliation
-		const seenKeys = new Set<string>();
-		let capacityBlocked = false;
-		if (candidates.length > maxFindings)
-			evidenceGaps.push({
-				surface: "dependency",
-				entityKey: input.scopeId,
-				state: "missing",
-				ageMs: null,
-				reason: "Finding capacity exceeded",
-			});
-		const orderedCandidates = candidates.slice(0, maxFindings);
-		for (const candidate of orderedCandidates) {
-			const dedupeKey = conditionKey(
+		const unique = new Map<string, (typeof candidates)[number]>();
+		for (const candidate of candidates) {
+			const key = conditionKey(
 				input.scopeId,
 				candidate.condition,
 				candidate.entityKey,
 				candidate.fromSupervisor,
 			);
-			if (seenKeys.has(dedupeKey)) {
-				dedupedObservations++;
+			const prior = unique.get(key);
+			if (prior) dedupedObservations++;
+			if (
+				!prior ||
+				(candidate.severity === "critical" && prior.severity !== "critical")
+			)
+				unique.set(key, candidate);
+		}
+		// Missing entities are not proof of recovery. A complete inventory can
+		// retire an absent entity, including a resolved approval or settled receipt.
+		const coverage = probeData?.requiredEvidencePresent;
+		function missingSurface(f: InternalFinding): EvidenceGap["surface"] | null {
+			const id = f.entityKey;
+			if (f.dedupeKey === conditionKey(input.scopeId, f.condition, id, true)) {
+				return processes.some(
+					(p) => p.mandateId === id && p.freshness === "fresh",
+				)
+					? null
+					: "process";
+			}
+			switch (f.condition) {
+				case "disconnected_source":
+					return coverage?.sources === true ||
+						sources.some((s) => s.sourceId === id && s.freshness === "fresh")
+						? null
+						: "source";
+				case "expired_authority":
+					return coverage?.authority === true ||
+						probeData?.authorities?.some((a) => a.entityKey === id)
+						? null
+						: "authority";
+				case "depleted_budget":
+					return coverage?.budgets === true ||
+						probeData?.budgets?.some(
+							(b) => `${b.entityKey}:${b.resource}` === id,
+						)
+						? null
+						: "budget";
+				case "overdue_approval":
+					return coverage?.approvals === true ||
+						probeData?.approvals?.some((a) => a.entityKey === id)
+						? null
+						: "approval";
+				case "uncertain_operation":
+					return coverage?.uncertainOperations === true ||
+						probeData?.uncertainOperations?.some((o) => o.operationId === id)
+						? null
+						: "uncertain_operation";
+				case "lost_worker":
+					return "process";
+			}
+		}
+		const incomplete = evidenceGaps.length > 0;
+
+		for (const [key, existing] of [...activeFindings.entries()]) {
+			if (existing.scopeId !== input.scopeId) continue;
+			if (unique.has(key)) continue;
+			const missing = missingSurface(existing);
+			if (missing) {
+				evidenceGaps.push({
+					surface: missing,
+					entityKey: existing.entityKey,
+					state: "missing",
+					ageMs: null,
+					reason: "Previously blocked entity missing from partial observation",
+				});
+				pendingProofs.push(`missing_entity:${missing}:${existing.entityKey}`);
+			}
+			if (missingConditions.has(existing.condition) || incomplete || missing) {
+				existing.evidenceState = "missing";
 				continue;
 			}
-			seenKeys.add(dedupeKey);
+			activeFindings.delete(key);
+			pushTransition({
+				dedupeKey: existing.dedupeKey,
+				scope,
+				condition: existing.condition,
+				entityKey: existing.entityKey,
+				transition: "resolved",
+				at: nowMs,
+				severity: existing.severity,
+				recoveryCode: existing.recovery.code,
+			});
+		}
+
+		let capacityBlocked = false;
+		for (const [dedupeKey, candidate] of [...unique].sort(
+			(a, b) =>
+				Number(b[1].severity === "critical") -
+				Number(a[1].severity === "critical"),
+		)) {
 			const existing = activeFindings.get(dedupeKey);
 			if (!existing) {
 				if (activeFindings.size >= maxFindings) {
@@ -1725,83 +1842,6 @@ export function createOperationalHealthObserver(
 			}
 		}
 
-		// Missing entities are not proof of recovery. A complete inventory can
-		// retire an absent entity, including a resolved approval or settled receipt.
-		const coverage = probeData?.requiredEvidencePresent;
-		function missingSurface(f: InternalFinding): EvidenceGap["surface"] | null {
-			const id = f.entityKey;
-			if (f.dedupeKey === conditionKey(input.scopeId, f.condition, id, true)) {
-				return processes.some(
-					(p) => p.mandateId === id && p.freshness === "fresh",
-				)
-					? null
-					: "process";
-			}
-			switch (f.condition) {
-				case "disconnected_source":
-					return coverage?.sources === true ||
-						sources.some((s) => s.sourceId === id && s.freshness === "fresh")
-						? null
-						: "source";
-				case "expired_authority":
-					return coverage?.authority === true ||
-						probeData?.authorities?.some((a) => a.entityKey === id)
-						? null
-						: "authority";
-				case "depleted_budget":
-					return coverage?.budgets === true ||
-						probeData?.budgets?.some(
-							(b) => `${b.entityKey}:${b.resource}` === id,
-						)
-						? null
-						: "budget";
-				case "overdue_approval":
-					return coverage?.approvals === true ||
-						probeData?.approvals?.some((a) => a.entityKey === id)
-						? null
-						: "approval";
-				case "uncertain_operation":
-					return coverage?.uncertainOperations === true ||
-						probeData?.uncertainOperations?.some((o) => o.operationId === id)
-						? null
-						: "uncertain_operation";
-				case "lost_worker":
-					return "process";
-			}
-		}
-		const incomplete = evidenceGaps.length > 0;
-
-		for (const [key, existing] of [...activeFindings.entries()]) {
-			if (existing.scopeId !== input.scopeId) continue;
-			if (seenKeys.has(key)) continue;
-			const missing = missingSurface(existing);
-			if (missing && !incomplete) {
-				evidenceGaps.push({
-					surface: missing,
-					entityKey: existing.entityKey,
-					state: "missing",
-					ageMs: null,
-					reason: "Previously blocked entity missing from partial observation",
-				});
-				pendingProofs.push(`missing_entity:${missing}:${existing.entityKey}`);
-			}
-			if (missingConditions.has(existing.condition) || incomplete || missing) {
-				existing.evidenceState = "missing";
-				continue;
-			}
-			activeFindings.delete(key);
-			pushTransition({
-				dedupeKey: existing.dedupeKey,
-				scope,
-				condition: existing.condition,
-				entityKey: existing.entityKey,
-				transition: "resolved",
-				at: nowMs,
-				severity: existing.severity,
-				recoveryCode: existing.recovery.code,
-			});
-		}
-
 		if (capacityBlocked) {
 			evidenceGaps.push({
 				surface: "dependency",
@@ -1817,9 +1857,28 @@ export function createOperationalHealthObserver(
 			.filter((finding) => finding.scopeId === input.scopeId)
 			.map((finding) => ({ ...finding }));
 
-		const shortIdle =
-			input.shortIdle ??
-			pendingShortIdle(scope, nowMs, "short_idle_not_measured");
+		const receipt = input.shortIdle;
+		const validIdle =
+			receipt &&
+			receipt.scope === scope &&
+			receipt.horizon === "short" &&
+			classifyFreshness(receipt.observedAt, nowMs, dependencyFreshnessMs)
+				.freshness === "fresh";
+		if (receipt && !validIdle)
+			evidenceGaps.push({
+				surface: "dependency",
+				entityKey: input.scopeId,
+				state: "missing",
+				ageMs: null,
+				reason: "Short idle receipt scope, horizon or timestamp invalid",
+			});
+		const shortIdle = validIdle
+			? receipt
+			: pendingShortIdle(
+					scope,
+					nowMs,
+					receipt ? "invalid_short_idle" : "short_idle_not_measured",
+				);
 		const elapsedIdle = pendingElapsedIdle(
 			scope,
 			DEFAULT_ELAPSED_DAY_MS,
@@ -1847,7 +1906,9 @@ export function createOperationalHealthObserver(
 				? "stale"
 				: "present";
 
-		const hasCritical = scopedActive.some((f) => f.severity === "critical");
+		const hasCritical =
+			candidates.some((f) => f.severity === "critical") ||
+			scopedActive.some((f) => f.severity === "critical");
 		const hasAnyFinding = scopedActive.length > 0;
 		const hasUnavailableDep = dependencies.some(
 			(d) => d.status === "unavailable",
@@ -1889,11 +1950,11 @@ export function createOperationalHealthObserver(
 			overallStatus = "healthy_idle";
 		}
 
-		const expiredAccessBlocked = scopedActive.some(
-			(f) => f.condition === "expired_authority",
-		)
-			? probeData?.protectedDetailsWithheld === true
-			: true;
+		const expiredAccessBlocked =
+			candidates.some((f) => f.condition === "expired_authority") ||
+			scopedActive.some((f) => f.condition === "expired_authority")
+				? probeData?.protectedDetailsWithheld === true
+				: true;
 
 		return {
 			scope,

@@ -406,16 +406,17 @@ export async function probePostgresHealth(
 				observedAt: hostNowMs,
 				authorities,
 				protectedDetailsWithheld: true,
-				dependencies: config.peer
-					? [
-							{
-								name: "peer",
-								kind: "teammate" as const,
-								status: "unavailable" as const,
-								observedAt: hostNowMs,
-							},
-						]
-					: null,
+				dependencies:
+					config.peer && authorities.at(-1)?.valid !== true
+						? [
+								{
+									name: "peer",
+									kind: "teammate" as const,
+									status: "unavailable" as const,
+									observedAt: hostNowMs,
+								},
+							]
+						: null,
 			};
 		// 2. Source freshness (metadata only — zero raw content or credentials)
 		const sources: SourceHealthInput[] = [];
@@ -564,7 +565,6 @@ export async function probePostgresHealth(
 				       e.branch::text as branch_id,
 				       e.sender::text as agent_id,
 				       e.expires_at,
-				       t.wake_at,
 				       g.goal_id
 				from agent_event e
 				join commitment_task t on t.id=e.branch
@@ -582,10 +582,9 @@ export async function probePostgresHealth(
 				  )
 			`;
 			for (const row of teamApprovals) {
-				// Use expires_at when set; fall back to wake_at if present.
+				// agent_event has no creation timestamp. Expiry is independent evidence.
 				const expiresAt = asMs(row.expires_at);
-				const requestedAt =
-					asMs(row.wake_at) ?? (expiresAt !== null ? expiresAt - 1 : null);
+				const requestedAt = null;
 				approvals.push({
 					entityKey: `team-approval:${row.event_id}`,
 					mandateId: config.mandateId,
@@ -600,6 +599,23 @@ export async function probePostgresHealth(
 
 		// 4. Uncertain operations (pending/started/invalid billing receipts & pending discovery)
 		const uncertainOperations: UncertainOperationInput[] = [];
+		const owners = new Map<string, string>();
+		if (
+			hasAgents &&
+			(await tableExists(tx, "agent_task")) &&
+			(await tableExists(tx, "commitment_effect"))
+		) {
+			const rows = await tx`select u.operation_id, a.agent_id::text as agent_id
+                from billing_usage u
+                join commitment_effect e on e.operation_id=u.operation_id
+                join agent_task a on a.task=e.task
+                where u.person_id=${config.direct.personId}
+                  and u.workspace_id=${config.direct.workspaceId}
+                  and u.goal_id=${config.direct.goalId}
+                  and (u.state in ('pending','started') or u.invalid)`;
+			for (const row of rows)
+				owners.set(String(row.operation_id), String(row.agent_id));
+		}
 		const receiptRows = await tx`
 			select u.operation_id, u.resource, u.state, u.held::float8 as held, u.invalid
 			from billing_usage u
@@ -613,7 +629,7 @@ export async function probePostgresHealth(
 				operationId: String(row.operation_id),
 				mandateId: config.mandateId,
 				goalId: config.direct.goalId,
-				agentId: config.peer?.agentId ?? config.direct.agentId,
+				agentId: owners.get(String(row.operation_id)),
 				state:
 					row.invalid === true
 						? "invalid"
@@ -811,7 +827,12 @@ export async function probePostgresHealth(
 			Number(spendRow?.total_spent),
 			config.baselineModelSpend,
 		);
-		const unsolicitedNotices = delta(totalNotices, config.baselineNotices);
+		const unsolicitedNotices =
+			hasDelivery &&
+			hasGoals &&
+			(!hasAgents || (hasDiscoveryDelivery && hasEvents))
+				? delta(totalNotices, config.baselineNotices)
+				: null;
 		return {
 			observedAt: hostNowMs,
 			sources,
@@ -825,12 +846,17 @@ export async function probePostgresHealth(
 			protectedDetailsWithheld: anyAuthorityInvalid,
 			requiredEvidencePresent: {
 				process: true,
-				sources: true,
+				sources: hasEvents,
 				dependencies: true,
 				authority: true,
-				approvals: true,
-				uncertainOperations: true,
-				budgets: true,
+				approvals:
+					hasOwnerDecision &&
+					hasDiscovery &&
+					hasEvents &&
+					hasOwnerResolution &&
+					(!hasAgents || (hasAgentEvents && hasGoals)),
+				uncertainOperations: hasDiscovery && hasEvents,
+				budgets: !hasAgents || hasAgentLimits,
 			},
 		};
 	});

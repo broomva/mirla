@@ -644,6 +644,24 @@ describe("Operational health — service-free contracts and red/green controls",
 			expect(shortGreen.horizon).toBe("short");
 			expect(shortGreen.status).toBe("passed");
 			expect(shortGreen.modelSpendDelta).toBe(0);
+			for (const patch of [
+				{ scope: "team" as const },
+				{ observedAt: Date.now() + 60000 },
+				{ observedAt: 0 },
+			]) {
+				const snap = await health.observe({
+					scopeId: "solo-horizons",
+					supervisor: () => supervisor.snapshot(),
+					probe: {
+						...makeHealthyProbe(Date.now()),
+						idleModelSpend: null,
+						unsolicitedNotices: null,
+					},
+					shortIdle: { ...shortGreen, ...patch },
+				});
+				expect(snap.shortIdle.status).toBe("pending");
+				expect(snap.invariants.zeroIdleModelSpend).toBeNull();
+			}
 			expect(shortGreen.unsolicitedNoticesDelta).toBe(0);
 			expect(shortGreen.restartsDelta).toBe(0);
 
@@ -763,6 +781,13 @@ const TEAM_MIGRATIONS = [
 	"../../packages/agents/migrations/014_agent_limits.sql",
 	"../../packages/delivery/migrations/015_delivery.sql",
 	"../../packages/agents/migrations/016_handoffs.sql",
+	"migrations/022_discovery.sql",
+	"migrations/023_owner_decision.sql",
+	"migrations/024_owner_resolution.sql",
+	"../../packages/delivery/migrations/025_attention.sql",
+	"../../packages/delivery/migrations/026_backoff.sql",
+	"../../packages/delivery/migrations/027_topics.sql",
+	"migrations/028_discovery_delivery.sql",
 ] as const;
 
 async function seedIdentityBase(
@@ -1935,7 +1960,10 @@ describe.skipIf(!socket)(
 					supervisor: () => supervisor.snapshot(),
 					probe: teamApprovalProbe,
 				});
-				expect(teamApprovalSnap.evidenceGaps).toEqual([]);
+				expect(teamApprovalProbe.approvals?.[0].requestedAt).toBeNull();
+				expect(teamApprovalSnap.evidenceGaps.map((g) => g.surface)).toContain(
+					"approval",
+				);
 				expect(
 					teamApprovalSnap.activeFindings.map((f) => f.condition),
 				).toContain("overdue_approval");
@@ -1996,7 +2024,9 @@ describe.skipIf(!socket)(
 				});
 				expect(
 					teamUncSnap.activeFindings.some(
-						(f) => f.condition === "uncertain_operation",
+						(f) =>
+							f.condition === "uncertain_operation" &&
+							f.agentId === team.teammateAgentId,
 					),
 				).toBe(true);
 				await team.billing.reconcile(freshPeerExec, teamOpId, {
@@ -2077,6 +2107,36 @@ describe.skipIf(!socket)(
 				});
 				expect(afterTeamBudgetRecover.overallStatus).toBe("healthy_idle");
 				expect(afterTeamBudgetRecover.elapsedIdle.status).toBe("pending");
+				const primaryOp = crypto.randomUUID();
+				await team.billing.reserve(team.primaryExec, {
+					operationId: primaryOp,
+					resource: "tokens",
+					maximum: 1,
+				});
+				await team.billing.start(team.primaryExec, primaryOp);
+				await db`insert into commitment_effect(operation_id,task,revision,capability) values(${primaryOp},${team.rootTaskId}::uuid,1,'calendar.read')`;
+				const inspectTeam = () =>
+					probePostgresHealth({
+						db,
+						scope: "team",
+						direct: team.primaryExec,
+						source: team.sourceExec,
+						peer: freshPeerExec,
+						mandateId: "team-primary",
+					});
+				expect(
+					(await inspectTeam()).uncertainOperations?.find(
+						(op) => op.operationId === primaryOp,
+					)?.agentId,
+				).toBe(team.primaryAgentId);
+				await team.billing.settle(team.primaryExec, primaryOp, {
+					resource: "tokens",
+					actual: 0,
+				});
+				await db`alter table worker_owner_resolution rename to unavailable_resolution`;
+				expect((await inspectTeam()).requiredEvidencePresent?.approvals).toBe(
+					false,
+				);
 			} finally {
 				await supervisor.stop();
 				await db.close();
@@ -2209,6 +2269,55 @@ test("known idle activity and contradictory balances prevent healthy status", as
 	expect((await observe(base)).overallStatus).toBe("healthy_idle");
 });
 
+test("source failures still block work when other source evidence is missing", async () => {
+	const now = Date.now();
+	const base = makeHealthyProbe(now);
+	for (const patch of [
+		{ connected: null, grantActive: false },
+		{ connected: false, grantActive: null },
+		{ connected: false, gapCount: -1 },
+		{ connected: false, lastCheckedAt: null },
+	]) {
+		const observe = observeLocalHealth(now);
+		const snap = await observe({
+			...base,
+			sources: base.sources?.map((s) => ({ ...s, ...patch })),
+		});
+		expect(snap.overallStatus).toBe("unhealthy");
+		expect(snap.evidenceState).toBe("missing");
+		expect(snap.activeFindings).toMatchObject([
+			{ condition: "disconnected_source", severity: "critical" },
+		]);
+		expect(snap.blockedWork).toMatchObject([
+			{ condition: "disconnected_source" },
+		]);
+		expect((await observe(base)).overallStatus).toBe("healthy_idle");
+	}
+});
+
+test("invalid source gap counts cannot prove healthy idle", async () => {
+	const now = Date.now();
+	const base = makeHealthyProbe(now);
+	const observe = observeLocalHealth(now);
+	for (const gapCount of [
+		-1,
+		0.5,
+		NaN,
+		Infinity,
+		Number.MAX_SAFE_INTEGER + 1,
+	]) {
+		const snap = await observe({
+			...base,
+			sources: base.sources?.map((s) => ({ ...s, gapCount })),
+		});
+		expect(snap.overallStatus).toBe("incomplete");
+		expect(snap.pendingProofs).toContain(
+			"source_gap_count_invalid:calendar-main",
+		);
+	}
+	expect((await observe(base)).overallStatus).toBe("healthy_idle");
+});
+
 test("partial inventories cannot resolve absent entities", async () => {
 	const now = Date.now();
 	const observe = observeLocalHealth(now);
@@ -2290,4 +2399,106 @@ test("capacity pressure cannot evict a missing source", async () => {
 		requiredEvidencePresent: { sources: true },
 	});
 	expect(complete.overallStatus).toBe("healthy_idle");
+});
+
+test("partial evidence preserves known faults and independently marks gaps", async () => {
+	const now = Date.now(),
+		base = makeHealthyProbe(now);
+	for (const timestamp of [null, -1, NaN, now + 1]) {
+		const snap = await observeLocalHealth(now)({
+			...base,
+			requiredEvidencePresent: {
+				process: false,
+				authority: false,
+				approvals: false,
+				budgets: false,
+				uncertainOperations: false,
+			},
+			sources: base.sources?.map((s) => ({
+				...s,
+				subscriptionActive: false,
+				lastCheckedAt: timestamp,
+			})),
+			authorities: [{ entityKey: "scope", observedAt: now, valid: false }],
+			approvals: [
+				{
+					entityKey: "request",
+					requestedAt: timestamp,
+					expiresAt: now,
+					pending: true,
+				},
+			],
+			uncertainOperations: [
+				{ operationId: "op", observedAt: timestamp, state: "started" },
+			],
+			budgets: base.budgets?.map((b) => ({
+				...b,
+				available: 0,
+				spent: b.ceiling,
+			})),
+		});
+		expect(snap.overallStatus).toBe("unhealthy");
+		expect(snap.activeFindings.map((f) => f.condition).sort()).toEqual([
+			"depleted_budget",
+			"expired_authority",
+			"overdue_approval",
+			"uncertain_operation",
+		]);
+		for (const key of ["scope", "calendar-main", "op", "request"])
+			expect(snap.evidenceGaps.some((g) => g.entityKey === key)).toBe(true);
+	}
+});
+
+test("retire recovered findings before admitting new critical faults at capacity", async () => {
+	const now = Date.now(),
+		base = makeHealthyProbe(now),
+		observe = observeLocalHealth(now, 1);
+	const warning = { entityKey: "late", requestedAt: 1, pending: true };
+	await observe({ ...base, approvals: [warning] });
+	const fault = {
+		entityKey: "expired",
+		requestedAt: now,
+		expiresAt: now,
+		pending: true,
+	};
+	const snap = await observe({ ...base, approvals: [fault] });
+	expect(snap.activeFindings.map((f) => f.entityKey)).toEqual(["expired"]);
+	expect(snap.evidenceGaps).toEqual([]);
+	const priority = await observeLocalHealth(
+		now,
+		1,
+	)({ ...base, approvals: [warning, warning, fault] });
+	expect(priority.activeFindings.map((f) => f.entityKey)).toEqual(["expired"]);
+	expect(priority.pendingProofs).toContain("finding_capacity_reached");
+});
+
+test("inactive supervisor and missing process signals never establish healthy idle", async () => {
+	const now = Date.now(),
+		base = makeHealthyProbe(now),
+		sup = makeHealthySupervisorSnapshot();
+	for (const state of ["backoff", "exhausted", "stopped", "idle"] as const) {
+		const health = createOperationalHealthObserver({
+			scope: "solo",
+			clock: () => new Date(now),
+		});
+		const supervisor = makeHealthySupervisorSnapshot({
+			primary: { ...sup.mandates.primary, state, spawns: 0 },
+		});
+		const snap = await health.observe({
+			scopeId: "scope",
+			supervisor:
+				state === "idle" ? { ...supervisor, status: "stopped" } : supervisor,
+			probe: base,
+		});
+		expect(snap.evidenceGaps.map((g) => g.surface)).toContain("process");
+		expect(snap.overallStatus).not.toBe("healthy_idle");
+	}
+	expect(
+		(
+			await observeLocalHealth(now)({
+				...base,
+				requiredEvidencePresent: { process: false },
+			})
+		).overallStatus,
+	).toBe("incomplete");
 });
