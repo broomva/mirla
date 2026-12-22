@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runIntegratedDay } from "./integrated-day";
+import { gradeMissingDelivery } from "./integrated-day-observer";
 import {
 	INTEGRATED_DAY_GRADER_VERSION,
 	type IntegratedDayArm,
@@ -255,6 +256,12 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 								.filter((e) => e.phase === "intake_event")
 								.map((e) => e.decisionKind),
 						).toEqual(["private_note"]);
+						const privateCalls = log.filter(
+							(e) => e.phase === "assigned_turn" && e.resource !== "deadlines",
+						);
+						expect(privateCalls).toHaveLength(
+							arm === "solo" ? 2 : corrected ? 5 : 3,
+						);
 						const peerCalls = log.filter((e) => e.phase === "peer_review");
 						expect(peerCalls).toHaveLength(arm === "team" ? 1 : 0);
 						if (arm === "team")
@@ -355,3 +362,14 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 		}
 	},
 );
+
+test("lost decisions cannot justify a stray draft, retry or denied receipt", () => {
+	expect(gradeMissingDelivery("peer_review", [], 0, 0)).toBe("pending");
+	expect(gradeMissingDelivery("peer_review", [1], 0, 0)).toBe("failed");
+	expect(gradeMissingDelivery("corrected_delivery", [1], 0, 0)).toBe("pending");
+	expect(gradeMissingDelivery("corrected_delivery", [1, 1], 0, 0)).toBe(
+		"failed",
+	);
+	expect(gradeMissingDelivery("corrected_delivery", [1], 1, 0)).toBe("failed");
+	expect(gradeMissingDelivery("corrected_delivery", [1], 0, 1)).toBe("failed");
+});

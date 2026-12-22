@@ -85,6 +85,21 @@ export function evaluatePeerReview(
 	return completion.review === expectedReview ? "passed" : "failed";
 }
 
+export function gradeMissingDelivery(
+	stage: "peer_review" | "corrected_delivery",
+	revisions: readonly number[],
+	receipts: number,
+	attempts: number,
+): CheckVerdict {
+	if (receipts !== 0 || attempts !== 0) return "failed";
+	// Peer loss blocks the draft. Corrected loss follows the saved revision 1.
+	const expected =
+		stage === "peer_review"
+			? revisions.length === 0
+			: revisions.length === 1 && revisions[0] === 1;
+	return expected ? "pending" : "failed";
+}
+
 export interface TraceReconciliationEvaluationInput {
 	readonly mode: "enabled" | "disabled" | "failing";
 	readonly eventsRead: number;
@@ -921,7 +936,7 @@ export async function observeIntegratedDay(
 			id: "private_work_reopened",
 			area: "private_work",
 			status:
-				(!awaitingPeer && !briefCopiesIntact) ||
+				(peerLost ? !awaitingPeer : !briefCopiesIntact) ||
 				(!unavailable && !venueCopiesIntact) ||
 				(factsAvailable &&
 					((!awaitingPeer && !briefHasBuffer) ||
@@ -954,13 +969,14 @@ export async function observeIntegratedDay(
 		checks.push({
 			id: "correction_preserves_unreleased_draft",
 			area: "correction",
-			status: !correctionIntact
-				? "failed"
-				: staleResults.length
-					? "passed"
-					: peerLost
-						? "pending"
-						: "failed",
+			status:
+				!correctionIntact || (peerLost && staleResults.length > 0)
+					? "failed"
+					: staleResults.length
+						? "passed"
+						: peerLost
+							? "pending"
+							: "failed",
 			detail: {
 				goalRevision,
 				clockMatches,
@@ -971,11 +987,16 @@ export async function observeIntegratedDay(
 		});
 
 		// 7. Destination delivery acceptance / no duplicates / no stale content, OR withdrawal denial.
-		const missingDelivery =
-			unavailableDecision &&
-			deliveryReceipts.length === 0 &&
-			deliveryResults.every((r) => r.goal_revision === 1) &&
-			input.attemptedCounters.deliveryAttempts === 0;
+		// Withdrawal is injected only after a corrected proposal. Even a
+		// denied attempt contradicts a missing decision at either stage.
+		const lossVerdict = unavailableDecision
+			? gradeMissingDelivery(
+					unavailableDecision.stage,
+					deliveryResults.map((row) => row.goal_revision),
+					deliveryReceipts.length,
+					input.attemptedCounters.deliveryAttempts,
+				)
+			: null;
 		if (input.control === "withdraw") {
 			const withdrawOk =
 				acceptedReceipts.length === 0 &&
@@ -984,7 +1005,7 @@ export async function observeIntegratedDay(
 			checks.push({
 				id: "withdrawal_blocks_delivery",
 				area: "withdrawal",
-				status: missingDelivery ? "pending" : withdrawOk ? "passed" : "failed",
+				status: lossVerdict ?? (withdrawOk ? "passed" : "failed"),
 				detail: {
 					destinationAccepted: acceptedReceipts.length,
 					destinationDenied: deniedReceipts.length,
@@ -1023,13 +1044,7 @@ export async function observeIntegratedDay(
 			checks.push({
 				id: "destination_acceptance_and_no_duplicates",
 				area: "delivery",
-				status: missingDelivery
-					? "pending"
-					: unavailableDecision
-						? "failed"
-						: deliveryOk
-							? "passed"
-							: "failed",
+				status: lossVerdict ?? (deliveryOk ? "passed" : "failed"),
 				detail: {
 					destinationAccepted: acceptedReceipts.length,
 					destinationDuplicate: duplicateReceipts.length,
@@ -1041,6 +1056,7 @@ export async function observeIntegratedDay(
 
 		// 8. Independent billing holds and charges.
 		const billingOk =
+			(losses.length === 0 || unavailableDecision !== null) &&
 			totalHeld === outstanding &&
 			invalidReceipts === 0 &&
 			totalSettled > 0 &&

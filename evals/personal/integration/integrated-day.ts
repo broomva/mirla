@@ -439,7 +439,8 @@ export async function runIntegratedDay(
 
 		// Create assigned durable goal with the equal shared resource ceiling.
 		const goalDeadline = new Date(Date.now() + 6 * 3600_000);
-		await db`create table integrated_decision_loss(operation_id text primary key, stage text not null)`;
+		// Keep repeated failures even if the adapter reuses an operation ID.
+		await db`create table integrated_decision_loss(operation_id text not null, stage text not null)`;
 		const initialBriefVersion = crypto.randomUUID();
 		const rootTaskId = await goals.create(
 			assignedDirect,
