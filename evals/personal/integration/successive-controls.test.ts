@@ -105,6 +105,8 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expectExposures(invocations, URGENT_EXPOSURES);
 			expect(report).toMatchObject({
 				calls: 3,
+				reviewVersion: 3,
+				review: 90,
 				initial: "withheld",
 				gate: "quiet",
 				requests: 0,
@@ -130,6 +132,8 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expectExposures(invocations, EARLY_EXPOSURES);
 			expect(report).toMatchObject({
 				calls: 3,
+				reviewVersion: 3,
+				review: 30,
 				initial: "quiet",
 				gate: "quiet",
 				requests: 0,
@@ -155,6 +159,8 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expectExposures(invocations, URGENT_EXPOSURES);
 			expect(report).toMatchObject({
 				calls: 3,
+				reviewVersion: 3,
+				review: 90,
 				initial: "withheld",
 				gate: "notified",
 				requests: 1,
@@ -209,6 +215,8 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expectExposures(invocations, URGENT_EXPOSURES.slice(0, 2));
 			expect(report).toMatchObject({
 				calls: 2,
+				reviewVersion: 3,
+				review: 90,
 				initial: "withheld",
 				gate: "pending",
 				requests: 0,
@@ -238,6 +246,8 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expectExposures(invocations, URGENT_EXPOSURES);
 			expect(report).toMatchObject({
 				calls: 3,
+				reviewVersion: 3,
+				review: 90,
 				initial: "withheld",
 				gate: "pending",
 				requests: 0,

@@ -186,7 +186,9 @@ function runSequence(
 			const gates = [initial.lastStatus];
 			let final = initial;
 			let verified = false;
+			let expectedReview = update;
 			for (const event of updates) {
+				expectedReview = event;
 				const previous = publications.at(-1) ?? first;
 				const [live] =
 					await db`select base,minutes,version,signature from outreach_review where person=${source.personId} and expires>clock_timestamp()`;
@@ -229,11 +231,18 @@ and not exists(select from delivery_discovery_receipt)`;
 			const latest = publications.at(-1) ?? first;
 			const [before] =
 				await db`select (select count(*)::int from supervisor_inference_log) as calls,(select count(*)::int from delivery_discovery_receipt) as notices`;
-			const duplicate = await applyReview(db, source, ownerKey, update, body);
-			assert.equal(duplicate, false);
+			// Replay only attempted updates. An uncertain first call leaves v3 unissued.
+			for (const prior of updates) {
+				if (prior.version > expectedReview.version) break;
+				assert.equal(
+					await applyReview(db, source, ownerKey, prior, body),
+					false,
+				);
+			}
 			const replay = await latest.receive();
-			if (next && latest !== first)
-				assert.equal((await first.receive()).wakes.length, 0);
+			if (next)
+				for (const prior of publications.slice(0, -1))
+					assert.equal((await prior.receive()).wakes.length, 0);
 			assert.equal(replay.wakes.length, 0);
 			await supervisor.stop();
 			const audit = await reopen();
@@ -285,11 +294,9 @@ where w.agent_id=${source.agentId} order by w.version`;
 			const authenticated =
 				!!review &&
 				review.base === base &&
-				updates.some(
-					(event) =>
-						event.version === review.version &&
-						event.signature === review.signature,
-				) &&
+				review.version === expectedReview.version &&
+				review.minutes === expectedReview.minutes &&
+				review.signature === expectedReview.signature &&
 				validReview(source, ownerKey, review);
 			assert.equal(authenticated, verified);
 			// A rejected update leaves the original preference in force.
