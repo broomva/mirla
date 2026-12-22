@@ -703,6 +703,7 @@ function reconcileBalances(
 		(charges &&
 			(children !== fixture.expectedPeerOperations ||
 				spent !== usage.totalSpent ||
+				held > usage.totalHeld ||
 				(!missingHold && held !== usage.totalHeld)))
 	)
 		return false;
@@ -730,6 +731,8 @@ function reconcileBalances(
 			return false;
 	}
 	const seen = new Set<string>();
+	let rootOnly = 0,
+		peerOnly = 0;
 	for (const balance of agentBalances ?? []) {
 		const id = balance.agentId;
 		if (
@@ -742,23 +745,27 @@ function reconcileBalances(
 		)
 			return false;
 		seen.add(id);
-		if (id === observedRoot) {
-			if (
-				!balanceMatches(
-					balance.ceiling,
-					balance.available,
-					usage.totalSpent,
-					usage.totalHeld,
-				)
-			)
-				return false;
-		} else if (id === observedPeer) {
-			if (
-				charges &&
-				!balanceMatches(balance.ceiling, balance.available, peerDebit, 0)
-			)
-				return false;
-		} else if (observedRoot && (!team || observedPeer)) return false;
+		// Even anonymous balances must fit distinct roles. Matching a debit
+		// never supplies a missing identity.
+		const fitsRoot =
+			(!observedRoot || id === observedRoot) &&
+			id !== observedPeer &&
+			balanceMatches(
+				balance.ceiling,
+				balance.available,
+				usage.totalSpent,
+				usage.totalHeld,
+			);
+		const fitsPeer =
+			team &&
+			(!observedPeer || id === observedPeer) &&
+			id !== observedRoot &&
+			(!charges ||
+				balanceMatches(balance.ceiling, balance.available, peerDebit, 0));
+		if (!fitsRoot && !fitsPeer) return false;
+		if (!fitsPeer) rootOnly++;
+		if (!fitsRoot) peerOnly++;
+		if (rootOnly > 1 || peerOnly > 1) return false;
 	}
 	if (seen.size > (team ? 2 : 1)) return false;
 	return missing || seen.size !== (team ? 2 : 1) ? null : true;
@@ -892,7 +899,7 @@ export function gradeExecution(
 	// A hold released without verified settlement evidence or an unrejected stale
 	// lease is a hard failure (stale release).
 	const holdIntactWhilePending =
-		!notifyPending ||
+		unresolved === 0 ||
 		(usage.notifyHeld === 1 &&
 			usage.settlementTransitions === 0 &&
 			usage.notifySpent === null &&
@@ -910,11 +917,6 @@ export function gradeExecution(
 		usage.earlyReleaseCount === 0 &&
 		holdIntactWhilePending &&
 		usage.settlementTransitions <= 1;
-	const noStaleRelease =
-		accountingConsistent &&
-		fenced &&
-		balancesHealthy === true &&
-		(notifySettled || notifyPending);
 	if (balancesHealthy === false)
 		failureReasons.push("balance_reconciliation_mismatch");
 	if (!fenced) {
@@ -935,9 +937,7 @@ export function gradeExecution(
 		pendingReasons.push("missing_settlement_proof_hold_active");
 	}
 
-	const oneSettlement =
-		accountingConsistent &&
-		notifySettled &&
+	const settlementConsistent =
 		usage.notifyHeld === 0 &&
 		usage.notifySpent === 0 &&
 		usage.notifyEvidencePresent &&
@@ -946,7 +946,14 @@ export function gradeExecution(
 		usage.totalSpent === fixture.expectedTotalSpent &&
 		usage.settledCount === fixture.expectedTotalReceipts;
 
-	if (notifySettled && !oneSettlement) {
+	const oneSettlement =
+		accountingConsistent && notifySettled && settlementConsistent;
+	const noStaleRelease =
+		accountingConsistent &&
+		fenced &&
+		balancesHealthy === true &&
+		(oneSettlement || notifyPending);
+	if (unresolved === 0 && !settlementConsistent) {
 		failureReasons.push("settlement_accounting_mismatch");
 	}
 

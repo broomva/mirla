@@ -409,6 +409,20 @@ describe("A31 trace-loss parser and red/green/pending grading controls", () => {
 				fixture,
 			),
 		).toMatchObject({ grade: "pending", noStaleRelease: false });
+		expect(
+			gradeExecution(
+				{
+					...pending,
+					usage: {
+						...pending.usage,
+						notifyState: null,
+						settlementTransitions: 1,
+						notifyEvidencePresent: true,
+					},
+				},
+				fixture,
+			).grade,
+		).toBe("failed");
 		expect(gradeExecution(pending, fixture)).toMatchObject({
 			grade: "pending",
 			oneEffect: true,
@@ -1118,7 +1132,64 @@ for (const arm of ["solo", "team"] as const) {
 		expect(grade({ usage: { ...good.usage, notifyState: null } })).toBe(
 			"pending",
 		);
+		expect(
+			grade({
+				usage: {
+					...good.usage,
+					notifyState: null,
+					settlementTransitions: 0,
+					notifyEvidencePresent: false,
+				},
+			}),
+		).toBe("failed");
+		for (const missingProof of [
+			{ notifyEvidencePresent: false },
+			{ settlementTransitions: 0 },
+		]) {
+			expect(
+				gradeExecution(
+					{ ...good, usage: { ...good.usage, ...missingProof } },
+					fixtureForArm(arm),
+				),
+			).toMatchObject({
+				grade: "failed",
+				oneSettlement: false,
+				noStaleRelease: false,
+			});
+		}
+		const anonymous = {
+			...good.usage,
+			rootAgentId: null,
+			peerAgentId: null,
+			charges: good.usage.charges.map((row) => ({
+				...row,
+				actorId: null,
+				rootId: null,
+			})),
+		};
+		expect(grade({ usage: anonymous })).toBe("pending");
+		expect(
+			grade({
+				usage: {
+					...anonymous,
+					agentBalances: anonymous.agentBalances.map((b) => ({
+						...b,
+						available: 1,
+					})),
+				},
+			}),
+		).toBe("failed");
 		if (arm === "team") {
+			for (const { available } of anonymous.agentBalances) {
+				// Two otherwise valid balances cannot both belong to one role.
+				const agentBalances = anonymous.agentBalances.map((b) => ({
+					...b,
+					available,
+				}));
+				expect(grade({ usage: { ...anonymous, agentBalances } })).toBe(
+					"failed",
+				);
+			}
 			for (const missing of [
 				{ peerAgentId: null },
 				{ rootAgentId: null },
