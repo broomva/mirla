@@ -1110,11 +1110,15 @@ for (const arm of ["solo", "team"] as const) {
 		expect(gradeExecution(good, fixtureForArm(arm)).grade).toBe("passed");
 		const grade = (patch: Partial<DurableEvidenceReport>) =>
 			gradeExecution({ ...good, ...patch }, fixtureForArm(arm)).grade;
-		for (const lookupAttemptsByPhase of [
+		const invalidLookups: Record<string, number>[] = [
 			{ recover: 0, idle: 0 },
 			{ recover: 2, idle: 0 },
 			{ recover: 1, idle: 1 },
-		])
+			{ recover: 1, delegate: 1 },
+			{ recover: 1, peer: 1 },
+			{ recover: 1, send: 1 },
+		];
+		for (const lookupAttemptsByPhase of invalidLookups)
 			expect(
 				grade({ operations: { ...good.operations, lookupAttemptsByPhase } }),
 			).toBe("failed");

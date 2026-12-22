@@ -120,6 +120,20 @@ async function runChild(input: ChildInput): Promise<void> {
 	let senderLease: LeaseSnapshot | null = null;
 	let staleLeaseRejected = false;
 	const lookups: string[] = [];
+	const rejectLookup =
+		(actor: Execution, fence: string) =>
+		async (id: string): Promise<never> => {
+			lookups.push(id);
+			await recordAttempt(
+				db,
+				input.phase,
+				"lookup",
+				id,
+				actor.executionId,
+				fence,
+			);
+			throw Error(`Unexpected lookup during ${input.phase}`);
+		};
 	let faultInjected = false;
 
 	const baseIdentity = {
@@ -185,7 +199,7 @@ async function runChild(input: ChildInput): Promise<void> {
 						profile: baseModel.profile,
 						identity: baseIdentity,
 						policy: async () => "allow",
-						lookup: async () => null,
+						lookup: rejectLookup(input.root, currentFence),
 						tools: new Map(),
 						delivery: {
 							maximum: 1,
@@ -225,7 +239,7 @@ async function runChild(input: ChildInput): Promise<void> {
 				senderLease: null,
 				branch: delegation?.branch ?? null,
 				staleLeaseRejected: false,
-				lookups: [],
+				lookups,
 				sinkFailures: sink?.failures() ?? 0,
 				faultInjected: false,
 				error: null,
@@ -264,7 +278,7 @@ async function runChild(input: ChildInput): Promise<void> {
 						profile: baseModel.profile,
 						identity: baseIdentity,
 						policy: async () => "allow",
-						lookup: async () => null,
+						lookup: rejectLookup(peerExec, currentFence),
 						tools: new Map(),
 						delivery: {
 							maximum: 1,
@@ -299,7 +313,7 @@ async function runChild(input: ChildInput): Promise<void> {
 				senderLease: null,
 				branch: input.branch,
 				staleLeaseRejected: false,
-				lookups: [],
+				lookups,
 				sinkFailures: sink?.failures() ?? 0,
 				faultInjected: false,
 				error: null,
@@ -446,7 +460,7 @@ async function runChild(input: ChildInput): Promise<void> {
 						profile: baseModel.profile,
 						identity: baseIdentity,
 						policy: async () => "allow",
-						lookup: async () => null,
+						lookup: rejectLookup(input.root, currentFence),
 						tools: new Map<string, () => EveTool>([
 							["workspace.revise", () => reviseTool],
 						]),
@@ -516,7 +530,7 @@ async function runChild(input: ChildInput): Promise<void> {
 										senderLease,
 										branch: null,
 										staleLeaseRejected: false,
-										lookups: [],
+										lookups,
 										sinkFailures: sink?.failures() ?? 0,
 										faultInjected: true,
 										error: "Abrupt worker exit after local delivery commit",
@@ -547,7 +561,7 @@ async function runChild(input: ChildInput): Promise<void> {
 					senderLease,
 					branch: null,
 					staleLeaseRejected: false,
-					lookups: [],
+					lookups,
 					sinkFailures: sink?.failures() ?? 0,
 					faultInjected,
 					error: toolError,
@@ -567,7 +581,7 @@ async function runChild(input: ChildInput): Promise<void> {
 						senderLease,
 						branch: null,
 						staleLeaseRejected: false,
-						lookups: [],
+						lookups,
 						sinkFailures: sink?.failures() ?? 0,
 						faultInjected: true,
 						error: "Injected billing settlement fault",
@@ -746,18 +760,7 @@ async function runChild(input: ChildInput): Promise<void> {
 								throw Error("Unexpected delivery during idle replay");
 							},
 						},
-						async lookup(id) {
-							lookups.push(id);
-							await recordAttempt(
-								db,
-								"idle",
-								"lookup",
-								id,
-								input.root.executionId,
-								currentFence,
-							);
-							throw Error("Unexpected lookup during idle replay");
-						},
+						lookup: rejectLookup(input.root, currentFence),
 					};
 				},
 			};
