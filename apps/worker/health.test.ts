@@ -8,14 +8,14 @@ import type { Execution } from "../../packages/identity";
 import {
 	composeSupervisorEvents,
 	createOperationalHealthObserver,
-	DEFAULT_ELAPSED_DAY_MS,
-	type ElapsedHealthSample,
-	HEALTH_WIRING_GUIDE,
 	type HealthProbeData,
 	recoveryFor,
 } from "./health";
 import type { HealthChildConfig } from "./health-child";
-import { captureIdleCounters, probePostgresHealth } from "./health-postgres";
+import {
+	captureIdleCounters,
+	probePostgresHealth as rawProbe,
+} from "./health-postgres";
 import { createWorker } from "./index";
 import { createSupervisor, type SupervisorSnapshot } from "./supervisor";
 import { spawnSupervisorChild } from "./supervisor-process";
@@ -116,34 +116,6 @@ function makeHealthyProbe(nowMs: number): HealthProbeData {
 	};
 }
 
-function buildElapsedSamples(
-	count: number,
-	stepMs: number,
-	overrides?: Partial<ElapsedHealthSample>,
-): ElapsedHealthSample[] {
-	const base = 1_780_000_000_000;
-	const samples: ElapsedHealthSample[] = [];
-	for (let i = 0; i < count; i++) {
-		const offset = i * stepMs;
-		samples.push({
-			wall: base + offset,
-			mono: 1_000 + offset,
-			database: base + offset,
-			processId: "proc-1",
-			serverId: "srv-1",
-			eligible: true,
-			modelCalls: 0,
-			modelSpend: 0,
-			effects: 0,
-			unsolicitedNotices: 0,
-			holds: 0,
-			unexpectedRestarts: 0,
-			...(i === count - 1 ? overrides : {}),
-		});
-	}
-	return samples;
-}
-
 describe("Operational health — service-free contracts and red/green controls", () => {
 	test("validates bounds, exposes wiring hooks, and registers no heartbeats or schedules", () => {
 		expect(() =>
@@ -152,14 +124,6 @@ describe("Operational health — service-free contracts and red/green controls",
 		expect(() =>
 			createOperationalHealthObserver({ scope: "solo", maxProbeMs: 1 }),
 		).toThrow(RangeError);
-		expect(HEALTH_WIRING_GUIDE.supervisorEventHook).toContain("onEvent");
-		expect(HEALTH_WIRING_GUIDE.processSignalHook).toContain(
-			"recordProcessSignal",
-		);
-		expect(HEALTH_WIRING_GUIDE.postgresProbeHook).toContain(
-			"probePostgresHealth",
-		);
-
 		const seen: string[] = [];
 		const health = createOperationalHealthObserver({ scope: "solo" });
 		const composed = composeSupervisorEvents(
@@ -370,6 +334,7 @@ describe("Operational health — service-free contracts and red/green controls",
 			supervisor: lostSup,
 			probe: makeHealthyProbe(nowMs),
 		});
+		expect(lost1.activeFindings[0].observations).toBe(1);
 		const lost2 = await health.observe({
 			scopeId,
 			supervisor: lostSup,
@@ -385,19 +350,6 @@ describe("Operational health — service-free contracts and red/green controls",
 		expect(
 			lost2.recentTransitions.filter((t) => t.transition === "opened"),
 		).toHaveLength(1);
-
-		// Guarded recovery executes bounded respawn when authority is valid & restarts < maxRestarts
-		let respawned = false;
-		const respawnResult = await health.executeGuardedRecovery({
-			finding: lost1.activeFindings[0],
-			snapshot: lost1,
-			verifyAuthority: () => true,
-			executeLocalRecovery: () => {
-				respawned = true;
-			},
-		});
-		expect(respawnResult.status).toBe("executed");
-		expect(respawned).toBe(true);
 
 		// Exhausted restarts -> refuses automatic respawn (bounded restarts enforced!)
 		const exhaustedSup = makeHealthySupervisorSnapshot({
@@ -416,18 +368,6 @@ describe("Operational health — service-free contracts and red/green controls",
 		expect(exhaustedSnap.activeFindings[0].recovery.code).toBe(
 			"park_and_require_operator_inspection",
 		);
-		const refusedRespawn = await health.executeGuardedRecovery({
-			finding: exhaustedSnap.activeFindings[0],
-			snapshot: exhaustedSnap,
-			verifyAuthority: () => true,
-			executeLocalRecovery: () => {
-				throw Error("Must never execute past restart ceiling");
-			},
-		});
-		expect(refusedRespawn).toMatchObject({
-			status: "refused",
-			reason: "restarts_exhausted",
-		});
 
 		// Recover lost_worker
 		nowMs += 100;
@@ -500,18 +440,7 @@ describe("Operational health — service-free contracts and red/green controls",
 			"halt_work_and_request_fresh_grant",
 		);
 		expect(expSnap.invariants.expiredAccessBlocked).toBe(true);
-		const bypassAttempt = await health.executeGuardedRecovery({
-			finding: expSnap.activeFindings[0],
-			snapshot: expSnap,
-			verifyAuthority: () => false,
-			executeLocalRecovery: () => {
-				throw Error("Must never bypass expired authority");
-			},
-		});
-		expect(bypassAttempt).toMatchObject({
-			status: "refused",
-			reason: "expired_authority",
-		});
+
 		nowMs += 100;
 		expect(
 			(
@@ -568,18 +497,7 @@ describe("Operational health — service-free contracts and red/green controls",
 			overdueSnap.activeFindings[0].recovery.maySendUnsolicitedNotice,
 		).toBe(false);
 		expect(overdueSnap.invariants.noUnsolicitedNotices).toBe(true);
-		const autoApproveAttempt = await health.executeGuardedRecovery({
-			finding: overdueSnap.activeFindings[0],
-			snapshot: overdueSnap,
-			verifyAuthority: () => true,
-			executeLocalRecovery: () => {
-				throw Error("Must never auto-approve");
-			},
-		});
-		expect(autoApproveAttempt).toMatchObject({
-			status: "refused",
-			reason: "requires_operator",
-		});
+
 		nowMs += 100;
 		expect(
 			(
@@ -617,19 +535,7 @@ describe("Operational health — service-free contracts and red/green controls",
 		expect(uncertainSnap.activeFindings[0].recovery.code).toBe(
 			"reconcile_receipt_before_retry",
 		);
-		const blindRetryAttempt = await health.executeGuardedRecovery({
-			finding: uncertainSnap.activeFindings[0],
-			snapshot: uncertainSnap,
-			verifyAuthority: () => true,
-			reconcileReceipt: () => "pending",
-			executeLocalRecovery: () => {
-				throw Error("Must never blind-retry uncertain operation");
-			},
-		});
-		expect(blindRetryAttempt).toMatchObject({
-			status: "refused",
-			reason: "receipt_still_pending",
-		});
+
 		nowMs += 100;
 		expect(
 			(
@@ -773,46 +679,18 @@ describe("Operational health — service-free contracts and red/green controls",
 				"short_idle_unsolicited_notices_nonzero",
 			);
 			expect(shortRed.failureReasons).toContain("short_idle_db_writes_nonzero");
-
-			// Elapsed idle grader controls:
-			// 1. Short duration (< 24h) -> pending (never passed!)
-			const elapsedShort = health.evaluateElapsedIdle({
-				samples: buildElapsedSamples(5, 60_000),
-				beforeControl: true,
-				afterControl: true,
-			});
-			expect(elapsedShort.horizon).toBe("elapsed");
-			expect(elapsedShort.status).toBe("pending");
-
-			// 2. Full 24h without afterControl -> pending
-			const elapsedNoControl = health.evaluateElapsedIdle({
-				samples: buildElapsedSamples(1_441, 60_000),
-				beforeControl: true,
-				afterControl: false,
-			});
-			expect(elapsedNoControl.status).toBe("pending");
-
-			// 3. Full 24h with injected idle model spend -> failed (RED)
-			const elapsedSpend = health.evaluateElapsedIdle({
-				samples: buildElapsedSamples(1_441, 60_000, { modelSpend: 1 }),
-				beforeControl: true,
-				afterControl: true,
-			});
-			expect(elapsedSpend.status).toBe("failed");
-			expect(elapsedSpend.failureReasons).toContain(
-				"elapsed_idle_modelSpend_nonzero",
-			);
-
-			// 4. Full 24h continuous multi-clock samples + both controls + zero activity -> passed (GREEN)
-			const elapsedPass = health.evaluateElapsedIdle({
-				samples: buildElapsedSamples(1_441, 60_000),
-				beforeControl: true,
-				afterControl: true,
-				targetDurationMs: DEFAULT_ELAPSED_DAY_MS,
-			});
-			expect(elapsedPass.status).toBe("passed");
-			expect(elapsedPass.elapsedMs).toBe(DEFAULT_ELAPSED_DAY_MS);
-			expect(elapsedPass.activityDetected).toBe(false);
+			for (const dbWrites of [undefined, Number.NaN, -1]) {
+				const incomplete = await health.measureShortIdle({
+					durationMs: 50,
+					supervisor,
+					readCounters: () => ({
+						modelSpend: 0,
+						unsolicitedNotices: 0,
+						dbWrites,
+					}),
+				});
+				expect(incomplete.status).toBe("pending");
+			}
 		} finally {
 			await supervisor.stop();
 		}
@@ -1003,6 +881,7 @@ describe.skipIf(!socket)(
 						behavior: "healthy-idle",
 					};
 					const child = await spawnSupervisorChild({
+						onProcessSignal: health.processHook("solo-primary"),
 						entry: childEntry,
 						env: {
 							PATH: process.env.PATH,
@@ -1011,12 +890,7 @@ describe.skipIf(!socket)(
 						},
 					});
 					spawnedPids.push(child.pid);
-					health.recordProcessSignal("solo-primary", {
-						pid: child.pid,
-						alive: true,
-						lastSeenAt: Date.now(),
-						phase: "startup",
-					});
+
 					return child;
 				},
 			});
@@ -1045,6 +919,15 @@ describe.skipIf(!socket)(
 						captureIdleCounters(db, direct, "health_idle_writes"),
 				});
 
+				const incomplete = await health.observe({
+					scopeId: goalId,
+					supervisor: () => supervisor.snapshot(),
+					probe: () => rawProbe({ db, scope: "solo", direct, source }),
+				});
+				expect(incomplete.overallStatus).toBe("incomplete");
+				expect(
+					incomplete.dependencies.find((d) => d.kind === "provider")?.status,
+				).toBe("missing");
 				// Repeated pull-only health observations must write zero rows to PostgreSQL
 				const snap1 = await health.observe({
 					scopeId: goalId,
@@ -1149,6 +1032,7 @@ describe.skipIf(!socket)(
 						behavior: "crash-once-then-recover",
 					};
 					const child = await spawnSupervisorChild({
+						onProcessSignal: healthA.processHook("solo-crash-once"),
 						entry: childEntry,
 						env: {
 							PATH: process.env.PATH,
@@ -1157,12 +1041,7 @@ describe.skipIf(!socket)(
 						},
 					});
 					pidsA.push(child.pid);
-					healthA.recordProcessSignal("solo-crash-once", {
-						pid: child.pid,
-						alive: true,
-						lastSeenAt: Date.now(),
-						phase: "startup",
-					});
+
 					return child;
 				},
 			});
@@ -1421,18 +1300,6 @@ describe.skipIf(!socket)(
 					(f) => f.condition === "expired_authority",
 				);
 				if (!expFinding) throw Error("Expected expired_authority finding");
-				const refusedBypass = await health.executeGuardedRecovery({
-					finding: expFinding,
-					snapshot: expSnap,
-					verifyAuthority: () => false,
-					executeLocalRecovery: () => {
-						throw Error("Must never bypass expired authority");
-					},
-				});
-				expect(refusedBypass).toMatchObject({
-					status: "refused",
-					reason: "expired_authority",
-				});
 
 				// Restore valid session -> recover to healthy_idle
 				await db`update "session" set "expiresAt" = '2099-01-01T00:00:00Z' where id=${sessionId}`;
@@ -1555,19 +1422,6 @@ describe.skipIf(!socket)(
 				);
 				if (!uncFinding) throw Error("Expected uncertain_operation finding");
 				expect(uncFinding.recovery.code).toBe("reconcile_receipt_before_retry");
-				const refusedRetry = await health.executeGuardedRecovery({
-					finding: uncFinding,
-					snapshot: uncertainSnap,
-					verifyAuthority: () => true,
-					reconcileReceipt: () => "pending",
-					executeLocalRecovery: () => {
-						throw Error("Must not blind-retry uncertain operation");
-					},
-				});
-				expect(refusedRetry).toMatchObject({
-					status: "refused",
-					reason: "receipt_still_pending",
-				});
 
 				// Reconcile after independent receipt check -> recovers
 				await billing.reconcile(direct, opId, {
@@ -1836,6 +1690,7 @@ describe.skipIf(!socket)(
 						behavior: "healthy-idle",
 					};
 					const child = await spawnSupervisorChild({
+						onProcessSignal: health.processHook("team-primary"),
 						entry: childEntry,
 						env: {
 							PATH: process.env.PATH,
@@ -1843,12 +1698,7 @@ describe.skipIf(!socket)(
 							MIRLA_SUPERVISOR_CONFIG: JSON.stringify(cfg),
 						},
 					});
-					health.recordProcessSignal("team-primary", {
-						pid: child.pid,
-						alive: true,
-						lastSeenAt: Date.now(),
-						phase: "startup",
-					});
+
 					return child;
 				},
 			});
@@ -1866,6 +1716,7 @@ describe.skipIf(!socket)(
 						behavior: "crash-once-then-recover",
 					};
 					const child = await spawnSupervisorChild({
+						onProcessSignal: health.processHook("team-researcher"),
 						entry: childEntry,
 						env: {
 							PATH: process.env.PATH,
@@ -1874,12 +1725,7 @@ describe.skipIf(!socket)(
 						},
 					});
 					teammatePids.push(child.pid);
-					health.recordProcessSignal("team-researcher", {
-						pid: child.pid,
-						alive: true,
-						lastSeenAt: Date.now(),
-						phase: "startup",
-					});
+
 					return child;
 				},
 			});
@@ -2238,3 +2084,72 @@ describe.skipIf(!socket)(
 		}, 30_000);
 	},
 );
+
+function probePostgresHealth(config: Parameters<typeof rawProbe>[0]) {
+	return rawProbe({
+		sourceConnected: true,
+		baselineNotices: 0,
+		providerDependency: { status: "ok", observedAt: Date.now() },
+		...config,
+	});
+}
+
+test("incomplete observations preserve unresolved faults and discard diagnostics", async () => {
+	const now = Date.now();
+	const health = createOperationalHealthObserver({
+		scope: "solo",
+		clock: () => new Date(now),
+	});
+	const prior = health.processHook("primary"),
+		current = health.processHook("primary");
+	prior({ phase: "startup", alive: true, pid: 1, lastSeenAt: now });
+	current({ phase: "startup", alive: true, pid: 2, lastSeenAt: now });
+	prior({ phase: "exit", alive: false, pid: 1, lastSeenAt: now });
+	const request = {
+		scopeId: "one",
+		supervisor: makeHealthySupervisorSnapshot(),
+	};
+	const probe = makeHealthyProbe(now);
+	const bad = await health.observe({
+		...request,
+		probe: {
+			...probe,
+			sources: probe.sources?.map((s) => ({
+				...s,
+				connected: false,
+				detail: "PRIVATE_MARKER",
+			})),
+		},
+	});
+	expect(bad.activeFindings.map((f) => f.condition)).toEqual([
+		"disconnected_source",
+	]);
+	expect(JSON.stringify(bad)).not.toContain("PRIVATE_MARKER");
+	for (const sample of [
+		{ ...probe, observedAt: now + 1 },
+		{ ...probe, observedAt: now - 90000 },
+		{ ...probe, budgets: [] },
+		{
+			...probe,
+			budgets: probe.budgets?.map((b) => ({ ...b, available: Number.NaN })),
+		},
+		{
+			...probe,
+			authorities: probe.authorities?.map((a) => ({ ...a, observedAt: null })),
+		},
+		() => {
+			throw Error("PRIVATE_MARKER");
+		},
+	]) {
+		const snap = await health.observe({ ...request, probe: sample });
+		expect(snap.evidenceState).not.toBe("present");
+		expect(snap.activeFindings).toHaveLength(1);
+		expect(JSON.stringify(snap)).not.toContain("PRIVATE_MARKER");
+	}
+	expect((await health.observe({ ...request, probe })).overallStatus).toBe(
+		"healthy_idle",
+	);
+	await expect(
+		health.observe({ ...request, scopeId: "two", probe }),
+	).rejects.toThrow("separate health observer");
+});

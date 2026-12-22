@@ -2,22 +2,6 @@
 // Pull-only: no paid heartbeat, no outbound alerts, no background schedules,
 // no model spend, and no bypass of expired authority.
 //
-// Parent wiring hooks (parent owns edits to existing files and shared docs):
-// 1. Supervisor event feed (apps/worker/supervisor.ts):
-//      Pass `health.onSupervisorEvent` to `createSupervisor({ ..., onEvent })`,
-//      or compose with an existing handler via `composeSupervisorEvents(health.onSupervisorEvent, onEvent)`.
-// 2. Child process freshness (apps/worker/supervisor-process.ts):
-//      Call `health.recordProcessSignal(mandateId, { pid, alive, lastSeenAt, phase })`
-//      on child spawn, RPC reply, and exit/close.
-// 3. Read-only DB probe (apps/worker/health-postgres.ts):
-//      Pass `() => probePostgresHealth(...)` as `input.probe` to `health.observe(...)`.
-//      Queries run inside a PostgreSQL READ ONLY transaction and withhold
-//      protected details whenever authority is expired, paused, or revoked.
-// 4. Short vs elapsed idle verification:
-//      Use `health.measureShortIdle(...)` for bounded local short runs and
-//      `health.evaluateElapsedIdle(...)` only for independent multi-clock elapsed runs.
-//      Missing elapsed proof remains `"pending"`.
-import { ExecutionDenied } from "../../packages/identity";
 import type {
 	MandateSnapshot,
 	ShortIdleMeasurement,
@@ -234,7 +218,6 @@ export interface OperationalHealthInput {
 		| (() => Promise<HealthProbeData> | HealthProbeData)
 		| null;
 	readonly shortIdle?: ShortHealthIdleReceipt | null;
-	readonly elapsedIdle?: ElapsedHealthIdleReceipt | null;
 }
 
 export interface HealthFinding {
@@ -301,21 +284,6 @@ export interface ShortHealthIdleReceipt {
 	readonly failureReasons: readonly string[];
 }
 
-export interface ElapsedHealthSample {
-	readonly wall: number;
-	readonly mono: number;
-	readonly database: number;
-	readonly processId: string;
-	readonly serverId: string;
-	readonly eligible: boolean;
-	readonly modelCalls: number;
-	readonly modelSpend: number;
-	readonly effects: number;
-	readonly unsolicitedNotices: number;
-	readonly holds: number;
-	readonly unexpectedRestarts: number;
-}
-
 export interface ElapsedHealthIdleReceipt {
 	readonly horizon: "elapsed";
 	readonly scope: OperationalHealthScope;
@@ -374,9 +342,6 @@ export interface OperationalHealthOptions {
 	readonly approvalOverdueMs?: number;
 	readonly uncertainAgeMs?: number;
 	readonly minBudgetAvailable?: number;
-	readonly elapsedTargetMs?: number;
-	readonly maxElapsedSampleGapMs?: number;
-	readonly maxElapsedClockSkewMs?: number;
 }
 
 export interface ShortIdleHealthInput {
@@ -398,13 +363,6 @@ export interface ShortIdleHealthInput {
 		  };
 }
 
-export interface ElapsedIdleHealthInput {
-	readonly samples: readonly ElapsedHealthSample[];
-	readonly beforeControl: boolean;
-	readonly afterControl: boolean;
-	readonly targetDurationMs?: number;
-}
-
 export interface SafeRecoveryPlanItem {
 	readonly dedupeKey: string;
 	readonly condition: HealthCondition;
@@ -412,49 +370,6 @@ export interface SafeRecoveryPlanItem {
 	readonly mandateId?: string;
 	readonly recovery: SafeRecoveryAction;
 }
-
-export interface GuardedRecoveryInput {
-	readonly finding: HealthFinding;
-	readonly snapshot: OperationalHealthSnapshot;
-	readonly verifyAuthority: () => Promise<boolean> | boolean;
-	readonly reconcileReceipt?: () =>
-		| Promise<"settled" | "cancelled" | "pending">
-		| "settled"
-		| "cancelled"
-		| "pending";
-	readonly executeLocalRecovery: () => Promise<void> | void;
-}
-
-export type GuardedRecoveryResult =
-	| {
-			readonly status: "executed";
-			readonly code: RecoveryActionCode;
-			readonly dedupeKey: string;
-	  }
-	| {
-			readonly status: "refused";
-			readonly code: RecoveryActionCode;
-			readonly dedupeKey: string;
-			readonly reason:
-				| "expired_authority"
-				| "requires_operator"
-				| "restarts_exhausted"
-				| "receipt_still_pending"
-				| "missing_evidence";
-	  };
-
-export const HEALTH_WIRING_GUIDE = {
-	supervisorEventHook:
-		"Pass health.onSupervisorEvent (or composeSupervisorEvents) to createSupervisor({ onEvent }).",
-	processSignalHook:
-		"Call health.recordProcessSignal(mandateId, signal) from apps/worker/supervisor-process.ts on spawn, RPC reply, and exit.",
-	postgresProbeHook:
-		"Pass () => probePostgresHealth(...) from apps/worker/health-postgres.ts as input.probe to health.observe(...).",
-	idleSeparation:
-		"Run health.measureShortIdle(...) for bounded local short runs; leave elapsedIdle pending until an independent multi-clock elapsed run supplies samples.",
-	forbidden:
-		"Never attach timers, paid heartbeats, outbound alerts, schedules, or authority-bypassing readers to operational health.",
-} as const;
 
 export const DEFAULT_ELAPSED_DAY_MS = 86_400_000;
 
@@ -465,11 +380,8 @@ function boundedInt(name: string, value: number, min: number, max: number) {
 	return value;
 }
 
-function sanitizeDetail(text: string | undefined, fallback: string) {
-	if (!text) return fallback;
-	const compact = text.replace(/\s+/g, " ").trim();
-	if (!compact) return fallback;
-	return compact.length > 160 ? `${compact.slice(0, 157)}...` : compact;
+function sanitizeDetail(_text: string | undefined, fallback: string) {
+	return fallback;
 }
 
 export function recoveryFor(
@@ -781,27 +693,6 @@ export function createOperationalHealthObserver(
 		1,
 		1_000_000,
 	);
-	const elapsedTargetMs = boundedInt(
-		"elapsedTargetMs",
-		options.elapsedTargetMs ?? DEFAULT_ELAPSED_DAY_MS,
-		1_000,
-		30 * DEFAULT_ELAPSED_DAY_MS,
-	);
-	const maxElapsedSampleGapMs = boundedInt(
-		"maxElapsedSampleGapMs",
-		options.maxElapsedSampleGapMs ?? 60_000,
-		100,
-		3_600_000,
-	);
-	const maxElapsedClockSkewMs = boundedInt(
-		"maxElapsedClockSkewMs",
-		options.maxElapsedClockSkewMs ?? 1_000,
-		10,
-		60_000,
-	);
-
-	const recentEvents: SupervisorEvent[] = [];
-	const lastEventByMandate = new Map<string, SupervisorEvent>();
 	const processSignals = new Map<string, ProcessSignalInput>();
 	const activeFindings = new Map<string, InternalFinding>();
 	const transitions: HealthStatusTransition[] = [];
@@ -815,12 +706,13 @@ export function createOperationalHealthObserver(
 	}
 
 	function onSupervisorEvent(event: SupervisorEvent) {
-		recentEvents.push(event);
-		if (recentEvents.length > maxEvents) {
-			recentEvents.splice(0, recentEvents.length - maxEvents);
-		}
+		if (
+			event.mandateId &&
+			!processSignals.has(event.mandateId) &&
+			processSignals.size >= maxEvents
+		)
+			return;
 		if (event.mandateId) {
-			lastEventByMandate.set(event.mandateId, event);
 			if (event.type === "backoff" && event.status === "child_lost") {
 				const existing = processSignals.get(event.mandateId);
 				processSignals.set(event.mandateId, {
@@ -850,8 +742,21 @@ export function createOperationalHealthObserver(
 		}
 	}
 
+	let boundScope: string | undefined;
+	function processHook(mandateId: string) {
+		const generation = Symbol();
+		return (signal: ProcessSignalInput) => {
+			if (!generations.has(mandateId) && generations.size >= maxEvents) return;
+			if (signal.phase === "startup") generations.set(mandateId, generation);
+			if (generations.get(mandateId) === generation)
+				recordProcessSignal(mandateId, signal);
+		};
+	}
+	const generations = new Map<string, symbol>();
 	function recordProcessSignal(mandateId: string, signal: ProcessSignalInput) {
 		if (!mandateId.trim()) throw Error("Invalid mandateId");
+		if (!processSignals.has(mandateId) && processSignals.size >= maxEvents)
+			throw Error("Health observer capacity exceeded");
 		processSignals.set(mandateId, { ...signal });
 	}
 
@@ -860,153 +765,18 @@ export function createOperationalHealthObserver(
 		nowMs: number,
 		boundMs: number,
 	): { ageMs: number | null; freshness: FreshnessState } {
-		if (timestamp === null || !Number.isFinite(timestamp)) {
+		if (
+			timestamp === null ||
+			!Number.isFinite(timestamp) ||
+			timestamp > nowMs ||
+			timestamp < 0
+		) {
 			return { ageMs: null, freshness: "missing" };
 		}
 		const ageMs = Math.max(0, nowMs - timestamp);
 		return {
 			ageMs,
 			freshness: ageMs > boundMs ? "stale" : "fresh",
-		};
-	}
-
-	function evaluateElapsedIdle(
-		input: ElapsedIdleHealthInput,
-	): ElapsedHealthIdleReceipt {
-		const target = boundedInt(
-			"targetDurationMs",
-			input.targetDurationMs ?? elapsedTargetMs,
-			1_000,
-			30 * DEFAULT_ELAPSED_DAY_MS,
-		);
-		const samples = input.samples;
-		const missingProofs: string[] = [];
-		const failureReasons: string[] = [];
-		const first = samples[0];
-		let gapDetected = !first || samples.length < 2;
-		let activityDetected = false;
-		let maximumGapMs = 0;
-		let prior: ElapsedHealthSample | undefined;
-
-		for (const sample of samples) {
-			if (!sample || !first) {
-				gapDetected = true;
-				continue;
-			}
-			const counts: [string, number][] = [
-				["modelCalls", sample.modelCalls],
-				["modelSpend", sample.modelSpend],
-				["effects", sample.effects],
-				["unsolicitedNotices", sample.unsolicitedNotices],
-				["holds", sample.holds],
-				["unexpectedRestarts", sample.unexpectedRestarts],
-			];
-			for (const [label, count] of counts) {
-				if (!Number.isSafeInteger(count) || count < 0) {
-					gapDetected = true;
-				} else if (count > 0) {
-					activityDetected = true;
-					const reason = `elapsed_idle_${label}_nonzero`;
-					if (!failureReasons.includes(reason)) failureReasons.push(reason);
-				}
-			}
-			if (
-				sample.eligible !== true ||
-				!sample.processId.trim() ||
-				!sample.serverId.trim() ||
-				sample.processId !== first.processId ||
-				sample.serverId !== first.serverId
-			) {
-				gapDetected = true;
-			}
-			const clockDeltas: number[] = [];
-			for (const key of ["wall", "mono", "database"] as const) {
-				const value = sample[key];
-				if (
-					!Number.isFinite(value) ||
-					value < 0 ||
-					value > Number.MAX_SAFE_INTEGER
-				) {
-					gapDetected = true;
-				}
-				clockDeltas.push(value - first[key]);
-				if (prior) {
-					const step = value - prior[key];
-					maximumGapMs = Math.max(maximumGapMs, step);
-					if (!(step > 0 && step <= maxElapsedSampleGapMs)) {
-						gapDetected = true;
-					}
-				}
-			}
-			if (
-				Math.max(...clockDeltas) - Math.min(...clockDeltas) >
-				maxElapsedClockSkewMs
-			) {
-				gapDetected = true;
-			}
-			prior = sample;
-		}
-
-		const elapsedMs =
-			first && prior
-				? Math.max(
-						0,
-						Math.min(
-							prior.wall - first.wall,
-							prior.mono - first.mono,
-							prior.database - first.database,
-						),
-					)
-				: 0;
-
-		if (samples.length < 2) missingProofs.push("elapsed_samples_insufficient");
-		if (elapsedMs < target) {
-			missingProofs.push(
-				`elapsed_duration_below_target:${elapsedMs}ms<${target}ms`,
-			);
-		}
-		if (gapDetected) missingProofs.push("elapsed_clock_or_continuity_gap");
-		if (!input.beforeControl)
-			missingProofs.push("elapsed_before_control_missing");
-		if (!input.afterControl)
-			missingProofs.push("elapsed_after_control_missing");
-
-		let status: ElapsedHealthIdleReceipt["status"];
-		if (activityDetected) {
-			status = "failed";
-		} else if (
-			input.beforeControl &&
-			input.afterControl &&
-			!gapDetected &&
-			elapsedMs >= target
-		) {
-			status = "passed";
-		} else {
-			status = "pending";
-		}
-
-		const evidenceState: EvidenceState =
-			samples.length === 0
-				? "missing"
-				: gapDetected || !input.beforeControl || !input.afterControl
-					? "stale"
-					: "present";
-
-		return {
-			horizon: "elapsed",
-			scope,
-			status,
-			targetDurationMs: target,
-			elapsedMs,
-			sampleCount: samples.length,
-			beforeControl: input.beforeControl,
-			afterControl: input.afterControl,
-			activityDetected,
-			gapDetected,
-			maximumGapMs,
-			evidenceState,
-			missingProofs,
-			failureReasons,
 		};
 	}
 
@@ -1043,6 +813,15 @@ export function createOperationalHealthObserver(
 
 		const failureReasons: string[] = [];
 		const missingProofs: string[] = [];
+		if (
+			![beforeCounters, afterCounters].every((c) =>
+				[c.modelSpend, c.unsolicitedNotices, c.dbWrites].every(
+					(n) => n != null && Number.isSafeInteger(n) && n >= 0,
+				),
+			) ||
+			(dbWritesDelta !== null && dbWritesDelta < 0)
+		)
+			missingProofs.push("short_idle_invalid_counters");
 		if (supervisorIdle.busyLoop) failureReasons.push("short_idle_busy_loop");
 		if (supervisorIdle.cyclesDelta > 0)
 			failureReasons.push("short_idle_cycles_nonzero");
@@ -1094,7 +873,10 @@ export function createOperationalHealthObserver(
 		input: OperationalHealthInput,
 	): Promise<OperationalHealthSnapshot> {
 		if (!input.scopeId.trim()) throw Error("Invalid scopeId");
-		const nowMs = clock().getTime();
+		boundScope ??= input.scopeId;
+		if (input.scopeId !== boundScope)
+			throw Error("Use a separate health observer for each scope");
+		let nowMs = clock().getTime();
 		const evidenceGaps: EvidenceGap[] = [];
 		const pendingProofs: string[] = [];
 		const blockedWork: BlockedWorkObservation[] = [];
@@ -1162,17 +944,26 @@ export function createOperationalHealthObserver(
 						: (input.probe as HealthProbeData),
 				maxProbeMs,
 			);
-			if (probeResult.ok) {
+			nowMs = clock().getTime();
+			const sample = classifyFreshness(
+				probeResult.ok ? (probeResult.value?.observedAt ?? null) : null,
+				nowMs,
+				dependencyFreshnessMs,
+			);
+			if (probeResult.ok && sample.freshness === "fresh") {
 				probeData = probeResult.value;
 			} else {
-				evidenceGaps.push({
-					surface: "dependency",
-					entityKey: input.scopeId,
-					state: "missing",
-					ageMs: null,
-					reason: probeResult.reason,
-				});
-				pendingProofs.push(`operational_probe_failed:${probeResult.reason}`);
+				for (const surface of ["dependency", "source"] as const)
+					evidenceGaps.push({
+						surface,
+						entityKey: input.scopeId,
+						state: sample.freshness === "stale" ? "stale" : "missing",
+						ageMs: sample.ageMs,
+						reason: probeResult.ok
+							? "Missing or stale observation"
+							: "Probe failed",
+					});
+				pendingProofs.push("operational_probe_failed");
 				for (const condition of [
 					"disconnected_source",
 					"expired_authority",
@@ -1188,11 +979,21 @@ export function createOperationalHealthObserver(
 		// 1. Process freshness & lost_worker detection
 		const processes: ProcessFreshnessObservation[] = [];
 		let boundedRestartsRespected = true;
+		if (supervisorSnap && !Object.keys(supervisorSnap.mandates).length) {
+			evidenceGaps.push({
+				surface: "process",
+				entityKey: input.scopeId,
+				state: "missing",
+				ageMs: null,
+				reason: "No mandate observed",
+			});
+			missingConditions.add("lost_worker");
+		}
 		if (supervisorSnap) {
 			for (const mandate of Object.values(supervisorSnap.mandates)) {
 				const signal = processSignals.get(mandate.id);
-				const lastEvent = lastEventByMandate.get(mandate.id);
-				const lastSeenAt = signal?.lastSeenAt ?? lastEvent?.at ?? null;
+
+				const lastSeenAt = signal?.lastSeenAt ?? null;
 				const { ageMs, freshness } = classifyFreshness(
 					lastSeenAt,
 					nowMs,
@@ -1345,7 +1146,7 @@ export function createOperationalHealthObserver(
 		if (probeData) {
 			if (
 				probeData.sources === null ||
-				probeData.sources === undefined ||
+				!probeData.sources?.length ||
 				probeData.requiredEvidencePresent?.sources === false
 			) {
 				evidenceGaps.push({
@@ -1461,7 +1262,11 @@ export function createOperationalHealthObserver(
 			// 3. Dependency status
 			if (
 				probeData.dependencies === null ||
-				probeData.dependencies === undefined ||
+				!probeData.dependencies?.length ||
+				!probeData.dependencies.some((d) => d.kind === "database") ||
+				!probeData.dependencies.some((d) => d.kind === "provider") ||
+				(scope === "team" &&
+					!probeData.dependencies.some((d) => d.kind === "teammate")) ||
 				probeData.requiredEvidencePresent?.dependencies === false
 			) {
 				evidenceGaps.push({
@@ -1509,7 +1314,7 @@ export function createOperationalHealthObserver(
 			// 4. Authority status & expired_authority detection
 			if (
 				probeData.authorities === null ||
-				probeData.authorities === undefined ||
+				!probeData.authorities?.length ||
 				probeData.requiredEvidencePresent?.authority === false
 			) {
 				evidenceGaps.push({
@@ -1532,7 +1337,7 @@ export function createOperationalHealthObserver(
 						auth.expiresAt !== undefined &&
 						auth.expiresAt !== null &&
 						auth.expiresAt <= nowMs;
-					if (auth.valid === null) {
+					if (auth.valid == null || (auth.valid && freshness === "missing")) {
 						evidenceGaps.push({
 							surface: "authority",
 							entityKey: auth.entityKey,
@@ -1714,7 +1519,7 @@ export function createOperationalHealthObserver(
 			// 7. Depleted budget detection
 			if (
 				probeData.budgets === null ||
-				probeData.budgets === undefined ||
+				!probeData.budgets?.length ||
 				probeData.requiredEvidencePresent?.budgets === false
 			) {
 				evidenceGaps.push({
@@ -1733,6 +1538,23 @@ export function createOperationalHealthObserver(
 						nowMs,
 						dependencyFreshnessMs,
 					);
+					if (
+						freshness === "missing" ||
+						![
+							budget.ceiling,
+							budget.reserved,
+							budget.spent,
+							budget.available,
+						].every(Number.isSafeInteger)
+					) {
+						evidenceGaps.push({
+							surface: "budget",
+							entityKey: budget.entityKey,
+							state: "missing",
+							ageMs,
+							reason: "Missing or invalid budget evidence",
+						});
+					}
 					if (
 						budget.available < minBudgetAvailable ||
 						budget.invalidUsage === true
@@ -1803,6 +1625,14 @@ export function createOperationalHealthObserver(
 
 		// Deduplicated local status reconciliation
 		const seenKeys = new Set<string>();
+		if (candidates.length > maxFindings)
+			evidenceGaps.push({
+				surface: "dependency",
+				entityKey: input.scopeId,
+				state: "missing",
+				ageMs: null,
+				reason: "Finding capacity exceeded",
+			});
 		const orderedCandidates = candidates.slice(0, maxFindings);
 		for (const candidate of orderedCandidates) {
 			const dedupeKey = conditionKey(
@@ -1882,7 +1712,10 @@ export function createOperationalHealthObserver(
 		for (const [key, existing] of [...activeFindings.entries()]) {
 			if (existing.scopeId !== input.scopeId) continue;
 			if (seenKeys.has(key)) continue;
-			if (missingConditions.has(existing.condition)) {
+			if (
+				missingConditions.has(existing.condition) ||
+				evidenceGaps.length > 0
+			) {
 				existing.evidenceState = "missing";
 				continue;
 			}
@@ -1906,13 +1739,11 @@ export function createOperationalHealthObserver(
 		const shortIdle =
 			input.shortIdle ??
 			pendingShortIdle(scope, nowMs, "short_idle_not_measured");
-		const elapsedIdle =
-			input.elapsedIdle ??
-			pendingElapsedIdle(
-				scope,
-				elapsedTargetMs,
-				"elapsed_24h_observation_not_executed",
-			);
+		const elapsedIdle = pendingElapsedIdle(
+			scope,
+			DEFAULT_ELAPSED_DAY_MS,
+			"elapsed_24h_observation_not_executed",
+		);
 
 		if (shortIdle.status === "pending") {
 			for (const proof of shortIdle.missingProofs) {
@@ -1963,30 +1794,34 @@ export function createOperationalHealthObserver(
 		}
 
 		const zeroIdleModelSpend =
-			probeData?.idleModelSpend !== undefined &&
-			probeData.idleModelSpend !== null
-				? probeData.idleModelSpend === 0
-				: shortIdle.status === "passed"
-					? shortIdle.modelSpendDelta === 0
-					: shortIdle.status === "failed" && shortIdle.modelSpendDelta > 0
-						? false
-						: null;
+			shortIdle.modelSpendDelta > 0
+				? false
+				: probeData?.idleModelSpend !== undefined &&
+						probeData.idleModelSpend !== null
+					? probeData.idleModelSpend === 0
+					: shortIdle.status === "passed"
+						? shortIdle.modelSpendDelta === 0
+						: shortIdle.status === "failed" && shortIdle.modelSpendDelta > 0
+							? false
+							: null;
 
 		const noUnsolicitedNotices =
-			probeData?.unsolicitedNotices !== undefined &&
-			probeData.unsolicitedNotices !== null
-				? probeData.unsolicitedNotices === 0
-				: shortIdle.status === "passed"
-					? shortIdle.unsolicitedNoticesDelta === 0
-					: shortIdle.status === "failed" &&
-							shortIdle.unsolicitedNoticesDelta > 0
-						? false
-						: null;
+			shortIdle.unsolicitedNoticesDelta > 0
+				? false
+				: probeData?.unsolicitedNotices !== undefined &&
+						probeData.unsolicitedNotices !== null
+					? probeData.unsolicitedNotices === 0
+					: shortIdle.status === "passed"
+						? shortIdle.unsolicitedNoticesDelta === 0
+						: shortIdle.status === "failed" &&
+								shortIdle.unsolicitedNoticesDelta > 0
+							? false
+							: null;
 
 		const expiredAccessBlocked = scopedActive.some(
 			(f) => f.condition === "expired_authority",
 		)
-			? probeData?.protectedDetailsWithheld !== false
+			? probeData?.protectedDetailsWithheld === true
 			: true;
 
 		return {
@@ -2029,96 +1864,6 @@ export function createOperationalHealthObserver(
 		}));
 	}
 
-	async function executeGuardedRecovery(
-		input: GuardedRecoveryInput,
-	): Promise<GuardedRecoveryResult> {
-		const { finding, snapshot } = input;
-		if (finding.evidenceState === "missing") {
-			return {
-				status: "refused",
-				code: finding.recovery.code,
-				dedupeKey: finding.dedupeKey,
-				reason: "missing_evidence",
-			};
-		}
-
-		// Never bypass expired authority under any condition.
-		let authorized = false;
-		try {
-			authorized = (await input.verifyAuthority()) === true;
-		} catch (error) {
-			if (error instanceof ExecutionDenied) {
-				authorized = false;
-			} else {
-				authorized = false;
-			}
-		}
-		if (!authorized || finding.condition === "expired_authority") {
-			return {
-				status: "refused",
-				code: finding.recovery.code,
-				dedupeKey: finding.dedupeKey,
-				reason: "expired_authority",
-			};
-		}
-
-		if (
-			finding.condition === "lost_worker" &&
-			finding.recovery.code === "park_and_require_operator_inspection"
-		) {
-			return {
-				status: "refused",
-				code: finding.recovery.code,
-				dedupeKey: finding.dedupeKey,
-				reason: "restarts_exhausted",
-			};
-		}
-
-		if (finding.condition === "uncertain_operation") {
-			const receipt = input.reconcileReceipt
-				? await input.reconcileReceipt()
-				: "pending";
-			if (receipt === "pending") {
-				return {
-					status: "refused",
-					code: finding.recovery.code,
-					dedupeKey: finding.dedupeKey,
-					reason: "receipt_still_pending",
-				};
-			}
-		}
-
-		if (!finding.recovery.safeAutomatic) {
-			return {
-				status: "refused",
-				code: finding.recovery.code,
-				dedupeKey: finding.dedupeKey,
-				reason: "requires_operator",
-			};
-		}
-
-		if (finding.mandateId) {
-			const proc = snapshot.processes.find(
-				(p) => p.mandateId === finding.mandateId,
-			);
-			if (proc && proc.restarts >= proc.maxRestarts) {
-				return {
-					status: "refused",
-					code: "park_and_require_operator_inspection",
-					dedupeKey: finding.dedupeKey,
-					reason: "restarts_exhausted",
-				};
-			}
-		}
-
-		await input.executeLocalRecovery();
-		return {
-			status: "executed",
-			code: finding.recovery.code,
-			dedupeKey: finding.dedupeKey,
-		};
-	}
-
 	function statusLedger() {
 		return {
 			active: [...activeFindings.values()].map((f) => ({ ...f })),
@@ -2132,9 +1877,8 @@ export function createOperationalHealthObserver(
 		recordProcessSignal,
 		observe,
 		measureShortIdle,
-		evaluateElapsedIdle,
 		planRecovery,
-		executeGuardedRecovery,
+		processHook,
 		statusLedger,
 	};
 }

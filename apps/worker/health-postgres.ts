@@ -241,8 +241,8 @@ async function checkExecutionAuthority(
 		}
 	}
 
-	if (hasAgents) {
-		if (!exec.agentId || !exec.agentRevision) {
+	if (hasAgents || exec.agentId || exec.agentRevision) {
+		if (!hasAgents || !exec.agentId || !exec.agentRevision) {
 			return {
 				entityKey,
 				mandateId,
@@ -307,15 +307,14 @@ export async function probePostgresHealth(
 	const sourceConnected =
 		typeof config.sourceConnected === "function"
 			? await config.sourceConnected()
-			: (config.sourceConnected ?? true);
+			: (config.sourceConnected ?? null);
 
 	const providerDep =
 		typeof config.providerDependency === "function"
 			? await config.providerDependency()
 			: (config.providerDependency ?? {
-					status: "ok" as const,
-					observedAt: hostNowMs,
-					detail: "local synthetic provider ready",
+					status: "missing" as const,
+					observedAt: null,
 				});
 
 	return config.db.begin("READ ONLY", async (tx) => {
@@ -376,6 +375,16 @@ export async function probePostgresHealth(
 			}
 		}
 
+		if (
+			config.scope === "team" &&
+			(!config.peer?.agentId ||
+				!config.direct.agentId ||
+				config.peer.agentId === config.direct.agentId ||
+				config.peer.goalId !== config.direct.goalId ||
+				config.peer.personId !== config.direct.personId ||
+				config.peer.workspaceId !== config.direct.workspaceId)
+		)
+			throw Error("Expected a distinct teammate in this goal");
 		if (config.peer) {
 			authorities.push(
 				await checkExecutionAuthority(
@@ -392,6 +401,22 @@ export async function probePostgresHealth(
 
 		const anyAuthorityInvalid = authorities.some((a) => a.valid !== true);
 
+		if (anyAuthorityInvalid)
+			return {
+				observedAt: hostNowMs,
+				authorities,
+				protectedDetailsWithheld: true,
+				dependencies: config.peer
+					? [
+							{
+								name: "peer",
+								kind: "teammate" as const,
+								status: "unavailable" as const,
+								observedAt: hostNowMs,
+							},
+						]
+					: null,
+			};
 		// 2. Source freshness (metadata only — zero raw content or credentials)
 		const sources: SourceHealthInput[] = [];
 		const sourceRows = await tx`
@@ -743,7 +768,7 @@ export async function probePostgresHealth(
 				name: "provider",
 				kind: "provider",
 				status: providerDep.status,
-				observedAt: providerDep.observedAt ?? hostNowMs,
+				observedAt: providerDep.observedAt ?? null,
 				detail: providerDep.detail,
 			},
 		];
@@ -752,7 +777,7 @@ export async function probePostgresHealth(
 				name: "broker",
 				kind: "broker",
 				status: config.brokerDependency.status,
-				observedAt: config.brokerDependency.observedAt ?? hostNowMs,
+				observedAt: config.brokerDependency.observedAt ?? null,
 				detail: config.brokerDependency.detail,
 			});
 		}
@@ -772,15 +797,21 @@ export async function probePostgresHealth(
 			});
 		}
 
-		const idleModelSpend = Math.max(
-			0,
-			Number(spendRow?.total_spent ?? 0) - (config.baselineModelSpend ?? 0),
+		// A lifetime aggregate alone cannot establish activity during idle.
+		function delta(total: number, baseline?: number) {
+			return baseline !== undefined &&
+				Number.isSafeInteger(baseline) &&
+				baseline >= 0 &&
+				Number.isSafeInteger(total) &&
+				total >= baseline
+				? total - baseline
+				: null;
+		}
+		const idleModelSpend = delta(
+			Number(spendRow?.total_spent),
+			config.baselineModelSpend,
 		);
-		const unsolicitedNotices = Math.max(
-			0,
-			totalNotices - (config.baselineNotices ?? 0),
-		);
-
+		const unsolicitedNotices = delta(totalNotices, config.baselineNotices);
 		return {
 			observedAt: hostNowMs,
 			sources,
