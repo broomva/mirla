@@ -52,10 +52,12 @@ export type SuccessiveTrial =
 	| "attention"
 	| "budget"
 	| "failure";
+type ReviewProbe = "deferred-commit" | "contact-expiry" | "stop-before-replay";
+
 export function runSuccessiveReviews(
 	trial: SuccessiveTrial,
 	plannerModule?: string,
-	probe?: "deferred-commit" | "contact-expiry",
+	probe?: ReviewProbe,
 ) {
 	return runSequence(
 		trial,
@@ -71,7 +73,7 @@ function runSequence(
 	plannerModule: string | undefined,
 	start: 30 | 90,
 	turns: 2 | 3,
-	probe?: "deferred-commit" | "contact-expiry",
+	probe?: ReviewProbe,
 ) {
 	if (plannerModule !== undefined && !isAbsolute(plannerModule))
 		throw Error("Absolute local planner path required");
@@ -147,8 +149,8 @@ function runSequence(
 				fault: trial === "cancel" || trial === "revoked" ? trial : undefined,
 			},
 		});
-		const settle = (n: number) =>
-			supervisor.waitFor(
+		const settle = async (n: number) => {
+			const snapshot = await supervisor.waitFor(
 				(s) =>
 					s.status === "stopped" ||
 					(s.active === 0 &&
@@ -157,6 +159,16 @@ function runSequence(
 							s.mandates.pickup.state,
 						)),
 			);
+			// Preserve completed turns even if shutdown happens during a later replay.
+			const turn = snapshot.mandates.pickup;
+			return {
+				...turn,
+				lastStatus:
+					snapshot.status === "stopped"
+						? ("stopped" as const)
+						: turn.lastStatus,
+			};
+		};
 		const publish = async (snapshot: string, version: number) => {
 			const id = digest(snapshot);
 			await db`insert into snapshot values(${id},${snapshot})`;
@@ -174,6 +186,11 @@ function runSequence(
 			const receive = () => supervisor.receive("pickup", event, signature);
 			if (supervisor.snapshot().status === "stopped") return null;
 			const intake = await receive();
+			if (
+				intake.status === "ignored" &&
+				supervisor.snapshot().status === "stopped"
+			)
+				return null;
 			assert.equal(
 				intake.status,
 				version === turns + 1 && trial === "restart"
@@ -193,7 +210,7 @@ function runSequence(
 				await db`update delivery_discovery_policy set closes_at=to_timestamp(${closesMs}::float8/1000)`;
 				await deferReviewCommit(db, closesMs);
 			}
-			assert.equal((await settle(1)).mandates.pickup.lastStatus, "idle");
+			assert.equal((await settle(1)).lastStatus, "idle");
 			// A valid future update cannot skip the intervening owner version.
 			if (next)
 				assert.equal(
@@ -202,7 +219,7 @@ function runSequence(
 				);
 			const first = await publish(body, 2);
 			assert(first, "Supervisor stopped before initial intake");
-			const initial = (await settle(2)).mandates.pickup;
+			const initial = await settle(2);
 			if (trial === "missing")
 				await db`update outreach_review set signature=null where person=${source.personId}`;
 			// Bounded host bridge. Reopen the authenticated owner change only after
@@ -256,7 +273,7 @@ and not exists(select from delivery_discovery_receipt)`;
 				);
 				if (!published) break;
 				publications.push(published);
-				final = (await settle(version)).mandates.pickup;
+				final = await settle(version);
 				gates.push(final.lastStatus);
 			}
 			// Drain shutdown before comparing the two observations. An interrupted
@@ -273,6 +290,7 @@ and not exists(select from delivery_discovery_receipt)`;
 					false,
 				);
 			}
+			if (probe === "stop-before-replay") await supervisor.stop();
 			const replay =
 				supervisor.snapshot().status === "stopped"
 					? null
@@ -285,7 +303,7 @@ and not exists(select from delivery_discovery_receipt)`;
 				}
 			}
 			const stopped = supervisor.snapshot().status === "stopped";
-			if (stopped) gates[gates.length - 1] = "stopped";
+
 			await supervisor.stop();
 			const consumer = await readReviewNotices(await reopen(), source.personId);
 			const audit = await reopen();
@@ -474,7 +492,8 @@ and a.ceiling=${limit} and a.available=0 and a.spent=${limit} and a.reserved=0`
 				verified,
 				joined,
 				initial: initial.lastStatus,
-				gate: stopped ? "stopped" : final.lastStatus,
+				gate: final.lastStatus,
+				stopped,
 				restarts: final.restarts,
 				pids,
 				review: review?.minutes,

@@ -283,3 +283,27 @@ local(
 	},
 	35000,
 );
+
+local(
+	"shutdown before replay preserves the settled gate and receipt",
+	async () => {
+		const report = await runSuccessiveReviews(
+			"urgent",
+			undefined,
+			"stop-before-replay",
+		);
+		expect(report).toMatchObject({
+			stopped: true,
+			replay: "stopped",
+			gate: "notified",
+			initial: "withheld",
+			gates: ["withheld", "noted", "notified"],
+			evidence: "pending",
+			requests: 1,
+			spent: 3,
+			held: 0,
+		});
+		expect(report.notices).toHaveLength(1);
+	},
+	35000,
+);
