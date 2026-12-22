@@ -60,6 +60,7 @@ import type {
 	TimingReport,
 	TraceDrainChildControlReport,
 } from "./integrated-day-types";
+import { type DayProof, recoverDayUsage } from "./integrated-day-usage";
 import {
 	createSyntheticDay,
 	DEFAULT_DAY_START_ISO,
@@ -244,6 +245,23 @@ export async function runTraceDrainChildControl(): Promise<TraceDrainChildContro
 export async function runIntegratedDay(
 	options: IntegratedDayOptions,
 ): Promise<IntegratedDayReport> {
+	return (await exerciseDay(options)).day;
+}
+
+// Keep the original grade and ledger snapshot intact. This separate experiment
+// can resolve a charge, never the decision that was lost.
+export function runIntegratedDayUsage(
+	options: IntegratedDayOptions & { proof: DayProof },
+) {
+	const proof = options.proof;
+	assert(
+		["exact", "revoked", "missing", "mismatch", "zero"].includes(proof),
+		"Unknown synthetic proof mode",
+	);
+	return exerciseDay(options, proof);
+}
+
+async function exerciseDay(options: IntegratedDayOptions, proof?: DayProof) {
 	const socketPath = requireSocket();
 	const seed = options.seed ?? DEFAULT_INTEGRATED_DAY_SEED;
 	const personKey = options.personKey ?? "alex";
@@ -304,7 +322,7 @@ export async function runIntegratedDay(
 		await db`create table integrated_snapshot(revision text primary key, body text not null)`;
 		// Evaluation-only evidence. The agent event carries the completion, not the planner text.
 		await db`create table integrated_peer_review(cause uuid primary key references agent_event(id), actor uuid not null, summary text not null)`;
-		await db`create table integrated_child_log(id serial primary key, phase text not null, operation_id text not null, pid int not null, actor_id text)`;
+		await db`create table integrated_child_log(id serial primary key, phase text not null, operation_id text not null, pid int not null, actor_id text, usage jsonb)`;
 
 		// Build the deterministic evolving synthetic-day world (same seed for solo and team).
 		world = createSyntheticDay({
@@ -576,6 +594,12 @@ export async function runIntegratedDay(
 					hex: signingKeyHex,
 					attempt,
 					crashAfterIntake: true,
+					usageUnits:
+						proof === undefined || proof === "missing"
+							? undefined
+							: proof === "zero"
+								? 0
+								: 1,
 					plannerModule: options.plannerModule,
 				};
 				const child = await spawnSupervisorChild(
@@ -1290,7 +1314,7 @@ export async function runIntegratedDay(
 			elapsedIdleVerified: false,
 		};
 
-		return await observeIntegratedDay({
+		const day = await observeIntegratedDay({
 			socketPath,
 			database,
 			seed,
@@ -1330,6 +1354,21 @@ export async function runIntegratedDay(
 			sinkFailures: traceSink.failures(),
 			syntheticMarker,
 		});
+		const usage =
+			proof && day.discovery.outcome === "unavailable"
+				? await recoverDayUsage(
+						day,
+						{
+							database,
+							source: discoverySource,
+							direct: discoveryDirect,
+							proof,
+							hex: signingKeyHex,
+						},
+						socketPath,
+					)
+				: null;
+		return { day, usage };
 	}
 }
 

@@ -32,6 +32,7 @@ export type IntegratedDiscoveryChildConfig = {
 	hex: string;
 	attempt: number;
 	crashAfterIntake?: boolean;
+	usageUnits?: 0 | 1;
 	plannerModule?: string;
 };
 
@@ -263,8 +264,14 @@ async function runDiscoveryChild(config: IntegratedDiscoveryChildConfig) {
 					return row?.body ?? null;
 				},
 				async decide(input, _signal, request) {
-					await db`insert into integrated_child_log(phase,operation_id,pid,actor_id)
-						values('discovery',${request.operationId},${process.pid},${config.direct.agentId ?? null})`;
+					// Synthetic meter outside the planner. Persist the original request
+					// before loss so a replacement cannot reconstruct proof from billing.
+					const usage =
+						config.usageUnits === undefined
+							? null
+							: JSON.stringify({ ...request, actual: config.usageUnits });
+					await db`insert into integrated_child_log(phase,operation_id,pid,actor_id,usage)
+						values('discovery',${request.operationId},${process.pid},${config.direct.agentId ?? null},${usage}::text::jsonb)`;
 					const observation = JSON.parse(
 						input.body,
 					) as IntegratedDayObservation;

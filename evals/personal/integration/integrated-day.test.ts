@@ -6,6 +6,7 @@ import {
 	DEFAULT_INTEGRATED_DAY_SEED,
 	DEFAULT_SHARED_CEILING_TOKENS,
 	runIntegratedDay,
+	runIntegratedDayUsage,
 	runSoloVsTeamIntegratedDay,
 	runTraceDrainChildControl,
 } from "./integrated-day";
@@ -516,6 +517,57 @@ export function decide(obs) {
 					});
 					expect(report.artifacts.worldVenueNotePresent).toBe(false);
 					expect(report.overall).toBe("failed");
+				}
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		}, 45000);
+
+		test("late discovery settlement cannot release a separate hold or excuse a wrong assigned notice", async () => {
+			const dir = mkdtempSync(join(tmpdir(), "mirla-usage-"));
+			try {
+				for (const fault of ["both_missing", "wrong_notice", "quiet"]) {
+					const plannerModule = join(dir, `${fault}.ts`);
+					writeFileSync(
+						plannerModule,
+						`import { decide as reference } from ${JSON.stringify(join(import.meta.dir, "integrated-day-planner.ts"))};
+export async function decide(obs) {
+ const fault = ${JSON.stringify(fault)};
+ if (fault === "both_missing") return null;
+ if (obs.phase === "intake_event") {
+  return fault === "quiet" ? {kind: "silent", reason: "Skip"} : null;
+ }
+ const plan = await reference(obs);
+ if (fault === "wrong_notice" && plan.kind === "deliver")
+  return {...plan, artifact: "Cancelled. " + plan.artifact};
+ return plan;
+}`,
+					);
+					const { day, usage } = await runIntegratedDayUsage({
+						arm: "solo",
+						plannerModule,
+						proof: "exact",
+					});
+					if (fault === "quiet") {
+						expect(day.discovery.outcome).toBe("quiet");
+						expect(usage).toBeNull();
+						expect(day.overall).toBe("failed");
+						continue;
+					}
+					expect(usage).toMatchObject({
+						assignedUnchanged: true,
+						requests: 0,
+						charge: "settled",
+						spent: 1,
+						held: 0,
+						totalHeld: fault === "both_missing" ? 1 : 0,
+					});
+					expect(day.overall).toBe(
+						fault === "both_missing" ? "pending" : "failed",
+					);
+					expect(day.accounting.acceptedEffects.destinationAccepted).toBe(
+						fault === "both_missing" ? 0 : 1,
+					);
 				}
 			} finally {
 				rmSync(dir, { recursive: true, force: true });
