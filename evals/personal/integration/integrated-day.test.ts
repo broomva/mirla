@@ -325,6 +325,10 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 
 			for (const report of [solo, team]) {
 				expect(report.discovery.outcome).toBe("noted");
+				expect(report.accounting.spend.unavailableDecision).toBeNull();
+				expect(report.accounting.spend.totalCost).toBe(
+					report.accounting.spend.totalSettled,
+				);
 				expect(report.overall).toBe("passed");
 				expect(
 					report.checks.find((c) => c.id === "noise_subscription_filter")
@@ -736,7 +740,12 @@ export async function decide(obs) {
 						: defaultIntegratedDayPlanner(obs),
 			});
 			expect(report.accounting.acceptedEffects.peerCompletedEvents).toBe(0);
-			expect(report.overall).not.toBe("passed");
+			expect(report.accounting.spend.unavailableDecision).toBeNull();
+			expect(report.accounting.spend.totalHeld).toBe(0);
+			expect(report.accounting.spend.totalCost).toBe(
+				report.accounting.spend.totalSettled,
+			);
+			expect(report.overall).toBe("failed");
 		}, 45000);
 
 		test("injectable custom planner module drives both child discovery and worker turns with bounded facts only", async () => {

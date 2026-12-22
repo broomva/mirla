@@ -439,6 +439,8 @@ export async function runIntegratedDay(
 
 		// Create assigned durable goal with the equal shared resource ceiling.
 		const goalDeadline = new Date(Date.now() + 6 * 3600_000);
+		// Keep repeated failures even if the adapter reuses an operation ID.
+		await db`create table integrated_decision_loss(operation_id text not null, stage text not null)`;
 		const initialBriefVersion = crypto.randomUUID();
 		const rootTaskId = await goals.create(
 			assignedDirect,
@@ -781,6 +783,22 @@ export async function runIntegratedDay(
 
 		const signal = new AbortController().signal;
 
+		// Only record which trusted adapter call threw. The worker still owns
+		// recovery and settlement. Never store the error or infer a charge here.
+		const journal = db;
+		async function decide(
+			input: Parameters<IntegratedDayPlanner>[0],
+			id: string,
+		) {
+			const stage = input.phase === "peer_review" ? "peer_review" : activeStage;
+			try {
+				return await planner(input);
+			} catch (error) {
+				if (stage === "peer_review" || stage === "corrected_delivery")
+					await journal`insert into integrated_decision_loss values(${id},${stage})`;
+				throw error;
+			}
+		}
 		const host: Host = {
 			db,
 			clock: () => new Date(),
@@ -850,7 +868,7 @@ export async function runIntegratedDay(
 								delegatedNote: null,
 								peerAvailable: false,
 							});
-							const decision = await planner(obs);
+							const decision = await decide(obs, dispatch.id);
 							if (
 								decision.kind !== "peer_complete" ||
 								!decision.summary.trim()
@@ -903,7 +921,7 @@ export async function runIntegratedDay(
 							peerAvailable: arm === "team",
 						});
 
-						const plan = await planner(obs);
+						const plan = await decide(obs, dispatch.id);
 
 						if (activeStage === "private_work") {
 							if (

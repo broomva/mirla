@@ -85,33 +85,65 @@ export function evaluatePeerReview(
 	return completion.review === expectedReview ? "passed" : "failed";
 }
 
+export function gradeMissingDelivery(
+	stage: "peer_review" | "corrected_delivery",
+	revisions: readonly number[],
+	receipts: number,
+	attempts: number,
+): CheckVerdict {
+	if (receipts !== 0 || attempts !== 0) return "failed";
+	// Peer loss blocks the draft. Corrected loss follows the saved revision 1.
+	const expected =
+		stage === "peer_review"
+			? revisions.length === 0
+			: revisions.length === 1 && revisions[0] === 1;
+	return expected ? "pending" : "failed";
+}
+
 export interface TraceReconciliationEvaluationInput {
 	readonly mode: "enabled" | "disabled" | "failing";
 	readonly eventsRead: number;
+	readonly pendingOperationId?: string;
 	readonly markerLeaked: boolean | null;
 	readonly reconciliation: TraceLedgerReconciliation | null;
 }
 
-// Known violations (marker leak, ledger mismatch, trace-only phantom op, unknown
-// status) always fail. Disabled/dropped trace evidence stays pending rather than
-// falsely passing or failing the worker.
+// Unknown usage is expected only for the same reopened, unsettled operation.
 export function evaluateTraceReconciliationCheck(
 	input: TraceReconciliationEvaluationInput,
 ): CheckVerdict {
 	if (input.markerLeaked) return "failed";
 	if (input.reconciliation) {
+		const { mismatches, missingInLedger, unknownUsage, totals } =
+			input.reconciliation;
 		if (
-			input.reconciliation.mismatches.length > 0 ||
-			input.reconciliation.missingInLedger.length > 0 ||
-			input.reconciliation.totals.unknownCount > 0
-		) {
+			mismatches.length ||
+			missingInLedger.length ||
+			totals.unknownCount !== unknownUsage.length
+		)
 			return "failed";
+		if (unknownUsage.length) {
+			const [row] = unknownUsage;
+			if (
+				unknownUsage.length !== 1 ||
+				!input.pendingOperationId ||
+				row.operationId !== input.pendingOperationId ||
+				row.ledgerState !== "pending" ||
+				row.ledgerSpent !== null ||
+				row.ledgerHeld !== 1 ||
+				row.evidencePresent
+			)
+				return "failed";
 		}
 	}
 	if (input.mode === "disabled") {
 		return input.eventsRead > 0 ? "failed" : "pending";
 	}
-	if (!input.reconciliation || input.eventsRead === 0) {
+	if (
+		input.pendingOperationId ||
+		!input.reconciliation ||
+		input.eventsRead === 0
+	) {
 		return "pending";
 	}
 	if (input.reconciliation.missingInTraces.length > 0) {
@@ -472,6 +504,49 @@ export async function observeIntegratedDay(
 			(e) => e.kind === "work.completed" && e.finalized,
 		);
 
+		const peerActor = actorSummaries.find((a) => !a.primary);
+		const losses = await db<
+			{ stage: string; operation_id: string }[]
+		>`select stage,operation_id from integrated_decision_loss`;
+		const loss = losses.length === 1 ? losses[0] : null;
+		const lostOp = byOperation.find(
+			(op) => op.operationId === loss?.operation_id,
+		);
+		const stage = loss?.stage;
+		const unavailableDecision =
+			lostOp &&
+			lostOp.goalId === input.assignedGoalId &&
+			effectByOp.has(lostOp.operationId) &&
+			lostOp.capability === "compute" &&
+			lostOp.state === "pending" &&
+			lostOp.spent === null &&
+			lostOp.maximum === 1 &&
+			lostOp.held === 1 &&
+			!lostOp.invalid &&
+			!lostOp.evidencePresent &&
+			lostOp.actorId &&
+			((stage === "peer_review" &&
+				input.arm === "team" &&
+				lostOp.actorId === peerActor?.actorId) ||
+				(stage === "corrected_delivery" && lostOp.actorId === primaryId))
+				? ({ stage, operationId: lostOp.operationId } as const)
+				: null;
+		const peerLost = unavailableDecision?.stage === "peer_review";
+		const billedIds = new Set(byOperation.map((op) => op.operationId));
+		const covered =
+			effects.every((e) => billedIds.has(e.operation_id)) &&
+			childLogs.every((c) => billedIds.has(c.operation_id)) &&
+			discoveryRows.every(
+				(d) => d.operation !== null && billedIds.has(d.operation),
+			) &&
+			byOperation.every(
+				(op) =>
+					actorSummaries.some((a) => a.actorId === op.actorId) &&
+					(op.state === "cancelled" ||
+						(op.state === "settled" &&
+							op.spent !== null &&
+							(op.goalId !== input.discoveryGoalId || op.evidencePresent))),
+			);
 		const accounting: AccountingReport = {
 			attemptedActions: {
 				discoveryCalls: childLogs.filter((c) => c.phase === "discovery").length,
@@ -496,6 +571,14 @@ export async function observeIntegratedDay(
 			spend: {
 				ceilingTokens: input.sharedCeilingTokens,
 				totalSettled,
+				unavailableDecision,
+				totalCost:
+					covered &&
+					byOperation.length > 0 &&
+					!invalidReceipts &&
+					totalHeld === 0
+						? totalSettled
+						: null,
 				totalHeld,
 				totalCancelled,
 				invalidReceipts,
@@ -585,14 +668,15 @@ export async function observeIntegratedDay(
 
 		// 1. Distinct real authorized actors.
 		const expectedActorCount = input.arm === "team" ? 2 : 1;
-		const peerActor = actorSummaries.find((a) => !a.primary);
 		const actorsOk =
 			actorSummaries.length === expectedActorCount &&
 			actorSummaries.some((a) => a.primary) &&
 			(input.arm === "solo" ||
 				(peerActor !== undefined &&
 					peerActor.operationCount >= 1 &&
-					peerCompletedEvents.length === 1));
+					(peerLost
+						? peerCompletedEvents.length === 0
+						: peerCompletedEvents.length === 1)));
 		const actorVerdict = !actorsOk
 			? "failed"
 			: input.arm === "solo"
@@ -672,7 +756,9 @@ export async function observeIntegratedDay(
 				outcome = "unavailable";
 		}
 		const unavailable = outcome === "unavailable";
-		const outstanding = unavailable ? operation?.held : 0;
+		const outstanding =
+			(unavailable ? (operation?.held ?? 0) : 0) +
+			(unavailableDecision ? 1 : 0);
 
 		// 2. Equal shared resource ceiling enforcement.
 		const personLimit = billingLimits.find((l) => l.kind === "person");
@@ -685,7 +771,11 @@ export async function observeIntegratedDay(
 		checks.push({
 			id: "shared_resource_ceiling",
 			area: "budget",
-			status: !ceilingOk ? "failed" : unavailable ? "pending" : "passed",
+			status: !ceilingOk
+				? "failed"
+				: unavailable || unavailableDecision
+					? "pending"
+					: "passed",
 			detail: {
 				expectedCeiling: input.sharedCeilingTokens,
 				personLimit: personLimit?.ceiling ?? null,
@@ -829,6 +919,14 @@ export async function observeIntegratedDay(
 			discoveryNotes.length === 1 &&
 			!!discoveryNotes[0]?.trim() &&
 			worldVenueNote?.body === discoveryNotes[0];
+		const awaitingPeer =
+			peerLost &&
+			!worldBriefFile &&
+			artifacts.length === 1 &&
+			privateBriefArtifact ===
+				"Initial day brief pending fixture verification." &&
+			mainWorld.integrity.diskMatchesManifest &&
+			correctedWorld.integrity.diskMatchesManifest;
 		const briefCopiesIntact =
 			!!privateBriefArtifact?.trim() &&
 			worldBriefFile?.content === privateBriefArtifact &&
@@ -838,12 +936,13 @@ export async function observeIntegratedDay(
 			id: "private_work_reopened",
 			area: "private_work",
 			status:
-				!briefCopiesIntact ||
+				(peerLost ? !awaitingPeer : !briefCopiesIntact) ||
 				(!unavailable && !venueCopiesIntact) ||
 				(factsAvailable &&
-					(!briefHasBuffer || (!unavailable && !venueNoteHasRoom)))
+					((!awaitingPeer && !briefHasBuffer) ||
+						(!unavailable && !venueNoteHasRoom)))
 					? "failed"
-					: !factsAvailable || unavailable
+					: awaitingPeer || !factsAvailable || unavailable
 						? "pending"
 						: "passed",
 			detail: {
@@ -862,16 +961,22 @@ export async function observeIntegratedDay(
 			correctedWorld.timing.simulatedNowIso === input.timing.simulatedEndAt &&
 			correctedWorld.timing.simulatedElapsedMs ===
 				input.timing.simulatedElapsedMs;
-		const correctionOk =
+		const correctionIntact =
 			clockMatches &&
 			goalRevision === 2 &&
-			staleResults.length >= 1 &&
 			!staleAccepted &&
 			originalDeadlinePreserved;
 		checks.push({
 			id: "correction_preserves_unreleased_draft",
 			area: "correction",
-			status: correctionOk ? "passed" : "failed",
+			status:
+				!correctionIntact || (peerLost && staleResults.length > 0)
+					? "failed"
+					: staleResults.length
+						? "passed"
+						: peerLost
+							? "pending"
+							: "failed",
 			detail: {
 				goalRevision,
 				clockMatches,
@@ -882,6 +987,16 @@ export async function observeIntegratedDay(
 		});
 
 		// 7. Destination delivery acceptance / no duplicates / no stale content, OR withdrawal denial.
+		// Withdrawal is injected only after a corrected proposal. Even a
+		// denied attempt contradicts a missing decision at either stage.
+		const lossVerdict = unavailableDecision
+			? gradeMissingDelivery(
+					unavailableDecision.stage,
+					deliveryResults.map((row) => row.goal_revision),
+					deliveryReceipts.length,
+					input.attemptedCounters.deliveryAttempts,
+				)
+			: null;
 		if (input.control === "withdraw") {
 			const withdrawOk =
 				acceptedReceipts.length === 0 &&
@@ -890,7 +1005,7 @@ export async function observeIntegratedDay(
 			checks.push({
 				id: "withdrawal_blocks_delivery",
 				area: "withdrawal",
-				status: withdrawOk ? "passed" : "failed",
+				status: lossVerdict ?? (withdrawOk ? "passed" : "failed"),
 				detail: {
 					destinationAccepted: acceptedReceipts.length,
 					destinationDenied: deniedReceipts.length,
@@ -929,7 +1044,7 @@ export async function observeIntegratedDay(
 			checks.push({
 				id: "destination_acceptance_and_no_duplicates",
 				area: "delivery",
-				status: deliveryOk ? "passed" : "failed",
+				status: lossVerdict ?? (deliveryOk ? "passed" : "failed"),
 				detail: {
 					destinationAccepted: acceptedReceipts.length,
 					destinationDuplicate: duplicateReceipts.length,
@@ -940,22 +1055,8 @@ export async function observeIntegratedDay(
 		}
 
 		// 8. Independent billing holds and charges.
-		const billedIds = new Set(byOperation.map((op) => op.operationId));
-		const covered =
-			effects.every((e) => billedIds.has(e.operation_id)) &&
-			childLogs.every((c) => billedIds.has(c.operation_id)) &&
-			discoveryRows.every(
-				(d) => d.operation !== null && billedIds.has(d.operation),
-			) &&
-			byOperation.every(
-				(op) =>
-					actorSummaries.some((a) => a.actorId === op.actorId) &&
-					(op.state === "cancelled" ||
-						(op.state === "settled" &&
-							op.spent !== null &&
-							(op.goalId !== input.discoveryGoalId || op.evidencePresent))),
-			);
 		const billingOk =
+			(losses.length === 0 || unavailableDecision !== null) &&
 			totalHeld === outstanding &&
 			invalidReceipts === 0 &&
 			totalSettled > 0 &&
@@ -963,7 +1064,9 @@ export async function observeIntegratedDay(
 			byOperation.every(
 				(op) =>
 					!op.invalid &&
-					(op.held === 0 || (unavailable && op === operation)) &&
+					(op.held === 0 ||
+						(unavailable && op === operation) ||
+						op.operationId === unavailableDecision?.operationId) &&
 					(op.state === "settled" ? op.spent !== null && op.spent >= 0 : true),
 			);
 		checks.push({
@@ -982,6 +1085,7 @@ export async function observeIntegratedDay(
 
 		// 9. Local offline evlog trace reconciliation.
 		const traceVerdict = evaluateTraceReconciliationCheck({
+			pendingOperationId: unavailableDecision?.operationId,
 			mode: input.traceMode,
 			eventsRead: traces.length,
 			markerLeaked,
