@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { writeSync } from "node:fs";
 import { createRequire } from "node:module";
 import { SQL } from "bun";
 import { createWorker, type Host, runBranch } from "../../../apps/worker";
@@ -45,7 +46,9 @@ interface ChildInput {
 const CRASH_EXIT_CODE = 86;
 
 function emitReceipt(receipt: ProcessReceipt) {
-	process.stdout.write(`${JSON.stringify(receipt)}\n`);
+	// The crash scenario exits immediately after this single receipt.
+	const line = Buffer.from(`${JSON.stringify(receipt)}\n`);
+	assert.equal(writeSync(1, line), line.length);
 }
 
 function makeTraceSink(

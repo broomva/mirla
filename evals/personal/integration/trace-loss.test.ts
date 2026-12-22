@@ -15,6 +15,7 @@ import {
 	compareTraceModes,
 	gradeExecution,
 	parseProcessReceipt,
+	readTraceEvidence,
 } from "./trace-loss-proof";
 import {
 	type DurableEvidenceReport,
@@ -552,6 +553,22 @@ describe("A31 trace-loss parser and red/green/pending grading controls", () => {
 		expect(idsVerdict.reasons).toContain("operation_id_or_ledger_mismatch");
 	});
 
+	test("a missing trace path is empty only when tracing is disabled", async () => {
+		for (const mode of ["absent", "normal", "failing"] as const) {
+			const { traces, traceReadStatus } = await readTraceEvidence(mode, null);
+			expect(traces).toEqual([]);
+			expect(traceReadStatus).toBe(mode === "absent" ? "empty" : "unavailable");
+			expect(
+				classifyTelemetry({
+					mode,
+					traceReadStatus,
+					sinkFailures: 0,
+					reconciliation: emptyReconciliation({}),
+				}).completeness,
+			).toBe(mode === "absent" ? "absent" : "failing");
+		}
+	});
+
 	test("separates telemetry completeness states cleanly from execution verdicts", () => {
 		const complete = classifyTelemetry({
 			mode: "normal",
@@ -849,6 +866,9 @@ describe.skipIf(!socket)(
 					faultMode: "delivery-lose-response",
 					proofMode: "withheld",
 				});
+				if (traceMode === "failing")
+					expect(soloPending.telemetry.sinkFailures).toBeGreaterThan(0);
+				else expect(soloPending.telemetry.sinkFailures).toBe(0);
 				expect(soloPending.execution).toMatchObject({
 					grade: "pending",
 					oneEffect: true,
@@ -912,8 +932,15 @@ describe.skipIf(!socket)(
 				expect(teamDelayed.followUp?.durable.usage.earlyReleaseCount).toBe(0);
 				// The crashed sender never flushes its trace, even after settlement.
 				const completeness = traceMode === "normal" ? "partial" : traceMode;
-				expect(teamDelayed.telemetry.completeness).toBe(completeness);
-				expect(teamDelayed.followUp?.telemetry.completeness).toBe(completeness);
+				for (const telemetry of [
+					teamDelayed.telemetry,
+					teamDelayed.followUp?.telemetry,
+				]) {
+					expect(telemetry?.completeness).toBe(completeness);
+					if (traceMode === "failing")
+						expect(telemetry?.sinkFailures).toBeGreaterThan(0);
+					else expect(telemetry?.sinkFailures).toBe(0);
+				}
 				const before = teamDelayed.durable.usage;
 				const after = teamDelayed.followUp?.durable.usage;
 				for (const actor of before.agentBalances) {

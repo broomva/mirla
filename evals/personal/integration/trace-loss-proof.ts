@@ -506,6 +506,31 @@ export async function reopenDurableEvidence(params: {
 	}
 }
 
+export async function readTraceEvidence(
+	mode: TraceLossMode,
+	path: string | null,
+	override?: readonly WorkerWideEvent[],
+): Promise<{
+	traces: readonly WorkerWideEvent[];
+	traceReadStatus: TelemetryAssessment["traceReadStatus"];
+}> {
+	if (override)
+		return {
+			traces: override,
+			traceReadStatus: override.length ? "ok" : "empty",
+		};
+	if (mode === "absent") return { traces: [], traceReadStatus: "empty" };
+	try {
+		if (path && statSync(path).isDirectory()) {
+			const traces = await readLocalTraces({ dir: path });
+			return { traces, traceReadStatus: traces.length ? "ok" : "empty" };
+		}
+	} catch {
+		// Missing and unreadable directories have the same evidence status.
+	}
+	return { traces: [], traceReadStatus: "unavailable" };
+}
+
 export async function inspectLocalTelemetry(params: {
 	socket: string;
 	database: string;
@@ -523,36 +548,11 @@ export async function inspectLocalTelemetry(params: {
 		max: 1,
 	});
 	try {
-		let traces: readonly WorkerWideEvent[] = [];
-		let traceReadStatus: "ok" | "empty" | "unavailable" = "empty";
-
-		if (params.overrideTraces) {
-			traces = params.overrideTraces;
-			traceReadStatus = traces.length > 0 ? "ok" : "empty";
-		} else if (params.traceMode === "absent" || !params.tracePath) {
-			traces = [];
-			traceReadStatus = "empty";
-		} else {
-			let isDirectory = false;
-			try {
-				isDirectory = statSync(params.tracePath).isDirectory();
-			} catch {
-				isDirectory = false;
-			}
-			if (!isDirectory) {
-				traces = [];
-				traceReadStatus = "unavailable";
-			} else {
-				try {
-					traces = await readLocalTraces({ dir: params.tracePath });
-					traceReadStatus = traces.length > 0 ? "ok" : "empty";
-				} catch {
-					traces = [];
-					traceReadStatus = "unavailable";
-				}
-			}
-		}
-
+		const { traces, traceReadStatus } = await readTraceEvidence(
+			params.traceMode,
+			params.tracePath,
+			params.overrideTraces,
+		);
 		const reconciliation: TraceLedgerReconciliation =
 			await reconcileTracesWithLedger(db, params.root, traces);
 
