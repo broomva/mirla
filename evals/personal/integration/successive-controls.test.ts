@@ -215,6 +215,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expectExposures(invocations, URGENT_EXPOSURES.slice(0, 2));
 			expect(report).toMatchObject({
 				calls: 2,
+				projected: false,
 				reviewVersion: 3,
 				review: 90,
 				initial: "withheld",
@@ -246,6 +247,7 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			expectExposures(invocations, URGENT_EXPOSURES);
 			expect(report).toMatchObject({
 				calls: 3,
+				projected: true,
 				reviewVersion: 3,
 				review: 90,
 				initial: "withheld",

@@ -428,7 +428,8 @@ and a.ceiling=${limit} and a.available=0 and a.spent=${limit} and a.reserved=0`
 				review: review?.minutes,
 				active: review?.active,
 				replay: replay.status,
-				projected: publications.length > 1,
+				projected:
+					publications.length > 1 && publications.length === review?.version,
 				gates,
 				reviewVersion: review?.version,
 				budgetBlocked: !!budgetProof,

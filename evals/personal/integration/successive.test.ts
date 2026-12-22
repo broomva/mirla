@@ -34,6 +34,7 @@ for (const trial of Object.keys(outcomes) as SuccessiveTrial[])
 				joined: true,
 				active: true,
 				reviewVersion: 3,
+				projected: true,
 				review: early ? 30 : 90,
 				evidence: trial === "failure" ? "pending" : "complete",
 				gate,
