@@ -633,6 +633,7 @@ describe("Operational health — service-free contracts and red/green controls",
 		try {
 			// Green short idle control
 			const shortGreen = await health.measureShortIdle({
+				scopeId: "solo-horizons",
 				durationMs: 60,
 				supervisor,
 				readCounters: () => ({
@@ -646,6 +647,7 @@ describe("Operational health — service-free contracts and red/green controls",
 			expect(shortGreen.modelSpendDelta).toBe(0);
 			for (const patch of [
 				{ scope: "team" as const },
+				{ scopeId: "another-goal" },
 				{ observedAt: Date.now() + 60000 },
 				{ observedAt: 0 },
 			]) {
@@ -681,6 +683,7 @@ describe("Operational health — service-free contracts and red/green controls",
 			// Red short idle control: injected model spend + unsolicited notice
 			let readStep = 0;
 			const shortRed = await health.measureShortIdle({
+				scopeId: "solo-horizons",
 				durationMs: 50,
 				supervisor,
 				readCounters: () => {
@@ -700,6 +703,7 @@ describe("Operational health — service-free contracts and red/green controls",
 			expect(shortRed.failureReasons).toContain("short_idle_db_writes_nonzero");
 			for (const dbWrites of [undefined, Number.NaN, -1]) {
 				const incomplete = await health.measureShortIdle({
+					scopeId: "solo-horizons",
 					durationMs: 50,
 					supervisor,
 					readCounters: () => ({
@@ -939,6 +943,7 @@ describe.skipIf(!socket)(
 				);
 
 				const shortIdle = await health.measureShortIdle({
+					scopeId: goalId,
 					durationMs: 120,
 					supervisor,
 					readCounters: () =>
@@ -993,7 +998,8 @@ describe.skipIf(!socket)(
 				expect(after.dbWrites).not.toBeNull();
 				expect((after.dbWrites ?? 0) - (before.dbWrites ?? 0)).toBe(0);
 				expect(after.modelSpend - before.modelSpend).toBe(0);
-				expect(after.unsolicitedNotices - before.unsolicitedNotices).toBe(0);
+				expect(after.unsolicitedNotices).toBe(0);
+				expect(before.unsolicitedNotices).toBe(0);
 				expect(shortIdle.horizon).toBe("short");
 				expect(shortIdle.status).toBe("passed");
 				expect(snap1.overallStatus).toBe("healthy_idle");
@@ -1520,6 +1526,53 @@ describe.skipIf(!socket)(
 				});
 				expect(afterBudgetRecover.overallStatus).toBe("healthy_idle");
 				expect(afterBudgetRecover.invariants.noUnsolicitedNotices).toBe(true);
+				await events.book(recoveredSourceExec, {
+					key: "other",
+					kind: "discovery",
+					resource: "calendar",
+					cursor: 0,
+					reason: "Observe calendar",
+					expiresAt: new Date("2099-01-01T00:00:00Z"),
+					revision: null,
+				});
+				async function ingest(resource: string, version: number) {
+					const next = {
+						...change,
+						resource,
+						version,
+						id: `${resource}-${version}`,
+					};
+					await events.ingest(
+						recoveredSourceExec,
+						next,
+						createHmac("sha256", key)
+							.update(envelope(recoveredSourceExec, next))
+							.digest(),
+					);
+				}
+				const readGap = () =>
+					health.observe({
+						scopeId: goalId,
+						supervisor: supSnap,
+						probe: () =>
+							probePostgresHealth({
+								db,
+								scope: "solo",
+								direct,
+								source: recoveredSourceExec,
+								mandateId: "primary",
+								baselineModelSpend: 100,
+							}),
+					});
+				await ingest("calendar", 1);
+				await ingest("inbox", 3);
+				const gap = await readGap();
+				expect(
+					gap.sources.find((s) => s.sourceId === "calendar-solo")?.gapCount,
+				).toBe(1);
+				expect(gap.overallStatus).toBe("degraded");
+				await ingest("inbox", 2);
+				expect((await readGap()).overallStatus).toBe("healthy_idle");
 			} finally {
 				await db.close();
 				await admin`drop database if exists ${admin(database)} with (force)`.simple();
@@ -1781,6 +1834,7 @@ describe.skipIf(!socket)(
 					"team_idle_writes",
 				);
 				const shortIdle = await health.measureShortIdle({
+					scopeId: goalId,
 					durationMs: 100,
 					supervisor,
 					readCounters: () =>
@@ -1814,9 +1868,8 @@ describe.skipIf(!socket)(
 				expect(afterIdle.dbWrites).not.toBeNull();
 				expect((afterIdle.dbWrites ?? 0) - (beforeIdle.dbWrites ?? 0)).toBe(0);
 				expect(afterIdle.modelSpend - beforeIdle.modelSpend).toBe(0);
-				expect(
-					afterIdle.unsolicitedNotices - beforeIdle.unsolicitedNotices,
-				).toBe(0);
+				expect(afterIdle.unsolicitedNotices).toBe(0);
+				expect(beforeIdle.unsolicitedNotices).toBe(0);
 
 				// --- 2. Team disconnected_source ---
 				const discTeamSnap = await health.observe({
@@ -2129,10 +2182,37 @@ describe.skipIf(!socket)(
 						(op) => op.operationId === primaryOp,
 					)?.agentId,
 				).toBe(team.primaryAgentId);
+				const inFlight = await inspectTeam();
+				expect(
+					inFlight.uncertainOperations?.find(
+						(op) => op.operationId === primaryOp,
+					)?.observedAt,
+				).toBeNull();
+				const delayed = createOperationalHealthObserver({
+					scope: "team",
+					uncertainAgeMs: 60000,
+				});
+				const incompleteStart = await delayed.observe({
+					scopeId: goalId,
+					supervisor: supervisor.snapshot(),
+					probe: inFlight,
+				});
+				expect(
+					incompleteStart.activeFindings.some(
+						(f) =>
+							f.entityKey === primaryOp &&
+							f.condition === "uncertain_operation" &&
+							f.ageMs === null,
+					),
+				).toBe(true);
 				await team.billing.settle(team.primaryExec, primaryOp, {
 					resource: "tokens",
 					actual: 0,
 				});
+				await db`alter table delivery_receipt rename to unavailable_receipt`;
+				expect(
+					(await captureIdleCounters(db, team.primaryExec)).unsolicitedNotices,
+				).toBeNull();
 				await db`alter table worker_owner_resolution rename to unavailable_resolution`;
 				expect((await inspectTeam()).requiredEvidencePresent?.approvals).toBe(
 					false,
@@ -2205,6 +2285,13 @@ test("incomplete observations preserve unresolved faults and discard diagnostics
 		const snap = await health.observe({ ...request, probe: sample });
 		expect(snap.evidenceState).not.toBe("present");
 		expect(snap.activeFindings).toHaveLength(1);
+		expect(
+			snap.blockedWork.some(
+				(b) =>
+					b.condition === "disconnected_source" &&
+					b.evidenceState === "missing",
+			),
+		).toBe(true);
 		expect(JSON.stringify(snap)).not.toContain("PRIVATE_MARKER");
 	}
 	expect((await health.observe({ ...request, probe })).overallStatus).toBe(
@@ -2501,4 +2588,85 @@ test("inactive supervisor and missing process signals never establish healthy id
 			})
 		).overallStatus,
 	).toBe("incomplete");
+});
+
+test("undated and stale samples preserve faults without crediting idle zeros", async () => {
+	const now = Date.now(),
+		base = makeHealthyProbe(now);
+	for (const observedAt of [undefined, now + 1, now - 90000]) {
+		const observe = observeLocalHealth(now);
+		const fault = await observe({
+			...base,
+			observedAt,
+			idleModelSpend: 1,
+			authorities: [{ entityKey: "denied", valid: false, observedAt: now }],
+		});
+		expect(fault.activeFindings.map((f) => f.condition)).toContain(
+			"expired_authority",
+		);
+		expect(fault.invariants.zeroIdleModelSpend).toBe(false);
+		expect(fault.invariants.noUnsolicitedNotices).toBeNull();
+		expect(fault.overallStatus).toBe("unhealthy");
+	}
+});
+
+test("stopped, empty and exhausted supervisors cannot establish short idle", async () => {
+	const health = createOperationalHealthObserver({ scope: "solo" });
+	const sup = makeHealthySupervisorSnapshot();
+	for (const snapshot of [
+		{ ...sup, status: "stopped" as const },
+		makeHealthySupervisorSnapshot({}),
+		makeHealthySupervisorSnapshot({
+			primary: { ...sup.mandates.primary, state: "exhausted" },
+		}),
+	]) {
+		const receipt = await health.measureShortIdle({
+			scopeId: "goal",
+			durationMs: 50,
+			supervisor: {
+				snapshot: () => snapshot,
+				measureIdle: async () => {
+					throw Error("unexpected measurement");
+				},
+			},
+			readCounters: () => ({
+				modelSpend: 0,
+				unsolicitedNotices: 0,
+				dbWrites: 0,
+			}),
+		});
+		expect(receipt.status).toBe("pending");
+		expect(receipt.evidenceState).toBe("missing");
+	}
+});
+
+test("session events cannot revive a child after its exit", async () => {
+	const now = Date.now(),
+		health = createOperationalHealthObserver({
+			scope: "solo",
+			clock: () => new Date(now),
+		});
+	const input = {
+		scopeId: "scope",
+		supervisor: makeHealthySupervisorSnapshot(),
+		probe: makeHealthyProbe(now),
+	};
+	const signal = health.processHook("primary");
+	signal({ phase: "startup", pid: 7, alive: true, lastSeenAt: now });
+	signal({ phase: "exit", pid: 7, alive: false, lastSeenAt: now });
+	for (const type of ["intake", "mandate_opened", "dispatch_done"] as const) {
+		health.onSupervisorEvent({ type, mandateId: "primary", at: now });
+		const snap = await health.observe(input);
+		expect(snap.processes[0].alive).toBe(false);
+		expect(snap.activeFindings.map((f) => f.condition)).toContain(
+			"lost_worker",
+		);
+	}
+	health.processHook("primary")({
+		phase: "startup",
+		pid: 8,
+		alive: true,
+		lastSeenAt: now,
+	});
+	expect((await health.observe(input)).overallStatus).toBe("healthy_idle");
 });

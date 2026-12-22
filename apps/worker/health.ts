@@ -271,6 +271,7 @@ export interface EvidenceGap {
 }
 
 export interface ShortHealthIdleReceipt {
+	readonly scopeId: string;
 	readonly horizon: "short";
 	readonly scope: OperationalHealthScope;
 	readonly status: "passed" | "failed" | "pending";
@@ -278,7 +279,7 @@ export interface ShortHealthIdleReceipt {
 	readonly durationMs: number;
 	readonly supervisorIdle: ShortIdleMeasurement | null;
 	readonly modelSpendDelta: number;
-	readonly unsolicitedNoticesDelta: number;
+	readonly unsolicitedNoticesDelta: number | null;
 	readonly restartsDelta: number;
 	readonly dbWritesDelta: number | null;
 	readonly evidenceState: EvidenceState;
@@ -347,6 +348,7 @@ export interface OperationalHealthOptions {
 }
 
 export interface ShortIdleHealthInput {
+	readonly scopeId: string;
 	readonly durationMs: number;
 	readonly supervisor: {
 		snapshot(): SupervisorSnapshot;
@@ -355,12 +357,12 @@ export interface ShortIdleHealthInput {
 	readonly readCounters: () =>
 		| Promise<{
 				readonly modelSpend: number;
-				readonly unsolicitedNotices: number;
+				readonly unsolicitedNotices: number | null;
 				readonly dbWrites?: number | null;
 		  }>
 		| {
 				readonly modelSpend: number;
-				readonly unsolicitedNotices: number;
+				readonly unsolicitedNotices: number | null;
 				readonly dbWrites?: number | null;
 		  };
 }
@@ -526,12 +528,14 @@ export function composeSupervisorEvents(
 }
 
 function pendingShortIdle(
+	scopeId: string,
 	scope: OperationalHealthScope,
 	observedAt: number,
 	reason = "short_idle_not_measured",
 ): ShortHealthIdleReceipt {
 	return {
 		horizon: "short",
+		scopeId,
 		scope,
 		status: "pending",
 		observedAt,
@@ -724,28 +728,13 @@ export function createOperationalHealthObserver(
 					lastSeenAt: event.at,
 					phase: "exit",
 				});
-			} else if (
-				event.type === "mandate_opened" ||
-				event.type === "dispatch_done" ||
-				event.type === "intake"
-			) {
-				const existing = processSignals.get(event.mandateId);
-				processSignals.set(event.mandateId, {
-					pid: existing?.pid ?? null,
-					alive: true,
-					lastSeenAt: event.at,
-					phase:
-						event.type === "mandate_opened"
-							? "startup"
-							: event.type === "intake"
-								? "receive"
-								: "idle",
-				});
 			}
+			// Session events carry no process identity. Only the child hook can attest liveness.
 		}
 	}
 
 	let boundScope: string | undefined;
+	const priorBlocks = new Map<string, BlockedWorkObservation>();
 	function processHook(mandateId: string) {
 		const generation = Symbol();
 		return (signal: ProcessSignalInput) => {
@@ -786,8 +775,28 @@ export function createOperationalHealthObserver(
 	async function measureShortIdle(
 		input: ShortIdleHealthInput,
 	): Promise<ShortHealthIdleReceipt> {
-		const durationMs = boundedInt("durationMs", input.durationMs, 50, 60_000);
+		if (!input.scopeId.trim()) throw Error("Invalid scopeId");
+		boundScope ??= input.scopeId;
+		if (input.scopeId !== boundScope)
+			throw Error("Use a separate health observer for each scope");
+		const durationMs = boundedInt("durationMs", input.durationMs, 50, 10_000);
+		function ready(s: SupervisorSnapshot) {
+			const mandates = Object.values(s.mandates);
+			return (
+				s.status === "running" &&
+				s.active === 0 &&
+				mandates.length > 0 &&
+				mandates.every((m) => m.state === "idle" && !m.cleanupPending)
+			);
+		}
 		const beforeSnap = input.supervisor.snapshot();
+		if (!ready(beforeSnap))
+			return pendingShortIdle(
+				input.scopeId,
+				scope,
+				clock().getTime(),
+				"short_idle_supervisor_unavailable",
+			);
 		const beforeRestarts = Object.values(beforeSnap.mandates).reduce(
 			(sum, m) => sum + m.restarts,
 			0,
@@ -804,7 +813,10 @@ export function createOperationalHealthObserver(
 		const modelSpendDelta =
 			afterCounters.modelSpend - beforeCounters.modelSpend;
 		const unsolicitedNoticesDelta =
-			afterCounters.unsolicitedNotices - beforeCounters.unsolicitedNotices;
+			afterCounters.unsolicitedNotices == null ||
+			beforeCounters.unsolicitedNotices == null
+				? null
+				: afterCounters.unsolicitedNotices - beforeCounters.unsolicitedNotices;
 		const restartsDelta = afterRestarts - beforeRestarts;
 		const dbWritesDelta =
 			beforeCounters.dbWrites !== undefined &&
@@ -816,6 +828,15 @@ export function createOperationalHealthObserver(
 
 		const failureReasons: string[] = [];
 		const missingProofs: string[] = [];
+		if (
+			!ready(afterSnap) ||
+			Object.keys(beforeSnap.mandates).length !==
+				Object.keys(afterSnap.mandates).length ||
+			Object.keys(beforeSnap.mandates).some(
+				(id) => !Object.hasOwn(afterSnap.mandates, id),
+			)
+		)
+			missingProofs.push("short_idle_supervisor_unavailable");
 		if (
 			![beforeCounters, afterCounters].every((c) =>
 				[c.modelSpend, c.unsolicitedNotices, c.dbWrites].every(
@@ -832,12 +853,16 @@ export function createOperationalHealthObserver(
 			failureReasons.push("short_idle_dispatches_nonzero");
 		if (modelSpendDelta > 0)
 			failureReasons.push("short_idle_model_spend_nonzero");
-		if (unsolicitedNoticesDelta > 0)
+		if (unsolicitedNoticesDelta !== null && unsolicitedNoticesDelta > 0)
 			failureReasons.push("short_idle_unsolicited_notices_nonzero");
 		if (restartsDelta > 0) failureReasons.push("short_idle_restarts_nonzero");
 		if (dbWritesDelta !== null && dbWritesDelta > 0)
 			failureReasons.push("short_idle_db_writes_nonzero");
-		if (modelSpendDelta < 0 || unsolicitedNoticesDelta < 0 || restartsDelta < 0)
+		if (
+			modelSpendDelta < 0 ||
+			(unsolicitedNoticesDelta !== null && unsolicitedNoticesDelta < 0) ||
+			restartsDelta < 0
+		)
 			missingProofs.push("short_idle_counter_regression");
 
 		const status: ShortHealthIdleReceipt["status"] =
@@ -849,6 +874,7 @@ export function createOperationalHealthObserver(
 
 		return {
 			horizon: "short",
+			scopeId: input.scopeId,
 			scope,
 			status,
 			observedAt: clock().getTime(),
@@ -960,9 +986,8 @@ export function createOperationalHealthObserver(
 				nowMs,
 				dependencyFreshnessMs,
 			);
-			if (probeResult.ok && sample.freshness === "fresh") {
-				probeData = probeResult.value;
-			} else {
+			if (probeResult.ok) probeData = probeResult.value;
+			if (sample.freshness !== "fresh") {
 				for (const surface of ["dependency", "source"] as const)
 					evidenceGaps.push({
 						surface,
@@ -1259,25 +1284,6 @@ export function createOperationalHealthObserver(
 							ageMs,
 							reason: `Source ${source.sourceId} freshness stale (${ageMs}ms > ${sourceFreshnessMs}ms)`,
 						});
-						if (
-							!disconnected &&
-							source.subscriptionActive &&
-							validCount &&
-							gapCount > 0
-						) {
-							const detail = `Source ${source.sourceId} stale with ${source.gapCount} missing change gap(s)`;
-							candidates.push({
-								condition: "disconnected_source",
-								severity: "warning",
-								entityKey: source.sourceId,
-								mandateId: source.mandateId,
-								agentId: source.agentId,
-								evidenceState: "stale",
-								ageMs,
-								detail,
-								recovery: recoveryFor("disconnected_source"),
-							});
-						}
 					} else if (freshness === "missing") {
 						evidenceGaps.push({
 							surface: "source",
@@ -1287,6 +1293,25 @@ export function createOperationalHealthObserver(
 							reason: `Source ${source.sourceId} last check timestamp missing`,
 						});
 						pendingProofs.push(`source_freshness_missing:${source.sourceId}`);
+					}
+					if (
+						!disconnected &&
+						source.subscriptionActive &&
+						validCount &&
+						gapCount > 0
+					) {
+						const detail = `Source ${source.sourceId} with ${source.gapCount} missing change gap(s)`;
+						candidates.push({
+							condition: "disconnected_source",
+							severity: "warning",
+							entityKey: source.sourceId,
+							mandateId: source.mandateId,
+							agentId: source.agentId,
+							evidenceState: freshness === "fresh" ? "present" : freshness,
+							ageMs,
+							detail,
+							recovery: recoveryFor("disconnected_source"),
+						});
 					}
 				}
 			}
@@ -1757,8 +1782,12 @@ export function createOperationalHealthObserver(
 			}
 			if (missingConditions.has(existing.condition) || incomplete || missing) {
 				existing.evidenceState = "missing";
+				const block = priorBlocks.get(key);
+				if (block)
+					blockedWork.push({ ...block, ageMs: null, evidenceState: "missing" });
 				continue;
 			}
+			priorBlocks.delete(key);
 			activeFindings.delete(key);
 			pushTransition({
 				dedupeKey: existing.dedupeKey,
@@ -1779,6 +1808,16 @@ export function createOperationalHealthObserver(
 				Number(a[1].severity === "critical"),
 		)) {
 			const existing = activeFindings.get(dedupeKey);
+			if (existing || activeFindings.size < maxFindings) {
+				const block = blockedWork.find(
+					(b) =>
+						b.condition === candidate.condition &&
+						b.entityKey === candidate.entityKey &&
+						b.mandateId === candidate.mandateId,
+				);
+				if (block) priorBlocks.set(dedupeKey, { ...block });
+				else priorBlocks.delete(dedupeKey);
+			}
 			if (!existing) {
 				if (activeFindings.size >= maxFindings) {
 					// Never evict unresolved evidence to make room for another fault.
@@ -1861,6 +1900,7 @@ export function createOperationalHealthObserver(
 		const validIdle =
 			receipt &&
 			receipt.scope === scope &&
+			receipt.scopeId === input.scopeId &&
 			receipt.horizon === "short" &&
 			classifyFreshness(receipt.observedAt, nowMs, dependencyFreshnessMs)
 				.freshness === "fresh";
@@ -1875,6 +1915,7 @@ export function createOperationalHealthObserver(
 		const shortIdle = validIdle
 			? receipt
 			: pendingShortIdle(
+					input.scopeId,
 					scope,
 					nowMs,
 					receipt ? "invalid_short_idle" : "short_idle_not_measured",
@@ -1916,9 +1957,14 @@ export function createOperationalHealthObserver(
 		const hasDegradedDep = dependencies.some((d) => d.status === "degraded");
 		const anyRunning = processes.some((p) => p.state === "running");
 
-		function idleZero(measured: number | null | undefined, delta: number) {
-			if (delta > 0) return false;
-			if (measured != null) return measured === 0;
+		function idleZero(
+			measured: number | null | undefined,
+			delta: number | null,
+		) {
+			if (delta !== null && delta > 0) return false;
+			if (measured != null && measured !== 0) return false;
+			if (measured === 0 && !pendingProofs.includes("operational_probe_failed"))
+				return true;
 			return shortIdle.status === "passed" ? delta === 0 : null;
 		}
 		const zeroIdleModelSpend = idleZero(

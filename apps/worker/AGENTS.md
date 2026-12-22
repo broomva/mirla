@@ -172,3 +172,7 @@ Run `bun run check apps/worker/health.test.ts apps/worker/supervisor.test.ts`. A
 A probe row covers its own entity. Set a collection’s `requiredEvidencePresent` flag to `true` only after checking its full inventory for the current scope. This lets an absent resolved approval or settled operation clear a prior finding. Omit the flag for partial lists and use `false` for known gaps. A calendar-only sample cannot clear a disconnected travel source. Any observed idle spend or unsolicited notice makes the snapshot unhealthy. Budget evidence must reconcile available, reserved and spent units to the ceiling.
 
 A partial inventory still reports known faults. A team approval has an expiry but no recorded request time, so its age stays unknown even when expiry proves it overdue. Attribute pending charges only through recorded task ownership. Short idle receipts must match the observer’s solo or team scope and have a fresh timestamp.
+
+Use the same goal identifier for `measureShortIdle({ scopeId, ... })` and `observe`. Check that the supervisor has idle mandates at both ends of the sample. A stale sample can report a fault but cannot prove recovery. Check source versions against active subscription cursors by resource and grant revision.
+
+Only a child process signal establishes liveness. Intake and dispatch events cannot revive a worker after exit. A started billing operation has no recorded start time, so keep its age unknown and reconcile before retrying. Missing delivery tables leave the corresponding idle notice count unknown.

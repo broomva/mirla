@@ -55,8 +55,8 @@ export interface PostgresHealthProbeConfig {
 
 export interface IdleDatabaseCounters {
 	readonly modelSpend: number;
-	readonly unsolicitedNotices: number;
-	readonly effectsCount: number;
+	readonly unsolicitedNotices: number | null;
+	readonly effectsCount: number | null;
 	readonly dbWrites: number | null;
 }
 
@@ -445,8 +445,7 @@ export async function probePostgresHealth(
 			let gapCount = 0;
 			if (hasEvents) {
 				const [sub] = await tx`
-					select count(*) filter (where state='active')::int as active_subs,
-					       max(cursor)::int as max_cursor
+					select count(*) filter (where state='active')::int as active_subs
 					from personal_commitment
 					where person_id=${config.direct.personId}
 					  and workspace_id=${config.direct.workspaceId}
@@ -456,22 +455,26 @@ export async function probePostgresHealth(
 				subscriptionActive = (sub?.active_subs ?? 0) > 0;
 
 				const [change] = await tx`
-					select max(occurred_at) as last_at,
-					       count(*)::int as total_versions,
-					       max(version)::int as max_version
-					from personal_change
-					where person_id=${config.direct.personId}
-					  and workspace_id=${config.direct.workspaceId}
-					  and goal_id=${config.direct.goalId}
-					  and source=${sourceId}
-				`;
-				lastChangeAt = asMs(change?.last_at);
-				if (change?.max_version && change?.total_versions) {
-					gapCount = Math.max(
-						0,
-						Number(change.max_version) - Number(change.total_versions),
-					);
-				}
+					select coalesce(sum(missing),0) as gaps
+					from (
+					 select max(c.version)-s.cursor-count(*) as missing
+					 from (select grant_revision,resource,min(cursor) as cursor
+					 from personal_commitment
+					 where person_id=${config.direct.personId} and workspace_id=${config.direct.workspaceId}
+					 and goal_id=${config.direct.goalId} and source=${sourceId} and state='active'
+					 group by grant_revision,resource) s
+					 join personal_change c on c.grant_revision=s.grant_revision and c.resource=s.resource
+					 where c.person_id=${config.direct.personId} and c.workspace_id=${config.direct.workspaceId}
+					 and c.goal_id=${config.direct.goalId} and c.source=${sourceId} and c.version>s.cursor
+					 group by s.grant_revision,s.resource,s.cursor
+					) streams
+					`;
+				gapCount = Number(change.gaps);
+				const [latest] = await tx`
+                    select max(occurred_at) as last_at from personal_change
+                    where person_id=${config.direct.personId} and workspace_id=${config.direct.workspaceId}
+                      and goal_id=${config.direct.goalId} and source=${sourceId}`;
+				lastChangeAt = asMs(latest.last_at);
 
 				const [batch] = await tx`
 					select count(*)::int as unclaimed
@@ -636,7 +639,8 @@ export async function probePostgresHealth(
 						: (row.state as "pending" | "started"),
 				resource: String(row.resource),
 				held: Number(row.held ?? 0),
-				observedAt: hostNowMs,
+				// billing_usage stores no start time. A read cannot establish a recent start.
+				observedAt: row.state === "started" ? null : hostNowMs,
 				detail:
 					row.invalid === true
 						? `Invalid billing usage on ${row.operation_id}`
@@ -877,7 +881,7 @@ export async function captureIdleCounters(
 			  and state='settled'
 		`;
 		const hasEffects = await tableExists(tx, "commitment_effect");
-		let effectsCount = 0;
+		let effectsCount: number | null = null;
 		if (hasEffects) {
 			const [eff] = await tx`
 				select count(*)::int as cnt
@@ -892,10 +896,10 @@ export async function captureIdleCounters(
 		}
 
 		let notices = 0;
-		if (
+		const assignedAvailable =
 			(await tableExists(tx, "delivery_receipt")) &&
-			(await tableExists(tx, "commitment_goal"))
-		) {
+			(await tableExists(tx, "commitment_goal"));
+		if (assignedAvailable) {
 			const [d] = await tx`
 				select count(*)::int as cnt
 				from delivery_receipt r
@@ -907,10 +911,10 @@ export async function captureIdleCounters(
 			`;
 			notices += Number(d?.cnt ?? 0);
 		}
-		if (
+		const discoveryAvailable =
 			(await tableExists(tx, "delivery_discovery_receipt")) &&
-			(await tableExists(tx, "personal_commitment"))
-		) {
+			(await tableExists(tx, "personal_commitment"));
+		if (discoveryAvailable) {
 			const [dd] = await tx`
 				select count(*)::int as cnt
 				from delivery_discovery_receipt r
@@ -933,7 +937,11 @@ export async function captureIdleCounters(
 
 		return {
 			modelSpend: Number(spend?.spent ?? 0),
-			unsolicitedNotices: notices,
+			unsolicitedNotices:
+				assignedAvailable &&
+				(discoveryAvailable || !(await tableExists(tx, "agent_assignment")))
+					? notices
+					: null,
 			effectsCount,
 			dbWrites,
 		};
