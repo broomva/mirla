@@ -36,6 +36,7 @@ export type DiscoveryChildConfig = {
 		reviewEvent?: {
 			key: string;
 			update: ReviewUpdate;
+			next?: ReviewUpdate;
 			expire: boolean;
 			duringFresh?: "cancel" | "revoked";
 		};
@@ -201,6 +202,22 @@ function createDiscoverySession(db: SQL, config: DiscoveryChildConfig) {
 										reviewEvent.update,
 										input.body,
 									);
+								} else if (seen?.version === 2 && reviewEvent.next) {
+									if (!matchesReviewSnapshot(input.body, reviewEvent.update))
+										throw Error("Unverified prior pickup");
+									const { reviewSignature: _, ...facts } = JSON.parse(
+										input.body,
+									);
+									if (
+										!(await applyReview(
+											db,
+											config.source,
+											reviewEvent.key,
+											reviewEvent.next,
+											JSON.stringify(facts),
+										))
+									)
+										throw Error("Review sequence interrupted");
 								} else if (reviewEvent.expire) {
 									await db`update outreach_review set expires=clock_timestamp() where person=${config.source.personId} and version=${seen?.version ?? null}`;
 								}
@@ -240,7 +257,7 @@ function createDiscoverySession(db: SQL, config: DiscoveryChildConfig) {
 						}
 						// Simulate a change in authority after planning, before the worker commits.
 						const effectFault =
-							seen?.version === 2 && reviewEvent
+							seen?.version === (reviewEvent?.next ? 3 : 2) && reviewEvent
 								? reviewEvent.duringFresh
 								: fault;
 						if (effectFault === "cancel")
@@ -281,7 +298,8 @@ function createDiscoverySession(db: SQL, config: DiscoveryChildConfig) {
 			const accepted = await agent.receive(change, signature);
 			if (
 				config.crash === "after-intake" &&
-				(!config.experiment?.reviewEvent || change.version === 3) &&
+				(!config.experiment?.reviewEvent ||
+					change.version === (config.experiment.reviewEvent.next ? 4 : 3)) &&
 				config.attempt === 1 &&
 				accepted.wakes.length > 0
 			) {
