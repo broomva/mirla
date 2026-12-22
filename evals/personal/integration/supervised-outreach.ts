@@ -51,53 +51,23 @@ export function runSupervisedOutreach(
 				if (timing.reviewIn !== null)
 					await db`insert into outreach_review values('owner',${timing.reviewIn},1)`;
 			}
-			const pids: number[] = [];
-			const supervisor = createSupervisor({
-				enabled: true,
-				maxConcurrent: 1,
-				maxRestarts: 1,
-				baseBackoffMs: 25,
-				maxBackoffMs: 100,
-				maxDurationMs: 20000,
-				shutdownTimeoutMs: 1500,
-			});
-			supervisor.register({
-				id: "pickup",
-				async open(attempt, signal) {
-					const config: DiscoveryChildConfig = {
-						mode: "discovery",
-						mandateId: "pickup",
-						database,
-						direct,
-						source,
-						hex: key.toString("hex"),
-						outreach: true,
-						attempt,
-						crash: trial === "crash" ? "after-intake" : undefined,
-						experiment: {
-							reviewChanges: timing?.changes,
-							plannerModule,
-							fault:
-								trial === "revoked" ||
-								trial === "cancel" ||
-								trial === "unavailable"
-									? trial
-									: undefined,
-						},
-					};
-					const child = await spawnSupervisorChild(
-						{
-							entry: `${import.meta.dir}/supervisor-child.ts`,
-							env: {
-								PATH: process.env.PATH,
-								MIRLA_TEST_SOCKET: process.env.MIRLA_TEST_SOCKET,
-								SUPERVISOR_CHILD_CONFIG: JSON.stringify(config),
-							},
-						},
-						signal,
-					);
-					pids.push(child.pid);
-					return child;
+			const { supervisor, pids } = pickupSupervisor({
+				mode: "discovery",
+				mandateId: "pickup",
+				database,
+				direct,
+				source,
+				hex: key.toString("hex"),
+				outreach: true,
+
+				crash: trial === "crash" ? "after-intake" : undefined,
+				experiment: {
+					reviewChanges: timing?.changes,
+					plannerModule,
+					fault:
+						trial === "revoked" || trial === "cancel" || trial === "unavailable"
+							? trial
+							: undefined,
 				},
 			});
 			try {
@@ -353,4 +323,37 @@ export function matchesDiscoveryOutcome({
 		default:
 			return false;
 	}
+}
+
+export function pickupSupervisor(setup: Omit<DiscoveryChildConfig, "attempt">) {
+	const pids: number[] = [];
+	const supervisor = createSupervisor({
+		enabled: true,
+		maxConcurrent: 1,
+		maxRestarts: 1,
+		baseBackoffMs: 25,
+		maxBackoffMs: 100,
+		maxDurationMs: 20000,
+		shutdownTimeoutMs: 1500,
+	});
+	supervisor.register({
+		id: "pickup",
+		async open(attempt, signal) {
+			const config = { ...setup, attempt };
+			const child = await spawnSupervisorChild(
+				{
+					entry: `${import.meta.dir}/supervisor-child.ts`,
+					env: {
+						PATH: process.env.PATH,
+						MIRLA_TEST_SOCKET: process.env.MIRLA_TEST_SOCKET,
+						SUPERVISOR_CHILD_CONFIG: JSON.stringify(config),
+					},
+				},
+				signal,
+			);
+			pids.push(child.pid);
+			return child;
+		},
+	});
+	return { supervisor, pids };
 }

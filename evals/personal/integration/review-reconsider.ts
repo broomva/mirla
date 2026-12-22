@@ -1,0 +1,362 @@
+import assert from "node:assert/strict";
+import { createHmac, randomBytes } from "node:crypto";
+import { isAbsolute } from "node:path";
+import { envelope } from "../../../packages/commitments/events";
+import { digest } from "../../../packages/sandbox";
+import { prepareOutreach } from "./agent-outreach";
+import { withPickup } from "./discovery-fixture";
+import { applyReview, signReview, validReview } from "./review-event";
+import {
+	matchesDiscoveryOutcome,
+	pickupSupervisor,
+} from "./supervised-outreach";
+
+export type ReviewTrial =
+	| "later"
+	| "equal"
+	| "earlier"
+	| "removed"
+	| "forged"
+	| "restart"
+	| "expired"
+	| "lateCancel"
+	| "lateRevoke"
+	| "revoked"
+	| "cancel"
+	| "budget"
+	| "attention"
+	| "missing"
+	| "failure";
+export function runReviewReconsideration(
+	trial: ReviewTrial,
+	plannerModule?: string,
+) {
+	if (plannerModule !== undefined && !isAbsolute(plannerModule))
+		throw Error("Absolute local planner path required");
+	const limit = trial === "budget" ? 1 : 2;
+	return withPickup(true, true, limit, async (db, source, reopen) => {
+		const [{ database }] = await db`select current_database() as database`;
+		const { key, direct, link } = await prepareOutreach(
+			db,
+			source,
+			limit,
+			trial === "failure" ? "failure" : "useful",
+		);
+		if (trial === "attention")
+			await db`update delivery_attention set allowance=0`;
+		const facts = {
+			current: "Closed",
+			choices: ["East", "West"],
+			minutesLeft: 60,
+		};
+		const body = JSON.stringify(facts);
+		const base = digest(body);
+		const ownerKey = randomBytes(32).toString("hex");
+		const change = {
+			base,
+			minutes:
+				trial === "removed"
+					? null
+					: trial === "earlier"
+						? 30
+						: trial === "equal"
+							? 60
+							: 90,
+			version: 2,
+		};
+		const update = {
+			...change,
+			signature: signReview(source, ownerKey, change),
+		};
+		if (trial === "forged") update.minutes = 91;
+		await db`create table supervisor_inference_log(mandate_id text,kind text,operation_id text primary key,pid int,proposal text,seen int,seen_version int,allowed boolean,answer jsonb)`;
+		await db`create table outreach_review(person text primary key,minutes int,version int,base text,signature text,expires timestamptz)`;
+		await db`insert into outreach_review values('other',7,1,${base},'unchanged',clock_timestamp()+interval '60 minutes'),(${source.personId},${trial === "earlier" ? 90 : 30},1,${base},null,clock_timestamp()+interval '60 minutes')`;
+		const { supervisor, pids } = pickupSupervisor({
+			mode: "discovery",
+			mandateId: "pickup",
+			database,
+			direct,
+			source,
+			hex: key.toString("hex"),
+			outreach: true,
+			crash: trial === "restart" ? "after-intake" : undefined,
+			experiment: {
+				plannerModule,
+				reviewEvent: {
+					key: ownerKey,
+					update,
+					expire: trial === "expired",
+					duringFresh:
+						trial === "lateCancel"
+							? "cancel"
+							: trial === "lateRevoke"
+								? "revoked"
+								: undefined,
+				},
+				fault: trial === "cancel" || trial === "revoked" ? trial : undefined,
+			},
+		});
+		const settle = (n: number) =>
+			supervisor.waitFor(
+				(s) =>
+					s.active === 0 &&
+					s.mandates.pickup.dispatches >= n &&
+					["idle", "uncertain", "stale_authority"].includes(
+						s.mandates.pickup.state,
+					),
+			);
+		const publish = async (snapshot: string, version: number) => {
+			const id = digest(snapshot);
+			await db`insert into snapshot values(${id},${snapshot})`;
+			await db`insert into catalog values(${id},${JSON.stringify(facts.choices)}::text::jsonb)`;
+			const event = {
+				id,
+				version,
+				resource: "holds",
+				parent: null,
+				occurredAt: new Date(),
+			};
+			const signature = createHmac("sha256", key)
+				.update(envelope(source, event))
+				.digest();
+			const receive = () => supervisor.receive("pickup", event, signature);
+			const intake = await receive();
+			assert.equal(
+				intake.status,
+				version === 3 && trial === "restart" ? "child_lost" : "accepted",
+			);
+			if (intake.status === "accepted") assert.equal(intake.wakes.length, 1);
+			return { id, receive };
+		};
+		try {
+			await supervisor.start();
+			assert.equal((await settle(1)).mandates.pickup.lastStatus, "idle");
+			const first = await publish(body, 2);
+			const initial = (await settle(2)).mandates.pickup;
+			if (trial === "missing")
+				await db`update outreach_review set signature=null where person=${source.personId}`;
+			// Bounded host bridge. Reopen the authenticated owner change only after
+			// settlement. The existing supervisor alone dispatches each source wake.
+			const [live] =
+				await db`select base,minutes,version,signature from outreach_review where person=${source.personId} and expires>clock_timestamp()`;
+			const verified =
+				!!live &&
+				live.base === base &&
+				live.version === 2 &&
+				validReview(source, ownerKey, live);
+			const [ready] =
+				await db`select s.body from worker_discovery w join billing_usage u on u.operation_id=w.operation
+join snapshot s on s.revision=w.revision join supervisor_inference_log l on l.operation_id=w.operation
+where w.version=2 and w.revision=${base} and w.state in ('done','withheld') and l.answer is not null and l.seen_version=1
+and u.state='settled' and u.held=0 and u.spent=1 and not u.invalid
+and not exists(select from billing_cancellations) and not exists(select from worker_owner_decision)
+and not exists(select from delivery_discovery_receipt)`;
+			let second: typeof first | undefined;
+			if (
+				verified &&
+				live.minutes !== null &&
+				ready?.body === body &&
+				initial.state === "idle"
+			) {
+				second = await publish(
+					JSON.stringify({
+						...JSON.parse(ready.body),
+						reviewSignature: live.signature,
+					}),
+					3,
+				);
+			}
+			const final = second ? (await settle(3)).mandates.pickup : initial;
+			const [before] =
+				await db`select (select count(*)::int from supervisor_inference_log) as calls,(select count(*)::int from delivery_discovery_receipt) as notices`;
+			const duplicate = await applyReview(db, source, ownerKey, update, body);
+			assert.equal(duplicate, false);
+			const replay = await (second ?? first).receive();
+			assert.equal(replay.wakes.length, 0);
+			await supervisor.stop();
+			const audit = await reopen();
+			const [counts] =
+				await audit`select (select count(*)::int from commitment_task)+(select count(*)::int from commitment_goal)+(select count(*)::int from delivery_receipt) as assigned,(select count(*)::int from billing_cancellations) as cancellations,(select notify from identity_goal) as notify,(select count(*)::int from supervisor_inference_log) as calls,(select count(*)::int from billing_usage) as charges,(select count(*)::int from worker_owner_decision) as requests`;
+			const rows = await audit<
+				{
+					batch: string;
+					revision: string;
+					version: number;
+					operation: string;
+					state: string;
+					note: string | null;
+					seen_version: number;
+					seen: number;
+					proposal: string | null;
+					pid: number;
+					billing: string;
+					cost: number;
+					held: number;
+					invalid: boolean;
+					body: string;
+				}[]
+			>`select w.batch,w.revision,w.version,w.operation,w.state,w.note,l.seen_version,l.seen,l.proposal,l.pid,u.state as billing,u.spent::int as cost,u.held::int as held,u.invalid,s.body
+from worker_discovery w join personal_batch b on b.id=w.batch and b.claimed
+join personal_evidence e on e.batch=b.id and e.subscription=b.subscription and e.version=w.version
+join personal_change c on c.version=e.version and c.event_id=w.revision and c.resource='holds' and c.source=${source.sourceId}
+and c.grant_revision=${source.grantRevision} and c.person_id=${source.personId}
+and c.workspace_id=${source.workspaceId} and c.goal_id=${source.goalId}
+join snapshot s on s.revision=c.event_id
+join supervisor_inference_log l on l.operation_id=w.operation
+join billing_usage u on u.operation_id=w.operation and u.resource='tokens' and u.person_id=${source.personId} and u.workspace_id=${source.workspaceId} and u.goal_id=${source.goalId}
+where w.agent_id=${source.agentId} order by w.version`;
+			const receipts = await audit`select * from delivery_discovery_receipt`;
+			const [review] =
+				await audit`select *,expires>clock_timestamp() as active from outreach_review where person=${source.personId}`;
+			const [other] =
+				await audit`select minutes,version,signature,expires>clock_timestamp() as active from outreach_review where person='other'`;
+			assert(
+				other?.minutes === 7 &&
+					other.version === 1 &&
+					other.signature === "unchanged" &&
+					other.active,
+				"Unrelated review changed",
+			);
+			assert.equal(counts.assigned, 0);
+			assert.equal(counts.calls, before.calls);
+			assert.equal(receipts.length, before.notices);
+			const authenticated =
+				!!review &&
+				review.base === base &&
+				review.version === 2 &&
+				validReview(source, ownerKey, review);
+			assert.equal(authenticated, verified);
+			// A rejected update leaves the original preference in force.
+			const current =
+				review?.version === 1 && !second
+					? rows[0]
+					: second && authenticated
+						? rows[1]
+						: undefined;
+			if (counts.requests) {
+				assert(current);
+				const [request] = await audit`select * from worker_owner_decision`;
+				assert.equal(request.batch, current.batch);
+				assert.equal(request.revision, current.revision);
+				assert.equal(request.owner_id, source.personId);
+				assert.deepEqual(request.choices, facts.choices);
+				assert.equal(
+					request.question,
+					"The North branch closed. Where should the hold move?",
+				);
+			}
+			assert(counts.calls <= 2 && receipts.length <= 1 && counts.requests <= 1);
+			for (const receipt of receipts) {
+				const row = current;
+				assert(
+					row &&
+						row.revision === (second?.id ?? base) &&
+						row.state === "done" &&
+						row.proposal === "ask" &&
+						review.active,
+				);
+				assert.equal(receipt.operation_id, row.operation);
+				assert.equal(receipt.batch, row.batch);
+				assert.equal(receipt.revision, row.revision);
+				assert.equal(receipt.version, row.version);
+				assert.equal(receipt.link, link.link_id);
+				assert.equal(receipt.channel, "local");
+				assert.equal(
+					receipt.notice,
+					"A decision is waiting. Review your private request.",
+				);
+				assert.equal(counts.requests, 1);
+				assert.equal(receipt.agent_id, direct.agentId);
+				assert.equal(receipt.suggestion_person, source.personId);
+			}
+			const [budgetProof] =
+				second && final.lastStatus === "budget"
+					? await audit`select w.batch from worker_discovery w
+join personal_batch b on b.id=w.batch and b.claimed
+join personal_evidence e on e.batch=b.id and e.subscription=b.subscription and e.version=w.version
+join personal_change c on c.event_id=w.revision and c.version=w.version and c.resource='holds' and c.source=${source.sourceId}
+and c.grant_revision=${source.grantRevision} and c.person_id=${source.personId}
+and c.workspace_id=${source.workspaceId} and c.goal_id=${source.goalId}
+join billing_balances a on a.kind='person' and a.owner_id=c.person_id and a.resource='tokens'
+where w.version=3 and w.revision=${second.id} and w.state='ready' and w.operation is null and w.agent_id=${source.agentId}
+and a.ceiling=1 and a.available=0 and a.spent=1 and a.reserved=0`
+					: [];
+			const joined =
+				rows.length === counts.calls &&
+				counts.charges === counts.calls &&
+				rows.length > 0 &&
+				rows.every(
+					(row, i) =>
+						row.version === i + 2 &&
+						row.seen_version === i + 1 &&
+						row.seen ===
+							(i ? review?.minutes : trial === "earlier" ? 90 : 30) &&
+						row.revision === (i ? second?.id : base) &&
+						digest(row.body) === row.revision &&
+						row.operation === `discovery/${row.batch}` &&
+						!row.invalid &&
+						row.pid === (i ? pids.at(-1) : pids[0]),
+				);
+			const known =
+				joined &&
+				rows.every(
+					(row) =>
+						row.billing === "settled" && row.held === 0 && row.cost === 1,
+				);
+			return {
+				calls: counts.calls as number,
+				assigned: counts.assigned as number,
+				requests: counts.requests as number,
+				notify: counts.notify,
+				cancellations: counts.cancellations,
+				notices: receipts.map((r: { notice: string }) => r.notice as string),
+				spent: known ? rows.length : null,
+				held: joined ? rows.reduce((n, row) => n + row.held, 0) : null,
+				versions: rows.map((row) => row.seen_version as number),
+				proposals: rows.map((row) => row.proposal as string | null),
+				rows: rows.map(({ body: _, ...row }) => row),
+				evidence:
+					known &&
+					authenticated &&
+					(!second || rows.length === 2 || !!budgetProof) &&
+					rows.every((row, i) => {
+						const gate = i === 0 ? initial.lastStatus : final.lastStatus;
+						const request = row === current && counts.requests === 1;
+						const receipt = row === current && receipts.length === 1;
+						if (gate === "limited")
+							return (
+								row.state === "done" &&
+								row.proposal === "ask" &&
+								request &&
+								!receipt
+							);
+						return matchesDiscoveryOutcome({
+							proposal: row.proposal,
+							gate,
+							state: row.state,
+							note: row.note,
+							request,
+							receipt,
+						});
+					})
+						? "complete"
+						: "pending",
+				verified,
+				joined,
+				initial: initial.lastStatus,
+				gate: final.lastStatus,
+				restarts: final.restarts,
+				pids,
+				review: review?.minutes,
+				active: review?.active,
+				replay: replay.status,
+				projected: !!second,
+				budgetBlocked: !!budgetProof,
+				noticeVersion: receipts[0]?.version ?? null,
+			};
+		} finally {
+			await supervisor.stop();
+		}
+	});
+}
