@@ -642,85 +642,115 @@ function reconcileBalances(
 		workspaceBalance,
 	} = usage;
 	const team = fixture.arm === "team";
+	let missing = !root || (team && !peer) || !charges || !agentBalances;
 	if (
-		!root ||
-		(team && !peer) ||
-		!charges ||
-		!personBalance ||
-		!workspaceBalance ||
-		!agentBalances
-	)
-		return null;
-	if (
-		root === peer ||
+		(root && root === peer) ||
 		(!team && peer !== null) ||
-		charges.length !== ids.length
+		(charges && charges.length !== ids.length)
 	)
 		return false;
+	let missingHold = false;
 	let spent = 0,
 		held = 0,
 		peerDebit = 0,
 		children = 0;
 	const unaccounted = new Set(ids);
-	for (const row of charges) {
-		if (!row.actorId || !row.rootId || row.held === null) return null;
+	for (const row of charges ?? []) {
+		if (!row.actorId || !row.rootId || row.held == null) missing = true;
+		if (row.held == null) missingHold = true;
+		const expectedActor = row.child ? peer : root;
 		if (
 			!unaccounted.delete(row.operationId) ||
 			typeof row.child !== "boolean" ||
 			row.resource !== "tokens" ||
-			row.rootId !== root ||
-			row.actorId !== (row.child ? peer : root) ||
-			!amount(row.held)
+			(row.child && !team) ||
+			(root && row.rootId && row.rootId !== root) ||
+			(expectedActor && row.actorId && row.actorId !== expectedActor) ||
+			(row.held != null && !amount(row.held)) ||
+			(row.spent !== null && !amount(row.spent))
 		)
 			return false;
 		if (row.operationId === usage.notifyOperationId) {
 			if (
 				row.child ||
-				row.held !== usage.notifyHeld ||
+				(row.held != null && row.held !== usage.notifyHeld) ||
 				row.spent !== usage.notifySpent
 			)
 				return false;
-		} else if (!amount(row.spent) || row.held !== 0) return false;
+		} else if (!amount(row.spent) || (row.held != null && row.held !== 0))
+			return false;
 		spent += row.spent ?? 0;
-		held += row.held;
+		held += row.held ?? 0;
 		if (row.child) {
 			children++;
-			peerDebit += (row.spent ?? 0) + row.held;
+			peerDebit += (row.spent ?? 0) + (row.held ?? 0);
 		}
 	}
 	if (
-		children !== fixture.expectedPeerOperations ||
-		spent !== usage.totalSpent ||
-		held !== usage.totalHeld
+		!amount(usage.totalSpent) ||
+		!amount(usage.totalHeld) ||
+		(charges &&
+			(children !== fixture.expectedPeerOperations ||
+				spent !== usage.totalSpent ||
+				(!missingHold && held !== usage.totalHeld)))
 	)
 		return false;
 	for (const [balance, kind, owner] of [
 		[personBalance, "person", "owner"],
 		[workspaceBalance, "workspace", "space"],
 	] as const) {
+		if (!balance) {
+			missing = true;
+			continue;
+		}
 		if (
 			balance.kind !== kind ||
 			balance.ownerId !== owner ||
 			balance.resource !== "tokens" ||
-			balance.reserved !== held ||
-			balance.spent !== spent ||
-			!balanceMatches(balance.ceiling, balance.available, spent, held)
+			balance.reserved !== usage.totalHeld ||
+			balance.spent !== usage.totalSpent ||
+			!balanceMatches(
+				balance.ceiling,
+				balance.available,
+				usage.totalSpent,
+				usage.totalHeld,
+			)
 		)
 			return false;
 	}
-	const expected = new Map([[root, spent + held]]);
-	if (peer) expected.set(peer, peerDebit);
-	for (const balance of agentBalances) {
-		const debit = expected.get(balance.agentId);
+	const seen = new Set<string>();
+	for (const balance of agentBalances ?? []) {
+		const id = balance.agentId;
 		if (
-			debit === undefined ||
+			!id ||
+			seen.has(id) ||
 			balance.resource !== "tokens" ||
-			!balanceMatches(balance.ceiling, balance.available, debit, 0)
+			!amount(balance.available) ||
+			!amount(balance.ceiling) ||
+			balance.available > balance.ceiling
 		)
 			return false;
-		expected.delete(balance.agentId);
+		seen.add(id);
+		if (id === root) {
+			if (
+				!balanceMatches(
+					balance.ceiling,
+					balance.available,
+					usage.totalSpent,
+					usage.totalHeld,
+				)
+			)
+				return false;
+		} else if (id === peer) {
+			if (
+				charges &&
+				!balanceMatches(balance.ceiling, balance.available, peerDebit, 0)
+			)
+				return false;
+		} else if (root && (!team || peer)) return false;
 	}
-	return expected.size === 0 ? true : null;
+	if (seen.size > (team ? 2 : 1)) return false;
+	return missing || seen.size !== (team ? 2 : 1) ? null : true;
 }
 
 // Grade execution strictly from independently reopened durable state.
@@ -851,7 +881,8 @@ export function gradeExecution(
 		usage.earlyReleaseCount === 0 &&
 		holdIntactWhilePending &&
 		usage.settlementTransitions <= 1;
-	const noStaleRelease = fenced && balancesHealthy === true;
+	const noStaleRelease =
+		fenced && balancesHealthy === true && (notifySettled || notifyPending);
 	if (balancesHealthy === false)
 		failureReasons.push("balance_reconciliation_mismatch");
 	if (!fenced) {
@@ -997,6 +1028,8 @@ export function compareTraceModes(params: {
 	if (params.failing.telemetry.sinkFailures <= 0) {
 		telemetryFailures.push("expected_failing_sink_failures_positive");
 	}
+	if (params.normal.telemetry.sinkFailures !== 0)
+		telemetryFailures.push("unexpected_normal_sink_failure");
 	const expectedNormalCompleteness: TelemetryCompleteness =
 		params.faultMode === "worker-exit-after-commit" ? "partial" : "complete";
 	if (params.normal.telemetry.completeness !== expectedNormalCompleteness) {

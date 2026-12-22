@@ -270,6 +270,36 @@ describe("A31 trace-loss parser and red/green/pending grading controls", () => {
 			expect(grade({ agentBalances: [] })).toBe("pending");
 			expect(
 				grade({
+					personBalance: null,
+					workspaceBalance: { ...u.workspaceBalance, available: 100 },
+				}),
+			).toBe("failed");
+			expect(
+				grade({
+					charges: u.charges.map((c, i) =>
+						i === 0
+							? { ...c, actorId: null }
+							: i === 1
+								? { ...c, rootId: "wrong" }
+								: c,
+					),
+				}),
+			).toBe("failed");
+			expect(
+				grade({
+					charges: u.charges.map((c, i) =>
+						i === 0 ? { ...c, actorId: null } : c,
+					),
+				}),
+			).toBe("pending");
+			expect(
+				gradeExecution(
+					{ ...report, usage: { ...u, notifyState: null } },
+					fixtureForArm(arm),
+				).noStaleRelease,
+			).toBe(false);
+			expect(
+				grade({
 					agentBalances: u.agentBalances
 						.map((b) => ({
 							...b,
@@ -677,6 +707,17 @@ describe.skipIf(!socket)(
 				// The crashed sender process never flushes its final trace even in normal mode,
 				// so trace completeness is partial while execution success is still passed.
 				expect(comparison.normal.telemetry.completeness).toBe("partial");
+				const badSink = compareTraceModes({
+					...comparison,
+					normal: {
+						...comparison.normal,
+						telemetry: { ...comparison.normal.telemetry, sinkFailures: 1 },
+					},
+				});
+				expect(badSink.telemetryFailures).toContain(
+					"unexpected_normal_sink_failure",
+				);
+				expect(badSink.durableParity).toBe(true);
 				expect(
 					comparison.normal.telemetry.missingInTraces.length,
 				).toBeGreaterThan(0);

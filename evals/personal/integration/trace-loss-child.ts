@@ -525,8 +525,7 @@ async function runChild(input: ChildInput): Promise<void> {
 								}
 
 								// billing-settle-fault: delivery committed and returns normally;
-								// the armed PostgreSQL trigger rejects the billing settlement write.
-								faultInjected = true;
+								// the armed PostgreSQL trigger must reject settlement before we report a fault.
 								return outcome;
 							},
 						},
@@ -556,7 +555,6 @@ async function runChild(input: ChildInput): Promise<void> {
 			} catch (error) {
 				if (
 					input.faultMode === "billing-settle-fault" &&
-					faultInjected &&
 					error instanceof Error &&
 					error.message.includes("Injected billing settlement fault")
 				) {
