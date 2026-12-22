@@ -822,10 +822,11 @@ export function gradeExecution(
 		Object.entries(operations.lookupAttemptsByPhase).every(
 			([phase, n]) => phase === "recover" || n === 0,
 		) &&
-		recoveries.every(
-			(proc) =>
-				proc.lookups.length === 1 &&
-				proc.lookups[0] === operations.notifyOperationId,
+		durable.processes.every((proc) =>
+			proc.phase === "recover"
+				? proc.lookups.length === 1 &&
+					proc.lookups[0] === operations.notifyOperationId
+				: proc.lookups.length === 0,
 		) &&
 		operations.notifyOperationId === destination.operationId &&
 		operations.notifyOperationId === usage.notifyOperationId &&

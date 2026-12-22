@@ -120,6 +120,20 @@ async function runChild(input: ChildInput): Promise<void> {
 	let senderLease: LeaseSnapshot | null = null;
 	let staleLeaseRejected = false;
 	const lookups: string[] = [];
+	const rejectDelivery = (actor: Execution, fence: string): EveTool => ({
+		maximum: 1,
+		async run(_text, d) {
+			await recordAttempt(
+				db,
+				input.phase,
+				"delivery",
+				d.id,
+				actor.executionId,
+				fence,
+			);
+			throw Error(`Unexpected delivery during ${input.phase}`);
+		},
+	});
 	const rejectLookup =
 		(actor: Execution, fence: string) =>
 		async (id: string): Promise<never> => {
@@ -201,12 +215,7 @@ async function runChild(input: ChildInput): Promise<void> {
 						policy: async () => "allow",
 						lookup: rejectLookup(input.root, currentFence),
 						tools: new Map(),
-						delivery: {
-							maximum: 1,
-							async run() {
-								throw Error("Delegate phase must not deliver");
-							},
-						},
+						delivery: rejectDelivery(input.root, currentFence),
 						model: {
 							...baseModel,
 							async *stream(c, d) {
@@ -280,12 +289,7 @@ async function runChild(input: ChildInput): Promise<void> {
 						policy: async () => "allow",
 						lookup: rejectLookup(peerExec, currentFence),
 						tools: new Map(),
-						delivery: {
-							maximum: 1,
-							async run() {
-								throw Error("Peer phase must not deliver");
-							},
-						},
+						delivery: rejectDelivery(peerExec, currentFence),
 						model: {
 							...baseModel,
 							async *stream(c, d) {
@@ -645,20 +649,7 @@ async function runChild(input: ChildInput): Promise<void> {
 								throw Error("Unexpected inference during recovery");
 							},
 						},
-						delivery: {
-							maximum: 1,
-							async run(_text, d) {
-								await recordAttempt(
-									db,
-									"recover",
-									"delivery",
-									d.id,
-									input.root.executionId,
-									currentFence,
-								);
-								throw Error("Unexpected delivery during recovery");
-							},
-						},
+						delivery: rejectDelivery(input.root, currentFence),
 						async lookup(id) {
 							lookups.push(id);
 							await recordAttempt(
@@ -746,20 +737,7 @@ async function runChild(input: ChildInput): Promise<void> {
 								throw Error("Unexpected inference during idle replay");
 							},
 						},
-						delivery: {
-							maximum: 1,
-							async run(_text, d) {
-								await recordAttempt(
-									db,
-									"idle",
-									"delivery",
-									d.id,
-									input.root.executionId,
-									currentFence,
-								);
-								throw Error("Unexpected delivery during idle replay");
-							},
-						},
+						delivery: rejectDelivery(input.root, currentFence),
 						lookup: rejectLookup(input.root, currentFence),
 					};
 				},

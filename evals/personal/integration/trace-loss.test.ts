@@ -884,7 +884,7 @@ describe.skipIf(!socket)(
 
 			// Team arm: withheld proof holds pending, then later arrival of proof settles
 			// the exact same operation ID once with no repeated inference or duplicate effect.
-			for (const traceMode of ["absent", "failing"] as const) {
+			for (const traceMode of ["normal", "absent", "failing"] as const) {
 				const teamDelayed = await runTraceLossScenario({
 					arm: "team",
 					traceMode,
@@ -910,7 +910,10 @@ describe.skipIf(!socket)(
 					1,
 				);
 				expect(teamDelayed.followUp?.durable.usage.earlyReleaseCount).toBe(0);
-				expect(teamDelayed.followUp?.telemetry.completeness).toBe(traceMode);
+				// The crashed sender never flushes its trace, even after settlement.
+				const completeness = traceMode === "normal" ? "partial" : traceMode;
+				expect(teamDelayed.telemetry.completeness).toBe(completeness);
+				expect(teamDelayed.followUp?.telemetry.completeness).toBe(completeness);
 				const before = teamDelayed.durable.usage;
 				const after = teamDelayed.followUp?.durable.usage;
 				for (const actor of before.agentBalances) {
@@ -1110,6 +1113,15 @@ for (const arm of ["solo", "team"] as const) {
 		expect(gradeExecution(good, fixtureForArm(arm)).grade).toBe("passed");
 		const grade = (patch: Partial<DurableEvidenceReport>) =>
 			gradeExecution({ ...good, ...patch }, fixtureForArm(arm)).grade;
+		// A process receipt can contradict a clean attempt table.
+		for (const phase of ["delegate", "peer", "send", "idle"] as const) {
+			const processes = good.processes.map((proc) =>
+				proc.phase === "send"
+					? { ...proc, phase, lookups: ["unexpected"] }
+					: proc,
+			);
+			expect(grade({ processes })).toBe("failed");
+		}
 		const invalidLookups: Record<string, number>[] = [
 			{ recover: 0, idle: 0 },
 			{ recover: 2, idle: 0 },
@@ -1240,14 +1252,16 @@ for (const arm of ["solo", "team"] as const) {
 				},
 			}),
 		).toBe("failed");
-		expect(
-			grade({
-				operations: {
-					...good.operations,
-					deliveryAttemptsByPhase: { send: 1, peer: 1 },
-				},
-			}),
-		).toBe("failed");
+		for (const phase of ["delegate", "peer", "recover", "idle"]) {
+			expect(
+				grade({
+					operations: {
+						...good.operations,
+						deliveryAttemptsByPhase: { send: 1, [phase]: 1 },
+					},
+				}),
+			).toBe("failed");
+		}
 		expect(
 			grade({ destination: { ...good.destination, operationId: "wrong" } }),
 		).toBe("failed");
