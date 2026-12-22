@@ -1,0 +1,2240 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHmac, randomBytes } from "node:crypto";
+import { SQL } from "bun";
+import { Billing } from "../../packages/billing";
+import { Events, envelope } from "../../packages/commitments/events";
+import { Goals } from "../../packages/commitments/goals";
+import type { Execution } from "../../packages/identity";
+import {
+	composeSupervisorEvents,
+	createOperationalHealthObserver,
+	DEFAULT_ELAPSED_DAY_MS,
+	type ElapsedHealthSample,
+	HEALTH_WIRING_GUIDE,
+	type HealthProbeData,
+	recoveryFor,
+} from "./health";
+import type { HealthChildConfig } from "./health-child";
+import { captureIdleCounters, probePostgresHealth } from "./health-postgres";
+import { createWorker } from "./index";
+import { createSupervisor, type SupervisorSnapshot } from "./supervisor";
+import { spawnSupervisorChild } from "./supervisor-process";
+
+const childEntry = `${import.meta.dir}/health-child.ts`;
+
+function makeHealthySupervisorSnapshot(
+	mandates: SupervisorSnapshot["mandates"] = {
+		primary: {
+			cleanupPending: false,
+			id: "primary",
+			state: "idle",
+			spawns: 1,
+			restarts: 0,
+			dispatches: 1,
+			wakes: 0,
+			timerWakes: 0,
+			providerRetries: 0,
+			consecutiveFailures: 0,
+			lastStatus: "idle",
+			nextTimerAt: null,
+			nextRetryAt: null,
+			backoffWaits: [],
+		},
+	},
+): SupervisorSnapshot {
+	const values = Object.values(mandates);
+	return {
+		status: "running",
+		cycles: 1,
+		active: values.filter((m) => m.state === "running").length,
+		spawns: values.reduce((sum, m) => sum + m.spawns, 0),
+		restarts: values.reduce((sum, m) => sum + m.restarts, 0),
+		dispatches: values.reduce((sum, m) => sum + m.dispatches, 0),
+		wakes: values.reduce((sum, m) => sum + m.wakes, 0),
+		timerWakes: values.reduce((sum, m) => sum + m.timerWakes, 0),
+		providerRetries: values.reduce((sum, m) => sum + m.providerRetries, 0),
+		mandates,
+	};
+}
+
+function makeHealthyProbe(nowMs: number): HealthProbeData {
+	return {
+		observedAt: nowMs,
+		sources: [
+			{
+				sourceId: "calendar-main",
+				mandateId: "primary",
+				connected: true,
+				grantActive: true,
+				subscriptionActive: true,
+				lastCheckedAt: nowMs,
+				gapCount: 0,
+			},
+		],
+		dependencies: [
+			{
+				name: "postgres",
+				kind: "database",
+				status: "ok",
+				observedAt: nowMs,
+			},
+			{
+				name: "provider",
+				kind: "provider",
+				status: "ok",
+				observedAt: nowMs,
+			},
+		],
+		authorities: [
+			{
+				entityKey: "goal-1:exec-1",
+				mandateId: "primary",
+				goalId: "goal-1",
+				valid: true,
+				observedAt: nowMs,
+				expiresAt: nowMs + 3_600_000,
+			},
+		],
+		approvals: [],
+		uncertainOperations: [],
+		budgets: [
+			{
+				entityKey: "person:owner",
+				ownerKind: "person",
+				resource: "tokens",
+				ceiling: 1_000,
+				reserved: 0,
+				spent: 10,
+				available: 990,
+				observedAt: nowMs,
+				goalId: "goal-1",
+			},
+		],
+		idleModelSpend: 0,
+		unsolicitedNotices: 0,
+		protectedDetailsWithheld: false,
+	};
+}
+
+function buildElapsedSamples(
+	count: number,
+	stepMs: number,
+	overrides?: Partial<ElapsedHealthSample>,
+): ElapsedHealthSample[] {
+	const base = 1_780_000_000_000;
+	const samples: ElapsedHealthSample[] = [];
+	for (let i = 0; i < count; i++) {
+		const offset = i * stepMs;
+		samples.push({
+			wall: base + offset,
+			mono: 1_000 + offset,
+			database: base + offset,
+			processId: "proc-1",
+			serverId: "srv-1",
+			eligible: true,
+			modelCalls: 0,
+			modelSpend: 0,
+			effects: 0,
+			unsolicitedNotices: 0,
+			holds: 0,
+			unexpectedRestarts: 0,
+			...(i === count - 1 ? overrides : {}),
+		});
+	}
+	return samples;
+}
+
+describe("Operational health — service-free contracts and red/green controls", () => {
+	test("validates bounds, exposes wiring hooks, and registers no heartbeats or schedules", () => {
+		expect(() =>
+			createOperationalHealthObserver({ scope: "solo", maxRestarts: 99 }),
+		).toThrow(RangeError);
+		expect(() =>
+			createOperationalHealthObserver({ scope: "solo", maxProbeMs: 1 }),
+		).toThrow(RangeError);
+		expect(HEALTH_WIRING_GUIDE.supervisorEventHook).toContain("onEvent");
+		expect(HEALTH_WIRING_GUIDE.processSignalHook).toContain(
+			"recordProcessSignal",
+		);
+		expect(HEALTH_WIRING_GUIDE.postgresProbeHook).toContain(
+			"probePostgresHealth",
+		);
+
+		const seen: string[] = [];
+		const health = createOperationalHealthObserver({ scope: "solo" });
+		const composed = composeSupervisorEvents(
+			health.onSupervisorEvent,
+			(e) => seen.push(e.type),
+			() => {
+				throw Error("observer error must stay isolated");
+			},
+		);
+		composed({ type: "started", at: 1000 });
+		expect(seen).toEqual(["started"]);
+	});
+
+	test("healthy idle passes cleanly with elapsed proof kept explicitly pending", async () => {
+		const nowMs = 1_780_000_000_000;
+		const health = createOperationalHealthObserver({
+			scope: "solo",
+			clock: () => new Date(nowMs),
+		});
+		health.recordProcessSignal("primary", {
+			pid: 4242,
+			alive: true,
+			lastSeenAt: nowMs,
+			phase: "idle",
+		});
+
+		const snap = await health.observe({
+			scopeId: "solo-healthy",
+			supervisor: makeHealthySupervisorSnapshot(),
+			probe: makeHealthyProbe(nowMs),
+		});
+
+		expect(snap.scope).toBe("solo");
+		expect(snap.overallStatus).toBe("healthy_idle");
+		expect(snap.evidenceState).toBe("present");
+		expect(snap.activeFindings).toHaveLength(0);
+		expect(snap.blockedWork).toHaveLength(0);
+		expect(snap.invariants.zeroIdleModelSpend).toBe(true);
+		expect(snap.invariants.noUnsolicitedNotices).toBe(true);
+		expect(snap.invariants.boundedRestartsRespected).toBe(true);
+		expect(snap.invariants.deduplicatedLocalStatus).toBe(true);
+		expect(snap.invariants.expiredAccessBlocked).toBe(true);
+		expect(snap.invariants.noPaidHeartbeatOrSchedule).toBe(true);
+		expect(snap.shortIdle.horizon).toBe("short");
+		expect(snap.shortIdle.status).toBe("pending");
+		expect(snap.elapsedIdle.horizon).toBe("elapsed");
+		expect(snap.elapsedIdle.status).toBe("pending");
+		expect(snap.pendingProofs).toContain(
+			"elapsed_24h_observation_not_executed",
+		);
+	});
+
+	test("red/green control: stale evidence refuses healthy_idle and recovers when refreshed", async () => {
+		let nowMs = 1_780_000_000_000;
+		const health = createOperationalHealthObserver({
+			scope: "solo",
+			clock: () => new Date(nowMs),
+			processFreshnessMs: 1_000,
+			sourceFreshnessMs: 1_000,
+			dependencyFreshnessMs: 1_000,
+		});
+		health.recordProcessSignal("primary", {
+			pid: 4242,
+			alive: true,
+			lastSeenAt: nowMs,
+			phase: "idle",
+		});
+
+		// Advance clock past freshness bounds without refreshing signals -> RED/STALE
+		nowMs += 5_000;
+		const staleProbe = makeHealthyProbe(nowMs - 5_000);
+		const staleSnap = await health.observe({
+			scopeId: "solo-stale",
+			supervisor: makeHealthySupervisorSnapshot(),
+			probe: staleProbe,
+		});
+		expect(staleSnap.overallStatus).toBe("degraded");
+		expect(staleSnap.evidenceState).toBe("stale");
+		expect(staleSnap.evidenceGaps.some((g) => g.surface === "process")).toBe(
+			true,
+		);
+		expect(staleSnap.evidenceGaps.some((g) => g.surface === "source")).toBe(
+			true,
+		);
+		expect(staleSnap.evidenceGaps.some((g) => g.surface === "dependency")).toBe(
+			true,
+		);
+
+		// Refresh signals -> GREEN
+		health.recordProcessSignal("primary", {
+			pid: 4242,
+			alive: true,
+			lastSeenAt: nowMs,
+			phase: "idle",
+		});
+		const freshSnap = await health.observe({
+			scopeId: "solo-stale",
+			supervisor: makeHealthySupervisorSnapshot(),
+			probe: makeHealthyProbe(nowMs),
+		});
+		expect(freshSnap.overallStatus).toBe("healthy_idle");
+		expect(freshSnap.evidenceState).toBe("present");
+		expect(freshSnap.evidenceGaps).toHaveLength(0);
+	});
+
+	test("red/green control: missing evidence stays incomplete/pending and never falsely resolves findings", async () => {
+		const nowMs = 1_780_000_000_000;
+		const health = createOperationalHealthObserver({
+			scope: "solo",
+			clock: () => new Date(nowMs),
+		});
+
+		// Omitted probe -> incomplete with explicit pending proofs
+		const missingSnap = await health.observe({
+			scopeId: "solo-missing",
+			supervisor: makeHealthySupervisorSnapshot(),
+			probe: null,
+		});
+		expect(missingSnap.overallStatus).toBe("incomplete");
+		expect(missingSnap.evidenceState).toBe("missing");
+		expect(missingSnap.pendingProofs).toContain("operational_probe_missing");
+
+		// Inject a disconnected source, then simulate a failing probe: finding must NOT clear!
+		const faultProbe = makeHealthyProbe(nowMs);
+		const faultSnap = await health.observe({
+			scopeId: "solo-missing",
+			supervisor: makeHealthySupervisorSnapshot(),
+			probe: {
+				...faultProbe,
+				sources: [
+					{
+						sourceId: "calendar-main",
+						mandateId: "primary",
+						connected: false,
+						grantActive: true,
+						subscriptionActive: true,
+						lastCheckedAt: nowMs,
+					},
+				],
+			},
+		});
+		expect(faultSnap.activeFindings).toHaveLength(1);
+		expect(faultSnap.activeFindings[0].condition).toBe("disconnected_source");
+
+		const failedProbeSnap = await health.observe({
+			scopeId: "solo-missing",
+			supervisor: makeHealthySupervisorSnapshot(),
+			probe: () => {
+				throw Error("local probe read timeout");
+			},
+		});
+		expect(failedProbeSnap.evidenceState).toBe("missing");
+		expect(failedProbeSnap.activeFindings).toHaveLength(1);
+		expect(failedProbeSnap.activeFindings[0].evidenceState).toBe("missing");
+
+		// Supply fresh healthy evidence -> finding resolves cleanly
+		health.recordProcessSignal("primary", {
+			pid: 4242,
+			alive: true,
+			lastSeenAt: nowMs,
+			phase: "idle",
+		});
+		const recoveredSnap = await health.observe({
+			scopeId: "solo-missing",
+			supervisor: makeHealthySupervisorSnapshot(),
+			probe: makeHealthyProbe(nowMs),
+		});
+		expect(recoveredSnap.overallStatus).toBe("healthy_idle");
+		expect(recoveredSnap.activeFindings).toHaveLength(0);
+	});
+
+	test("all 6 faults inject separately, produce safe recovery actions, deduplicate local status, and recover", async () => {
+		let nowMs = 1_780_000_000_000;
+		const health = createOperationalHealthObserver({
+			scope: "solo",
+			clock: () => new Date(nowMs),
+			maxRestarts: 2,
+			approvalOverdueMs: 1_000,
+		});
+		const scopeId = "solo-faults";
+		const healthySup = () => {
+			health.recordProcessSignal("primary", {
+				pid: 1001,
+				alive: true,
+				lastSeenAt: nowMs,
+				phase: "idle",
+			});
+			return makeHealthySupervisorSnapshot();
+		};
+
+		// 1. lost_worker (bounded respawn -> then exhausted ceiling)
+		const lostSup = makeHealthySupervisorSnapshot({
+			primary: {
+				...makeHealthySupervisorSnapshot().mandates.primary,
+				state: "backoff",
+				restarts: 1,
+				lastStatus: "child_lost",
+			},
+		});
+		health.recordProcessSignal("primary", {
+			pid: 1001,
+			alive: false,
+			lastSeenAt: nowMs,
+			phase: "exit",
+		});
+		const lost1 = await health.observe({
+			scopeId,
+			supervisor: lostSup,
+			probe: makeHealthyProbe(nowMs),
+		});
+		const lost2 = await health.observe({
+			scopeId,
+			supervisor: lostSup,
+			probe: makeHealthyProbe(nowMs),
+		});
+		expect(lost2.activeFindings).toHaveLength(1);
+		expect(lost2.activeFindings[0].condition).toBe("lost_worker");
+		expect(lost2.activeFindings[0].observations).toBe(2);
+		expect(lost2.activeFindings[0].recovery.code).toBe(
+			"bounded_respawn_after_lease_reconcile",
+		);
+		expect(lost2.activeFindings[0].recovery.safeAutomatic).toBe(true);
+		expect(
+			lost2.recentTransitions.filter((t) => t.transition === "opened"),
+		).toHaveLength(1);
+
+		// Guarded recovery executes bounded respawn when authority is valid & restarts < maxRestarts
+		let respawned = false;
+		const respawnResult = await health.executeGuardedRecovery({
+			finding: lost1.activeFindings[0],
+			snapshot: lost1,
+			verifyAuthority: () => true,
+			executeLocalRecovery: () => {
+				respawned = true;
+			},
+		});
+		expect(respawnResult.status).toBe("executed");
+		expect(respawned).toBe(true);
+
+		// Exhausted restarts -> refuses automatic respawn (bounded restarts enforced!)
+		const exhaustedSup = makeHealthySupervisorSnapshot({
+			primary: {
+				...makeHealthySupervisorSnapshot().mandates.primary,
+				state: "exhausted",
+				restarts: 2,
+				lastStatus: "exhausted",
+			},
+		});
+		const exhaustedSnap = await health.observe({
+			scopeId,
+			supervisor: exhaustedSup,
+			probe: makeHealthyProbe(nowMs),
+		});
+		expect(exhaustedSnap.activeFindings[0].recovery.code).toBe(
+			"park_and_require_operator_inspection",
+		);
+		const refusedRespawn = await health.executeGuardedRecovery({
+			finding: exhaustedSnap.activeFindings[0],
+			snapshot: exhaustedSnap,
+			verifyAuthority: () => true,
+			executeLocalRecovery: () => {
+				throw Error("Must never execute past restart ceiling");
+			},
+		});
+		expect(refusedRespawn).toMatchObject({
+			status: "refused",
+			reason: "restarts_exhausted",
+		});
+
+		// Recover lost_worker
+		nowMs += 100;
+		const rec1 = await health.observe({
+			scopeId,
+			supervisor: healthySup(),
+			probe: makeHealthyProbe(nowMs),
+		});
+		expect(rec1.overallStatus).toBe("healthy_idle");
+
+		// 2. disconnected_source
+		const discSnap = await health.observe({
+			scopeId,
+			supervisor: healthySup(),
+			probe: {
+				...makeHealthyProbe(nowMs),
+				sources: [
+					{
+						sourceId: "calendar-main",
+						mandateId: "primary",
+						connected: false,
+						grantActive: false,
+						subscriptionActive: true,
+						lastCheckedAt: nowMs,
+					},
+				],
+			},
+		});
+		expect(discSnap.activeFindings).toHaveLength(1);
+		expect(discSnap.activeFindings[0].condition).toBe("disconnected_source");
+		expect(discSnap.activeFindings[0].recovery.code).toBe(
+			"pause_source_reads_and_reverify_grant",
+		);
+		expect(discSnap.blockedWork).toHaveLength(1);
+		nowMs += 100;
+		expect(
+			(
+				await health.observe({
+					scopeId,
+					supervisor: healthySup(),
+					probe: makeHealthyProbe(nowMs),
+				})
+			).overallStatus,
+		).toBe("healthy_idle");
+
+		// 3. expired_authority (no bypass of expired access)
+		const expSnap = await health.observe({
+			scopeId,
+			supervisor: healthySup(),
+			probe: {
+				...makeHealthyProbe(nowMs),
+				protectedDetailsWithheld: true,
+				authorities: [
+					{
+						entityKey: "goal-1:exec-1",
+						mandateId: "primary",
+						goalId: "goal-1",
+						valid: false,
+						observedAt: nowMs,
+						expiresAt: nowMs - 500,
+						reason: "expired_session",
+						protectedDetailsWithheld: true,
+					},
+				],
+			},
+		});
+		expect(expSnap.activeFindings).toHaveLength(1);
+		expect(expSnap.activeFindings[0].condition).toBe("expired_authority");
+		expect(expSnap.activeFindings[0].recovery.code).toBe(
+			"halt_work_and_request_fresh_grant",
+		);
+		expect(expSnap.invariants.expiredAccessBlocked).toBe(true);
+		const bypassAttempt = await health.executeGuardedRecovery({
+			finding: expSnap.activeFindings[0],
+			snapshot: expSnap,
+			verifyAuthority: () => false,
+			executeLocalRecovery: () => {
+				throw Error("Must never bypass expired authority");
+			},
+		});
+		expect(bypassAttempt).toMatchObject({
+			status: "refused",
+			reason: "expired_authority",
+		});
+		nowMs += 100;
+		expect(
+			(
+				await health.observe({
+					scopeId,
+					supervisor: healthySup(),
+					probe: makeHealthyProbe(nowMs),
+				})
+			).overallStatus,
+		).toBe("healthy_idle");
+
+		// 4. overdue_approval (in-window waiting stays healthy; past window triggers overdue_approval)
+		const inWindowSnap = await health.observe({
+			scopeId,
+			supervisor: healthySup(),
+			probe: {
+				...makeHealthyProbe(nowMs),
+				approvals: [
+					{
+						entityKey: "owner-decision:batch-1",
+						mandateId: "primary",
+						goalId: "goal-1",
+						requestedAt: nowMs - 200,
+						pending: true,
+					},
+				],
+			},
+		});
+		expect(inWindowSnap.overallStatus).toBe("healthy_idle");
+		expect(inWindowSnap.activeFindings).toHaveLength(0);
+
+		const overdueSnap = await health.observe({
+			scopeId,
+			supervisor: healthySup(),
+			probe: {
+				...makeHealthyProbe(nowMs),
+				approvals: [
+					{
+						entityKey: "owner-decision:batch-1",
+						mandateId: "primary",
+						goalId: "goal-1",
+						requestedAt: nowMs - 5_000,
+						pending: true,
+					},
+				],
+			},
+		});
+		expect(overdueSnap.activeFindings).toHaveLength(1);
+		expect(overdueSnap.activeFindings[0].condition).toBe("overdue_approval");
+		expect(overdueSnap.activeFindings[0].recovery.code).toBe(
+			"hold_blocked_work_until_explicit_decision",
+		);
+		expect(
+			overdueSnap.activeFindings[0].recovery.maySendUnsolicitedNotice,
+		).toBe(false);
+		expect(overdueSnap.invariants.noUnsolicitedNotices).toBe(true);
+		const autoApproveAttempt = await health.executeGuardedRecovery({
+			finding: overdueSnap.activeFindings[0],
+			snapshot: overdueSnap,
+			verifyAuthority: () => true,
+			executeLocalRecovery: () => {
+				throw Error("Must never auto-approve");
+			},
+		});
+		expect(autoApproveAttempt).toMatchObject({
+			status: "refused",
+			reason: "requires_operator",
+		});
+		nowMs += 100;
+		expect(
+			(
+				await health.observe({
+					scopeId,
+					supervisor: healthySup(),
+					probe: makeHealthyProbe(nowMs),
+				})
+			).overallStatus,
+		).toBe("healthy_idle");
+
+		// 5. uncertain_operation (refuses blind retry until receipt reconciled)
+		const uncertainSnap = await health.observe({
+			scopeId,
+			supervisor: healthySup(),
+			probe: {
+				...makeHealthyProbe(nowMs),
+				uncertainOperations: [
+					{
+						operationId: "op-uncertain-1",
+						mandateId: "primary",
+						goalId: "goal-1",
+						state: "pending",
+						resource: "tokens",
+						held: 50,
+						observedAt: nowMs,
+					},
+				],
+			},
+		});
+		expect(uncertainSnap.activeFindings).toHaveLength(1);
+		expect(uncertainSnap.activeFindings[0].condition).toBe(
+			"uncertain_operation",
+		);
+		expect(uncertainSnap.activeFindings[0].recovery.code).toBe(
+			"reconcile_receipt_before_retry",
+		);
+		const blindRetryAttempt = await health.executeGuardedRecovery({
+			finding: uncertainSnap.activeFindings[0],
+			snapshot: uncertainSnap,
+			verifyAuthority: () => true,
+			reconcileReceipt: () => "pending",
+			executeLocalRecovery: () => {
+				throw Error("Must never blind-retry uncertain operation");
+			},
+		});
+		expect(blindRetryAttempt).toMatchObject({
+			status: "refused",
+			reason: "receipt_still_pending",
+		});
+		nowMs += 100;
+		expect(
+			(
+				await health.observe({
+					scopeId,
+					supervisor: healthySup(),
+					probe: makeHealthyProbe(nowMs),
+				})
+			).overallStatus,
+		).toBe("healthy_idle");
+
+		// 6. depleted_budget
+		const budgetSnap = await health.observe({
+			scopeId,
+			supervisor: healthySup(),
+			probe: {
+				...makeHealthyProbe(nowMs),
+				budgets: [
+					{
+						entityKey: "person:owner",
+						ownerKind: "person",
+						resource: "tokens",
+						ceiling: 1_000,
+						reserved: 0,
+						spent: 1_000,
+						available: 0,
+						observedAt: nowMs,
+						goalId: "goal-1",
+					},
+				],
+			},
+		});
+		expect(budgetSnap.activeFindings).toHaveLength(1);
+		expect(budgetSnap.activeFindings[0].condition).toBe("depleted_budget");
+		expect(budgetSnap.activeFindings[0].recovery.code).toBe(
+			"pause_autonomous_spend_and_allow_inspection",
+		);
+		expect(budgetSnap.activeFindings[0].recovery.maySpendTokens).toBe(false);
+		nowMs += 100;
+		expect(
+			(
+				await health.observe({
+					scopeId,
+					supervisor: healthySup(),
+					probe: makeHealthyProbe(nowMs),
+				})
+			).overallStatus,
+		).toBe("healthy_idle");
+
+		// Verify every recovery invariant statically across all 6 conditions
+		for (const condition of [
+			"lost_worker",
+			"disconnected_source",
+			"expired_authority",
+			"overdue_approval",
+			"uncertain_operation",
+			"depleted_budget",
+		] as const) {
+			const action = recoveryFor(condition);
+			expect(action.maySpendTokens).toBe(false);
+			expect(action.maySendUnsolicitedNotice).toBe(false);
+			expect(action.mayBypassAuthority).toBe(false);
+		}
+	});
+
+	test("red/green controls: short idle and elapsed idle stay strictly separate", async () => {
+		const health = createOperationalHealthObserver({ scope: "solo" });
+		const supervisor = createSupervisor({
+			enabled: true,
+			onEvent: health.onSupervisorEvent,
+		});
+		supervisor.register({
+			id: "idle-mandate",
+			open() {
+				return {
+					async dispatch() {
+						return { status: "idle" };
+					},
+					async next() {
+						return [];
+					},
+				};
+			},
+		});
+		await supervisor.start();
+		await supervisor.request("idle-mandate");
+		await supervisor.waitFor(
+			(s) =>
+				s.mandates["idle-mandate"].dispatches >= 1 &&
+				s.mandates["idle-mandate"].state === "idle",
+			5_000,
+		);
+
+		try {
+			// Green short idle control
+			const shortGreen = await health.measureShortIdle({
+				durationMs: 60,
+				supervisor,
+				readCounters: () => ({
+					modelSpend: 0,
+					unsolicitedNotices: 0,
+					dbWrites: 0,
+				}),
+			});
+			expect(shortGreen.horizon).toBe("short");
+			expect(shortGreen.status).toBe("passed");
+			expect(shortGreen.modelSpendDelta).toBe(0);
+			expect(shortGreen.unsolicitedNoticesDelta).toBe(0);
+			expect(shortGreen.restartsDelta).toBe(0);
+
+			// Short pass MUST NOT promote elapsed idle from pending
+			const snapWithShortOnly = await health.observe({
+				scopeId: "solo-horizons",
+				supervisor: () => supervisor.snapshot(),
+				probe: makeHealthyProbe(Date.now()),
+				shortIdle: shortGreen,
+			});
+			expect(snapWithShortOnly.shortIdle.status).toBe("passed");
+			expect(snapWithShortOnly.elapsedIdle.status).toBe("pending");
+			expect(snapWithShortOnly.pendingProofs).toContain(
+				"elapsed_24h_observation_not_executed",
+			);
+
+			// Red short idle control: injected model spend + unsolicited notice
+			let readStep = 0;
+			const shortRed = await health.measureShortIdle({
+				durationMs: 50,
+				supervisor,
+				readCounters: () => {
+					readStep++;
+					return readStep === 1
+						? { modelSpend: 0, unsolicitedNotices: 0, dbWrites: 0 }
+						: { modelSpend: 5, unsolicitedNotices: 1, dbWrites: 2 };
+				},
+			});
+			expect(shortRed.status).toBe("failed");
+			expect(shortRed.failureReasons).toContain(
+				"short_idle_model_spend_nonzero",
+			);
+			expect(shortRed.failureReasons).toContain(
+				"short_idle_unsolicited_notices_nonzero",
+			);
+			expect(shortRed.failureReasons).toContain("short_idle_db_writes_nonzero");
+
+			// Elapsed idle grader controls:
+			// 1. Short duration (< 24h) -> pending (never passed!)
+			const elapsedShort = health.evaluateElapsedIdle({
+				samples: buildElapsedSamples(5, 60_000),
+				beforeControl: true,
+				afterControl: true,
+			});
+			expect(elapsedShort.horizon).toBe("elapsed");
+			expect(elapsedShort.status).toBe("pending");
+
+			// 2. Full 24h without afterControl -> pending
+			const elapsedNoControl = health.evaluateElapsedIdle({
+				samples: buildElapsedSamples(1_441, 60_000),
+				beforeControl: true,
+				afterControl: false,
+			});
+			expect(elapsedNoControl.status).toBe("pending");
+
+			// 3. Full 24h with injected idle model spend -> failed (RED)
+			const elapsedSpend = health.evaluateElapsedIdle({
+				samples: buildElapsedSamples(1_441, 60_000, { modelSpend: 1 }),
+				beforeControl: true,
+				afterControl: true,
+			});
+			expect(elapsedSpend.status).toBe("failed");
+			expect(elapsedSpend.failureReasons).toContain(
+				"elapsed_idle_modelSpend_nonzero",
+			);
+
+			// 4. Full 24h continuous multi-clock samples + both controls + zero activity -> passed (GREEN)
+			const elapsedPass = health.evaluateElapsedIdle({
+				samples: buildElapsedSamples(1_441, 60_000),
+				beforeControl: true,
+				afterControl: true,
+				targetDurationMs: DEFAULT_ELAPSED_DAY_MS,
+			});
+			expect(elapsedPass.status).toBe("passed");
+			expect(elapsedPass.elapsedMs).toBe(DEFAULT_ELAPSED_DAY_MS);
+			expect(elapsedPass.activityDetected).toBe(false);
+		} finally {
+			await supervisor.stop();
+		}
+	});
+});
+
+// Real local runtime tests over disposable PostgreSQL + real child processes.
+// Synthetic SOLO and Synthetic TEAM are strictly separate suites and scopes.
+const socket = process.env.MIRLA_TEST_SOCKET;
+if (socket && !socket.startsWith("/")) {
+	throw Error("Local disposable PostgreSQL socket required");
+}
+
+async function createTempDatabase(
+	admin: SQL,
+	prefix: string,
+	migrations: readonly string[],
+) {
+	const database = `${prefix}_${crypto.randomUUID().replaceAll("-", "")}`;
+	await admin`create database ${admin(database)}`.simple();
+	const db = new SQL({
+		path: socket,
+		database,
+		username: "synthetic",
+		port: 5432,
+	});
+	for (const rel of migrations) {
+		await db.file(`${import.meta.dir}/${rel}`);
+	}
+	return { database, db };
+}
+
+async function installWriteAuditTrigger(db: SQL, tableName: string) {
+	await db
+		.unsafe(`
+		create table if not exists ${tableName} (relation text not null);
+		create or replace function ${tableName}_fn() returns trigger language plpgsql as $$
+		begin insert into ${tableName} values(tg_table_name); return null; end $$;
+		do $$ declare rel text; begin
+		for rel in select tablename from pg_tables where schemaname='public' and tablename<>'${tableName}' loop
+			execute format('drop trigger if exists ${tableName}_write on %I', rel);
+			execute format('create trigger ${tableName}_write after insert or update or delete on %I for each row execute function ${tableName}_fn()', rel);
+		end loop; end $$;
+	`)
+		.simple();
+}
+
+const SOLO_MIGRATIONS = [
+	"../../packages/identity/migrations/001_identity.sql",
+	"../../packages/billing/migrations/002_billing.sql",
+	"../../packages/commitments/goals/migrations/005_goals.sql",
+	"../../packages/commitments/events/migrations/007_events.sql",
+	"../../packages/commitments/goals/migrations/008_event_order.sql",
+	"migrations/012_worker.sql",
+	"../../packages/delivery/migrations/015_delivery.sql",
+	"migrations/022_discovery.sql",
+	"migrations/023_owner_decision.sql",
+	"migrations/024_owner_resolution.sql",
+] as const;
+
+const TEAM_MIGRATIONS = [
+	"../../packages/identity/migrations/001_identity.sql",
+	"../../packages/billing/migrations/002_billing.sql",
+	"../../packages/commitments/goals/migrations/005_goals.sql",
+	"../../packages/commitments/events/migrations/007_events.sql",
+	"../../packages/commitments/goals/migrations/008_event_order.sql",
+	"../../packages/agents/migrations/011_agents.sql",
+	"migrations/012_worker.sql",
+	"../../packages/agents/migrations/014_agent_limits.sql",
+	"../../packages/delivery/migrations/015_delivery.sql",
+	"../../packages/agents/migrations/016_handoffs.sql",
+] as const;
+
+async function seedIdentityBase(
+	db: SQL,
+	personId: string,
+	workspaceId: string,
+	goalId: string,
+	sourceId: string,
+	options?: { expiresAt?: string; sessionExpiresAt?: string },
+) {
+	const expiresAt = options?.expiresAt ?? "2099-01-01T00:00:00Z";
+	const sessionExpiresAt = options?.sessionExpiresAt ?? "2099-01-01T00:00:00Z";
+	const sessionId = `sess_${crypto.randomUUID()}`;
+	await db`insert into "user"(id, name, email, "emailVerified", "updatedAt") values(${personId}, 'Synthetic Owner', ${`${personId}@example.invalid`}, true, now()) on conflict do nothing`;
+	await db`insert into "session"(id, "expiresAt", token, "updatedAt", "userId") values(${sessionId}, ${sessionExpiresAt}, ${`tok_${crypto.randomUUID()}`}, now(), ${personId})`;
+	await db`insert into identity_person(person_id, work, notify, initiative, paused) values(${personId}, true, true, true, false) on conflict do nothing`;
+	await db`insert into identity_workspace(workspace_id, work, notify, initiative) values(${workspaceId}, true, true, true) on conflict do nothing`;
+	await db`insert into identity_member(person_id, workspace_id, role) values(${personId}, ${workspaceId}, 'owner') on conflict do nothing`;
+	await db`insert into identity_goal(person_id, workspace_id, goal_id, state, work, notify, initiative, expires_at) values(${personId}, ${workspaceId}, ${goalId}, 'active', true, true, true, ${expiresAt})`;
+	await db`insert into identity_source(person_id, workspace_id, goal_id, source_id, active) values(${personId}, ${workspaceId}, ${goalId}, ${sourceId}, true)`;
+
+	const [auth] = await db`
+		select a.revision, s.revision as source_revision
+		from identity_authority a
+		join identity_source s using (person_id, workspace_id, goal_id)
+		where a.person_id=${personId} and a.workspace_id=${workspaceId}
+		  and a.goal_id=${goalId} and s.source_id=${sourceId}
+	`;
+	const directExecId = crypto.randomUUID();
+	const sourceExecId = crypto.randomUUID();
+	const directRev = String(auth.revision);
+	const sourceRev = `${directRev}/${auth.source_revision}`;
+
+	await db`insert into identity_execution(execution_id, person_id, workspace_id, goal_id, source_id, grant_revision, session_id)
+		values(${directExecId}, ${personId}, ${workspaceId}, ${goalId}, null, ${directRev}, ${sessionId})`;
+	await db`insert into identity_execution(execution_id, person_id, workspace_id, goal_id, source_id, grant_revision, session_id)
+		values(${sourceExecId}, ${personId}, ${workspaceId}, ${goalId}, ${sourceId}, ${sourceRev}, ${sessionId})`;
+
+	const direct: Execution = {
+		executionId: directExecId,
+		personId,
+		workspaceId,
+		goalId,
+		sourceId: null,
+		grantRevision: directRev,
+	};
+	const source: Execution = {
+		executionId: sourceExecId,
+		personId,
+		workspaceId,
+		goalId,
+		sourceId,
+		grantRevision: sourceRev,
+	};
+	return { sessionId, direct, source };
+}
+
+describe.skipIf(!socket)(
+	"Operational health — synthetic SOLO real local runtime (disposable PostgreSQL + child processes)",
+	() => {
+		let admin: SQL;
+
+		beforeAll(() => {
+			admin = new SQL({
+				path: socket,
+				database: "postgres",
+				username: "synthetic",
+				port: 5432,
+			});
+		});
+
+		afterAll(async () => {
+			await admin.close();
+		});
+
+		test("solo healthy idle: read-only observation produces zero DB writes, zero model spend, zero notices, short passed, elapsed pending", async () => {
+			const { database, db } = await createTempDatabase(
+				admin,
+				"health_solo_idle",
+				SOLO_MIGRATIONS,
+			);
+			const key = randomBytes(32);
+			const hex = key.toString("hex");
+			const goalId = `solo-goal-${crypto.randomUUID().slice(0, 8)}`;
+			const { direct, source } = await seedIdentityBase(
+				db,
+				"solo-owner",
+				"solo-space",
+				goalId,
+				"calendar-solo",
+			);
+			const billing = new Billing(db);
+			await billing.setLimit("person", direct.personId, "tokens", 500);
+			await billing.setLimit("workspace", direct.workspaceId, "tokens", 500);
+
+			const health = createOperationalHealthObserver({
+				scope: "solo",
+				maxRestarts: 2,
+			});
+			const supervisor = createSupervisor({
+				enabled: true,
+				maxRestarts: 2,
+				onEvent: health.onSupervisorEvent,
+			});
+			const spawnedPids: number[] = [];
+			supervisor.register({
+				id: "solo-primary",
+				async open(attempt) {
+					const cfg: HealthChildConfig = {
+						database,
+						mandateId: "solo-primary",
+						direct,
+						source,
+						hex,
+						attempt,
+						leaseMs: 5_000,
+						behavior: "healthy-idle",
+					};
+					const child = await spawnSupervisorChild({
+						entry: childEntry,
+						env: {
+							PATH: process.env.PATH,
+							MIRLA_TEST_SOCKET: socket,
+							MIRLA_SUPERVISOR_CONFIG: JSON.stringify(cfg),
+						},
+					});
+					spawnedPids.push(child.pid);
+					health.recordProcessSignal("solo-primary", {
+						pid: child.pid,
+						alive: true,
+						lastSeenAt: Date.now(),
+						phase: "startup",
+					});
+					return child;
+				},
+			});
+
+			try {
+				await supervisor.start();
+				await supervisor.request("solo-primary");
+				await supervisor.waitFor(
+					(s) =>
+						s.mandates["solo-primary"].dispatches >= 1 &&
+						s.mandates["solo-primary"].state === "idle",
+					10_000,
+				);
+
+				await installWriteAuditTrigger(db, "health_idle_writes");
+				const before = await captureIdleCounters(
+					db,
+					direct,
+					"health_idle_writes",
+				);
+
+				const shortIdle = await health.measureShortIdle({
+					durationMs: 120,
+					supervisor,
+					readCounters: () =>
+						captureIdleCounters(db, direct, "health_idle_writes"),
+				});
+
+				// Repeated pull-only health observations must write zero rows to PostgreSQL
+				const snap1 = await health.observe({
+					scopeId: goalId,
+					supervisor: () => supervisor.snapshot(),
+					probe: () =>
+						probePostgresHealth({
+							db,
+							scope: "solo",
+							direct,
+							source,
+							mandateId: "solo-primary",
+						}),
+					shortIdle,
+				});
+				const snap2 = await health.observe({
+					scopeId: goalId,
+					supervisor: () => supervisor.snapshot(),
+					probe: () =>
+						probePostgresHealth({
+							db,
+							scope: "solo",
+							direct,
+							source,
+							mandateId: "solo-primary",
+						}),
+					shortIdle,
+				});
+
+				const after = await captureIdleCounters(
+					db,
+					direct,
+					"health_idle_writes",
+				);
+
+				expect(spawnedPids).toHaveLength(1);
+				expect(before.dbWrites).not.toBeNull();
+				expect(after.dbWrites).not.toBeNull();
+				expect((after.dbWrites ?? 0) - (before.dbWrites ?? 0)).toBe(0);
+				expect(after.modelSpend - before.modelSpend).toBe(0);
+				expect(after.unsolicitedNotices - before.unsolicitedNotices).toBe(0);
+				expect(shortIdle.horizon).toBe("short");
+				expect(shortIdle.status).toBe("passed");
+				expect(snap1.overallStatus).toBe("healthy_idle");
+				expect(snap2.overallStatus).toBe("healthy_idle");
+				expect(snap2.activeFindings).toHaveLength(0);
+				expect(snap2.invariants.zeroIdleModelSpend).toBe(true);
+				expect(snap2.invariants.noUnsolicitedNotices).toBe(true);
+				expect(snap2.invariants.boundedRestartsRespected).toBe(true);
+				expect(snap2.elapsedIdle.horizon).toBe("elapsed");
+				expect(snap2.elapsedIdle.status).toBe("pending");
+			} finally {
+				await supervisor.stop();
+				await db.close();
+				await admin`drop database if exists ${admin(database)} with (force)`.simple();
+			}
+		}, 20_000);
+
+		test("solo lost_worker: real child loss recovers within bounded restarts, and exhaustion parks at maxRestarts", async () => {
+			const { database, db } = await createTempDatabase(
+				admin,
+				"health_solo_lost",
+				SOLO_MIGRATIONS,
+			);
+			const key = randomBytes(32);
+			const hex = key.toString("hex");
+			const goalId = `solo-lost-${crypto.randomUUID().slice(0, 8)}`;
+			const { direct, source } = await seedIdentityBase(
+				db,
+				"solo-owner",
+				"solo-space",
+				goalId,
+				"calendar-solo",
+			);
+			const billing = new Billing(db);
+			await billing.setLimit("person", direct.personId, "tokens", 500);
+			await billing.setLimit("workspace", direct.workspaceId, "tokens", 500);
+
+			// Part A: crash once, bounded restart recovers autonomously
+			const healthA = createOperationalHealthObserver({
+				scope: "solo",
+				maxRestarts: 2,
+			});
+			const supA = createSupervisor({
+				enabled: true,
+				maxRestarts: 2,
+				baseBackoffMs: 25,
+				maxBackoffMs: 100,
+				onEvent: healthA.onSupervisorEvent,
+			});
+			const pidsA: number[] = [];
+			supA.register({
+				id: "solo-crash-once",
+				async open(attempt) {
+					const cfg: HealthChildConfig = {
+						database,
+						mandateId: "solo-crash-once",
+						direct,
+						source,
+						hex,
+						attempt,
+						leaseMs: 5_000,
+						behavior: "crash-once-then-recover",
+					};
+					const child = await spawnSupervisorChild({
+						entry: childEntry,
+						env: {
+							PATH: process.env.PATH,
+							MIRLA_TEST_SOCKET: socket,
+							MIRLA_SUPERVISOR_CONFIG: JSON.stringify(cfg),
+						},
+					});
+					pidsA.push(child.pid);
+					healthA.recordProcessSignal("solo-crash-once", {
+						pid: child.pid,
+						alive: true,
+						lastSeenAt: Date.now(),
+						phase: "startup",
+					});
+					return child;
+				},
+			});
+
+			// Part B: always crash -> stops at maxRestarts = 2
+			const healthB = createOperationalHealthObserver({
+				scope: "solo",
+				maxRestarts: 2,
+			});
+			const supB = createSupervisor({
+				enabled: true,
+				maxRestarts: 2,
+				baseBackoffMs: 20,
+				maxBackoffMs: 60,
+				onEvent: healthB.onSupervisorEvent,
+			});
+			supB.register({
+				id: "solo-always-crash",
+				async open(attempt) {
+					const cfg: HealthChildConfig = {
+						database,
+						mandateId: "solo-always-crash",
+						direct,
+						source,
+						hex,
+						attempt,
+						leaseMs: 5_000,
+						behavior: "always-crash",
+					};
+					return spawnSupervisorChild({
+						entry: childEntry,
+						env: {
+							PATH: process.env.PATH,
+							MIRLA_TEST_SOCKET: socket,
+							MIRLA_SUPERVISOR_CONFIG: JSON.stringify(cfg),
+						},
+					});
+				},
+			});
+
+			try {
+				await supA.start();
+				await supA.request("solo-crash-once");
+				await supA.waitFor(
+					(s) =>
+						s.mandates["solo-crash-once"].restarts === 1 &&
+						s.mandates["solo-crash-once"].state === "idle",
+					10_000,
+				);
+				expect(pidsA).toHaveLength(2);
+				expect(pidsA[0]).not.toBe(pidsA[1]);
+				const recoveredSnap = await healthA.observe({
+					scopeId: `${goalId}-a`,
+					supervisor: () => supA.snapshot(),
+					probe: () =>
+						probePostgresHealth({
+							db,
+							scope: "solo",
+							direct,
+							source,
+							mandateId: "solo-crash-once",
+						}),
+				});
+				expect(recoveredSnap.overallStatus).toBe("healthy_idle");
+				expect(recoveredSnap.processes[0].restarts).toBe(1);
+				expect(recoveredSnap.invariants.boundedRestartsRespected).toBe(true);
+
+				await supB.start();
+				await supB.request("solo-always-crash");
+				await supB.waitFor(
+					(s) => s.mandates["solo-always-crash"].state === "exhausted",
+					10_000,
+				);
+				const exhaustedSnap = await healthB.observe({
+					scopeId: `${goalId}-b`,
+					supervisor: () => supB.snapshot(),
+					probe: () =>
+						probePostgresHealth({
+							db,
+							scope: "solo",
+							direct,
+							source,
+							mandateId: "solo-always-crash",
+						}),
+				});
+				expect(exhaustedSnap.overallStatus).toBe("unhealthy");
+				expect(exhaustedSnap.processes[0].restarts).toBe(2);
+				expect(exhaustedSnap.invariants.boundedRestartsRespected).toBe(true);
+				expect(exhaustedSnap.activeFindings[0].condition).toBe("lost_worker");
+				expect(exhaustedSnap.activeFindings[0].recovery.code).toBe(
+					"park_and_require_operator_inspection",
+				);
+			} finally {
+				await supA.stop();
+				await supB.stop();
+				await db.close();
+				await admin`drop database if exists ${admin(database)} with (force)`.simple();
+			}
+		}, 25_000);
+
+		test("solo disconnected_source, expired_authority, overdue_approval, uncertain_operation, depleted_budget each inject and recover separately", async () => {
+			const { database, db } = await createTempDatabase(
+				admin,
+				"health_solo_faults",
+				SOLO_MIGRATIONS,
+			);
+			const key = randomBytes(32);
+			const goalId = `solo-f-${crypto.randomUUID().slice(0, 8)}`;
+			const { sessionId, direct, source } = await seedIdentityBase(
+				db,
+				"solo-owner",
+				"solo-space",
+				goalId,
+				"calendar-solo",
+			);
+			// Also add an unrelated second source to verify isolation on disconnect
+			await db`insert into identity_source(person_id, workspace_id, goal_id, source_id, active) values(${direct.personId}, ${direct.workspaceId}, ${goalId}, 'notes-unrelated', true)`;
+
+			const billing = new Billing(db);
+			await billing.setLimit("person", direct.personId, "tokens", 100);
+			await billing.setLimit("workspace", direct.workspaceId, "tokens", 100);
+
+			const health = createOperationalHealthObserver({
+				scope: "solo",
+				approvalOverdueMs: 500,
+			});
+			const supSnap = makeHealthySupervisorSnapshot();
+			health.recordProcessSignal("primary", {
+				pid: process.pid,
+				alive: true,
+				lastSeenAt: Date.now(),
+				phase: "idle",
+			});
+
+			try {
+				// --- 1. Disconnected source (inject & recover) ---
+				await db`update identity_source set active=false where person_id=${direct.personId} and workspace_id=${direct.workspaceId} and goal_id=${goalId} and source_id='calendar-solo'`;
+				const discSnap = await health.observe({
+					scopeId: goalId,
+					supervisor: supSnap,
+					probe: () =>
+						probePostgresHealth({
+							db,
+							scope: "solo",
+							direct,
+							source: null,
+							mandateId: "primary",
+						}),
+				});
+				expect(
+					discSnap.activeFindings.some(
+						(f) => f.condition === "disconnected_source",
+					),
+				).toBe(true);
+				expect(
+					discSnap.sources.find((s) => s.sourceId === "calendar-solo")
+						?.grantActive,
+				).toBe(false);
+				expect(
+					discSnap.sources.find((s) => s.sourceId === "notes-unrelated")
+						?.grantActive,
+				).toBe(true);
+
+				await db`update identity_source set active=true where person_id=${direct.personId} and workspace_id=${direct.workspaceId} and goal_id=${goalId} and source_id='calendar-solo'`;
+				const [refreshedSrc] = await db`
+					select a.revision, s.revision as source_revision
+					from identity_authority a
+					join identity_source s using (person_id, workspace_id, goal_id)
+					where a.person_id=${direct.personId} and a.workspace_id=${direct.workspaceId}
+					  and a.goal_id=${goalId} and s.source_id='calendar-solo'
+				`;
+				const recoveredSourceExec: Execution = {
+					...source,
+					executionId: crypto.randomUUID(),
+					grantRevision: `${refreshedSrc.revision}/${refreshedSrc.source_revision}`,
+				};
+				await db`insert into identity_execution(execution_id, person_id, workspace_id, goal_id, source_id, grant_revision, session_id)
+					values(${recoveredSourceExec.executionId}, ${direct.personId}, ${direct.workspaceId}, ${goalId}, 'calendar-solo', ${recoveredSourceExec.grantRevision}, ${sessionId})`;
+
+				const afterDiscRecover = await health.observe({
+					scopeId: goalId,
+					supervisor: supSnap,
+					probe: () =>
+						probePostgresHealth({
+							db,
+							scope: "solo",
+							direct,
+							source: recoveredSourceExec,
+							mandateId: "primary",
+						}),
+				});
+				expect(afterDiscRecover.overallStatus).toBe("healthy_idle");
+
+				// --- 2. Expired authority (inject, verify NO bypass, & recover) ---
+				const soloGoals = new Goals(db);
+				await soloGoals.create(
+					direct,
+					{
+						outcome: "Hold private schedule",
+						success: "Verified",
+						audience: "Owner",
+						stop: "Done",
+						inputs: {},
+						capabilities: ["calendar.read"],
+					},
+					new Date("2099-01-01T00:00:00Z"),
+					"tokens",
+					50,
+				);
+				await db`update "session" set "expiresAt" = clock_timestamp() - interval '5 minutes' where id=${sessionId}`;
+				const expSnap = await health.observe({
+					scopeId: goalId,
+					supervisor: supSnap,
+					probe: () =>
+						probePostgresHealth({
+							db,
+							scope: "solo",
+							direct,
+							source: recoveredSourceExec,
+							mandateId: "primary",
+						}),
+				});
+				expect(expSnap.overallStatus).toBe("unhealthy");
+				expect(
+					expSnap.activeFindings.some(
+						(f) => f.condition === "expired_authority",
+					),
+				).toBe(true);
+				expect(expSnap.invariants.expiredAccessBlocked).toBe(true);
+
+				// Verify real worker denies dispatch with expired session (no bypass, zero model spend!)
+				let modelCalled = false;
+				const expiredWorker = createWorker(
+					{
+						db,
+						clock: () => new Date(),
+						key: () => key,
+						leaseMs: 5_000,
+						start() {
+							modelCalled = true;
+							throw Error("Must never invoke model when authority is expired");
+						},
+					},
+					direct,
+					recoveredSourceExec,
+				);
+				const deniedDispatch = await expiredWorker.dispatch(
+					new AbortController().signal,
+					"request",
+				);
+				expect(deniedDispatch.status).toBe("denied");
+				expect(modelCalled).toBe(false);
+
+				// Guarded recovery also refuses bypass
+				const expFinding = expSnap.activeFindings.find(
+					(f) => f.condition === "expired_authority",
+				);
+				if (!expFinding) throw Error("Expected expired_authority finding");
+				const refusedBypass = await health.executeGuardedRecovery({
+					finding: expFinding,
+					snapshot: expSnap,
+					verifyAuthority: () => false,
+					executeLocalRecovery: () => {
+						throw Error("Must never bypass expired authority");
+					},
+				});
+				expect(refusedBypass).toMatchObject({
+					status: "refused",
+					reason: "expired_authority",
+				});
+
+				// Restore valid session -> recover to healthy_idle
+				await db`update "session" set "expiresAt" = '2099-01-01T00:00:00Z' where id=${sessionId}`;
+				const afterExpRecover = await health.observe({
+					scopeId: goalId,
+					supervisor: supSnap,
+					probe: () =>
+						probePostgresHealth({
+							db,
+							scope: "solo",
+							direct,
+							source: recoveredSourceExec,
+							mandateId: "primary",
+						}),
+				});
+				expect(afterExpRecover.overallStatus).toBe("healthy_idle");
+
+				// --- 3. Overdue approval (real worker_owner_decision aged past bound -> resolve) ---
+				const events = new Events(
+					db,
+					() => key,
+					() => new Date(),
+				);
+				await events.book(recoveredSourceExec, {
+					key: "disc-approval",
+					kind: "discovery",
+					resource: "inbox",
+					cursor: 0,
+					reason: "Watch inbox",
+					expiresAt: new Date("2099-01-01T00:00:00Z"),
+					revision: null,
+				});
+				const change = {
+					id: "evt-1",
+					resource: "inbox",
+					version: 1,
+					occurredAt: new Date(Date.now() - 10_000),
+					parent: null,
+				};
+				const sig = createHmac("sha256", key)
+					.update(envelope(recoveredSourceExec, change))
+					.digest();
+				await events.ingest(recoveredSourceExec, change, sig);
+				const claimed = await events.discover(recoveredSourceExec);
+				if (!claimed) throw Error("Expected claimed discovery batch");
+				await db`insert into worker_discovery(batch, checked_at, revision, version, state)
+					values(${claimed.batch}, clock_timestamp() - interval '10 seconds', 'evt-1', 1, 'ready')`;
+				await db`insert into worker_owner_decision(batch, owner_id, revision, question, choices)
+					values(${claimed.batch}, ${direct.personId}, 'evt-1', 'PRIVATE_QUESTION_MUST_NOT_APPEAR', '["approve","dismiss"]'::jsonb)`;
+
+				const overdueSnap = await health.observe({
+					scopeId: goalId,
+					supervisor: supSnap,
+					probe: () =>
+						probePostgresHealth({
+							db,
+							scope: "solo",
+							direct,
+							source: recoveredSourceExec,
+							mandateId: "primary",
+						}),
+				});
+				const overdueFinding = overdueSnap.activeFindings.find(
+					(f) => f.condition === "overdue_approval",
+				);
+				expect(overdueFinding).toBeDefined();
+				expect(overdueFinding?.recovery.code).toBe(
+					"hold_blocked_work_until_explicit_decision",
+				);
+				// Verify private question text was never leaked into health output!
+				expect(JSON.stringify(overdueSnap)).not.toContain(
+					"PRIVATE_QUESTION_MUST_NOT_APPEAR",
+				);
+				expect(overdueSnap.invariants.noUnsolicitedNotices).toBe(true);
+
+				// Record explicit owner resolution -> recovers cleanly
+				await db`insert into worker_owner_resolution(batch, revision, choice)
+					values(${claimed.batch}, 'evt-1', 'approve')`;
+				const afterApprovalRecover = await health.observe({
+					scopeId: goalId,
+					supervisor: supSnap,
+					probe: () =>
+						probePostgresHealth({
+							db,
+							scope: "solo",
+							direct,
+							source: recoveredSourceExec,
+							mandateId: "primary",
+						}),
+				});
+				expect(afterApprovalRecover.overallStatus).toBe("healthy_idle");
+
+				// --- 4. Uncertain operation (real pending billing receipt -> reconcile) ---
+				const opId = `solo-uncertain-${crypto.randomUUID()}`;
+				await billing.reserve(direct, {
+					operationId: opId,
+					resource: "tokens",
+					maximum: 20,
+				});
+				await billing.start(direct, opId);
+				await billing.settle(direct, opId, {
+					resource: "tokens",
+					actual: null,
+				});
+
+				const uncertainSnap = await health.observe({
+					scopeId: goalId,
+					supervisor: supSnap,
+					probe: () =>
+						probePostgresHealth({
+							db,
+							scope: "solo",
+							direct,
+							source: recoveredSourceExec,
+							mandateId: "primary",
+						}),
+				});
+				const uncFinding = uncertainSnap.activeFindings.find(
+					(f) => f.condition === "uncertain_operation",
+				);
+				if (!uncFinding) throw Error("Expected uncertain_operation finding");
+				expect(uncFinding.recovery.code).toBe("reconcile_receipt_before_retry");
+				const refusedRetry = await health.executeGuardedRecovery({
+					finding: uncFinding,
+					snapshot: uncertainSnap,
+					verifyAuthority: () => true,
+					reconcileReceipt: () => "pending",
+					executeLocalRecovery: () => {
+						throw Error("Must not blind-retry uncertain operation");
+					},
+				});
+				expect(refusedRetry).toMatchObject({
+					status: "refused",
+					reason: "receipt_still_pending",
+				});
+
+				// Reconcile after independent receipt check -> recovers
+				await billing.reconcile(direct, opId, {
+					resource: "tokens",
+					actual: 10,
+				});
+				const afterUncertainRecover = await health.observe({
+					scopeId: goalId,
+					supervisor: supSnap,
+					probe: () =>
+						probePostgresHealth({
+							db,
+							scope: "solo",
+							direct,
+							source: recoveredSourceExec,
+							mandateId: "primary",
+							baselineModelSpend: 10,
+						}),
+				});
+				expect(afterUncertainRecover.overallStatus).toBe("healthy_idle");
+
+				// --- 5. Depleted budget (exhaust remaining 90 tokens -> inspect works -> raise ceiling) ---
+				const spendOp = `solo-spend-${crypto.randomUUID()}`;
+				await billing.reserve(direct, {
+					operationId: spendOp,
+					resource: "tokens",
+					maximum: 90,
+				});
+				await billing.start(direct, spendOp);
+				await billing.settle(direct, spendOp, {
+					resource: "tokens",
+					actual: 90,
+				});
+
+				const depletedSnap = await health.observe({
+					scopeId: goalId,
+					supervisor: supSnap,
+					probe: () =>
+						probePostgresHealth({
+							db,
+							scope: "solo",
+							direct,
+							source: recoveredSourceExec,
+							mandateId: "primary",
+							baselineModelSpend: 100,
+						}),
+				});
+				expect(
+					depletedSnap.activeFindings.some(
+						(f) => f.condition === "depleted_budget",
+					),
+				).toBe(true);
+				expect(depletedSnap.invariants.noUnsolicitedNotices).toBe(true);
+
+				// Raise person + workspace ceilings -> recovers without notice burst
+				await billing.setLimit("person", direct.personId, "tokens", 500);
+				await billing.setLimit("workspace", direct.workspaceId, "tokens", 500);
+				const afterBudgetRecover = await health.observe({
+					scopeId: goalId,
+					supervisor: supSnap,
+					probe: () =>
+						probePostgresHealth({
+							db,
+							scope: "solo",
+							direct,
+							source: recoveredSourceExec,
+							mandateId: "primary",
+							baselineModelSpend: 100,
+						}),
+				});
+				expect(afterBudgetRecover.overallStatus).toBe("healthy_idle");
+				expect(afterBudgetRecover.invariants.noUnsolicitedNotices).toBe(true);
+			} finally {
+				await db.close();
+				await admin`drop database if exists ${admin(database)} with (force)`.simple();
+			}
+		}, 25_000);
+	},
+);
+
+describe.skipIf(!socket)(
+	"Operational health — synthetic TEAM real local runtime (disposable PostgreSQL + primary & teammate)",
+	() => {
+		let admin: SQL;
+
+		beforeAll(() => {
+			admin = new SQL({
+				path: socket,
+				database: "postgres",
+				username: "synthetic",
+				port: 5432,
+			});
+		});
+
+		afterAll(async () => {
+			await admin.close();
+		});
+
+		async function seedTeamFixture(db: SQL, goalId: string) {
+			const personId = "team-owner";
+			const workspaceId = "team-space";
+			const sourceId = "calendar-team";
+			const { sessionId, direct, source } = await seedIdentityBase(
+				db,
+				personId,
+				workspaceId,
+				goalId,
+				sourceId,
+			);
+
+			// Primary agent is enrolled automatically by agent_enroll trigger on identity_person
+			const [primaryAgent] = await db`
+				select agent_id::text as id, revision::text as revision
+				from agent_identity where person_id=${personId} and name='Mirla'
+			`;
+			const [teammateAgent] = await db`
+				insert into agent_identity(person_id, name, responsibility, initiative, state)
+				values(${personId}, 'Researcher', 'Track schedule dependencies', true, 'active')
+				returning agent_id::text as id, revision::text as revision
+			`;
+
+			// Assign primary agent to direct + source executions
+			await db`insert into agent_assignment(execution_id, person_id, agent_id, agent_revision)
+				values(${direct.executionId}, ${personId}, ${primaryAgent.id}::uuid, ${primaryAgent.revision}::uuid)`;
+			await db`insert into agent_assignment(execution_id, person_id, agent_id, agent_revision)
+				values(${source.executionId}, ${personId}, ${primaryAgent.id}::uuid, ${primaryAgent.revision}::uuid)`;
+
+			// Create teammate execution
+			const peerExecId = crypto.randomUUID();
+			await db`insert into identity_execution(execution_id, person_id, workspace_id, goal_id, source_id, grant_revision, session_id)
+				values(${peerExecId}, ${personId}, ${workspaceId}, ${goalId}, null, ${direct.grantRevision}, ${sessionId})`;
+			await db`insert into agent_assignment(execution_id, person_id, agent_id, agent_revision)
+				values(${peerExecId}, ${personId}, ${teammateAgent.id}::uuid, ${teammateAgent.revision}::uuid)`;
+
+			const primaryExec: Execution = {
+				...direct,
+				agentId: primaryAgent.id,
+				agentRevision: primaryAgent.revision,
+			};
+			const sourceExec: Execution = {
+				...source,
+				agentId: primaryAgent.id,
+				agentRevision: primaryAgent.revision,
+			};
+			const peerExec: Execution = {
+				...direct,
+				executionId: peerExecId,
+				agentId: teammateAgent.id,
+				agentRevision: teammateAgent.revision,
+			};
+
+			const billing = new Billing(db);
+			await billing.setLimit("person", personId, "tokens", 1_000);
+			await billing.setLimit("workspace", workspaceId, "tokens", 1_000);
+			await db`insert into agent_limit(agent_id, resource, ceiling) values(${primaryAgent.id}::uuid, 'tokens', 500)`;
+			await db`insert into agent_limit(agent_id, resource, ceiling) values(${teammateAgent.id}::uuid, 'tokens', 100)`;
+
+			const goals = new Goals(db);
+			const rootTaskId = await goals.create(
+				primaryExec,
+				{
+					outcome: "Keep team itinerary coherent",
+					success: "Verified shared plan",
+					audience: "Owner",
+					stop: "Confirmed",
+					inputs: { city: "Bogota" },
+					capabilities: ["calendar.read"],
+				},
+				new Date("2099-01-01T00:00:00Z"),
+				"tokens",
+				200,
+			);
+			const [goalRow] =
+				await db`select goal::text as goal from commitment_task where id=${rootTaskId}::uuid`;
+			// Park root task in waiting so healthy-idle measurement exercises zero model spend.
+			await db`update commitment_task set state='waiting' where id=${rootTaskId}::uuid`;
+
+			// Give teammate its own active idle mandate scope for child-process lifecycle testing.
+			const peerGoalId = `${goalId}-peer`;
+			await db`insert into identity_goal(person_id, workspace_id, goal_id, state, work, notify, initiative, expires_at)
+				values(${personId}, ${workspaceId}, ${peerGoalId}, 'active', true, true, true, '2099-01-01T00:00:00Z')`;
+			const [peerAuth] = await db`
+				select revision from identity_authority
+				where person_id=${personId} and workspace_id=${workspaceId} and goal_id=${peerGoalId}
+			`;
+			const peerWorkerExecId = crypto.randomUUID();
+			await db`insert into identity_execution(execution_id, person_id, workspace_id, goal_id, source_id, grant_revision, session_id)
+				values(${peerWorkerExecId}, ${personId}, ${workspaceId}, ${peerGoalId}, null, ${String(peerAuth.revision)}, ${sessionId})`;
+			await db`insert into agent_assignment(execution_id, person_id, agent_id, agent_revision)
+				values(${peerWorkerExecId}, ${personId}, ${teammateAgent.id}::uuid, ${teammateAgent.revision}::uuid)`;
+			const peerWorkerExec: Execution = {
+				executionId: peerWorkerExecId,
+				personId,
+				workspaceId,
+				goalId: peerGoalId,
+				sourceId: null,
+				grantRevision: String(peerAuth.revision),
+				agentId: teammateAgent.id,
+				agentRevision: teammateAgent.revision,
+			};
+
+			// Create a delegated teammate branch task
+			const [branch] = await db`
+				insert into commitment_task(goal, parent, revision, assignment, share, state, reason)
+				values(${goalRow.goal}::uuid, ${rootTaskId}::uuid, 1,
+				       '{"outcome":"Verify venue","stop":"Verified","inputs":{},"capabilities":["calendar.read"]}'::jsonb,
+				       100, 'waiting', 'delegated')
+				returning id::text as id
+			`;
+			await db`
+				insert into agent_task(task, agent_id, root_id, sender, receiver)
+				values(${branch.id}::uuid, ${teammateAgent.id}::uuid, ${primaryAgent.id}::uuid, ${primaryAgent.id}::uuid, ${teammateAgent.id}::uuid)
+			`;
+
+			return {
+				sessionId,
+				primaryExec,
+				sourceExec,
+				peerExec,
+				peerWorkerExec,
+				primaryAgentId: primaryAgent.id as string,
+				teammateAgentId: teammateAgent.id as string,
+				rootTaskId,
+				branchTaskId: branch.id as string,
+				billing,
+			};
+		}
+
+		test("team healthy idle + all 6 team faults injected and recovered separately (strictly separate from solo)", async () => {
+			const { database, db } = await createTempDatabase(
+				admin,
+				"health_team_runtime",
+				TEAM_MIGRATIONS,
+			);
+			const goalId = `team-goal-${crypto.randomUUID().slice(0, 8)}`;
+			const key = randomBytes(32);
+			const hex = key.toString("hex");
+			const team = await seedTeamFixture(db, goalId);
+
+			const health = createOperationalHealthObserver({
+				scope: "team",
+				maxRestarts: 2,
+				approvalOverdueMs: 500,
+			});
+
+			const supervisor = createSupervisor({
+				enabled: true,
+				maxRestarts: 2,
+				baseBackoffMs: 25,
+				maxBackoffMs: 100,
+				onEvent: health.onSupervisorEvent,
+			});
+
+			const teammatePids: number[] = [];
+			supervisor.register({
+				id: "team-primary",
+				async open(attempt) {
+					const cfg: HealthChildConfig = {
+						database,
+						mandateId: "team-primary",
+						direct: team.primaryExec,
+						source: team.sourceExec,
+						hex,
+						attempt,
+						leaseMs: 5_000,
+						behavior: "healthy-idle",
+					};
+					const child = await spawnSupervisorChild({
+						entry: childEntry,
+						env: {
+							PATH: process.env.PATH,
+							MIRLA_TEST_SOCKET: socket,
+							MIRLA_SUPERVISOR_CONFIG: JSON.stringify(cfg),
+						},
+					});
+					health.recordProcessSignal("team-primary", {
+						pid: child.pid,
+						alive: true,
+						lastSeenAt: Date.now(),
+						phase: "startup",
+					});
+					return child;
+				},
+			});
+			supervisor.register({
+				id: "team-researcher",
+				async open(attempt) {
+					const cfg: HealthChildConfig = {
+						database,
+						mandateId: "team-researcher",
+						direct: team.peerWorkerExec,
+						source: null,
+						hex,
+						attempt,
+						leaseMs: 5_000,
+						behavior: "crash-once-then-recover",
+					};
+					const child = await spawnSupervisorChild({
+						entry: childEntry,
+						env: {
+							PATH: process.env.PATH,
+							MIRLA_TEST_SOCKET: socket,
+							MIRLA_SUPERVISOR_CONFIG: JSON.stringify(cfg),
+						},
+					});
+					teammatePids.push(child.pid);
+					health.recordProcessSignal("team-researcher", {
+						pid: child.pid,
+						alive: true,
+						lastSeenAt: Date.now(),
+						phase: "startup",
+					});
+					return child;
+				},
+			});
+
+			try {
+				await supervisor.start();
+
+				// --- 1. Team lost_worker on teammate child -> bounded restart recovers while primary stays healthy ---
+				await supervisor.request("team-primary");
+				await supervisor.request("team-researcher");
+				await supervisor.waitFor(
+					(s) =>
+						s.mandates["team-primary"].state === "idle" &&
+						s.mandates["team-primary"].dispatches >= 1 &&
+						s.mandates["team-researcher"].restarts === 1 &&
+						s.mandates["team-researcher"].state === "idle",
+					10_000,
+				);
+				expect(teammatePids).toHaveLength(2);
+				expect(teammatePids[0]).not.toBe(teammatePids[1]);
+
+				// Verify team healthy idle + zero DB writes + short passed + elapsed pending
+				await installWriteAuditTrigger(db, "team_idle_writes");
+				const beforeIdle = await captureIdleCounters(
+					db,
+					team.primaryExec,
+					"team_idle_writes",
+				);
+				const shortIdle = await health.measureShortIdle({
+					durationMs: 100,
+					supervisor,
+					readCounters: () =>
+						captureIdleCounters(db, team.primaryExec, "team_idle_writes"),
+				});
+				const healthyTeamSnap = await health.observe({
+					scopeId: goalId,
+					supervisor: () => supervisor.snapshot(),
+					probe: () =>
+						probePostgresHealth({
+							db,
+							scope: "team",
+							direct: team.primaryExec,
+							source: team.sourceExec,
+							peer: team.peerExec,
+							mandateId: "team-primary",
+						}),
+					shortIdle,
+				});
+				const afterIdle = await captureIdleCounters(
+					db,
+					team.primaryExec,
+					"team_idle_writes",
+				);
+
+				expect(healthyTeamSnap.scope).toBe("team");
+				expect(healthyTeamSnap.overallStatus).toBe("healthy_idle");
+				expect(shortIdle.status).toBe("passed");
+				expect(healthyTeamSnap.elapsedIdle.status).toBe("pending");
+				expect(beforeIdle.dbWrites).not.toBeNull();
+				expect(afterIdle.dbWrites).not.toBeNull();
+				expect((afterIdle.dbWrites ?? 0) - (beforeIdle.dbWrites ?? 0)).toBe(0);
+				expect(afterIdle.modelSpend - beforeIdle.modelSpend).toBe(0);
+				expect(
+					afterIdle.unsolicitedNotices - beforeIdle.unsolicitedNotices,
+				).toBe(0);
+
+				// --- 2. Team disconnected_source ---
+				const discTeamSnap = await health.observe({
+					scopeId: goalId,
+					supervisor: () => supervisor.snapshot(),
+					probe: () =>
+						probePostgresHealth({
+							db,
+							scope: "team",
+							direct: team.primaryExec,
+							source: team.sourceExec,
+							peer: team.peerExec,
+							sourceConnected: false,
+							mandateId: "team-primary",
+						}),
+				});
+				expect(
+					discTeamSnap.activeFindings.some(
+						(f) => f.condition === "disconnected_source",
+					),
+				).toBe(true);
+				expect(
+					(
+						await health.observe({
+							scopeId: goalId,
+							supervisor: () => supervisor.snapshot(),
+							probe: () =>
+								probePostgresHealth({
+									db,
+									scope: "team",
+									direct: team.primaryExec,
+									source: team.sourceExec,
+									peer: team.peerExec,
+									sourceConnected: true,
+									mandateId: "team-primary",
+								}),
+						})
+					).overallStatus,
+				).toBe("healthy_idle");
+
+				// --- 3. Team expired_authority (pause teammate -> detected, zero bypass -> reactivate & re-pin) ---
+				await db`update agent_identity set state='paused' where agent_id=${team.teammateAgentId}::uuid`;
+				const pausedPeerSnap = await health.observe({
+					scopeId: goalId,
+					supervisor: () => supervisor.snapshot(),
+					probe: () =>
+						probePostgresHealth({
+							db,
+							scope: "team",
+							direct: team.primaryExec,
+							source: team.sourceExec,
+							peer: team.peerExec,
+							mandateId: "team-researcher",
+						}),
+				});
+				expect(
+					pausedPeerSnap.activeFindings.some(
+						(f) => f.condition === "expired_authority",
+					),
+				).toBe(true);
+				expect(pausedPeerSnap.invariants.expiredAccessBlocked).toBe(true);
+				expect(
+					pausedPeerSnap.dependencies.find((d) => d.kind === "teammate")
+						?.status,
+				).toBe("unavailable");
+
+				// Reactivate teammate with fresh agent_assignment revision
+				const [reactivated] = await db`
+					update agent_identity set state='active'
+					where agent_id=${team.teammateAgentId}::uuid
+					returning revision::text as revision
+				`;
+				const freshPeerExecId = crypto.randomUUID();
+				await db`insert into identity_execution(execution_id, person_id, workspace_id, goal_id, source_id, grant_revision, session_id)
+					values(${freshPeerExecId}, ${team.primaryExec.personId}, ${team.primaryExec.workspaceId}, ${goalId}, null, ${team.primaryExec.grantRevision}, ${team.sessionId})`;
+				await db`insert into agent_assignment(execution_id, person_id, agent_id, agent_revision)
+					values(${freshPeerExecId}, ${team.primaryExec.personId}, ${team.teammateAgentId}::uuid, ${reactivated.revision}::uuid)`;
+				const freshPeerExec: Execution = {
+					...team.peerExec,
+					executionId: freshPeerExecId,
+					agentRevision: reactivated.revision,
+				};
+				expect(
+					(
+						await health.observe({
+							scopeId: goalId,
+							supervisor: () => supervisor.snapshot(),
+							probe: () =>
+								probePostgresHealth({
+									db,
+									scope: "team",
+									direct: team.primaryExec,
+									source: team.sourceExec,
+									peer: freshPeerExec,
+									mandateId: "team-researcher",
+								}),
+						})
+					).overallStatus,
+				).toBe("healthy_idle");
+
+				// --- 4. Team overdue_approval (delegate fresh branch after reactivation -> approval.requested past expires_at -> resolve) ---
+				const [teamGoalRow] =
+					await db`select goal::text as goal from commitment_task where id=${team.rootTaskId}::uuid`;
+				const [activeBranch] = await db`
+					insert into commitment_task(goal, parent, revision, assignment, share, state, reason)
+					values(${teamGoalRow.goal}::uuid, ${team.rootTaskId}::uuid, 1,
+					       '{"outcome":"Verify venue post-reactivation","stop":"Verified","inputs":{},"capabilities":["calendar.read"]}'::jsonb,
+					       100, 'waiting', 'delegated')
+					returning id::text as id
+				`;
+				await db`
+					insert into agent_task(task, agent_id, root_id, sender, receiver)
+					values(${activeBranch.id}::uuid, ${team.teammateAgentId}::uuid, ${team.primaryAgentId}::uuid, ${team.primaryAgentId}::uuid, ${team.teammateAgentId}::uuid)
+				`;
+
+				const [delegationEvent] = await db`
+					insert into agent_event(owner_id, sender, recipient, branch, revision, correlation, cause, kind, request_id, request, expires_at)
+					values(${team.primaryExec.personId}, ${team.primaryAgentId}::uuid, ${team.teammateAgentId}::uuid,
+					       ${activeBranch.id}::uuid, 1, ${team.rootTaskId}::uuid, null,
+					       'delegation.requested', 'req-1', '{"task":"verify"}'::jsonb, '2099-01-01T00:00:00Z')
+					returning id::text as id
+				`;
+				await db`
+					insert into agent_event(owner_id, sender, recipient, branch, revision, correlation, cause, kind, request_id, request, expires_at)
+					values(${team.primaryExec.personId}, ${team.teammateAgentId}::uuid, ${team.primaryAgentId}::uuid,
+					       ${activeBranch.id}::uuid, 1, ${team.rootTaskId}::uuid, ${delegationEvent.id}::uuid,
+					       'approval.requested', 'appr-1', '{"action":"hold"}'::jsonb, clock_timestamp() - interval '10 seconds')
+				`;
+
+				const teamApprovalProbe = await probePostgresHealth({
+					db,
+					scope: "team",
+					direct: team.primaryExec,
+					source: team.sourceExec,
+					peer: freshPeerExec,
+					mandateId: "team-researcher",
+				});
+				expect(teamApprovalProbe.approvals).toHaveLength(1);
+				const teamApprovalSnap = await health.observe({
+					scopeId: goalId,
+					supervisor: () => supervisor.snapshot(),
+					probe: teamApprovalProbe,
+				});
+				expect(teamApprovalSnap.evidenceGaps).toEqual([]);
+				expect(
+					teamApprovalSnap.activeFindings.map((f) => f.condition),
+				).toContain("overdue_approval");
+				expect(teamApprovalSnap.invariants.noUnsolicitedNotices).toBe(true);
+
+				// Finalize branch completion -> resolves overdue_approval
+				await db`
+					insert into agent_event(owner_id, sender, recipient, branch, revision, correlation, cause, kind, request_id, request, expires_at, finalized)
+					values(${team.primaryExec.personId}, ${team.teammateAgentId}::uuid, ${team.primaryAgentId}::uuid,
+					       ${activeBranch.id}::uuid, 1, ${team.rootTaskId}::uuid, ${delegationEvent.id}::uuid,
+					       'work.completed', 'done-1', '{"status":"ok"}'::jsonb, '2099-01-01T00:00:00Z', true)
+				`;
+				expect(
+					(
+						await health.observe({
+							scopeId: goalId,
+							supervisor: () => supervisor.snapshot(),
+							probe: () =>
+								probePostgresHealth({
+									db,
+									scope: "team",
+									direct: team.primaryExec,
+									source: team.sourceExec,
+									peer: freshPeerExec,
+									mandateId: "team-researcher",
+								}),
+						})
+					).overallStatus,
+				).toBe("healthy_idle");
+
+				// --- 5. Team uncertain_operation (pending receipt linked to teammate branch -> settle) ---
+				const teamOpId = `team-op-${crypto.randomUUID()}`;
+				await team.billing.reserve(freshPeerExec, {
+					operationId: teamOpId,
+					resource: "tokens",
+					maximum: 40,
+				});
+				await team.billing.start(freshPeerExec, teamOpId);
+				await team.billing.settle(freshPeerExec, teamOpId, {
+					resource: "tokens",
+					actual: null,
+				});
+				await db`insert into commitment_effect(operation_id, task, revision, capability)
+					values(${teamOpId}, ${activeBranch.id}::uuid, 1, 'calendar.read')`;
+
+				const teamUncSnap = await health.observe({
+					scopeId: goalId,
+					supervisor: () => supervisor.snapshot(),
+					probe: () =>
+						probePostgresHealth({
+							db,
+							scope: "team",
+							direct: team.primaryExec,
+							source: team.sourceExec,
+							peer: freshPeerExec,
+							mandateId: "team-researcher",
+						}),
+				});
+				expect(
+					teamUncSnap.activeFindings.some(
+						(f) => f.condition === "uncertain_operation",
+					),
+				).toBe(true);
+				await team.billing.reconcile(freshPeerExec, teamOpId, {
+					resource: "tokens",
+					actual: 40,
+				});
+				expect(
+					(
+						await health.observe({
+							scopeId: goalId,
+							supervisor: () => supervisor.snapshot(),
+							probe: () =>
+								probePostgresHealth({
+									db,
+									scope: "team",
+									direct: team.primaryExec,
+									source: team.sourceExec,
+									peer: freshPeerExec,
+									mandateId: "team-researcher",
+									baselineModelSpend: 40,
+								}),
+						})
+					).overallStatus,
+				).toBe("healthy_idle");
+
+				// --- 6. Team depleted_budget (exhaust teammate's 100-token agent_limit via branch effect) ---
+				const teamSpendOp = `team-spend-${crypto.randomUUID()}`;
+				await team.billing.reserve(freshPeerExec, {
+					operationId: teamSpendOp,
+					resource: "tokens",
+					maximum: 60,
+				});
+				await team.billing.start(freshPeerExec, teamSpendOp);
+				await team.billing.settle(freshPeerExec, teamSpendOp, {
+					resource: "tokens",
+					actual: 60,
+				});
+				await db`insert into commitment_effect(operation_id, task, revision, capability)
+					values(${teamSpendOp}, ${activeBranch.id}::uuid, 1, 'calendar.read')`;
+
+				const teamBudgetSnap = await health.observe({
+					scopeId: goalId,
+					supervisor: () => supervisor.snapshot(),
+					probe: () =>
+						probePostgresHealth({
+							db,
+							scope: "team",
+							direct: team.primaryExec,
+							source: team.sourceExec,
+							peer: freshPeerExec,
+							mandateId: "team-researcher",
+							baselineModelSpend: 100,
+						}),
+				});
+				expect(
+					teamBudgetSnap.activeFindings.some(
+						(f) =>
+							f.condition === "depleted_budget" &&
+							f.agentId === team.teammateAgentId,
+					),
+				).toBe(true);
+
+				// Raise teammate limit -> recovers to healthy_idle
+				await db`update agent_limit set ceiling=500 where agent_id=${team.teammateAgentId}::uuid and resource='tokens'`;
+				const afterTeamBudgetRecover = await health.observe({
+					scopeId: goalId,
+					supervisor: () => supervisor.snapshot(),
+					probe: () =>
+						probePostgresHealth({
+							db,
+							scope: "team",
+							direct: team.primaryExec,
+							source: team.sourceExec,
+							peer: freshPeerExec,
+							mandateId: "team-researcher",
+							baselineModelSpend: 100,
+						}),
+				});
+				expect(afterTeamBudgetRecover.overallStatus).toBe("healthy_idle");
+				expect(afterTeamBudgetRecover.elapsedIdle.status).toBe("pending");
+			} finally {
+				await supervisor.stop();
+				await db.close();
+				await admin`drop database if exists ${admin(database)} with (force)`.simple();
+			}
+		}, 30_000);
+	},
+);
