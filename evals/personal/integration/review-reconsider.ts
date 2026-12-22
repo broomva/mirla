@@ -5,7 +5,12 @@ import { envelope } from "../../../packages/commitments/events";
 import { digest } from "../../../packages/sandbox";
 import { prepareOutreach } from "./agent-outreach";
 import { withPickup } from "./discovery-fixture";
-import { applyReview, signReview, validReview } from "./review-event";
+import {
+	applyReview,
+	matchesReviewSnapshot,
+	signReview,
+	validReview,
+} from "./review-event";
 import {
 	matchesDiscoveryOutcome,
 	pickupSupervisor,
@@ -31,9 +36,34 @@ export function runReviewReconsideration(
 	trial: ReviewTrial,
 	plannerModule?: string,
 ) {
+	return runSequence(trial, plannerModule, trial === "earlier" ? 90 : 30, 2);
+}
+export type SuccessiveTrial =
+	| "urgent"
+	| "early"
+	| "restart"
+	| "lateRevoke"
+	| "lateCancel"
+	| "attention"
+	| "budget"
+	| "failure";
+export function runSuccessiveReviews(
+	trial: SuccessiveTrial,
+	plannerModule?: string,
+) {
+	return runSequence(trial, plannerModule, trial === "early" ? 30 : 90, 3);
+}
+
+function runSequence(
+	trial: ReviewTrial | SuccessiveTrial,
+	plannerModule: string | undefined,
+	start: 30 | 90,
+	turns: 2 | 3,
+) {
 	if (plannerModule !== undefined && !isAbsolute(plannerModule))
 		throw Error("Absolute local planner path required");
-	const limit = trial === "budget" ? 1 : 2;
+	const successive = turns === 3;
+	const limit = turns - Number(trial === "budget");
 	return withPickup(true, true, limit, async (db, source, reopen) => {
 		const [{ database }] = await db`select current_database() as database`;
 		const { key, direct, link } = await prepareOutreach(
@@ -57,7 +87,7 @@ export function runReviewReconsideration(
 			minutes:
 				trial === "removed"
 					? null
-					: trial === "earlier"
+					: start === 90
 						? 30
 						: trial === "equal"
 							? 60
@@ -68,10 +98,15 @@ export function runReviewReconsideration(
 			...change,
 			signature: signReview(source, ownerKey, change),
 		};
+		const last = { base, minutes: start, version: 3 };
+		const next = successive
+			? { ...last, signature: signReview(source, ownerKey, last) }
+			: undefined;
+		const updates = next ? [update, next] : [update];
 		if (trial === "forged") update.minutes = 91;
 		await db`create table supervisor_inference_log(mandate_id text,kind text,operation_id text primary key,pid int,proposal text,seen int,seen_version int,allowed boolean,answer jsonb)`;
 		await db`create table outreach_review(person text primary key,minutes int,version int,base text,signature text,expires timestamptz)`;
-		await db`insert into outreach_review values('other',7,1,${base},'unchanged',clock_timestamp()+interval '60 minutes'),(${source.personId},${trial === "earlier" ? 90 : 30},1,${base},null,clock_timestamp()+interval '60 minutes')`;
+		await db`insert into outreach_review values('other',7,1,${base},'unchanged',clock_timestamp()+interval '60 minutes'),(${source.personId},${start},1,${base},null,clock_timestamp()+interval '60 minutes')`;
 		const { supervisor, pids } = pickupSupervisor({
 			mode: "discovery",
 			mandateId: "pickup",
@@ -85,6 +120,7 @@ export function runReviewReconsideration(
 				plannerModule,
 				reviewEvent: {
 					key: ownerKey,
+					next,
 					update,
 					expire: trial === "expired",
 					duringFresh:
@@ -124,7 +160,9 @@ export function runReviewReconsideration(
 			const intake = await receive();
 			assert.equal(
 				intake.status,
-				version === 3 && trial === "restart" ? "child_lost" : "accepted",
+				version === turns + 1 && trial === "restart"
+					? "child_lost"
+					: "accepted",
 			);
 			if (intake.status === "accepted") assert.equal(intake.wakes.length, 1);
 			return { id, receive };
@@ -132,47 +170,70 @@ export function runReviewReconsideration(
 		try {
 			await supervisor.start();
 			assert.equal((await settle(1)).mandates.pickup.lastStatus, "idle");
+			// A valid future update cannot skip the intervening owner version.
+			if (next)
+				assert.equal(
+					await applyReview(db, source, ownerKey, next, body),
+					false,
+				);
 			const first = await publish(body, 2);
 			const initial = (await settle(2)).mandates.pickup;
 			if (trial === "missing")
 				await db`update outreach_review set signature=null where person=${source.personId}`;
 			// Bounded host bridge. Reopen the authenticated owner change only after
 			// settlement. The existing supervisor alone dispatches each source wake.
-			const [live] =
-				await db`select base,minutes,version,signature from outreach_review where person=${source.personId} and expires>clock_timestamp()`;
-			const verified =
-				!!live &&
-				live.base === base &&
-				live.version === 2 &&
-				validReview(source, ownerKey, live);
-			const [ready] =
-				await db`select s.body from worker_discovery w join billing_usage u on u.operation_id=w.operation
+			const publications = [first];
+			const gates = [initial.lastStatus];
+			let final = initial;
+			let verified = false;
+			for (const event of updates) {
+				const previous = publications.at(-1) ?? first;
+				const [live] =
+					await db`select base,minutes,version,signature from outreach_review where person=${source.personId} and expires>clock_timestamp()`;
+				verified =
+					!!live &&
+					live.base === base &&
+					live.version === event.version &&
+					live.signature === event.signature &&
+					validReview(source, ownerKey, live);
+				if (!verified || live.minutes === null || final.state !== "idle") break;
+				const [ready] =
+					await db`select s.body from worker_discovery w join billing_usage u on u.operation_id=w.operation
 join snapshot s on s.revision=w.revision join supervisor_inference_log l on l.operation_id=w.operation
-where w.version=2 and w.revision=${base} and w.state in ('done','withheld') and l.answer is not null and l.seen_version=1
+where w.version=${event.version} and w.revision=${previous.id} and w.state in ('done','withheld') and l.answer is not null and l.seen_version=${event.version - 1}
 and u.state='settled' and u.held=0 and u.spent=1 and not u.invalid
 and not exists(select from billing_cancellations) and not exists(select from worker_owner_decision)
 and not exists(select from delivery_discovery_receipt)`;
-			let second: typeof first | undefined;
-			if (
-				verified &&
-				live.minutes !== null &&
-				ready?.body === body &&
-				initial.state === "idle"
-			) {
-				second = await publish(
-					JSON.stringify({
-						...JSON.parse(ready.body),
-						reviewSignature: live.signature,
-					}),
-					3,
+				if (
+					!ready ||
+					digest(ready.body) !== previous.id ||
+					(event.version === 2
+						? ready.body !== body
+						: !matchesReviewSnapshot(ready.body, update))
+				)
+					break;
+				assert.equal(
+					await applyReview(db, source, ownerKey, event, body),
+					false,
 				);
+				const version = event.version + 1;
+				publications.push(
+					await publish(
+						JSON.stringify({ ...facts, reviewSignature: live.signature }),
+						version,
+					),
+				);
+				final = (await settle(version)).mandates.pickup;
+				gates.push(final.lastStatus);
 			}
-			const final = second ? (await settle(3)).mandates.pickup : initial;
+			const latest = publications.at(-1) ?? first;
 			const [before] =
 				await db`select (select count(*)::int from supervisor_inference_log) as calls,(select count(*)::int from delivery_discovery_receipt) as notices`;
 			const duplicate = await applyReview(db, source, ownerKey, update, body);
 			assert.equal(duplicate, false);
-			const replay = await (second ?? first).receive();
+			const replay = await latest.receive();
+			if (next && latest !== first)
+				assert.equal((await first.receive()).wakes.length, 0);
 			assert.equal(replay.wakes.length, 0);
 			await supervisor.stop();
 			const audit = await reopen();
@@ -224,15 +285,19 @@ where w.agent_id=${source.agentId} order by w.version`;
 			const authenticated =
 				!!review &&
 				review.base === base &&
-				review.version === 2 &&
+				updates.some(
+					(event) =>
+						event.version === review.version &&
+						event.signature === review.signature,
+				) &&
 				validReview(source, ownerKey, review);
 			assert.equal(authenticated, verified);
 			// A rejected update leaves the original preference in force.
 			const current =
-				review?.version === 1 && !second
+				review?.version === 1 && publications.length === 1
 					? rows[0]
-					: second && authenticated
-						? rows[1]
+					: publications.length === turns && authenticated
+						? rows[turns - 1]
 						: undefined;
 			if (counts.requests) {
 				assert(current);
@@ -246,12 +311,14 @@ where w.agent_id=${source.agentId} order by w.version`;
 					"The North branch closed. Where should the hold move?",
 				);
 			}
-			assert(counts.calls <= 2 && receipts.length <= 1 && counts.requests <= 1);
+			assert(
+				counts.calls <= turns && receipts.length <= 1 && counts.requests <= 1,
+			);
 			for (const receipt of receipts) {
 				const row = current;
 				assert(
 					row &&
-						row.revision === (second?.id ?? base) &&
+						row.revision === latest.id &&
 						row.state === "done" &&
 						row.proposal === "ask" &&
 						review.active,
@@ -271,7 +338,7 @@ where w.agent_id=${source.agentId} order by w.version`;
 				assert.equal(receipt.suggestion_person, source.personId);
 			}
 			const [budgetProof] =
-				second && final.lastStatus === "budget"
+				publications.length === turns && final.lastStatus === "budget"
 					? await audit`select w.batch from worker_discovery w
 join personal_batch b on b.id=w.batch and b.claimed
 join personal_evidence e on e.batch=b.id and e.subscription=b.subscription and e.version=w.version
@@ -279,8 +346,8 @@ join personal_change c on c.event_id=w.revision and c.version=w.version and c.re
 and c.grant_revision=${source.grantRevision} and c.person_id=${source.personId}
 and c.workspace_id=${source.workspaceId} and c.goal_id=${source.goalId}
 join billing_balances a on a.kind='person' and a.owner_id=c.person_id and a.resource='tokens'
-where w.version=3 and w.revision=${second.id} and w.state='ready' and w.operation is null and w.agent_id=${source.agentId}
-and a.ceiling=1 and a.available=0 and a.spent=1 and a.reserved=0`
+where w.version=${turns + 1} and w.revision=${latest.id} and w.state='ready' and w.operation is null and w.agent_id=${source.agentId}
+and a.ceiling=${limit} and a.available=0 and a.spent=${limit} and a.reserved=0`
 					: [];
 			const joined =
 				rows.length === counts.calls &&
@@ -290,13 +357,15 @@ and a.ceiling=1 and a.available=0 and a.spent=1 and a.reserved=0`
 					(row, i) =>
 						row.version === i + 2 &&
 						row.seen_version === i + 1 &&
-						row.seen ===
-							(i ? review?.minutes : trial === "earlier" ? 90 : 30) &&
-						row.revision === (i ? second?.id : base) &&
+						row.seen === (i ? updates[i - 1]?.minutes : start) &&
+						row.revision === publications[i]?.id &&
 						digest(row.body) === row.revision &&
+						(i === 0 ||
+							(validReview(source, ownerKey, updates[i - 1]) &&
+								matchesReviewSnapshot(row.body, updates[i - 1]))) &&
 						row.operation === `discovery/${row.batch}` &&
 						!row.invalid &&
-						row.pid === (i ? pids.at(-1) : pids[0]),
+						row.pid === (i === turns - 1 ? pids.at(-1) : pids[0]),
 				);
 			const known =
 				joined &&
@@ -319,9 +388,10 @@ and a.ceiling=1 and a.available=0 and a.spent=1 and a.reserved=0`
 				evidence:
 					known &&
 					authenticated &&
-					(!second || rows.length === 2 || !!budgetProof) &&
+					(!successive || publications.length === turns) &&
+					(rows.length === publications.length || !!budgetProof) &&
 					rows.every((row, i) => {
-						const gate = i === 0 ? initial.lastStatus : final.lastStatus;
+						const gate = gates[i];
 						const request = row === current && counts.requests === 1;
 						const receipt = row === current && receipts.length === 1;
 						if (gate === "limited")
@@ -351,7 +421,9 @@ and a.ceiling=1 and a.available=0 and a.spent=1 and a.reserved=0`
 				review: review?.minutes,
 				active: review?.active,
 				replay: replay.status,
-				projected: !!second,
+				projected: publications.length > 1,
+				gates,
+				reviewVersion: review?.version,
 				budgetBlocked: !!budgetProof,
 				noticeVersion: receipts[0]?.version ?? null,
 			};
