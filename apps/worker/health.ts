@@ -527,6 +527,80 @@ export function composeSupervisorEvents(
 	};
 }
 
+// A supplied status cannot override contradictory measurements.
+function assessShortIdle(
+	receipt: ShortHealthIdleReceipt,
+): ShortHealthIdleReceipt {
+	const missing = new Set<string>();
+	const failures = new Set<string>();
+	for (const code of [
+		"short_idle_supervisor_unavailable",
+		"short_idle_invalid_counters",
+	]) {
+		if (
+			Array.isArray(receipt.missingProofs) &&
+			receipt.missingProofs.includes(code)
+		)
+			missing.add(code);
+	}
+	if (
+		!Array.isArray(receipt.missingProofs) ||
+		!Array.isArray(receipt.failureReasons)
+	)
+		missing.add("short_idle_missing_evidence");
+	if (receipt.status === "failed" || receipt.failureReasons?.length)
+		failures.add("short_idle_reported_failure");
+	if (
+		(receipt.status !== "passed" && receipt.status !== "failed") ||
+		receipt.evidenceState !== "present" ||
+		receipt.missingProofs?.length
+	)
+		missing.add("short_idle_missing_evidence");
+	if (
+		!Number.isSafeInteger(receipt.durationMs) ||
+		receipt.durationMs < 50 ||
+		receipt.durationMs > 10000
+	)
+		missing.add("short_idle_invalid_duration");
+	function check(value: number | null | undefined, reason: string) {
+		if (value == null || !Number.isSafeInteger(value) || value < 0)
+			missing.add("short_idle_invalid_counters");
+		else if (value > 0) failures.add(reason);
+	}
+	check(receipt.modelSpendDelta, "short_idle_model_spend_nonzero");
+	check(
+		receipt.unsolicitedNoticesDelta,
+		"short_idle_unsolicited_notices_nonzero",
+	);
+	check(receipt.restartsDelta, "short_idle_restarts_nonzero");
+	check(receipt.dbWritesDelta, "short_idle_db_writes_nonzero");
+	const sample = receipt.supervisorIdle;
+	if (
+		typeof sample?.busyLoop !== "boolean" ||
+		(sample.window !== undefined && sample.window !== "short")
+	)
+		missing.add("short_idle_supervisor_unavailable");
+	if (sample?.busyLoop === true) failures.add("short_idle_busy_loop");
+	check(sample?.cyclesDelta, "short_idle_cycles_nonzero");
+	check(sample?.dispatchesDelta, "short_idle_dispatches_nonzero");
+	for (const key of [
+		"spawnsDelta",
+		"wakesDelta",
+		"timerWakesDelta",
+		"restartsDelta",
+	] as const) {
+		if (sample && Object.hasOwn(sample, key))
+			check(sample[key], "short_idle_supervisor_activity");
+	}
+	return {
+		...receipt,
+		status: failures.size ? "failed" : missing.size ? "pending" : "passed",
+		evidenceState: missing.size ? "missing" : "present",
+		missingProofs: [...missing],
+		failureReasons: [...failures],
+	};
+}
+
 function pendingShortIdle(
 	scopeId: string,
 	scope: OperationalHealthScope,
@@ -737,7 +811,10 @@ export function createOperationalHealthObserver(
 	const priorBlocks = new Map<string, BlockedWorkObservation>();
 	function processHook(mandateId: string) {
 		const generation = Symbol();
+		let exited = false;
 		return (signal: ProcessSignalInput) => {
+			if (exited) return;
+			if (signal.phase === "exit") exited = true;
 			if (!generations.has(mandateId) && generations.size >= maxEvents) return;
 			if (signal.phase === "startup") generations.set(mandateId, generation);
 			if (generations.get(mandateId) === generation)
@@ -846,37 +923,10 @@ export function createOperationalHealthObserver(
 			(dbWritesDelta !== null && dbWritesDelta < 0)
 		)
 			missingProofs.push("short_idle_invalid_counters");
-		if (supervisorIdle.busyLoop) failureReasons.push("short_idle_busy_loop");
-		if (supervisorIdle.cyclesDelta > 0)
-			failureReasons.push("short_idle_cycles_nonzero");
-		if (supervisorIdle.dispatchesDelta > 0)
-			failureReasons.push("short_idle_dispatches_nonzero");
-		if (modelSpendDelta > 0)
-			failureReasons.push("short_idle_model_spend_nonzero");
-		if (unsolicitedNoticesDelta !== null && unsolicitedNoticesDelta > 0)
-			failureReasons.push("short_idle_unsolicited_notices_nonzero");
-		if (restartsDelta > 0) failureReasons.push("short_idle_restarts_nonzero");
-		if (dbWritesDelta !== null && dbWritesDelta > 0)
-			failureReasons.push("short_idle_db_writes_nonzero");
-		if (
-			modelSpendDelta < 0 ||
-			(unsolicitedNoticesDelta !== null && unsolicitedNoticesDelta < 0) ||
-			restartsDelta < 0
-		)
-			missingProofs.push("short_idle_counter_regression");
-
-		const status: ShortHealthIdleReceipt["status"] =
-			failureReasons.length > 0
-				? "failed"
-				: missingProofs.length > 0
-					? "pending"
-					: "passed";
-
-		return {
+		return assessShortIdle({
 			horizon: "short",
 			scopeId: input.scopeId,
 			scope,
-			status,
 			observedAt: clock().getTime(),
 			durationMs,
 			supervisorIdle,
@@ -884,10 +934,11 @@ export function createOperationalHealthObserver(
 			unsolicitedNoticesDelta,
 			restartsDelta,
 			dbWritesDelta,
-			evidenceState: missingProofs.length > 0 ? "missing" : "present",
+			status: missingProofs.length ? "pending" : "passed",
+			evidenceState: missingProofs.length ? "missing" : "present",
 			missingProofs,
 			failureReasons,
-		};
+		});
 	}
 
 	function conditionKey(
@@ -1241,7 +1292,6 @@ export function createOperationalHealthObserver(
 							reason: `Source ${source.sourceId} connectivity or grant state missing`,
 						});
 						pendingProofs.push(`source_state_missing:${source.sourceId}`);
-						missingConditions.add("disconnected_source");
 					}
 					const disconnected =
 						source.connected === false || source.grantActive === false;
@@ -1405,7 +1455,6 @@ export function createOperationalHealthObserver(
 							reason: "Authority verification result missing",
 						});
 						pendingProofs.push(`authority_missing:${auth.entityKey}`);
-						missingConditions.add("expired_authority");
 					}
 					if (auth.valid === false || expiredByClock) {
 						const detail = sanitizeDetail(
@@ -1421,7 +1470,7 @@ export function createOperationalHealthObserver(
 							mandateId: auth.mandateId,
 							goalId: auth.goalId,
 							agentId: auth.agentId,
-							evidenceState: freshness === "stale" ? "stale" : "present",
+							evidenceState: freshness === "fresh" ? "present" : freshness,
 							ageMs,
 							detail,
 							recovery: recoveryFor("expired_authority"),
@@ -1434,7 +1483,7 @@ export function createOperationalHealthObserver(
 							condition: "expired_authority",
 							sinceAt: auth.expiresAt ?? auth.observedAt,
 							ageMs,
-							evidenceState: freshness === "stale" ? "stale" : "present",
+							evidenceState: freshness === "fresh" ? "present" : freshness,
 							detail,
 						});
 					} else if (freshness === "stale") {
@@ -1484,7 +1533,6 @@ export function createOperationalHealthObserver(
 						pendingProofs.push(
 							`approval_timestamp_missing:${approval.entityKey}`,
 						);
-						missingConditions.add("overdue_approval");
 					}
 					const expired =
 						approval.expiresAt !== undefined &&
@@ -1629,7 +1677,7 @@ export function createOperationalHealthObserver(
 					) {
 						evidenceGaps.push({
 							surface: "budget",
-							entityKey: budget.entityKey,
+							entityKey: `${budget.entityKey}:${budget.resource}`,
 							state: "missing",
 							ageMs,
 							reason: "Missing or invalid budget evidence",
@@ -1648,7 +1696,7 @@ export function createOperationalHealthObserver(
 							entityKey: `${budget.entityKey}:${budget.resource}`,
 							goalId: budget.goalId,
 							agentId: budget.agentId,
-							evidenceState: freshness === "stale" ? "stale" : "present",
+							evidenceState: freshness === "fresh" ? "present" : freshness,
 							ageMs,
 							detail,
 							recovery: recoveryFor("depleted_budget"),
@@ -1660,7 +1708,7 @@ export function createOperationalHealthObserver(
 							condition: "depleted_budget",
 							sinceAt: budget.observedAt,
 							ageMs,
-							evidenceState: freshness === "stale" ? "stale" : "present",
+							evidenceState: freshness === "fresh" ? "present" : freshness,
 							detail,
 						});
 					} else if (freshness === "stale") {
@@ -1764,7 +1812,14 @@ export function createOperationalHealthObserver(
 					return "process";
 			}
 		}
-		const incomplete = evidenceGaps.length > 0;
+		const surfaces = {
+			disconnected_source: "source",
+			expired_authority: "authority",
+			overdue_approval: "approval",
+			uncertain_operation: "uncertain_operation",
+			depleted_budget: "budget",
+			lost_worker: "process",
+		} as const;
 
 		for (const [key, existing] of [...activeFindings.entries()]) {
 			if (existing.scopeId !== input.scopeId) continue;
@@ -1780,7 +1835,25 @@ export function createOperationalHealthObserver(
 				});
 				pendingProofs.push(`missing_entity:${missing}:${existing.entityKey}`);
 			}
-			if (missingConditions.has(existing.condition) || incomplete || missing) {
+			const supervisorFinding =
+				key ===
+				conditionKey(
+					input.scopeId,
+					existing.condition,
+					existing.entityKey,
+					true,
+				);
+			const surface = supervisorFinding
+				? "process"
+				: surfaces[existing.condition];
+			const incomplete =
+				missingConditions.has(
+					supervisorFinding ? "lost_worker" : existing.condition,
+				) ||
+				evidenceGaps.some(
+					(g) => g.surface === surface && g.entityKey === existing.entityKey,
+				);
+			if (incomplete || missing) {
 				existing.evidenceState = "missing";
 				const block = priorBlocks.get(key);
 				if (block)
@@ -1913,7 +1986,7 @@ export function createOperationalHealthObserver(
 				reason: "Short idle receipt scope, horizon or timestamp invalid",
 			});
 		const shortIdle = validIdle
-			? receipt
+			? assessShortIdle(receipt)
 			: pendingShortIdle(
 					input.scopeId,
 					scope,
@@ -1926,7 +1999,15 @@ export function createOperationalHealthObserver(
 			"elapsed_24h_observation_not_executed",
 		);
 
-		if (shortIdle.status === "pending") {
+		if (validIdle && shortIdle.missingProofs.length)
+			evidenceGaps.push({
+				surface: "short_idle",
+				entityKey: input.scopeId,
+				state: "missing",
+				ageMs: null,
+				reason: "Incomplete short idle measurements",
+			});
+		if (shortIdle.missingProofs.length) {
 			for (const proof of shortIdle.missingProofs) {
 				if (!pendingProofs.includes(proof)) pendingProofs.push(proof);
 			}
@@ -1936,16 +2017,6 @@ export function createOperationalHealthObserver(
 				if (!pendingProofs.includes(proof)) pendingProofs.push(proof);
 			}
 		}
-
-		const hasMissingEvidence = evidenceGaps.some(
-			(gap) => gap.state === "missing",
-		);
-		const hasStaleEvidence = evidenceGaps.some((gap) => gap.state === "stale");
-		const evidenceState: EvidenceState = hasMissingEvidence
-			? "missing"
-			: hasStaleEvidence
-				? "stale"
-				: "present";
 
 		const hasCritical =
 			candidates.some((f) => f.severity === "critical") ||
@@ -1975,6 +2046,40 @@ export function createOperationalHealthObserver(
 			probeData?.unsolicitedNotices,
 			shortIdle.unsolicitedNoticesDelta,
 		);
+		if (
+			!anyRunning &&
+			(zeroIdleModelSpend === null || noUnsolicitedNotices === null)
+		) {
+			const counters = classifyFreshness(
+				probeData?.observedAt ?? null,
+				nowMs,
+				dependencyFreshnessMs,
+			);
+			const staleCounters =
+				counters.freshness === "stale" &&
+				probeData?.idleModelSpend != null &&
+				probeData.unsolicitedNotices != null;
+			evidenceGaps.push({
+				surface: "short_idle",
+				entityKey: input.scopeId,
+				state: staleCounters ? "stale" : "missing",
+				ageMs: staleCounters ? counters.ageMs : null,
+				reason: "Idle spend or notice evidence unavailable",
+			});
+			if (zeroIdleModelSpend === null) pendingProofs.push("idle_spend_unknown");
+			if (noUnsolicitedNotices === null)
+				pendingProofs.push("idle_notices_unknown");
+		}
+		const hasMissingEvidence = evidenceGaps.some(
+			(gap) => gap.state === "missing",
+		);
+		const hasStaleEvidence = evidenceGaps.some((gap) => gap.state === "stale");
+		const evidenceState: EvidenceState = hasMissingEvidence
+			? "missing"
+			: hasStaleEvidence
+				? "stale"
+				: "present";
+
 		let overallStatus: OverallHealthStatus;
 		if (
 			zeroIdleModelSpend === false ||

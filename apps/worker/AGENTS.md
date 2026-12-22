@@ -176,3 +176,9 @@ A partial inventory still reports known faults. A team approval has an expiry bu
 Use the same goal identifier for `measureShortIdle({ scopeId, ... })` and `observe`. Check that the supervisor has idle mandates at both ends of the sample. A stale sample can report a fault but cannot prove recovery. Check source versions against active subscription cursors by resource and grant revision.
 
 Only a child process signal establishes liveness. Intake and dispatch events cannot revive a worker after exit. A started billing operation has no recorded start time, so keep its age unknown and reconcile before retrying. Missing delivery tables leave the corresponding idle notice count unknown.
+
+The observer checks supplied short idle measurements again. Positive writes, restarts, spend or notices fail even when a receipt claims success. Missing or invalid counters leave proof pending.
+
+An idle status requires evidence of both spend and notices. A complete approval inventory can clear a finalized request while another request lacks an age. A buffered response after process exit cannot restore liveness.
+
+Billing rows do not date the start of a hold. Discovery’s last inspection can change during recovery. Both leave the original hold age unknown.

@@ -143,7 +143,11 @@ export async function spawnSupervisorChild(
 
 	const reader = createInterface({ input: Readable.from(child.stdout) });
 	const lines = reader[Symbol.asyncIterator]();
+	// Buffered replies can drain after the child exit callback.
+	let exitReported = false;
 	function report(phase: ProcessSignalInput["phase"]) {
+		if (exitReported) return;
+		if (phase === "exit") exitReported = true;
 		try {
 			void Promise.resolve(
 				options.onProcessSignal?.({

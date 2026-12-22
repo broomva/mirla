@@ -640,7 +640,7 @@ export async function probePostgresHealth(
 				resource: String(row.resource),
 				held: Number(row.held ?? 0),
 				// billing_usage stores no start time. A read cannot establish a recent start.
-				observedAt: row.state === "started" ? null : hostNowMs,
+				observedAt: null,
 				detail:
 					row.invalid === true
 						? `Invalid billing usage on ${row.operation_id}`
@@ -670,7 +670,8 @@ export async function probePostgresHealth(
 						goalId: config.direct.goalId,
 						agentId: row.agent_id ? String(row.agent_id) : undefined,
 						state: "pending",
-						observedAt: hostNowMs,
+						// checked_at changes on inspection and cannot date the original hold.
+						observedAt: null,
 						detail: `Discovery batch ${row.batch_id} pending reconciliation`,
 					});
 				}

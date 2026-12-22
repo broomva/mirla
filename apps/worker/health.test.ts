@@ -665,6 +665,37 @@ describe("Operational health — service-free contracts and red/green controls",
 				expect(snap.invariants.zeroIdleModelSpend).toBeNull();
 			}
 			expect(shortGreen.unsolicitedNoticesDelta).toBe(0);
+			if (!shortGreen.supervisorIdle) throw Error("Missing idle measurement");
+			for (const [status, patch] of [
+				["failed", { dbWritesDelta: 1 }],
+				["failed", { restartsDelta: 1 }],
+				["failed", { failureReasons: ["reported"] }],
+				["failed", { modelSpendDelta: 2, dbWritesDelta: null }],
+				[
+					"failed",
+					{ supervisorIdle: { ...shortGreen.supervisorIdle, busyLoop: true } },
+				],
+				["pending", { dbWritesDelta: null }],
+				["pending", { modelSpendDelta: -1 }],
+				["pending", { unsolicitedNoticesDelta: NaN }],
+				["pending", { missingProofs: ["missing"] }],
+				["pending", { supervisorIdle: null }],
+			] as const) {
+				const checked = await health.observe({
+					scopeId: "solo-horizons",
+					supervisor: () => supervisor.snapshot(),
+					probe: {
+						...makeHealthyProbe(Date.now()),
+						idleModelSpend: null,
+						unsolicitedNotices: null,
+					},
+					shortIdle: { ...shortGreen, ...patch },
+				});
+				expect(checked.shortIdle.status).toBe(status);
+				expect(checked.invariants.zeroIdleModelSpend).not.toBe(true);
+				expect(checked.overallStatus).not.toBe("healthy_idle");
+				expect(checked.elapsedIdle.status).toBe("pending");
+			}
 			expect(shortGreen.restartsDelta).toBe(0);
 
 			// Short pass MUST NOT promote elapsed idle from pending
@@ -1454,6 +1485,10 @@ describe.skipIf(!socket)(
 				);
 				if (!uncFinding) throw Error("Expected uncertain_operation finding");
 				expect(uncFinding.recovery.code).toBe("reconcile_receipt_before_retry");
+				expect(uncFinding.ageMs).toBeNull();
+				expect(
+					uncertainSnap.blockedWork.find((b) => b.entityKey === opId)?.sinceAt,
+				).toBeNull();
 
 				// Reconcile after independent receipt check -> recovers
 				await billing.reconcile(direct, opId, {
@@ -2230,6 +2265,7 @@ function probePostgresHealth(config: Parameters<typeof rawProbe>[0]) {
 	return rawProbe({
 		sourceConnected: true,
 		baselineNotices: 0,
+		baselineModelSpend: 0,
 		providerDependency: { status: "ok", observedAt: Date.now() },
 		...config,
 	});
@@ -2269,13 +2305,15 @@ test("incomplete observations preserve unresolved faults and discard diagnostics
 	for (const sample of [
 		{ ...probe, observedAt: now + 1 },
 		{ ...probe, observedAt: now - 90000 },
-		{ ...probe, budgets: [] },
+		{ ...probe, sources: null, budgets: [] },
 		{
 			...probe,
+			sources: null,
 			budgets: probe.budgets?.map((b) => ({ ...b, available: Number.NaN })),
 		},
 		{
 			...probe,
+			sources: null,
 			authorities: probe.authorities?.map((a) => ({ ...a, observedAt: null })),
 		},
 		() => {
@@ -2654,6 +2692,7 @@ test("session events cannot revive a child after its exit", async () => {
 	const signal = health.processHook("primary");
 	signal({ phase: "startup", pid: 7, alive: true, lastSeenAt: now });
 	signal({ phase: "exit", pid: 7, alive: false, lastSeenAt: now });
+	signal({ phase: "dispatch", pid: 7, alive: true, lastSeenAt: now });
 	for (const type of ["intake", "mandate_opened", "dispatch_done"] as const) {
 		health.onSupervisorEvent({ type, mandateId: "primary", at: now });
 		const snap = await health.observe(input);
@@ -2669,4 +2708,74 @@ test("session events cannot revive a child after its exit", async () => {
 		lastSeenAt: now,
 	});
 	expect((await health.observe(input)).overallStatus).toBe("healthy_idle");
+});
+
+test("idle requires evidence of both spend and notices", async () => {
+	const now = Date.now(),
+		base = makeHealthyProbe(now);
+	for (const patch of [
+		{ idleModelSpend: null },
+		{ unsolicitedNotices: null },
+	]) {
+		const snap = await observeLocalHealth(now)({ ...base, ...patch });
+		expect(snap.overallStatus).toBe("incomplete");
+		expect(snap.evidenceState).toBe("missing");
+	}
+});
+
+test("independent gaps leave only unresolved entities blocked", async () => {
+	const now = Date.now(),
+		base = makeHealthyProbe(now),
+		observe = observeLocalHealth(now);
+	const approvals = ["resolved", "unknown"].map((entityKey) => ({
+		entityKey,
+		pending: true,
+		requestedAt: now,
+		expiresAt: now,
+	}));
+	const before = await observe({
+		...base,
+		approvals,
+		sources: base.sources?.map((s) => ({ ...s, connected: false })),
+	});
+	expect(before.activeFindings).toHaveLength(3);
+	const after = await observe({
+		...base,
+		approvals: [{ entityKey: "unknown", pending: true, requestedAt: null }],
+		uncertainOperations: [
+			{ operationId: "started", observedAt: null, state: "started" },
+		],
+	});
+	expect(after.activeFindings.map((f) => f.entityKey).sort()).toEqual([
+		"started",
+		"unknown",
+	]);
+	expect(after.blockedWork.map((b) => b.entityKey).sort()).toEqual([
+		"started",
+		"unknown",
+	]);
+	expect((await observe(base)).overallStatus).toBe("healthy_idle");
+});
+
+test("undated authority and budget faults remain critical with missing evidence", async () => {
+	const now = Date.now(),
+		base = makeHealthyProbe(now);
+	const snap = await observeLocalHealth(now)({
+		...base,
+		authorities: [{ entityKey: "owner", valid: false, observedAt: null }],
+		budgets: base.budgets?.map((b) => ({
+			...b,
+			spent: b.ceiling,
+			available: 0,
+			observedAt: null,
+		})),
+	});
+	expect(snap.overallStatus).toBe("unhealthy");
+	for (const rows of [snap.activeFindings, snap.blockedWork]) {
+		expect(rows.map((row) => row.evidenceState)).toEqual([
+			"missing",
+			"missing",
+		]);
+		expect(rows.map((row) => row.ageMs)).toEqual([null, null]);
+	}
 });
