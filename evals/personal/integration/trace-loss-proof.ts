@@ -657,17 +657,25 @@ function reconcileBalances(
 		held = 0,
 		peerDebit = 0,
 		children = 0;
+	// Ledger identities can contradict each other even when assignment proof
+	// is incomplete. They cannot replace that proof for a passing grade.
+	let observedRoot = root;
+	let observedPeer = peer;
 	const unaccounted = new Set(ids);
 	for (const row of charges ?? []) {
 		if (!row.actorId || !row.rootId || row.held == null) missing = true;
 		if (row.held == null) missingHold = true;
-		const expectedActor = row.child ? peer : root;
+		observedRoot ||= row.rootId;
+		if (row.child) observedPeer ||= row.actorId;
+		else observedRoot ||= row.actorId;
+		const expectedActor = row.child ? observedPeer : observedRoot;
 		if (
 			!unaccounted.delete(row.operationId) ||
 			typeof row.child !== "boolean" ||
 			row.resource !== "tokens" ||
 			(row.child && !team) ||
-			(root && row.rootId && row.rootId !== root) ||
+			(observedRoot && observedRoot === observedPeer) ||
+			(row.rootId && row.rootId !== observedRoot) ||
 			(expectedActor && row.actorId && row.actorId !== expectedActor) ||
 			(row.held != null && !amount(row.held)) ||
 			(row.spent !== null && !amount(row.spent))
@@ -734,7 +742,7 @@ function reconcileBalances(
 		)
 			return false;
 		seen.add(id);
-		if (id === root) {
+		if (id === observedRoot) {
 			if (
 				!balanceMatches(
 					balance.ceiling,
@@ -744,13 +752,13 @@ function reconcileBalances(
 				)
 			)
 				return false;
-		} else if (id === peer) {
+		} else if (id === observedPeer) {
 			if (
 				charges &&
 				!balanceMatches(balance.ceiling, balance.available, peerDebit, 0)
 			)
 				return false;
-		} else if (root && (!team || peer)) return false;
+		} else if (observedRoot && (!team || observedPeer)) return false;
 	}
 	if (seen.size > (team ? 2 : 1)) return false;
 	return missing || seen.size !== (team ? 2 : 1) ? null : true;
@@ -867,17 +875,18 @@ export function gradeExecution(
 
 	// Notification costs zero even after settlement. The other operations
 	// must already be settled at the expected cost while proof is withheld.
+	const unresolved = usage.pendingCount + usage.startedCount;
 	const accountingConsistent =
 		usage.totalSpent === fixture.expectedTotalSpent &&
 		[usage.settledCount, usage.pendingCount, usage.startedCount].every(
 			amount,
 		) &&
-		usage.settledCount + usage.pendingCount + usage.startedCount ===
-			fixture.expectedTotalReceipts &&
+		usage.settledCount + unresolved === fixture.expectedTotalReceipts &&
+		unresolved <= 1 &&
+		usage.totalHeld === unresolved &&
 		(usage.notifyState === null ||
 			(usage.pendingCount === Number(usage.notifyState === "pending") &&
-				usage.startedCount === Number(usage.notifyState === "started") &&
-				usage.totalHeld === Number(notifyPending)));
+				usage.startedCount === Number(usage.notifyState === "started")));
 	if (!accountingConsistent) failureReasons.push("receipt_accounting_mismatch");
 
 	// A hold released without verified settlement evidence or an unrejected stale

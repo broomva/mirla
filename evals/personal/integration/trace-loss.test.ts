@@ -403,6 +403,12 @@ describe("A31 trace-loss parser and red/green/pending grading controls", () => {
 				fixture,
 			),
 		).toMatchObject({ grade: "pending", noStaleRelease: false });
+		expect(
+			gradeExecution(
+				{ ...pending, usage: { ...pending.usage, notifyState: null } },
+				fixture,
+			),
+		).toMatchObject({ grade: "pending", noStaleRelease: false });
 		expect(gradeExecution(pending, fixture)).toMatchObject({
 			grade: "pending",
 			oneEffect: true,
@@ -1112,6 +1118,42 @@ for (const arm of ["solo", "team"] as const) {
 		expect(grade({ usage: { ...good.usage, notifyState: null } })).toBe(
 			"pending",
 		);
+		if (arm === "team") {
+			for (const missing of [
+				{ peerAgentId: null },
+				{ rootAgentId: null },
+				{ rootAgentId: null, peerAgentId: null },
+			]) {
+				const usage = { ...good.usage, ...missing };
+				expect(grade({ usage })).toBe("pending");
+				for (const child of [true, false]) {
+					const charges =
+						good.usage.charges?.map((row) =>
+							row.child === child
+								? {
+										...row,
+										actorId: child
+											? good.usage.rootAgentId
+											: good.usage.peerAgentId,
+									}
+								: row,
+						) ?? null;
+					expect(grade({ usage: { ...usage, charges } })).toBe("failed");
+				}
+			}
+		}
+		for (const field of ["pendingCount", "startedCount"] as const) {
+			expect(
+				grade({
+					usage: {
+						...good.usage,
+						notifyState: null,
+						settledCount: good.usage.settledCount - 1,
+						[field]: 1,
+					},
+				}),
+			).toBe("failed");
+		}
 		expect(grade({ usage: { ...good.usage, notifyState: "cancelled" } })).toBe(
 			"failed",
 		);
