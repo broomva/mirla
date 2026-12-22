@@ -21,6 +21,7 @@ import {
 	assertCleanObservation,
 	buildBoundedObservation,
 	defaultIntegratedDayPlanner,
+	readDayDecision,
 } from "./integrated-day-planner";
 import type { IntegratedDayObservation } from "./integrated-day-types";
 import {
@@ -31,6 +32,53 @@ import {
 } from "./synthetic-day";
 
 describe("integrated-day planner boundary and observer verdict semantics", () => {
+	test("planner decisions require data fields and preserve complete proposals for semantic grading", () => {
+		const reason = "No evidence";
+		const summary = "Contradictory peer review";
+		const artifact = "Wrong venue";
+		const silent = { kind: "silent", reason } as const;
+		for (const proposal of [
+			silent,
+			{ kind: "peer_complete", reason, summary },
+			{ kind: "private_note", reason, note: "Wrong room" },
+			{
+				kind: "private_work",
+				reason,
+				artifact,
+				summary,
+				delegateToPeer: false,
+			},
+			{
+				kind: "deliver",
+				reason,
+				artifact,
+				changed: "Venue",
+				whyNow: "Soon",
+				nextDecision: "Confirm",
+			},
+		] as const) {
+			expect(readDayDecision({ ...proposal, extra: true })).toEqual(proposal);
+			for (const key of Object.keys(proposal)) {
+				for (const invalid of [undefined, null, "  ", 1, {}])
+					expect(() =>
+						readDayDecision({ ...proposal, [key]: invalid }),
+					).toThrow();
+			}
+		}
+		for (const invalid of [
+			Object.create(silent),
+			Object.assign([], silent),
+			{ ...silent, kind: "unsupported" },
+			{
+				...silent,
+				get reason() {
+					return reason;
+				},
+			},
+		])
+			expect(() => readDayDecision(invalid)).toThrow();
+	});
+
 	test("planner observation exposes only bounded current authorized facts without oracle, sealed canary, or future events", async () => {
 		const rootDir = mkdtempSync(join(tmpdir(), "mirla-intday-obs-"));
 		try {
