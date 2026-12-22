@@ -16,7 +16,11 @@ import {
 	type WorkerTracePayload,
 } from "../../../packages/observability";
 import { pickupDecision } from "./agent-owner";
-import { assertCleanObservation, loadPlanner } from "./integrated-day-planner";
+import {
+	assertCleanObservation,
+	loadPlanner,
+	readDayDecision,
+} from "./integrated-day-planner";
 import type { IntegratedDayObservation } from "./integrated-day-types";
 
 export type IntegratedDiscoveryChildConfig = {
@@ -265,12 +269,11 @@ async function runDiscoveryChild(config: IntegratedDiscoveryChildConfig) {
 						input.body,
 					) as IntegratedDayObservation;
 					assertCleanObservation(observation);
-					const plan = await planner(observation);
-					if (plan.kind === "private_note") {
-						if (typeof plan.note !== "string")
-							throw Error("Missing discovery note");
+					// Validate before attesting usage. A missing decision leaves the
+					// original operation pending, just as a thrown inference does.
+					const plan = readDayDecision(await planner(observation));
+					if (plan.kind === "private_note")
 						return { note: plan.note, actual: 1 };
-					}
 					if (plan.kind === "deliver") {
 						return {
 							note: plan.artifact,
@@ -279,9 +282,10 @@ async function runDiscoveryChild(config: IntegratedDiscoveryChildConfig) {
 							actual: 1,
 						};
 					}
-					if (plan.kind !== "silent")
-						throw Error("Unsupported discovery decision");
-					return { note: null, actual: 1 };
+					if (plan.kind === "silent") return { note: null, actual: 1 };
+					// A complete response for another phase has known usage but
+					// supplies neither a venue note nor deliberate silence.
+					return { actual: 1 };
 				},
 			},
 		},

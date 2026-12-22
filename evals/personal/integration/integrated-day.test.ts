@@ -944,33 +944,30 @@ export function decide(obs) {
 						arm: "solo",
 						plannerModule: empty,
 					});
-					// The assigned decision requires a nonblank artifact. Discovery
-					// has its own note protocol and does not block assigned turns.
-					const expected = field === "artifact" ? "pending" : "failed";
 					expect(
 						omitted.checks.find((c) => c.id === "private_work_reopened"),
 					).toMatchObject({
-						status: expected,
+						status: "pending",
 						detail: { privateCopiesIntact: false },
 					});
+					expect(omitted.accounting.spend.totalHeld).toBe(1);
+					expect(omitted.accounting.spend.totalCost).toBeNull();
+					expect(omitted.overall).toBe("pending");
 					if (field === "note") {
-						expect(
-							omitted.checks.find(
-								(c) => c.id === "signed_intake_and_supervisor_recovery",
-							)?.detail.discoveryStates,
-						).toEqual(["pending"]);
+						expect(omitted.discovery.outcome).toBe("unavailable");
+						expect(omitted.discovery.journalState).toBe("started");
 						expect(omitted.accounting.attemptedActions.discoveryCalls).toBe(1);
+						expect(omitted.accounting.acceptedEffects.destinationAccepted).toBe(
+							1,
+						);
 					} else {
 						expect(omitted.accounting.spend.unavailableDecision?.stage).toBe(
 							"private_work",
 						);
-						expect(omitted.accounting.spend.totalHeld).toBe(1);
-						expect(omitted.accounting.spend.totalCost).toBeNull();
 						expect(omitted.accounting.acceptedEffects.destinationAccepted).toBe(
 							0,
 						);
 					}
-					expect(omitted.overall).toBe(expected);
 				}
 				const badNote = join(dir, "bad-note.ts");
 				writeFileSync(
