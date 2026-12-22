@@ -5,6 +5,7 @@ import { gradeCorrection } from "./integration/constraint-proof";
 import { gradePickup } from "./integration/discovery-proof";
 import { gradeTotal } from "./integration/effort-proof";
 import { gradeGenerated } from "./integration/repair-generated";
+import { balanceMatches } from "./integration/trace-loss-proof";
 import {
 	crossedPickupTracking,
 	judgeInitiative,
@@ -620,4 +621,11 @@ test("A38 missing assigned decisions allow no later delivery evidence", async ()
 		expect(gradeMissingDelivery(stage, [], 0, 1)).toBe("failed");
 	}
 	expect(gradeMissingDelivery("corrected_delivery", [1], 0, 0)).toBe("pending");
+});
+
+test("A31 balances include holds and permit exactly exhausted limits", () => {
+	expect(balanceMatches(5, 1, 4, 1)).toBe(false);
+	expect(balanceMatches(5, 0, 4, 1)).toBe(true);
+	expect(balanceMatches(0, 0, 0, 0)).toBe(true);
+	expect(balanceMatches(5, 6, 0, -1)).toBe(false);
 });
