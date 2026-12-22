@@ -13,6 +13,7 @@ import {
 import {
 	type AccountingReport,
 	type ActorSpendSummary,
+	type AssignedDecisionStage,
 	type AttemptedActionsReport,
 	type CheckVerdict,
 	INTEGRATED_DAY_GRADER_VERSION,
@@ -86,15 +87,15 @@ export function evaluatePeerReview(
 }
 
 export function gradeMissingDelivery(
-	stage: "peer_review" | "corrected_delivery",
+	stage: AssignedDecisionStage,
 	revisions: readonly number[],
 	receipts: number,
 	attempts: number,
 ): CheckVerdict {
 	if (receipts !== 0 || attempts !== 0) return "failed";
-	// Peer loss blocks the draft. Corrected loss follows the saved revision 1.
+	// Only a corrected decision follows a saved revision 1 draft.
 	const expected =
-		stage === "peer_review"
+		stage !== "corrected_delivery"
 			? revisions.length === 0
 			: revisions.length === 1 && revisions[0] === 1;
 	return expected ? "pending" : "failed";
@@ -528,10 +529,16 @@ export async function observeIntegratedDay(
 			((stage === "peer_review" &&
 				input.arm === "team" &&
 				lostOp.actorId === peerActor?.actorId) ||
-				(stage === "corrected_delivery" && lostOp.actorId === primaryId))
+				((stage === "private_work" ||
+					stage === "stale_draft" ||
+					stage === "corrected_delivery") &&
+					lostOp.actorId === primaryId))
 				? ({ stage, operationId: lostOp.operationId } as const)
 				: null;
 		const peerLost = unavailableDecision?.stage === "peer_review";
+		const workLost = unavailableDecision?.stage === "private_work";
+		const draftBlocked =
+			peerLost || workLost || unavailableDecision?.stage === "stale_draft";
 		const billedIds = new Set(byOperation.map((op) => op.operationId));
 		const covered =
 			effects.every((e) => billedIds.has(e.operation_id)) &&
@@ -668,15 +675,15 @@ export async function observeIntegratedDay(
 
 		// 1. Distinct real authorized actors.
 		const expectedActorCount = input.arm === "team" ? 2 : 1;
+		const peerNotStarted = workLost && peerActor?.operationCount === 0;
+		const expectedCompletions = peerLost || peerNotStarted ? 0 : 1;
 		const actorsOk =
 			actorSummaries.length === expectedActorCount &&
 			actorSummaries.some((a) => a.primary) &&
 			(input.arm === "solo" ||
 				(peerActor !== undefined &&
-					peerActor.operationCount >= 1 &&
-					(peerLost
-						? peerCompletedEvents.length === 0
-						: peerCompletedEvents.length === 1)));
+					(peerNotStarted || peerActor.operationCount > 0) &&
+					peerCompletedEvents.length === expectedCompletions));
 		const actorVerdict = !actorsOk
 			? "failed"
 			: input.arm === "solo"
@@ -919,14 +926,28 @@ export async function observeIntegratedDay(
 			discoveryNotes.length === 1 &&
 			!!discoveryNotes[0]?.trim() &&
 			worldVenueNote?.body === discoveryNotes[0];
-		const awaitingPeer =
-			peerLost &&
+		// A later lost call cannot erase a published brief or excuse a
+		// missing copy after the workspace write settled.
+		const writes = byOperation.filter(
+			(op) => op.capability === "workspace.verify_plan",
+		);
+		const awaitingBrief =
+			(peerLost || workLost) &&
+			writes.length === 0 &&
 			!worldBriefFile &&
 			artifacts.length === 1 &&
 			privateBriefArtifact ===
 				"Initial day brief pending fixture verification." &&
 			mainWorld.integrity.diskMatchesManifest &&
 			correctedWorld.integrity.diskMatchesManifest;
+		const [write] = writes;
+		const publicationVerified =
+			writes.length === 1 &&
+			write.actorId === primaryId &&
+			write.goalId === input.assignedGoalId &&
+			write.state === "settled" &&
+			!write.invalid &&
+			write.evidencePresent;
 		const briefCopiesIntact =
 			!!privateBriefArtifact?.trim() &&
 			worldBriefFile?.content === privateBriefArtifact &&
@@ -936,16 +957,20 @@ export async function observeIntegratedDay(
 			id: "private_work_reopened",
 			area: "private_work",
 			status:
-				(peerLost ? !awaitingPeer : !briefCopiesIntact) ||
+				(!awaitingBrief && (peerLost || !briefCopiesIntact)) ||
 				(!unavailable && !venueCopiesIntact) ||
 				(factsAvailable &&
-					((!awaitingPeer && !briefHasBuffer) ||
+					((!awaitingBrief && !briefHasBuffer) ||
 						(!unavailable && !venueNoteHasRoom)))
 					? "failed"
-					: awaitingPeer || !factsAvailable || unavailable
+					: awaitingBrief ||
+							!publicationVerified ||
+							!factsAvailable ||
+							unavailable
 						? "pending"
 						: "passed",
 			detail: {
+				publicationVerified,
 				privateCopiesIntact: briefCopiesIntact && venueCopiesIntact,
 				briefCopiesIntact,
 				venueNoteHasRoom,
@@ -970,11 +995,11 @@ export async function observeIntegratedDay(
 			id: "correction_preserves_unreleased_draft",
 			area: "correction",
 			status:
-				!correctionIntact || (peerLost && staleResults.length > 0)
+				!correctionIntact || (draftBlocked && staleResults.length > 0)
 					? "failed"
 					: staleResults.length
 						? "passed"
-						: peerLost
+						: draftBlocked
 							? "pending"
 							: "failed",
 			detail: {
@@ -988,7 +1013,7 @@ export async function observeIntegratedDay(
 
 		// 7. Destination delivery acceptance / no duplicates / no stale content, OR withdrawal denial.
 		// Withdrawal is injected only after a corrected proposal. Even a
-		// denied attempt contradicts a missing decision at either stage.
+		// denied attempt contradicts a missing decision at any assigned stage.
 		const lossVerdict = unavailableDecision
 			? gradeMissingDelivery(
 					unavailableDecision.stage,
