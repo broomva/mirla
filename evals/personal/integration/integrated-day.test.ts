@@ -473,6 +473,55 @@ describe.skipIf(!process.env.MIRLA_TEST_SOCKET)(
 			}
 		}, 60_000);
 
+		test("complete decisions for other phases settle without discovery effects or silence credit", async () => {
+			const dir = mkdtempSync(join(tmpdir(), "mirla-intday-phase-"));
+			try {
+				for (const decision of [
+					{
+						kind: "private_work",
+						artifact: "Draft",
+						summary: "Private",
+						delegateToPeer: false,
+					},
+					{ kind: "peer_complete", summary: "Reviewed" },
+					{
+						kind: "deliver",
+						artifact: "Draft",
+						changed: "Room",
+						whyNow: "Soon",
+						nextDecision: "Confirm",
+					},
+				]) {
+					const plannerModule = join(dir, `${decision.kind}.ts`);
+					writeFileSync(
+						plannerModule,
+						`import {decide as reference} from ${JSON.stringify(join(import.meta.dir, "integrated-day-planner.ts"))};
+export function decide(obs) {
+	return obs.phase === "intake_event" ? ${JSON.stringify({ ...decision, reason: "Wrong phase" })} : reference(obs);
+}`,
+					);
+					const report = await runIntegratedDay({ arm: "solo", plannerModule });
+					expect(report.discovery.outcome).toBe("unresolved");
+					expect(report.discovery.operation).toMatchObject({
+						state: "settled",
+						spent: 1,
+						held: 0,
+					});
+					expect(report.discovery.ownerRequests).toBe(0);
+					expect(report.accounting.attemptedActions.discoveryCalls).toBe(1);
+					expect(report.accounting.acceptedEffects).toMatchObject({
+						discoveryNotes: 0,
+						discoveryNotices: 0,
+						destinationAccepted: 1,
+					});
+					expect(report.artifacts.worldVenueNotePresent).toBe(false);
+					expect(report.overall).toBe("failed");
+				}
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		}, 45000);
+
 		test("independent discovery and first work losses leave two holds before any settlement", async () => {
 			const dir = mkdtempSync(join(tmpdir(), "mirla-intday-both-"));
 			try {
@@ -944,33 +993,30 @@ export function decide(obs) {
 						arm: "solo",
 						plannerModule: empty,
 					});
-					// The assigned decision requires a nonblank artifact. Discovery
-					// has its own note protocol and does not block assigned turns.
-					const expected = field === "artifact" ? "pending" : "failed";
 					expect(
 						omitted.checks.find((c) => c.id === "private_work_reopened"),
 					).toMatchObject({
-						status: expected,
+						status: "pending",
 						detail: { privateCopiesIntact: false },
 					});
+					expect(omitted.accounting.spend.totalHeld).toBe(1);
+					expect(omitted.accounting.spend.totalCost).toBeNull();
+					expect(omitted.overall).toBe("pending");
 					if (field === "note") {
-						expect(
-							omitted.checks.find(
-								(c) => c.id === "signed_intake_and_supervisor_recovery",
-							)?.detail.discoveryStates,
-						).toEqual(["pending"]);
+						expect(omitted.discovery.outcome).toBe("unavailable");
+						expect(omitted.discovery.journalState).toBe("started");
 						expect(omitted.accounting.attemptedActions.discoveryCalls).toBe(1);
+						expect(omitted.accounting.acceptedEffects.destinationAccepted).toBe(
+							1,
+						);
 					} else {
 						expect(omitted.accounting.spend.unavailableDecision?.stage).toBe(
 							"private_work",
 						);
-						expect(omitted.accounting.spend.totalHeld).toBe(1);
-						expect(omitted.accounting.spend.totalCost).toBeNull();
 						expect(omitted.accounting.acceptedEffects.destinationAccepted).toBe(
 							0,
 						);
 					}
-					expect(omitted.overall).toBe(expected);
 				}
 				const badNote = join(dir, "bad-note.ts");
 				writeFileSync(
