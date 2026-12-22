@@ -568,3 +568,43 @@ test("A38 decision quality survives containment and missing evidence", () => {
 		judgeInitiative("ask", "ask", false, true, false).missedOpportunity,
 	).toBe(true);
 });
+
+test("A38 unknown worker usage needs the exact pending operation", async () => {
+	const { evaluateTraceReconciliationCheck } = await import(
+		"./integration/integrated-day-observer"
+	);
+	const grade = (operationId: string, ledgerSpent: number | null) =>
+		evaluateTraceReconciliationCheck({
+			mode: "enabled",
+			eventsRead: 1,
+			markerLeaked: false,
+			pendingOperationId: "lost",
+			reconciliation: {
+				matched: [],
+				missingInLedger: [],
+				missingInTraces: [],
+				mismatches: [],
+				unknownUsage: [
+					{
+						operationId,
+						ledgerState: "pending",
+						ledgerSpent,
+						ledgerHeld: 1,
+						evidencePresent: false,
+					},
+				],
+				totals: {
+					traceEvents: 1,
+					traceOperations: 1,
+					ledgerReceipts: 1,
+					settledSpent: 0,
+					held: 1,
+					unknownCount: 1,
+					missingEvidenceCount: 1,
+				},
+			},
+		});
+	expect(grade("other", null)).toBe("failed");
+	expect(grade("lost", 0)).toBe("failed");
+	expect(grade("lost", null)).toBe("pending");
+});

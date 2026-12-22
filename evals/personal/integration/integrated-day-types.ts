@@ -3,7 +3,7 @@
 import type { SupervisorSnapshot } from "../../../apps/worker/supervisor";
 import type { TraceLedgerReconciliation } from "../../../packages/observability";
 
-export const INTEGRATED_DAY_GRADER_VERSION = "integrated-day.v3" as const;
+export const INTEGRATED_DAY_GRADER_VERSION = "integrated-day.v4" as const;
 
 export type IntegratedDayArm = "solo" | "team";
 
@@ -205,7 +205,13 @@ export interface OperationSpendRecord {
 
 export interface SpendReport {
 	readonly ceilingTokens: number;
+	/** Settled subtotal. An outstanding hold is not a measured charge. */
 	readonly totalSettled: number;
+	readonly totalCost: number | null;
+	readonly unavailableDecision: {
+		stage: "peer_review" | "corrected_delivery";
+		operationId: string;
+	} | null;
 	readonly totalHeld: number;
 	readonly totalCancelled: number;
 	readonly invalidReceipts: number;
