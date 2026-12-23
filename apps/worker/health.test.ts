@@ -436,6 +436,11 @@ describe("Operational health — service-free contracts and red/green controls",
 			},
 		});
 		expect(expSnap.activeFindings).toHaveLength(1);
+		expect(expSnap.activeFindings[0].ageMs).toBe(0);
+		expect(expSnap.blockedWork[0]).toMatchObject({
+			sinceAt: nowMs - 500,
+			ageMs: 500,
+		});
 		expect(expSnap.activeFindings[0].condition).toBe("expired_authority");
 		expect(expSnap.activeFindings[0].recovery.code).toBe(
 			"halt_work_and_request_fresh_grant",
@@ -3086,6 +3091,7 @@ test("child startup respects process capacity occupied by direct signals", () =>
 		lastSeenAt: Date.now(),
 		phase: "startup" as const,
 	};
+	expect(() => health.processHook("  ")).toThrow("Invalid mandateId");
 	health.recordProcessSignal("primary", signal);
 	expect(() => health.processHook("other")(signal)).not.toThrow();
 	expect(() => health.processHook("primary")(signal)).not.toThrow();

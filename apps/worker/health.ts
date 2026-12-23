@@ -170,6 +170,7 @@ export interface BudgetHealthInput {
 	readonly reserved: number;
 	readonly spent: number;
 	readonly available: number;
+	/** A shared billing freeze blocks use of this budget regardless of receipt ownership. */
 	readonly invalidUsage?: boolean;
 	readonly observedAt: number | null;
 	readonly agentId?: string;
@@ -813,6 +814,7 @@ export function createOperationalHealthObserver(
 	let boundScope: string | undefined;
 	const priorBlocks = new Map<string, BlockedWorkObservation>();
 	function processHook(mandateId: string) {
+		if (!mandateId.trim()) throw Error("Invalid mandateId");
 		const generation = Symbol();
 		let exited = false;
 		return (signal: ProcessSignalInput) => {
@@ -1533,21 +1535,16 @@ export function createOperationalHealthObserver(
 							recovery: recoveryFor("expired_authority"),
 						};
 						candidates.push(candidate);
+						const sinceAt =
+							ageMs === null ? null : expiredByClock ? expiry : auth.observedAt;
 						candidateBlocks.set(candidate, {
 							entityKey: auth.entityKey,
 							mandateId: auth.mandateId,
 							goalId: auth.goalId,
 							agentId: auth.agentId,
 							condition: "expired_authority",
-							sinceAt:
-								ageMs === null
-									? null
-									: expiredByClock &&
-											auth.expiresAt != null &&
-											auth.expiresAt >= 0
-										? auth.expiresAt
-										: auth.observedAt,
-							ageMs,
+							sinceAt,
+							ageMs: sinceAt === null ? null : nowMs - sinceAt,
 							evidenceState: freshness === "fresh" ? "present" : freshness,
 							detail,
 						});
