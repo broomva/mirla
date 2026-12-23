@@ -391,6 +391,12 @@ describe("PA-12 third-party pixel prohibition", () => {
 				"/api/t.gif%3Fv=1",
 				"/api/t.gif;v=1",
 				"/api/t.gif%20",
+				"/api/%C2%80",
+				"/api/%C2%85",
+				"/api/%C2%9F",
+				"/api/t.gif/1",
+				"/api/t%2EGIF/1",
+				"/api/banner.svg/",
 				"/api/pixel%20",
 				"/api/%C2%A0pixel",
 				"/api/tele metry",
@@ -413,6 +419,32 @@ describe("PA-12 third-party pixel prohibition", () => {
 				).toBe(false);
 			}
 		}
+	});
+
+	test("rejects undeclared pixel fields even when disabled", () => {
+		const policy = {
+			routes: ["/u/:handle"],
+			firstPartyOrigin: "https://app.example.invalid",
+			endpoint: "/api/telemetry",
+		};
+		for (const extra of [
+			{ pixelUrl: false },
+			{ scripts: [] },
+			{ tags: null },
+			{ imageUrl: undefined },
+			{ pixels: false },
+			{ pixels: null },
+			{ pixels: undefined },
+		]) {
+			const input = { ...policy, ...extra };
+			expect(checkNoThirdPartyPixels(input).allowed).toBe(false);
+			expect(() =>
+				createWebTelemetryProjector(input as WebTelemetryPolicy),
+			).toThrow();
+		}
+		expect(() =>
+			createWebTelemetryProjector({ ...policy, pixels: [] }),
+		).not.toThrow();
 	});
 
 	test("allows strictly first-party structured event endpoints", () => {

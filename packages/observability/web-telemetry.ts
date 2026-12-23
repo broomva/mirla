@@ -103,7 +103,8 @@ const VALID_PERCENT_ESCAPE = /^%[0-9a-fA-F]{2}$/;
 const DANGEROUS_ENCODED_OCTET = /%(?:0[0-9a-f]|1[0-9a-f]|2f|5c|7f)/i;
 const ENCODED_DOT_SEGMENT = /^(?:\.|%2e){1,2}$/i;
 const ISO_UTC_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
-const PIXEL_EXTENSION = /\.(?:gif|png|jpe?g|webp|svg|bmp|ico|avif|tiff?)$/i;
+const PIXEL_EXTENSION =
+	/\.(?:gif|png|jpe?g|webp|svg|bmp|ico|avif|tiff?)(?:\/|$)/i;
 const PIXEL_SEGMENT =
 	/(?:^|\/)(?:pixel|pixels|1x1|spacer|tracker|trackers|beacon|beacons|tr)(?:\/|$)/i;
 
@@ -675,7 +676,7 @@ function validateTargetUrl(
 	);
 	if (
 		!decodedTargetSegments ||
-		decodedTargetSegments.some((segment) => /[%?#;\s]/.test(segment))
+		decodedTargetSegments.some((segment) => /[%?#;\s\p{Cc}]/u.test(segment))
 	) {
 		return {
 			allowed: false,
@@ -709,8 +710,8 @@ function prohibitedField(
 	for (const field of PROHIBITED_PIXEL_FIELDS) {
 		if (!Object.hasOwn(input, field)) continue;
 		const value = input[field];
-		if (value === undefined || value === null || value === false) continue;
-		if (Array.isArray(value) && value.length === 0) continue;
+		if (field === "pixels" && Array.isArray(value) && value.length === 0)
+			continue;
 		return {
 			allowed: false,
 			reason: "prohibited_pixel_field",
