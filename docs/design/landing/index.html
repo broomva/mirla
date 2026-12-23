@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en" data-hour="morning" >
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width,initial-scale=1" />
+		<meta name="color-scheme" content="light dark" />
+		<title>Mirla — A personal agent with her own computer</title>
+		<meta
+			name="description"
+			content="Mirla is an always-on personal agent with her own computer. Interactive design preview for mirla.si."
+		/>
+		<link rel="icon" type="image/png" href="../favicon.png" />
+		<link rel="preload" as="image" href="../world/morning.webp" />
+		<link rel="preload" as="image" href="renders/abyss.webp" />
+		<link rel="stylesheet" href="../tokens.css" />
+		<link rel="stylesheet" href="../world/glass.css" />
+		<link rel="stylesheet" href="landing.css" />
+		<script src="../world/glass.js" defer></script>
+		<script src="landing.js" defer></script>
+		<link rel="stylesheet" href="shop.css" />
+		<link rel="stylesheet" href="work.css" />
+		<link rel="stylesheet" href="tour.css" />
+		<script type="module" src="tour.js"></script>
+		<script type="module" src="work.js"></script>
+		<script type="module" src="launch.js"></script>
+		<script type="module" src="gallery.js"></script>
+	</head>
+	<body>
+		<a class="skip-link" href="#main">Skip to main content</a>
+
+		<!-- Single continuous frameless Liquid Glass header over the world -->
+		<div class="nav-shell">
+			<header class="site-nav" data-lens="clear">
+				<a class="brand-link" href="#main" aria-label="Mirla home">
+					<img
+						class="brand-wordmark"
+						src="../wordmark.svg"
+						width="92"
+						height="28"
+						alt="Mirla"
+					/>
+					<span class="brand-domain" aria-hidden="true">mirla.si</span>
+				</a>
+
+				<nav class="nav-links" aria-label="Sections">
+						<a href="#create">Create</a>
+						<a href="#dive">Code</a>
+						<a href="#city">Research</a>
+						<a href="#business">Business</a>
+						<a href="#status">About Mirla</a>
+					</nav>
+
+				<div class="nav-utilities">
+					<button
+						type="button"
+						class="util-trigger"
+						id="controls-drawer-btn"
+						aria-expanded="false"
+						aria-controls="world-controls-panel"
+					>
+						<span class="icon-swap" data-swapped="false" aria-hidden="true">
+							<svg class="icon-a" viewBox="0 0 24 24" aria-hidden="true">
+								<circle cx="12" cy="12" r="4" />
+								<path
+									d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4"
+								/>
+							</svg>
+							<svg class="icon-b" viewBox="0 0 24 24" aria-hidden="true">
+								<path d="M6 6l12 12M18 6 6 18" />
+							</svg>
+						</span>
+						<span>Atmosphere</span>
+					</button>
+				</div>
+
+				<!-- Expandable row inside the same continuous lens -->
+				<div
+					class="nav-expansion"
+					id="world-controls-panel"
+					data-open="false"
+					aria-hidden="true"
+				>
+					<div class="nav-expansion-inner">
+						<fieldset class="lens-group" aria-label="Time of day">
+							<legend>Light</legend>
+							<label>
+								<input type="radio" name="hour" value="morning" checked tabindex="-1" />
+								<span>Morning</span>
+							</label>
+							<label>
+								<input
+									type="radio"
+									name="hour"
+									value="evening"
+									tabindex="-1"
+								/>
+								<span>Dusk</span>
+							</label>
+							<label>
+								<input type="radio" name="hour" value="night" tabindex="-1" />
+								<span>Night</span>
+							</label>
+						</fieldset>
+
+						<fieldset class="lens-group" aria-label="Glass finish">
+							<legend>Glass</legend>
+							<label>
+								<input
+									type="radio"
+									name="finish"
+									value="refractive"
+									checked
+									tabindex="-1"
+								/>
+								<span>Refractive</span>
+							</label>
+							<label>
+								<input
+									type="radio"
+									name="finish"
+									value="frosted"
+									tabindex="-1"
+								/>
+								<span>Frosted</span>
+							</label>
+							<label>
+								<input
+									type="radio"
+									name="finish"
+									value="opaque"
+									tabindex="-1"
+								/>
+								<span>Opaque</span>
+							</label>
+						</fieldset>
+
+
+					</div>
+				</div>
+			</header>
+		</div>
+
+		<main id="main">
+			<!-- ACT I: IMMEDIATE LIVING LAKESIDE HERO -->
+			<div class="lake">
+			<section class="hero" id="hero" aria-labelledby="hero-title">
+				<div class="hero-stage" aria-hidden="true">
+					<div class="hero-parallax" id="hero-parallax">
+						<img
+							class="hero-painting layer-morning"
+							src="../world/morning.webp"
+							alt=""
+							decoding="async"
+						/>
+						<img
+							class="hero-painting layer-evening"
+							src="../world/evening.webp"
+							alt=""
+							fetchpriority="high"
+						/>
+						<img
+							class="hero-painting layer-night"
+							src="../world/night.webp"
+							alt=""
+							decoding="async"
+						/>
+					</div>
+					<canvas class="atmosphere-canvas" id="atmosphere-canvas"></canvas>
+					<div class="hero-scrim"></div>
+				</div>
+
+				<div class="hero-inner">
+					<div class="hero-copy">
+						<p class="edition-line">Interactive edition　 /　 In development</p>
+						<h1 id="hero-title" class="hero-stagger">Give Mirla<br />a goal.</h1>
+						<p class="hero-lead hero-stagger">An always-on AI agent with her own computer. Tell her what you want to make, solve or keep running.</p>
+						<div id="index-origin"></div>
+					</div>
+				</div>
+			</section>
+			<canvas id="spark" aria-hidden="true"></canvas>
+			</div>
+			<nav id="chapters" aria-label="Explore Mirla’s work">
+				<a href="#brief"><i>I</i><span>Design a film</span></a>
+				<a href="#dive"><i>II</i><span>Build a game</span></a>
+				<a href="#city"><i>III</i><span>Lead a research team</span></a>
+				<a href="#business"><i>IV</i><span>Run a business</span></a>
+			</nav>
+			<div id="studio"><div id="brief"></div>
+				<div id="create"></div>
+				<section class="work atelier" aria-labelledby="make">
+				<div class="opening">
+					<p class="kicker">I　 /　 Design a film</p>
+					<p>“Take a single line of light.<br /> Fold it into the opening<br /> shot of my film.”</p>
+					<a href="#create">See how it takes shape ↓</a>
+				</div>
+				<div class="story">
+					<p class="kicker">01　 /　 3D design &amp; film</p>
+					<h2 id="make">Sculpt with light.</h2>
+					<p>One line becomes a surface. Set it in motion and you have a film.</p>
+					<p>Mirla writes the code that shapes the light. Drag to turn it, change the folds or take the model into Blender.</p>
+					<label for="folds">Folds <output id="petals" for="folds">5</output></label>
+					<input id="folds" type="range" min="2" max="9" value="5" />
+					<div class="actions">
+						<button type="button" id="film">Render clip</button>
+						<button type="button" id="mesh">Save OBJ ↓</button>
+						<button type="button" id="motion">Pause</button>
+					</div>
+					<p id="renderStatus" role="status"></p>
+				</div>
+				<canvas id="sculpture" class="visual" width="960" height="960" aria-label="Rotating three-dimensional ribbon of light. Drag horizontally to turn."></canvas>
+			</section>
+			</div>
+			<div class="passage" id="dive">
+				<div class="scene">
+					<img src="renders/abyss.webp" alt="" decoding="async" />
+					<div>
+						<p class="edition-line">II　 /　 Software</p>
+						<h2>Somewhere below,<br />a signal.</h2>
+						<a href="#game">Play the game ↓</a>
+					</div>
+				</div>
+			</div>
+			<section id="game" class="work" aria-labelledby="code">
+				<div class="story">
+					<p class="kicker">02　 /　 Software &amp; games</p>
+					<h2 id="code">Find the lost signal.</h2>
+					<p>“Make me a game I can play offline.”</p>
+					<p>Mirla packs the game and artwork into one file. You have six pings to find a beacon. Each echo tells you how many squares away it is.</p>
+					<div class="actions"><button type="button" id="source">Save game HTML ↓</button><button type="button" id="reset">New game</button></div>
+					<p id="gameError" role="alert"></p>
+				</div>
+				<div class="visual" id="sonar">
+					<fieldset id="grid" aria-label="Sonar grid. Use arrow keys to move and Enter to ping."></fieldset>
+					<p id="echo" role="status">Choose a square to ping.</p>
+				</div>
+			</section>
+			<div class="passage" id="city">
+				<div class="scene">
+					<img src="renders/tide.webp" alt="" decoding="async" />
+					<div>
+						<p class="edition-line">III　 /　 Agent teams</p>
+						<h2>Who’s watching<br />the tide?</h2>
+						<a href="#study">Run the study ↓</a>
+					</div>
+				</div>
+			</div>
+			<section id="study" class="work" aria-labelledby="research">
+				<div class="story">
+					<p class="kicker">03　 /　 Research &amp; agent teams</p>
+					<h2 id="research">A city at high tide.</h2>
+					<p>“Tell me if we need to move our meeting.”</p>
+					<p>One agent surveys elevations. A second times the walks. A third checks accessibility. Mirla keeps the route current and alerts you when every path closes.</p>
+					<label for="tide">Water level <output id="height" for="tide">0.6 m</output></label>
+					<input id="tide" type="range" min="0" max="24" value="6" />
+					<div class="actions"><button type="button" id="watch">Run tide cycle</button><button type="button" id="report">Save study ↓</button><button type="button" id="access" aria-pressed="false">Step-free only</button></div>
+				</div>
+				<figure class="visual">
+					<svg id="map" viewBox="0 0 580 400" role="img" aria-label="Illustrative paths from the market to the pier"></svg>
+					<figcaption id="decision" role="status"></figcaption>
+				</figure>
+			</section>
+			<details id="business">
+				<summary><span class="kicker">04　 /　 Business operations</span>Run a product launch.</summary>
+			<section id="launch" aria-labelledby="goal">
+				<div class="commission">
+					<p class="caption">Your brief　 /　 Interactive example</p>
+					<h2 id="goal">“Launch my first coffee. Aim for 100 bags, spend up to <span id="limit">$1,200</span> on the roast and ask before ordering.”</h2>
+				</div>
+				<article class="shop" aria-label="Lumbre storefront preview">
+					<img src="renders/grove.webp" alt="Lumbre coffee in vermilion and forest green bags with gold illustrations of the mountains." />
+					<div>
+						<p>Huila, Colombia　 /　 First harvest</p>
+						<h2>Lumbre</h2>
+						<p>Red cherry, panela and a long cocoa finish.</p>
+						<p>250 g whole beans　 ·　 $22 per bag</p>
+						<div class="cart">
+							<button type="button" aria-label="Remove a bag">−</button>
+							<output aria-label="Bags in sample cart">1</output>
+							<button type="button" aria-label="Add a bag">+</button>
+							<strong aria-live="polite">$22</strong>
+						</div>
+						<p>Limited release　 ·　 <b id="stock">100</b> bags</p>
+					</div>
+					<small>Store preview　 /　 Checkout disabled</small>
+				</article>
+				<div id="files">
+					<div class="response">
+						<div>
+							<p class="caption"><img src="../small.svg" width="24" height="24" alt="" /> Mirla　 /　 Launch update</p>
+							<h2 id="result" aria-live="polite">The shop is ready for 100 bags.</h2>
+							<p id="reason"></p>
+						</div>
+						<div class="terms">
+							<label for="budget">Roast budget <output id="amount" for="budget">$1,200</output></label>
+							<input type="range" id="budget" min="600" max="1600" value="1200" step="50" />
+							<button type="button" id="quote">Raise the quote to $14 per bag</button>
+						</div>
+					</div>
+					<div class="ledger">
+						<p class="caption">Launch files　 /　 Local drafts</p>
+						<div class="line"><h3>Storefront</h3><span id="count"></span><button type="button" id="site">Save HTML ↓</button></div>
+						<div class="line"><h3>Roast order</h3><span id="order"></span><button type="button" id="csv">Save CSV ↓</button></div>
+						<div class="line"><h3>Supplier reply</h3><span>Unsent</span><button type="button" id="reply">Save TXT ↓</button></div>
+						<p id="message"></p>
+						<p role="alert" id="error"></p>
+					</div>
+				</div>
+			</section>
+			</details>
+			<dialog id="viewer" aria-label="Artwork viewer">
+				<div class="art-scroll"><img alt="" /></div>
+				<button class="zoom" type="button" aria-pressed="false">Zoom in</button>
+				<div class="viewer-bar">
+					<button type="button" class="previous" aria-label="Previous artwork">←</button>
+					<span aria-live="polite"></span>
+					<button type="button" class="next" aria-label="Next artwork">→</button>
+				</div>
+				<button type="button" class="close-viewer" autofocus>Close ×</button>
+			</dialog>
+			<section id="status" class="return-link">
+				<p class="folio">Mirla　/　In development</p>
+				<h2>What would you build?</h2>
+				<p>Set a goal, a budget and the permissions Mirla can use. She keeps your files and corrections on her computer, picks up the work while you’re away and asks when a decision is yours.</p>
+				<p>These interactive examples run locally with scripted logic and fictional data. Mirla is in development. What she can do depends on the model, connected tools and access you grant.</p>
+				<button id="artwork" type="button" aria-haspopup="dialog">Explore concept art ↗</button>
+				<a href="#main">Back to the lake ↑</a>
+			</section>
+		</main>
+	</body>
+</html>

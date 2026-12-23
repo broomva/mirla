@@ -1,0 +1,346 @@
+.scene a {
+	display: inline-flex;
+	min-height: 44px;
+	color: inherit;
+	text-underline-offset: 6px;
+}
+.site-nav {
+	width: min(454px, 100%);
+	grid-template-columns: auto 1fr auto;
+}
+.nav-links a:not(:last-child) {
+	display: none;
+}
+.edition-line {
+	text-transform: uppercase;
+	font: 520 0.74rem var(--font-body);
+	letter-spacing: 0.15em;
+	color: #ffe4ad;
+}
+.hero-inner {
+	width: min(82vw, 1190px);
+}
+.hero-copy {
+	gap: 16px;
+}
+.hero .hero-lead {
+	max-width: 37ch;
+	text-wrap: pretty;
+}
+#hero h1 {
+	font-size: clamp(5rem, min(9vw, 13svh), 9rem);
+	line-height: 0.91;
+}
+#index-origin,
+#chapters {
+	width: min(324px, 100%);
+	height: 176px;
+}
+#chapters {
+	position: fixed;
+	top: 0;
+	left: 0;
+	z-index: 80;
+	pointer-events: none;
+}
+#chapters a {
+	display: flex;
+	align-items: center;
+	height: 44px;
+	gap: 12px;
+	pointer-events: auto;
+	color: white;
+	text-decoration: none;
+	transform-origin: left center;
+	width: 100%;
+	text-shadow: 0 2px 10px #021721aa;
+}
+#chapters i {
+	font: 450 1rem var(--font-display);
+	color: #ffe3af;
+	width: 34px;
+	text-align: center;
+	flex: none;
+}
+#chapters span {
+	flex: 1;
+	border-top: 1px solid #ffffff54;
+	padding: 8px 0;
+	font: 460 1.06rem var(--font-body);
+	display: flex;
+	justify-content: space-between;
+}
+#chapters span::after {
+	content: "↘";
+	transition: translate 0.24s ease;
+}
+#chapters a:hover span::after {
+	translate: 3px 3px;
+}
+#chapters.docked a {
+	width: 40px;
+	justify-content: center;
+	text-shadow: none;
+}
+#chapters.docked i {
+	display: grid;
+	place-items: center;
+	border-radius: 100px;
+	height: 34px;
+	background: #102e40dc;
+	color: #fff;
+	font-size: 0.9rem;
+}
+#chapters.docked a[aria-current] i {
+	color: #143534;
+	background: #ffe5ae;
+	box-shadow: 0 0 0 1px #78502055;
+}
+#chapters.docked span {
+	position: absolute;
+	left: 43px;
+	background: #0b2839;
+	white-space: nowrap;
+	padding: 10px 15px;
+	border-radius: 28px;
+	font-size: 0.9rem;
+	opacity: 0;
+	pointer-events: none;
+	border: 0;
+}
+#chapters.docked a:is(:hover, :focus-visible) span {
+	opacity: 1;
+}
+#chapters.docked a span::after {
+	display: none;
+}
+.scene {
+	height: 100svh;
+	isolation: isolate;
+	display: grid;
+	align-content: center;
+	position: relative;
+	color: #fff;
+	overflow: hidden;
+	background: #041923;
+}
+.scene img,
+.scene::after {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	object-position: 69% center;
+	z-index: -2;
+}
+.scene::after {
+	content: "";
+	z-index: -1;
+	background:
+		linear-gradient(90deg, #03151ecd, transparent 80%),
+		linear-gradient(0deg, #0619298c, transparent 34%);
+}
+.scene > div {
+	margin-left: max(10vw, calc(50% - 570px));
+}
+.scene h2 {
+	font: 420 clamp(4rem, 8.3vw, 9rem) / 0.94 var(--font-display);
+	letter-spacing: -0.05em;
+	margin: 32px 0;
+}
+.passage {
+	position: relative;
+}
+#city .scene {
+	background: #123a39;
+}
+#dive .scene img {
+	object-position: 68% center;
+}
+@media (min-width: 901px) and (min-height: 700px) and (
+		prefers-reduced-motion: no-preference
+	) {
+	.lake {
+		height: 200svh;
+		margin-bottom: -200svh;
+		position: relative;
+		z-index: 5;
+		pointer-events: none;
+	}
+	.lake .hero {
+		position: sticky;
+		top: 0;
+		height: 100svh;
+		pointer-events: auto;
+		padding: 90px 0 35px;
+		mask-image: radial-gradient(
+			circle at 54% 44%,
+			transparent var(--radius, -12vmax),
+			black calc(var(--radius, -12vmax) + 9vmax)
+		);
+	}
+	.lake .hero-stage {
+		scale: calc(1 + var(--lake-progress, 0) * 0.23);
+		transform-origin: 54% 44%;
+	}
+	.lake .hero-inner {
+		opacity: var(--ink-opacity, 1);
+		translate: calc(-7vw * var(--lake-progress, 0)) 0;
+	}
+	#studio {
+		height: 305svh;
+	}
+	#studio .atelier {
+		top: 0;
+	}
+	#studio .atelier::after {
+		content: "";
+		pointer-events: none;
+		position: absolute;
+		inset: 0;
+		background: radial-gradient(
+			circle at 54% 44%,
+			#fffef3 0%,
+			#ffdc9a77 18%,
+			transparent 63%
+		);
+		opacity: var(--flash, 0);
+		z-index: 3;
+	}
+	.passage {
+		height: 170svh;
+		pointer-events: none;
+		margin-bottom: -70svh;
+
+		z-index: 3;
+	}
+	.scene {
+		position: sticky;
+		top: 0;
+		mask-image: linear-gradient(
+			black var(--cut, 100%),
+			transparent calc(var(--cut, 100%) + 16%)
+		);
+	}
+	.scene img {
+		scale: calc(1.18 - var(--reveal, 0) * 0.18 + var(--exit, 0) * 0.2);
+		transform-origin: 72% 50%;
+	}
+	.scene > div {
+		translate: 0 calc((1 - var(--reveal, 0)) * 18vh - var(--exit, 0) * 22vh);
+		opacity: var(--caption, 1);
+	}
+	.scene a {
+		pointer-events: auto;
+	}
+}
+@media (max-width: 900px), (max-height: 699px), (prefers-reduced-motion: reduce) {
+	#chapters {
+		position: absolute;
+	}
+	#chapters.docked {
+		display: none;
+	}
+	.nav-links a:not(:last-child) {
+		display: inline-flex;
+	}
+	.site-nav {
+		width: min(1040px, 100%);
+	}
+	.scene {
+		height: 75svh;
+	}
+}
+@media (max-width: 900px) {
+	.hero .hero-inner {
+		width: 87vw;
+	}
+	#hero h1 {
+		font-size: clamp(3.4rem, 12vw, 5rem);
+	}
+	.hero-copy {
+		gap: 13px;
+	}
+	.hero .hero-lead {
+		font-size: 1rem;
+		line-height: 1.4;
+	}
+	.hero .edition-line {
+		font-size: 0.61rem;
+		letter-spacing: 0.1em;
+	}
+	.hero {
+		padding: 38svh 0 5svh;
+	}
+	.scene {
+		align-content: end;
+		padding-bottom: 9svh;
+	}
+	.scene > div {
+		margin-inline: 7vw;
+	}
+	.scene h2 {
+		font-size: clamp(3rem, 11.7vw, 5rem);
+		margin: 20px 0;
+	}
+	.scene::after {
+		background: linear-gradient(transparent 25%, #041827dc 88%);
+	}
+	.scene img {
+		object-position: 76% center;
+	}
+	#chapters span {
+		font-size: 0.96rem;
+	}
+}
+@media (max-width: 800px) {
+	.site-nav {
+		grid-template-columns: auto auto;
+		justify-content: space-between;
+	}
+	.nav-links {
+		display: none;
+		grid-column: 1 / -1;
+		order: 3;
+		flex-wrap: wrap;
+	}
+	.site-nav.is-menu-open .nav-links {
+		display: flex;
+	}
+	.nav-expansion {
+		order: 4;
+	}
+}
+@media (min-width: 901px) and (min-height: 700px) and (
+		prefers-reduced-motion: no-preference
+	) {
+	#brief {
+		position: absolute;
+		top: 100svh;
+	}
+}
+
+#spark {
+	position: fixed;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	pointer-events: none;
+}
+#dive {
+	background: linear-gradient(#031521 58.82%, transparent 58.82%);
+}
+#city {
+	background: linear-gradient(#0b2328 58.82%, transparent 58.82%);
+}
+@media (max-width: 900px), (max-height: 699px), (prefers-reduced-motion: reduce) {
+	#spark {
+		display: none;
+	}
+}
+@media (min-width: 901px) and (max-width: 1150px) {
+	.work {
+		--edge: 8vw;
+	}
+}
