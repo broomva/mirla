@@ -7,3 +7,5 @@ For opt-in local worker wide events, follow [evlog wide events](README.md#opt-in
 Use synthetic receipts in the [replay tests](index.test.ts) and [evlog tests](evlog.test.ts). Deliver a receipt twice, then change its usage under the same identifier. Check both the recorded charge and the conflict outcome. Inject a failing sink, hostile credential strings and missing evidence to verify zero leakage and unchanged billing. Reconfigure the host logger between writes and verify neither sink sees the other’s events. A stalled write retains its slot in the [bounded telemetry limit](trace-limit.ts) until settlement.
 
 From the [repository root](../../AGENTS.md) run `bun run check packages/observability`.
+
+For the [offline web telemetry contract](README.md#offline-web-telemetry), run `bun run check:fast packages/observability/web-telemetry.test.ts`. Verify that a synthetic invite token disappears from serialized output and that a pixel target is rejected. Keep browser collection disabled.

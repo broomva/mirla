@@ -100,3 +100,11 @@ Recovery supersedes incomplete observations regardless of file order. Conflictin
 Use trusted, nonblocking local callbacks only. A timer cannot preempt synchronous code or cancel arbitrary in-process work. Run the coexistence and saturation tests in [evlog.test.ts](evlog.test.ts) to check both logger directions and late rejection.
 
 - **Retention:** Local `fs` sinks write compact NDJSON (`.jsonl`) files with rotation controlled by `maxFiles` (default `7`) and `maxSizePerFile` (default `10 MiB`), and `memory` sinks enforce a FIFO `maxEvents` cap (default `500`). Explicit file rotation limits must be positive integers. Invalid limits count as a sink failure and write nothing. Point `dir` at an ignored or disposable local directory. Operational traces store allowlisted metadata only and remain separate from `protected_replay` encrypted conversation retention.
+
+## Offline web telemetry
+
+[The projector](web-telemetry.ts) is a pure PA-12 contract for synthetic tests. Pass reviewed route templates and event kinds to `createWebTelemetryProjector`. Only static application routes and placeholders belong in that allowlist. A literal user handle or token in the policy would become part of the output. Use `firstPartyOrigin` to restrict absolute URLs. Unknown policy fields and route options fail validation.
+
+Call `project` before any recording. Discard a null result. A recognized route contributes only the template, never its parameter values, query or fragment. A valid referrer contributes its origin, which still identifies a site. The event may also contain a validated UTC timestamp. Omit unrecognized fields and never fall back to the raw input. Pixel declarations and cross-origin destinations fail policy validation.
+
+Run `bun run check:fast packages/observability/web-telemetry.test.ts` to replay synthetic handles, invites, forwarding tokens and malformed URLs, inspect serialized output and verify zero network calls. This module installs no browser instrumentation or transport. Browser integration and collection remain pending.
