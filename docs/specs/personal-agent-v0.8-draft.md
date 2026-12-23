@@ -181,9 +181,9 @@ Bind the reply to a membership and sharing revision. If access narrows, signal c
 
 Design review only for PA-30–33. Show who made the change, what awaits approval and the exact version the person edited. Keep an unsent edit private across reconnects while access remains valid. If another device changes the draft, preserve both authorized versions for comparison and require a fresh decision. Show completion only after the matching receipt arrives.
 
-For Open Question 4, consider tracking verification and revocation separately for each endpoint. A forwarded link may open a confirmation step only. Require independent proof of account control and explicit confirmation on the receiving device before linking. Compare passkey confirmation with a restricted recovery period. Test a forwarded link, a replaced device and a role change during confirmation. None may silently link accounts or expand sharing. Eligible identities and recovery rules remain open.
+For [Open Question 4](personal-agent.md#open-questions), consider tracking verification and revocation separately for each endpoint. A forwarded link may open a confirmation step only. Require both devices to prove control of the same intended account and explicitly confirm the same pairing before linking. Reject mismatched accounts even if each confirmation succeeds. A passkey speeds confirmation for someone who still has it. A restricted recovery period delays access after device loss and gives the owner time to contest a mistaken link. Revocation cannot undo a disclosure. Run the four checks in [Open Question 4](personal-agent.md#open-questions). Reject revoked endpoints regardless of how revocation is stored. Eligible identities and recovery rules remain open.
 
-Compare silent refresh with an optional, content-free progress indicator. Neither may approve work or reveal private content on a locked device. Coalesce duplicate updates and honor quiet hours. With diagnostics enabled, use fixed first-party markers for update received, authorized refresh complete and view ready. Measure delays and interruptions separately from the voice target. A refresh cannot prove that anyone read the result. Compare with diagnostics off and verify identical behavior.
+Silent refresh avoids interruptions. An optional, content-free progress indicator can explain a slow reconnect. Neither may approve work or reveal private content on a locked device. Coalesce duplicate updates and honor quiet hours. With diagnostics enabled, use fixed first-party markers for update received, authorized refresh complete and view ready. Measure delays and interruptions separately from the voice target. A refresh cannot prove that anyone read the result. Compare with diagnostics off and verify identical behavior.
 
 ### Future transactions and browser sessions
 
@@ -193,7 +193,7 @@ Use an ephemeral browser profile per grant. On expiry, cancellation, disconnect 
 
 ## Open questions
 
-Which verified identities may share a conversation? Which devices can sustain local motion without compromising speech or accessibility? What evidence would justify any paid action?
+Which verified identities may share a conversation? How should a person recover a lost endpoint without linking the wrong device? Which devices can sustain local motion without compromising speech or accessibility? What evidence would justify any paid action?
 
 ## Drawbacks
 
