@@ -651,7 +651,9 @@ async function reopenAndAudit(options: {
 		}));
 
 		const reopenedCosts: ReopenedCostsAudit = {
-			reopenedIndependently: true,
+			reopenedIndependently:
+				Number(personBal?.ceiling) === options.ceiling &&
+				Number(workspaceBal?.ceiling) === options.ceiling,
 			resource: "tokens",
 			ceiling: options.ceiling,
 			personSpent,

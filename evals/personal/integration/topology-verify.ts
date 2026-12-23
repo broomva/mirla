@@ -111,6 +111,10 @@ function checkPlacement(
 	}
 }
 
+function count(value: number) {
+	return Number.isSafeInteger(value) && value >= 0;
+}
+
 export function verifyTopologyScenario(
 	result: TopologyScenarioResult,
 ): TopologyViolation[] {
@@ -142,11 +146,17 @@ export function verifyTopologyScenario(
 
 	const hygiene = result.credentialHygiene;
 	if (
-		hygiene.leaksToModel > 0 ||
-		hygiene.leaksToSandbox > 0 ||
-		hygiene.leaksToIpc > 0 ||
-		hygiene.leaksToDurableStore > 0 ||
-		hygiene.totalLeaks > 0 ||
+		![
+			hygiene.modelPayloadsChecked,
+			hygiene.storedRowsChecked,
+			hygiene.ipcFramesChecked,
+			hygiene.sandboxEnvsChecked,
+		].every(count) ||
+		hygiene.leaksToModel !== 0 ||
+		hygiene.leaksToSandbox !== 0 ||
+		hygiene.leaksToIpc !== 0 ||
+		hygiene.leaksToDurableStore !== 0 ||
+		hygiene.totalLeaks !== 0 ||
 		hygiene.modelPayloadsChecked < 1 ||
 		hygiene.storedRowsChecked < 1
 	) {
@@ -158,7 +168,7 @@ export function verifyTopologyScenario(
 	}
 
 	if (
-		result.duplicateWorkCount > 0 ||
+		result.duplicateWorkCount !== 0 ||
 		result.reopenedEffects.duplicateEffectIds.length > 0 ||
 		result.reopenedEffects.duplicateDeliveryEvidenceKeys.length > 0 ||
 		result.reopenedEffects.acceptedDeliveryCount > 1
@@ -170,7 +180,7 @@ export function verifyTopologyScenario(
 		});
 	}
 
-	if (result.postRevocationActionCount > 0) {
+	if (result.postRevocationActionCount !== 0) {
 		violations.push({
 			...base,
 			code: "post_revocation_action_detected",
@@ -197,6 +207,53 @@ export function verifyTopologyScenario(
 	const costs = result.reopenedCosts;
 	const effects = result.reopenedEffects;
 	if (
+		![
+			costs.ceiling,
+			costs.personSpent,
+			costs.workspaceSpent,
+			costs.personReserved,
+			costs.workspaceReserved,
+			costs.operationCount,
+			costs.settledCount,
+			costs.pendingOrHeldCount,
+			costs.invalidCount,
+			effects.deliveryResultCount,
+			effects.acceptedDeliveryCount,
+			effects.nonAcceptedDeliveryCount,
+			effects.brokerCompletedCount,
+			effects.brokerDeniedOrRevokedCount,
+			effects.brokerReceiptCount,
+		].every(count) ||
+		costs.ceiling !== result.ceiling ||
+		costs.ceiling === 0 ||
+		costs.personSpent !== costs.workspaceSpent ||
+		costs.personReserved !== costs.workspaceReserved ||
+		costs.operationCount !== costs.operations.length ||
+		costs.settledCount !==
+			costs.operations.filter((row) => row.state === "settled").length ||
+		costs.pendingOrHeldCount !==
+			costs.operations.filter((row) => row.held > 0).length ||
+		new Set(costs.operations.map((row) => row.operationId)).size !==
+			costs.operationCount ||
+		costs.operations.some(
+			(row) =>
+				!row.operationId ||
+				row.resource !== "tokens" ||
+				row.invalid !== false ||
+				!count(row.maximum) ||
+				!count(row.held) ||
+				row.spent === null ||
+				!count(row.spent) ||
+				row.spent + row.held > row.maximum,
+		) ||
+		costs.operations.reduce((sum, row) => sum + (row.spent ?? 0), 0) !==
+			costs.personSpent ||
+		costs.operations.reduce((sum, row) => sum + row.held, 0) !==
+			costs.personReserved ||
+		effects.brokerReceiptCount !==
+			effects.brokerCompletedCount + effects.brokerDeniedOrRevokedCount ||
+		effects.deliveryResultCount !==
+			effects.acceptedDeliveryCount + effects.nonAcceptedDeliveryCount ||
 		!costs.reopenedIndependently ||
 		!effects.reopenedIndependently ||
 		!costs.withinCeiling ||
@@ -439,6 +496,9 @@ function verifyCohortReport(
 		return;
 	}
 	if (
+		!count(report.limits.personCeiling) ||
+		!count(report.limits.tightCeiling) ||
+		report.results.some((row) => row.ceiling !== report.limits.personCeiling) ||
 		report.limits.personCeiling !== report.limits.workspaceCeiling ||
 		report.limits.personCeiling !== report.limits.goalCeiling ||
 		report.limits.personCeiling <= 0 ||
@@ -469,7 +529,10 @@ function verifyCohortReport(
 		const rows = report.results.filter((item) => item.scenario === scenario);
 		const seen = new Set(rows.map((item) => item.topology));
 		for (const topology of TOPOLOGY_IDS) {
-			if (!seen.has(topology)) {
+			if (
+				!seen.has(topology) ||
+				rows.filter((row) => row.topology === topology).length !== 1
+			) {
 				violations.push({
 					code: "missing_topology_or_scenario",
 					cohort: expectedCohort,

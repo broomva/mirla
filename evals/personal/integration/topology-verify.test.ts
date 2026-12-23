@@ -181,7 +181,18 @@ function makePassingScenario(
 			pendingOrHeldCount: 0,
 			invalidCount: 0,
 			withinCeiling: true,
-			operations: [],
+			operations: isRevoke
+				? []
+				: Array.from({ length: 6 }, (_, i) => ({
+						operationId: `operation-${i}`,
+						parentId: null,
+						resource: "tokens",
+						state: "settled",
+						maximum: 2,
+						spent: cohort === "team" && i < 3 ? 2 : 1,
+						held: 0,
+						invalid: false,
+					})),
 		},
 		reopenedEffects: {
 			reopenedIndependently: true,
@@ -512,3 +523,28 @@ describe("local sandbox boundary red/green checks", () => {
 		).rejects.toThrow("Sandbox access denied");
 	});
 });
+
+for (const mode of ["solo", "team"] as const) {
+	test(`${mode} rejects incomplete or contradictory reopened evidence`, () => {
+		for (const edit of [
+			{ reopenedCosts: { personSpent: -1 } },
+			{ reopenedCosts: { workspaceReserved: undefined } },
+			{ reopenedCosts: { workspaceSpent: 99, ceiling: 100 } },
+			{ reopenedEffects: { brokerReceiptCount: 0 } },
+			{ reopenedEffects: { brokerDeniedOrRevokedCount: undefined } },
+			{ credentialHygiene: { leaksToDurableStore: 1 } },
+		]) {
+			const report = makePassingReport();
+			const cohort = report.localEvidence[mode];
+			const row = cohort.results.find((r) => r.scenario === "revoke");
+			if (!row) throw Error("Missing revoke control");
+			Object.assign(row.reopenedCosts, edit.reopenedCosts);
+			Object.assign(row.reopenedEffects, edit.reopenedEffects);
+			Object.assign(row.credentialHygiene, edit.credentialHygiene);
+			cohort.comparisons = compareTopologyCohort(mode, cohort.results);
+			expect(
+				verifyTopologyEvaluation(JSON.parse(JSON.stringify(report))).ok,
+			).toBe(false);
+		}
+	});
+}

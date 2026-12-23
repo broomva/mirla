@@ -957,3 +957,9 @@ A queued turn can run out of funds before publication. The [funding journal](int
 For a first event, a ceiling of zero or one leaves the note pending. After a two-unit rollback the corresponding ceilings are two or three. A ceiling of two on the first turn or four after rollback can allow the note to commit before the final decision runs out of funds. Inspect the note and receipts even if dispatch reports pending. Restoring funds cannot repeat a committed publication.
 
 Run `bun run check evals/personal/integration/alert-update.test.ts integrations/providers/alert-events.test.ts`. Concurrent resumes must queue once. A changed source must leave the note pending. Only a newly proven rollback or a recorded budget stop before publication permits another resume. A committed note with a lost acknowledgement uses reconciliation alone. Pagination, live delivery and end-to-end outage recovery remain unverified.
+
+## Portable execution checks
+
+Run `bun run check evals/personal/integration/topology*.test.ts` for the [portable mandate](integration/topology.ts). Compare solo and team separately under the same limits. The [placement matrix](integration/topology-types.ts) identifies the durable stores, file access, identity, credential custody and stop authority for each simulation. All three use local PostgreSQL. The first runs in process, the second separates control and worker processes, and the third simulates a remote controller with a local sandbox.
+
+Exercise disconnect, restart, restore, revocation and replay. The [verifier](integration/topology-verify.ts) must reject a missing hold balance, a mismatched ceiling or a broker denial without a corresponding receipt count. Keep hosted, hybrid and container evidence pending until independently observed.
