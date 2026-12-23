@@ -177,6 +177,14 @@ For PA-26–28, keep identity linking separate from sharing. A verified guest co
 
 Bind the reply to a membership and sharing revision. If access narrows, signal cancellation through `AbortSignal`, invalidate queued output and reject late chunks at the server even if the generator ignores cancellation. Discard the draft. Previously delivered text cannot be recalled. Test two accounts, a role change during generation, reconnect and replay. Require zero newly excluded content after the change. Which identities may link remains an owner decision.
 
+### Returning to a draft on another device
+
+Design review only for PA-30–33. Show who made the change, what awaits approval and the exact version the person edited. Keep an unsent edit private across reconnects while access remains valid. If another device changes the draft, preserve both authorized versions for comparison and require a fresh decision. Show completion only after the matching receipt arrives.
+
+For Open Question 4, consider tracking verification and revocation separately for each endpoint. A forwarded link may open a confirmation step only. Require independent proof of account control and explicit confirmation on the receiving device before linking. Compare passkey confirmation with a restricted recovery period. Test a forwarded link, a replaced device and a role change during confirmation. None may silently link accounts or expand sharing. Eligible identities and recovery rules remain open.
+
+Compare silent refresh with an optional, content-free progress indicator. Neither may approve work or reveal private content on a locked device. Coalesce duplicate updates and honor quiet hours. With diagnostics enabled, use fixed first-party markers for update received, authorized refresh complete and view ready. Measure delays and interruptions separately from the voice target. A refresh cannot prove that anyone read the result. Compare with diagnostics off and verify identical behavior.
+
 ### Future transactions and browser sessions
 
 For PA-04, PA-15 and PA-20, keep payment and browser access disabled by default. If approved later, prefer one single-use virtual card locked to a verified merchant, exact amount, currency and expiry over a reusable stored card. Require explicit approval per purchase. Reconcile uncertain charges before another attempt. A merchant or price change requires fresh approval. Raw card details stay outside agent context.

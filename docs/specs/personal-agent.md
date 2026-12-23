@@ -536,6 +536,14 @@ Keep durable state readable across provider changes. Preserve the goal, original
 
 For each material model or harness upgrade, replay the same authorized fixtures with the minimal loop, the production harness and the production harness with selected optional guidance removed. Hold tools, budgets, input versions and mandatory gates constant. Compare verified outcomes, missed opportunities, interruptions, skill regressions, retrieval loss, tool failures, latency and cost per completed goal. Record the model, prompt, plugin and skill versions. Repeat variable cases and report uncertainty. A privacy breach or unauthorized effect blocks promotion. Set quality and cost tolerances before the comparison, retain the last working configuration and roll back on regression.
 
+### Conversation continuity across devices
+
+For PA-01 and PA-16–18, verify these properties before enabling cross-device access. They do not authorize a new channel.
+
+- Record the request, wake and eventual outcome separately. A queued reply cannot prove delivery. Keep distinct records for an approval request, the person's response, a draft edit and the version actually sent. Bind the decision to the actor, target, permitted action and exact version. Editing the draft after approval requires a new decision. A dismissal grants nothing. Attribute each action to its performer. Project only audience-authorized content and attribution. Keep private execution traces, screenshots and internal reasoning out of conversation history.
+- Treat a live update as a hint to refresh. If streaming is enabled, use a short-lived subscription restricted to the audience, workspace and current grant revision. Stop the stream on revocation and recheck access on every read. Track new events separately from changes to earlier ones. After disconnect, replay both through an authorized snapshot boundary before displaying cached content. Deduplicate by event and revision. If either cursor is invalid, rebuild the authorized view. Test a missed edit and deletion during disconnect, then remove access during replay.
+- For PA-17, let a recent device update overlap a bounded history import. Filter excluded sources on the device before transmission and enforce exclusions again on receipt. Require a current exclusion policy before sending any content. Bind both paths to the same sync epoch. Reject stale batches, refresh the policy and resume only after filtering again. A delayed import must never restore a deleted item. Check outbound bytes and reopened state after an exclusion changes mid-import.
+
 ## Evaluation portfolio
 
 **PA-23.** Measure the outcome that matters for each problem. Keep the original meeting and conversion checks alongside the [synthetic portfolio](../../evals/personal/portfolio.test.ts). The public examples calibrate graders. They cannot establish generalization.
@@ -681,7 +689,7 @@ Every implementation change should name the PA identifiers it serves, the accept
 1. **How much initiative should a new user receive?** Proposed starting point — interactive help immediately, silent follow-up after delegation and separate permission for learned recurrence. Resolve with a walkthrough of A4–A6 before selecting defaults.
 2. **Which runtimes and connected services must the first pilot support?** Use the spreadsheet and report journey to select a minimum useful toolchain and test network restrictions. Keep the agent interface independent of that choice.
 3. **What are the actual budgets and retention periods?** Price the A2 and A3 runs, review who needs raw records and agree on ceilings, access and deletion before enabling production collection or autonomous spending.
-4. **Which identities may link and share?** Verify membership and ownership with two test accounts and a role change before opening cross-channel access. The [guest access proposal](personal-agent-v0.8-draft.md#guest-access-and-open-question-4) remains on hold.
+4. **Which identities may link and share?** Test a forwarded link and a revoked endpoint separately. Verify membership and ownership with two test accounts and a role change before opening cross-channel access. The [guest access proposal](personal-agent-v0.8-draft.md#guest-access-and-open-question-4) remains on hold.
 
 ## Design drafts
 
