@@ -2,6 +2,8 @@
 
 Status: Draft · updated 23 December 2026 · Implementation on hold
 
+Mirla is a personal assistant that can keep working on a project between conversations. This proposal pairs a workspace of files and recent changes with an optional scene where familiar places lead back to projects. The question is whether remembering a place helps someone resume work faster than following a direct link.
+
 The [approved v0.7 contract](personal-agent.md) governs delivery. Its PA-01 through PA-28 and [A1 through A48](personal-agent.md#acceptance-criteria) remain in force. This draft records design decisions and proposes five extensions for review. Merging this document authorizes no feature work, new permission, spending, deployment or release. The owner must explicitly approve an implementation scope after design refinement.
 
 ## Objective
@@ -18,7 +20,7 @@ Keep direct navigation available, tie each activity cue to current evidence and 
 
 ## Non-goals
 
-Public marketplaces, engagement rewards and persistent browser sessions fall outside this design. Guest access, payments and browser control remain proposals only.
+A marketplace would require ownership and moderation rules for shared assets. Engagement rewards would encourage visits when nothing needs attention. Persistent browser sessions could keep access alive after a task ends. This draft excludes all three. Guest access, payments and browser control remain proposals only.
 
 ## Product experience
 
@@ -151,15 +153,25 @@ These W identifiers correspond to the living-world design study. They are propos
 
 These options remain on hold. They do not extend PA-01–28, enable sharing or authorize spending.
 
+### How people return to work
+
+A workspace with direct links and a change history is the simplest option. It works with a keyboard and requires no remembered layout. Keep it as the baseline. A spatial view earns its extra loading time and maintenance only if people can find past work or explain changes more reliably in the five-visit comparison below.
+
+A static scene chosen by the person preserves landmarks cheaply. A scene that Mirla updates could make new work easier to spot, but moving familiar objects could erase the advantage of spatial memory. Compare both on the same history. Once a person relies on a location, changing the scene format requires migrating placements and version references across devices. Keep links usable even if a scene cannot be restored.
+
+For interactive work, a sandboxed HTML preview would give authors more freedom than registered components. Each preview would also need a way to convey current permissions and accessible controls across channels. Registered components constrain layouts and require maintenance for each supported action, but let the host apply the same approval rules in chat and the workspace. Saved views would need compatible component versions or a readable fallback. The proposed operation names can change before any format is adopted.
+
 ### Local presence for PA-29–31
 
 Keep the world state independent of the renderer. Drive the white thrush and residents from verified events using original local rigs, bounded poses and deterministic secondary motion. A resting scene consumes zero model tokens. Offer a static reduced-motion view with the same information. Stop speculative speech and discard its draft if the person continues talking. A draft must never trigger a tool, a message or a change to memory.
 
 A December 2026 comparison supplied for design review reported roughly $0.003 per minute of raw GPU time and 400 ms of added latency for a local rig with remote motion inference, versus $0.16–$0.22 per minute and 800 ms for generated video. It reported 86.8% preference for the rig across 25 raters with ten paired conversations each. These external figures are unverified and exclude device, authoring and broader service costs. They motivate a comparison only. Rigging adds asset work and device load. Video generation adds ongoing compute and makes event replay harder to reproduce.
 
-Before choosing, compare identical conversations on representative devices. Measure time to first response, interruptions, energy, frame stability, total cost and blind preference separately. Test a 500 ms response target and 200 ms speech buffer as hypotheses. Reject motion that suggests an unverified action. Preserve direct access without animation. Exclude streaks, energy meters, chores, absence penalties and public marketplaces.
+Before choosing, compare identical conversations on representative devices. Measure time to first response, interruptions, energy, frame stability, total cost and blind preference separately. Measure from the end of the person’s speech to the first audible reply, including any speech buffer. Test a 500 ms target with and without a 200 ms buffer. The cited remote inference delay alone would exceed the remaining 300 ms if run in sequence. Measure local motion separately and let speech start without waiting for animation. Reject motion that suggests an unverified action. Preserve direct access without animation. Exclude streaks, energy meters, chores, absence penalties and public marketplaces.
 
 ### Guest access and open question 4
+
+A read-only snapshot is simpler for one-time review and avoids maintaining a live conversation. A guest who needs to clarify a change would have to ask elsewhere. A shared conversation keeps that exchange with the relevant version, at the cost of checking access throughout each reply.
 
 For PA-26–28, keep identity linking separate from sharing. A verified guest could read explicitly shared versions and reply only in the authorized conversation. The server should expose no write, spending, delegation, external messaging or private search tools. Apply “Never shared” exclusions before retrieval and before each release. They override any broader grant, including inherited context, cached summaries and attachments.
 
@@ -169,7 +181,7 @@ Bind the reply to a membership and sharing revision. If access narrows, signal c
 
 For PA-04, PA-15 and PA-20, keep payment and browser access disabled by default. If approved later, prefer one single-use virtual card locked to a verified merchant, exact amount, currency and expiry over a reusable stored card. Require explicit approval per purchase. Reconcile uncertain charges before another attempt. A merchant or price change requires fresh approval. Raw card details stay outside agent context.
 
-Use an ephemeral browser profile per grant. Destroy cookies, local storage and active sessions on expiry, cancellation, disconnect or revocation. Block further access immediately and report cleanup as pending until confirmed. Test revocation during navigation and after a worker crash. A replacement process must inherit no session. Reject persistent personal cloud browsers and per-user virtual machines because they can retain authority beyond the grant.
+Use an ephemeral browser profile per grant. On expiry, cancellation, disconnect or revocation, terminate active sessions and destroy the entire disposable profile directory, including cookies, caches, service workers and local databases. Block further access immediately and report cleanup as pending until confirmed. Test revocation during navigation and after a worker crash. A replacement process must inherit no session. Reject persistent personal cloud browsers and per-user virtual machines because they can retain authority beyond the grant.
 
 ## Open questions
 
