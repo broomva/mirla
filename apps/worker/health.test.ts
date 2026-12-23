@@ -714,6 +714,18 @@ describe("Operational health — service-free contracts and red/green controls",
 			});
 			expect(invalidProbe.invariants.zeroIdleModelSpend).toBeNull();
 			expect(invalidProbe.overallStatus).toBe("incomplete");
+			const malformed = await health.observe({
+				scopeId: "solo-horizons",
+				supervisor: () => supervisor.snapshot(),
+				probe: makeHealthyProbe(Date.now()),
+				shortIdle: {
+					...shortGreen,
+					modelSpendDelta: -1,
+					unsolicitedNoticesDelta: NaN,
+				},
+			});
+			expect(malformed.invariants.zeroIdleModelSpend).toBeNull();
+			expect(malformed.invariants.noUnsolicitedNotices).toBeNull();
 			expect(snapWithShortOnly.elapsedIdle.status).toBe("pending");
 			expect(snapWithShortOnly.pendingProofs).toContain(
 				"elapsed_24h_observation_not_executed",
@@ -1655,6 +1667,23 @@ describe.skipIf(!socket)(
 				expect(gap.overallStatus).toBe("degraded");
 				await ingest("inbox", 2);
 				expect((await readGap()).overallStatus).toBe("healthy_idle");
+				await db`update identity_goal set work=false where person_id=${direct.personId} and workspace_id=${direct.workspaceId} and goal_id=${goalId}`;
+				const [disabled] =
+					await db`select revision from identity_authority where person_id=${direct.personId} and workspace_id=${direct.workspaceId} and goal_id=${goalId}`;
+				const current = {
+					...direct,
+					executionId: crypto.randomUUID(),
+					grantRevision: String(disabled.revision),
+				};
+				await db`insert into identity_execution(execution_id,person_id,workspace_id,goal_id,source_id,grant_revision,session_id)
+					values(${current.executionId},${direct.personId},${direct.workspaceId},${goalId},null,${current.grantRevision},${sessionId})`;
+				const denied = await probePostgresHealth({
+					db,
+					scope: "solo",
+					direct: current,
+				});
+				expect(denied.authorities?.[0]?.reason).toBe("authority_work_disabled");
+				expect(denied.protectedDetailsWithheld).toBe(true);
 			} finally {
 				await db.close();
 				await admin`drop database if exists ${admin(database)} with (force)`.simple();
@@ -1922,6 +1951,14 @@ describe.skipIf(!socket)(
 					readCounters: () =>
 						captureIdleCounters(db, team.primaryExec, "team_idle_writes"),
 				});
+				await expect(
+					probePostgresHealth({
+						db,
+						scope: "solo",
+						direct: team.primaryExec,
+						peer: team.peerExec,
+					}),
+				).rejects.toThrow("Solo health cannot include a teammate");
 				const healthyTeamSnap = await health.observe({
 					scopeId: goalId,
 					supervisor: () => supervisor.snapshot(),
@@ -3020,6 +3057,14 @@ test("invalid direct counters cannot prove idle or activity", async () => {
 		expect(snap.invariants.zeroIdleModelSpend).toBeNull();
 		expect(snap.invariants.noUnsolicitedNotices).toBeNull();
 	}
+	const staleInvalid = await observe({
+		...base,
+		observedAt: now - 90000,
+		idleModelSpend: -1,
+	});
+	expect(staleInvalid.evidenceGaps).toContainEqual(
+		expect.objectContaining({ surface: "short_idle", state: "missing" }),
+	);
 	const mixed = await observe({
 		...base,
 		idleModelSpend: NaN,

@@ -527,6 +527,10 @@ export function composeSupervisorEvents(
 	};
 }
 
+function validCounter(value: number | null | undefined): value is number {
+	return value != null && Number.isSafeInteger(value) && value >= 0;
+}
+
 // A supplied status cannot override contradictory measurements.
 function assessShortIdle(
 	receipt: ShortHealthIdleReceipt,
@@ -563,8 +567,7 @@ function assessShortIdle(
 	)
 		missing.add("short_idle_invalid_duration");
 	function check(value: number | null | undefined, reason: string) {
-		if (value == null || !Number.isSafeInteger(value) || value < 0)
-			missing.add("short_idle_invalid_counters");
+		if (!validCounter(value)) missing.add("short_idle_invalid_counters");
 		else if (value > 0) failures.add(reason);
 	}
 	check(receipt.modelSpendDelta, "short_idle_model_spend_nonzero");
@@ -2118,12 +2121,16 @@ export function createOperationalHealthObserver(
 			measured: number | null | undefined,
 			delta: number | null,
 		) {
-			if (delta !== null && Number.isSafeInteger(delta) && delta > 0)
+			if (
+				(validCounter(delta) && delta > 0) ||
+				(validCounter(measured) && measured > 0)
+			)
 				return false;
-			if (measured != null) {
-				if (!Number.isSafeInteger(measured) || measured < 0) return null;
-				if (measured > 0) return false;
-			}
+			if (
+				(delta != null && !validCounter(delta)) ||
+				(measured != null && !validCounter(measured))
+			)
+				return null;
 			if (measured === 0 && !pendingProofs.includes("operational_probe_failed"))
 				return true;
 			return shortIdle.status === "passed" ? delta === 0 : null;
@@ -2147,8 +2154,8 @@ export function createOperationalHealthObserver(
 			);
 			const staleCounters =
 				counters.freshness === "stale" &&
-				probeData?.idleModelSpend != null &&
-				probeData.unsolicitedNotices != null;
+				validCounter(probeData?.idleModelSpend) &&
+				validCounter(probeData?.unsolicitedNotices);
 			evidenceGaps.push({
 				surface: "short_idle",
 				entityKey: input.scopeId,

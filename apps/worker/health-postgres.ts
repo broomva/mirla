@@ -177,7 +177,11 @@ async function checkExecutionAuthority(
 			valid: false,
 			observedAt: hostNowMs,
 			expiresAt: asMs(row.expires_at),
-			reason: `authority_${row.paused ? "paused" : row.state}`,
+			reason: row.paused
+				? "authority_paused"
+				: row.state === "active"
+					? "authority_work_disabled"
+					: `authority_${row.state}`,
 			protectedDetailsWithheld: true,
 		};
 	}
@@ -298,6 +302,8 @@ async function checkExecutionAuthority(
 export async function probePostgresHealth(
 	config: PostgresHealthProbeConfig,
 ): Promise<HealthProbeData> {
+	if (config.scope === "solo" && config.peer)
+		throw Error("Solo health cannot include a teammate");
 	const clock = config.clock ?? (() => new Date());
 	const hostNowMs = clock().getTime();
 
