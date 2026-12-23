@@ -675,7 +675,7 @@ function validateTargetUrl(
 	);
 	if (
 		!decodedTargetSegments ||
-		decodedTargetSegments.some((segment) => /[%?#;]/.test(segment))
+		decodedTargetSegments.some((segment) => /[%?#;\s]/.test(segment))
 	) {
 		return {
 			allowed: false,
