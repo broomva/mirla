@@ -124,10 +124,41 @@ test("PA-15/16: recheck authority and budget before dispatch and enforce scope i
 			available: 85,
 		});
 
-		// Same operationId in a different scope is completely isolated.
+		const changedRevision = await fixture.broker.dispatch({
+			...req,
+			execution: { ...req.execution, grantRevision: "grant-rev-2" },
+			adapter: fixture.destination.createAdapter(),
+		});
+		expect(changedRevision.invoked).toBe(false);
+		expect(changedRevision.status).toBe("conflict");
+		// A new actor or goal cannot mint a second operation under the same owner.
+		for (const change of [
+			{ agentId: "agent-synthetic-2" },
+			{ goalId: "goal-2" },
+			{ sourceId: "source-2" },
+		]) {
+			const scope = { ...fixture.scope, ...change };
+			const changed = fixture.createRequest({
+				scope,
+				operationId: req.operationId,
+				maximumCost: 50,
+			});
+			const result = await fixture.broker.dispatch({
+				...changed,
+				adapter: fixture.destination.createAdapter({ actualCost: 20 }),
+			});
+			expect(result.status).toBe("conflict");
+			expect(result.invoked).toBe(false);
+			expect(result.state).toBeNull();
+			expect(await fixture.broker.inspect(scope, req.operationId)).toBeNull();
+			expect(fixture.destination.submissionCount(scope, req.operationId)).toBe(
+				0,
+			);
+		}
+		// A different workspace has an independent operation namespace.
 		const otherScope = {
 			...fixture.scope,
-			agentId: "agent-synthetic-2",
+			workspaceId: "workspace-synthetic-2",
 		};
 		const otherReq = fixture.createRequest({
 			scope: otherScope,

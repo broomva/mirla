@@ -18,6 +18,7 @@ export interface OperationScope {
 }
 
 export interface OperationProof {
+	readonly grantRevision: string;
 	readonly authoritative: true;
 	readonly operationId: string;
 	readonly destination: string;
@@ -28,6 +29,7 @@ export interface OperationProof {
 }
 
 export interface NotCommittedProof {
+	readonly grantRevision: string;
 	readonly authoritative: true;
 	readonly sealedAbsent: true;
 	readonly operationId: string;
@@ -281,6 +283,7 @@ export interface BudgetController {
 }
 
 export interface AdapterInvokeContext {
+	readonly grantRevision: string;
 	readonly scope: OperationScope;
 	readonly scopeKey: string;
 	readonly operationId: string;
@@ -329,6 +332,7 @@ export type AuthoritativeLookupResult =
 
 export interface AuthoritativeLookup {
 	lookup(input: {
+		readonly grantRevision: string;
 		readonly scope: OperationScope;
 		readonly scopeKey: string;
 		readonly operationId: string;

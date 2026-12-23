@@ -117,6 +117,7 @@ interface BudgetStateFile {
 }
 
 export interface DestinationCommittedRecord {
+	readonly grantRevision: string;
 	readonly externalReceiptId: string;
 	readonly operationId: string;
 	readonly scopeKey: string;
@@ -250,6 +251,7 @@ function mutateJsonState<T, R>(
 function signCommittedProof(
 	secret: string,
 	input: {
+		readonly grantRevision: string;
 		readonly operationId: string;
 		readonly destination: string;
 		readonly scopeKey: string;
@@ -262,6 +264,7 @@ function signCommittedProof(
 			JSON.stringify([
 				"committed",
 				input.scopeKey,
+				input.grantRevision,
 				input.operationId,
 				input.destination,
 				input.requestDigest,
@@ -271,6 +274,7 @@ function signCommittedProof(
 		.digest("hex");
 	return Object.freeze({
 		authoritative: true,
+		grantRevision: input.grantRevision,
 		operationId: input.operationId,
 		destination: input.destination,
 		scopeKey: input.scopeKey,
@@ -283,6 +287,7 @@ function signCommittedProof(
 function signNotCommittedProof(
 	secret: string,
 	input: {
+		readonly grantRevision: string;
 		readonly operationId: string;
 		readonly destination: string;
 		readonly scopeKey: string;
@@ -293,6 +298,7 @@ function signNotCommittedProof(
 			JSON.stringify([
 				"not_committed",
 				input.scopeKey,
+				input.grantRevision,
 				input.operationId,
 				input.destination,
 			]),
@@ -300,6 +306,7 @@ function signNotCommittedProof(
 		.digest("hex");
 	return Object.freeze({
 		authoritative: true,
+		grantRevision: input.grantRevision,
 		sealedAbsent: true,
 		operationId: input.operationId,
 		destination: input.destination,
@@ -680,6 +687,7 @@ function openFixtureComponents(
 	const proofVerifier: ProofVerifier = {
 		verifyCommitted(proof, intent, scopeKey, operationId) {
 			const expected = signCommittedProof(meta.proofSecret, {
+				grantRevision: intent.grantRevision,
 				operationId,
 				destination: intent.destination,
 				scopeKey,
@@ -690,6 +698,7 @@ function openFixtureComponents(
 		},
 		verifyNotCommitted(proof, intent, scopeKey, operationId) {
 			const expected = signNotCommittedProof(meta.proofSecret, {
+				grantRevision: intent.grantRevision,
 				operationId,
 				destination: intent.destination,
 				scopeKey,
@@ -773,6 +782,7 @@ function openFixtureComponents(
 							return existing;
 						}
 						const record: DestinationCommittedRecord = {
+							grantRevision: context.grantRevision,
 							externalReceiptId: `ext-${crypto.randomUUID()}`,
 							operationId: context.operationId,
 							scopeKey: context.scopeKey,
@@ -791,6 +801,7 @@ function openFixtureComponents(
 					}
 
 					const proof = signCommittedProof(meta.proofSecret, {
+						grantRevision: committed.grantRevision,
 						operationId: context.operationId,
 						destination: context.destination,
 						scopeKey: context.scopeKey,
@@ -861,6 +872,7 @@ function openFixtureComponents(
 					}
 					if (!snapshot) {
 						const proof = signNotCommittedProof(meta.proofSecret, {
+							grantRevision: input.grantRevision,
 							operationId: input.operationId,
 							destination: input.destination,
 							scopeKey: input.scopeKey,
@@ -880,6 +892,7 @@ function openFixtureComponents(
 					}
 
 					const proof = signCommittedProof(meta.proofSecret, {
+						grantRevision: snapshot.grantRevision,
 						operationId: input.operationId,
 						destination: input.destination,
 						scopeKey: input.scopeKey,

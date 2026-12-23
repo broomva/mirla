@@ -21,7 +21,6 @@ import {
 	IntentStoreError,
 	isNonEmptyString,
 	type OperationScope,
-	operationKeyFor,
 	type ReplayedOperationState,
 	type ReplaySummary,
 	scopeKeyFor,
@@ -140,12 +139,23 @@ function validateEnvelopeShape(raw: unknown): IntentRecordEnvelope {
 	return raw as unknown as IntentRecordEnvelope;
 }
 
+// Identity survives changes to the executor, source and mandate. The
+// narrower scope still gates access to the stored state and later events.
+function durableKey(scope: OperationScope, operationId: string) {
+	return JSON.stringify([scope.personId, scope.workspaceId, operationId]);
+}
+
 function applyEnvelope(
 	operations: Map<string, ReplayedOperationState>,
 	envelope: IntentRecordEnvelope,
 ): void {
-	const key = operationKeyFor(envelope.scopeKey, envelope.operationId);
+	const key = durableKey(envelope.scope, envelope.operationId);
 	const current = operations.get(key);
+	if (current && current.scopeKey !== envelope.scopeKey)
+		throw new IntentStoreError(
+			"conflict",
+			"Operation belongs to a different mandate",
+		);
 	const { event } = envelope;
 
 	switch (event.kind) {
@@ -623,9 +633,8 @@ export function createFileIntentStore(
 		if (!validateScope(scope) || !isNonEmptyString(operationId)) return null;
 		const scopeKey = scopeKeyFor(scope);
 		const summary = await replay();
-		return (
-			summary.operations.get(operationKeyFor(scopeKey, operationId)) ?? null
-		);
+		const state = summary.operations.get(durableKey(scope, operationId));
+		return state?.scopeKey === scopeKey ? state : null;
 	}
 
 	async function claimIntent(
@@ -641,10 +650,17 @@ export function createFileIntentStore(
 		return withExclusiveLock(async () => {
 			const summary = readReplayUnlocked();
 			const existing = summary.operations.get(
-				operationKeyFor(scopeKey, input.operationId),
+				durableKey(input.scope, input.operationId),
 			);
 			if (existing) {
+				if (existing.scopeKey !== scopeKey)
+					throw new IntentStoreError(
+						"conflict",
+						"Operation belongs to a different mandate",
+					);
 				const samePayload =
+					existing.grantRevision === input.event.grantRevision &&
+					existing.agentRevision === input.event.agentRevision &&
 					existing.operation === input.event.operation &&
 					existing.destination === input.event.destination &&
 					existing.requestDigest === input.event.requestDigest &&
@@ -691,7 +707,7 @@ export function createFileIntentStore(
 		const scopeKey = scopeKeyFor(input.scope);
 		return withExclusiveLock(async () => {
 			const summary = readReplayUnlocked();
-			const key = operationKeyFor(scopeKey, input.operationId);
+			const key = durableKey(input.scope, input.operationId);
 			const existing = summary.operations.get(key);
 			// Dry-run state machine transition before touching disk.
 			const preview = new Map<string, ReplayedOperationState>();

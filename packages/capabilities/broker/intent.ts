@@ -57,6 +57,7 @@ function isValidCommittedProof(
 		candidate.authoritative !== true ||
 		candidate.operationId !== operationId ||
 		candidate.destination !== intent.destination ||
+		candidate.grantRevision !== intent.grantRevision ||
 		candidate.scopeKey !== scopeKey ||
 		candidate.requestDigest !== intent.requestDigest ||
 		!isNonEmptyString(candidate.externalReceiptId) ||
@@ -84,7 +85,7 @@ function isValidCommittedProof(
 			return false;
 		}
 	}
-	return true;
+	return false;
 }
 
 function isValidNotCommittedProof(
@@ -101,6 +102,7 @@ function isValidNotCommittedProof(
 		candidate.sealedAbsent !== true ||
 		candidate.operationId !== operationId ||
 		candidate.destination !== intent.destination ||
+		candidate.grantRevision !== intent.grantRevision ||
 		candidate.scopeKey !== scopeKey ||
 		!isNonEmptyString(candidate.proofDigest)
 	) {
@@ -120,7 +122,7 @@ function isValidNotCommittedProof(
 			return false;
 		}
 	}
-	return true;
+	return false;
 }
 
 async function checkAuthority(
@@ -272,6 +274,8 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 		existing: ReplayedOperationState,
 	): DispatchResult {
 		const samePayload =
+			existing.grantRevision === input.execution.grantRevision &&
+			existing.agentRevision === (input.execution.agentRevision ?? null) &&
 			existing.operation === input.operation &&
 			existing.destination === input.destination &&
 			existing.requestDigest === input.requestDigest &&
@@ -604,7 +608,7 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 				error instanceof IntentStoreError ? error.code : "storage_unavailable";
 			emitTrace("storage_failed", scopeKey, input.operationId, code);
 			return {
-				status: "storage_failed",
+				status: code === "conflict" ? "conflict" : "storage_failed",
 				scopeKey,
 				operationId: input.operationId,
 				invoked: false,
@@ -720,6 +724,7 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 		let outcome: Awaited<ReturnType<DispatchInput["adapter"]["invoke"]>>;
 		try {
 			outcome = await input.adapter.invoke({
+				grantRevision: execution.grantRevision,
 				scope: input.scope,
 				scopeKey,
 				operationId: input.operationId,
@@ -1158,6 +1163,7 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 		>;
 		try {
 			lookupResult = await options.lookup.lookup({
+				grantRevision: state.grantRevision,
 				scope: input.scope,
 				scopeKey,
 				operationId: input.operationId,
