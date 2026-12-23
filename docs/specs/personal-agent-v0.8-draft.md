@@ -1,8 +1,24 @@
 # Mirla v0.8 draft · A living world and an inspectable computer
 
-**Design draft · 16 December 2026 · Implementation on hold**
+Status: Draft · updated 23 December 2026 · Implementation on hold
 
 The [approved v0.7 contract](personal-agent.md) governs delivery. Its PA-01 through PA-28 and [A1 through A48](personal-agent.md#acceptance-criteria) remain in force. This draft records design decisions and proposes five extensions for review. Merging this document authorizes no feature work, new permission, spending, deployment or release. The owner must explicitly approve an implementation scope after design refinement.
+
+## Objective
+
+Let someone return to a project, understand what changed and resume work with or without the visual world.
+
+## Context
+
+A person may share a screen, work on a low-power device or return after a grant expires. A visual cue can reveal information even when the underlying document is closed.
+
+## Goals
+
+Keep direct navigation available, tie each activity cue to current evidence and preserve the same permissions in every view.
+
+## Non-goals
+
+Public marketplaces, engagement rewards and persistent browser sessions fall outside this design. Guest access, payments and browser control remain proposals only.
 
 ## Product experience
 
@@ -130,6 +146,42 @@ These W identifiers correspond to the living-world design study. They are propos
 | W11 · Appearance   | PA-29, PA-33        | Cross light and dark panes with morning and night scenes. Preserve contrast, place and draft in all four combinations. An explicit override survives a system theme change. Deny location and weather separately and verify no access to the denied source.                      |
 | W12 · Cast         | PA-30, PA-31        | Show a resident, visitor, ambient creature and linked object. Follow Mirla between anchors with and without motion. End the visit and transfer primary. Verify correct attribution, no duplicate chat and no false work state.                                                   |
 | W13 · Inspection   | PA-33               | Open the same file revision and execution from chat and workspace. Match actor, revision and evidence. Verify zero executions on preview and require separate sandbox authorization to run that revision. Preserve the unsent draft. Revoke access and invalidate both previews. |
+
+## Alternatives considered
+
+These options remain on hold. They do not extend PA-01–28, enable sharing or authorize spending.
+
+### Local presence for PA-29–31
+
+Keep the world state independent of the renderer. Drive the white thrush and residents from verified events using original local rigs, bounded poses and deterministic secondary motion. A resting scene consumes zero model tokens. Offer a static reduced-motion view with the same information. Stop speculative speech and discard its draft if the person continues talking. A draft must never trigger a tool, a message or a change to memory.
+
+A December 2026 comparison supplied for design review reported roughly $0.003 per minute of raw GPU time and 400 ms of added latency for a local rig with remote motion inference, versus $0.16–$0.22 per minute and 800 ms for generated video. It reported 86.8% preference for the rig across 25 raters with ten paired conversations each. These external figures are unverified and exclude device, authoring and broader service costs. They motivate a comparison only. Rigging adds asset work and device load. Video generation adds ongoing compute and makes event replay harder to reproduce.
+
+Before choosing, compare identical conversations on representative devices. Measure time to first response, interruptions, energy, frame stability, total cost and blind preference separately. Test a 500 ms response target and 200 ms speech buffer as hypotheses. Reject motion that suggests an unverified action. Preserve direct access without animation. Exclude streaks, energy meters, chores, absence penalties and public marketplaces.
+
+### Guest access and open question 4
+
+For PA-26–28, keep identity linking separate from sharing. A verified guest could read explicitly shared versions and reply only in the authorized conversation. The server should expose no write, spending, delegation, external messaging or private search tools. Apply “Never shared” exclusions before retrieval and before each release. They override any broader grant, including inherited context, cached summaries and attachments.
+
+Bind the reply to a membership and sharing revision. If access narrows, signal cancellation through `AbortSignal`, invalidate queued output and reject late chunks at the server even if the generator ignores cancellation. Discard the draft. Previously delivered text cannot be recalled. Test two accounts, a role change during generation, reconnect and replay. Require zero newly excluded content after the change. Which identities may link remains an owner decision.
+
+### Future transactions and browser sessions
+
+For PA-04, PA-15 and PA-20, keep payment and browser access disabled by default. If approved later, prefer one single-use virtual card locked to a verified merchant, exact amount, currency and expiry over a reusable stored card. Require explicit approval per purchase. Reconcile uncertain charges before another attempt. A merchant or price change requires fresh approval. Raw card details stay outside agent context.
+
+Use an ephemeral browser profile per grant. Destroy cookies, local storage and active sessions on expiry, cancellation, disconnect or revocation. Block further access immediately and report cleanup as pending until confirmed. Test revocation during navigation and after a worker crash. A replacement process must inherit no session. Reject persistent personal cloud browsers and per-user virtual machines because they can retain authority beyond the grant.
+
+## Open questions
+
+Which verified identities may share a conversation? Which devices can sustain local motion without compromising speech or accessibility? What evidence would justify any paid action?
+
+## Drawbacks
+
+Reversal cost is high for a mistaken disclosure because a recipient can retain a copy. Cancellation protects future output only. Local animation also requires device testing and ongoing asset maintenance.
+
+## Acceptance criteria
+
+For design review, assess all 13 cases in W1–W13 with art visible and hidden. Record each case separately. For voice trials, report the fraction of responses within 500 ms and every interruption separately. Require zero unauthorized effects and zero model calls for idle animation. Missing observations remain pending. Passing these checks does not release implementation.
 
 ## Before implementation
 
