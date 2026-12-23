@@ -115,12 +115,13 @@ export function providers(
 		if (!checked.ok || checked.request.url !== url.href || signal.aborted)
 			throw new AccessDenied();
 		const spec = checked.request;
-		const headers = new Headers(Object.fromEntries(spec.headers));
-		headers.set("Authorization", `Bearer ${token}`);
 		const response = await send(
 			new Request(spec.url, {
 				method: spec.method,
-				headers,
+				headers: {
+					...Object.fromEntries(spec.headers),
+					Authorization: `Bearer ${token}`,
+				},
 				body: spec.body,
 				redirect: "error",
 				cache: "no-store",
