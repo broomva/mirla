@@ -4,6 +4,7 @@ import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import type { Change } from "../../packages/commitments/events";
 import { ExecutionDenied } from "../../packages/identity";
+import type { ProcessSignalInput } from "./health";
 import {
 	ProviderUnavailableError,
 	SupervisorChildLostError,
@@ -94,6 +95,7 @@ export interface ManagedChildSession extends SupervisorSession {
 }
 
 export interface SpawnChildOptions {
+	onProcessSignal?: (signal: ProcessSignalInput) => void | Promise<void>;
 	entry: string;
 	env: Record<string, string | undefined>;
 	startupTimeoutMs?: number;
@@ -141,6 +143,24 @@ export async function spawnSupervisorChild(
 
 	const reader = createInterface({ input: Readable.from(child.stdout) });
 	const lines = reader[Symbol.asyncIterator]();
+	// Buffered replies can drain after the child exit callback.
+	let exitReported = false;
+	function report(phase: ProcessSignalInput["phase"]) {
+		if (exitReported) return;
+		if (phase === "exit") exitReported = true;
+		try {
+			void Promise.resolve(
+				options.onProcessSignal?.({
+					pid: child.pid,
+					alive: phase !== "exit",
+					phase,
+					lastSeenAt: Date.now(),
+				}),
+			).catch(() => {});
+		} catch {
+			/* Observation cannot change execution. */
+		}
+	}
 	let closed = false;
 	let queue = Promise.resolve();
 
@@ -212,6 +232,11 @@ export async function spawnSupervisorChild(
 		signal?.throwIfAborted();
 		if (handshake?.ready !== true)
 			throw Error("Invalid child startup handshake");
+		report("startup");
+		void child.exited.then(
+			() => report("exit"),
+			() => {},
+		);
 	} catch (error) {
 		await terminate(500);
 		signal?.throwIfAborted();
@@ -276,6 +301,7 @@ export async function spawnSupervisorChild(
 					throw Error("Malformed child response");
 				malformed = false;
 				framed = true;
+				report(phase);
 				if (response.ok) return response.result;
 				if (response.error === "denied")
 					throw new ExecutionDenied("Child denied operation");

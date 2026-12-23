@@ -162,3 +162,27 @@ Supply `Host.observability` (a `WorkerTraceConfig` or `LocalTraceSink` from [pac
 Events contain allowlisted metadata only: trigger, opaque parent/child task and operation lineage, context counts, decision and policy status, model profile/provider/usage, timing, optional direct-Gateway cache counts (`readModelTelemetry`), retries/recovery lookups, tool/delivery counts and attempt-versus-verified effect reconciliation read from `billing_usage` and `commitment_effect`. Prompts, user content, tool inputs, evidence bodies, credentials and network drains are excluded. Missing evidence, cache and usage remain explicitly `"unknown"` or `pending_unknown`.
 
 Run `bun run check apps/worker/observability.test.ts` with disposable PostgreSQL. Reopen persisted local `.jsonl` traces against the billing ledger across real local work, delegated child branches, policy/admission denials, unknown usage, malformed decisions, retries and recovery. A stale branch request must leave task, revision and parent IDs empty. Resolve lineage only after a successful claim within the same person, workspace and goal. Check early stream closure, adapter startup failure and incomplete multi-call cache counts. Inject a stalled or failing sink and verify worker outcomes and billing charges stay identical. A trace can arrive late or be missing after the 200 ms wait. Never retry work based on telemetry alone.
+
+### Local operational health
+
+Create one [health observer](health.ts) per goal and supervisor. Pass `onSupervisorEvent` to the supervisor’s `onEvent` and a fresh `processHook(mandateId)` to each child’s `onProcessSignal`. Pull a snapshot with `observe` and the [read-only database probe](health-postgres.ts). Supply independently observed source connectivity and timestamped provider status. Missing or stale evidence leaves recovery unverified. Recovery recommendations never execute actions. The supervisor owns restarts and the operator must resolve uncertain receipts before retrying.
+
+Run `bun run check apps/worker/health.test.ts apps/worker/supervisor.test.ts`. A late exit from a replaced child must leave its successor healthy. A failed probe must preserve an unresolved fault without copying diagnostics. Report solo and team separately. A solo probe rejects a peer execution before querying the database. Short idle counters do not establish elapsed-day silence.
+
+A probe row covers its own entity. Set a collection’s `requiredEvidencePresent` flag to `true` only after checking its full inventory for the current scope. This lets an absent resolved approval or settled operation clear a prior finding. Omit the flag for partial lists and use `false` for known gaps. A calendar-only sample cannot clear a disconnected travel source. Any observed idle spend or unsolicited notice makes the snapshot unhealthy. Budget evidence must reconcile available, reserved and spent units to the ceiling. Under A7, an invalid receipt for either the person or the workspace freezes spending across resources. The `invalidUsage` flag identifies budgets blocked by that freeze and does not attribute the receipt to each agent.
+
+A partial inventory still reports known faults. An owner decision has no recorded request time. Leave its age pending even if the source change is old. A team approval has an expiry but no recorded request time, so its age stays unknown even when expiry proves it overdue. Attribute pending charges only through recorded task ownership. Short idle receipts must match the observer’s solo or team scope and have a fresh timestamp.
+
+Use the same goal identifier for `measureShortIdle({ scopeId, ... })` and `observe`. Check that the supervisor has idle mandates at both ends of the sample. A stale sample can report a fault but cannot prove recovery. Check source versions against active subscription cursors by resource and grant revision.
+
+Only a child process signal establishes liveness. Intake and dispatch events cannot revive a worker after exit. A started billing operation has no recorded start time, so keep its age unknown and reconcile before retrying. Missing delivery tables leave the corresponding idle notice count unknown.
+
+The observer checks supplied short idle measurements again. Positive writes, restarts, spend or notices fail even when a receipt claims success. Missing or invalid counters leave proof pending.
+
+An idle status requires evidence of both spend and notices. A complete approval inventory can clear a finalized request while another request lacks an age. A buffered response after process exit cannot restore liveness.
+
+Billing rows do not date the start of a hold. Discovery’s last inspection can change during recovery. Both leave the original hold age unknown.
+
+Short idle reads use the probe timeout plus the requested observation window for the supervisor measurement. A failed read leaves proof pending. A stale failure still records the violation. Discovery delivery is optional, but an installed policy without the `delivery_discovery_receipt` table cannot establish zero notices.
+
+Pass connectivity and provider observations as data. The database probe does not call providers. Repeated rows produce one block per finding. A missing, negative or decreasing counter leaves its delta unknown. Other independently measured increases still count as activity.
