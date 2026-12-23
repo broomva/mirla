@@ -183,4 +183,6 @@ An idle status requires evidence of both spend and notices. A complete approval 
 
 Billing rows do not date the start of a hold. Discovery’s last inspection can change during recovery. Both leave the original hold age unknown.
 
-Short idle reads use the probe timeout plus the requested observation window for the supervisor measurement. A failed read leaves proof pending. A stale failure still records the violation. Discovery delivery is optional, but an installed policy with no destination table cannot establish zero notices.
+Short idle reads use the probe timeout plus the requested observation window for the supervisor measurement. A failed read leaves proof pending. A stale failure still records the violation. Discovery delivery is optional, but an installed policy without the `delivery_discovery_receipt` table cannot establish zero notices.
+
+Pass connectivity and provider observations as data. The database probe does not call providers. Repeated rows produce one block per finding. A missing, negative or decreasing counter leaves its delta unknown. Other independently measured increases still count as activity.

@@ -280,7 +280,7 @@ export interface ShortHealthIdleReceipt {
 	readonly supervisorIdle: ShortIdleMeasurement | null;
 	readonly modelSpendDelta: number | null;
 	readonly unsolicitedNoticesDelta: number | null;
-	readonly restartsDelta: number;
+	readonly restartsDelta: number | null;
 	readonly dbWritesDelta: number | null;
 	readonly evidenceState: EvidenceState;
 	readonly missingProofs: readonly string[];
@@ -615,9 +615,9 @@ function pendingShortIdle(
 		observedAt,
 		durationMs: 0,
 		supervisorIdle: null,
-		modelSpendDelta: 0,
-		unsolicitedNoticesDelta: 0,
-		restartsDelta: 0,
+		modelSpendDelta: null,
+		unsolicitedNoticesDelta: null,
+		restartsDelta: null,
 		dbWritesDelta: null,
 		evidenceState: "missing",
 		missingProofs: [reason],
@@ -886,10 +886,6 @@ export function createOperationalHealthObserver(
 				clock().getTime(),
 				"short_idle_supervisor_unavailable",
 			);
-		const beforeRestarts = Object.values(beforeSnap.mandates).reduce(
-			(sum, m) => sum + m.restarts,
-			0,
-		);
 		const before = await withBound(() => input.readCounters(), maxProbeMs);
 		if (!before.ok) return unavailable();
 		const beforeCounters = before.value;
@@ -903,32 +899,47 @@ export function createOperationalHealthObserver(
 			maxProbeMs,
 		);
 		const afterSnap = final.ok ? final.value : beforeSnap;
-		const afterRestarts = Object.values(afterSnap.mandates).reduce(
-			(sum, m) => sum + m.restarts,
-			0,
-		);
 		const after = await withBound(() => input.readCounters(), maxProbeMs);
 		const afterCounters = after.ok
 			? after.value
 			: { modelSpend: null, unsolicitedNotices: null, dbWrites: null };
 
-		const modelSpendDelta =
-			afterCounters.modelSpend == null
-				? null
-				: afterCounters.modelSpend - beforeCounters.modelSpend;
-		const unsolicitedNoticesDelta =
-			afterCounters.unsolicitedNotices == null ||
-			beforeCounters.unsolicitedNotices == null
-				? null
-				: afterCounters.unsolicitedNotices - beforeCounters.unsolicitedNotices;
-		const restartsDelta = afterRestarts - beforeRestarts;
-		const dbWritesDelta =
-			beforeCounters.dbWrites !== undefined &&
-			beforeCounters.dbWrites !== null &&
-			afterCounters.dbWrites !== undefined &&
-			afterCounters.dbWrites !== null
-				? afterCounters.dbWrites - beforeCounters.dbWrites
-				: null;
+		function delta(
+			start: number | null | undefined,
+			end: number | null | undefined,
+		) {
+			if (
+				start == null ||
+				end == null ||
+				!Number.isSafeInteger(start) ||
+				!Number.isSafeInteger(end) ||
+				start < 0 ||
+				end < start
+			)
+				return null;
+			return end - start;
+		}
+		const modelSpendDelta = delta(
+			beforeCounters.modelSpend,
+			afterCounters.modelSpend,
+		);
+		const unsolicitedNoticesDelta = delta(
+			beforeCounters.unsolicitedNotices,
+			afterCounters.unsolicitedNotices,
+		);
+		const dbWritesDelta = delta(
+			beforeCounters.dbWrites,
+			afterCounters.dbWrites,
+		);
+		let restartsDelta: number | null = final.ok ? 0 : null;
+		for (const [id, mandate] of Object.entries(beforeSnap.mandates)) {
+			const change = delta(mandate.restarts, afterSnap.mandates[id]?.restarts);
+			if (change === null || restartsDelta === null) {
+				restartsDelta = null;
+				break;
+			}
+			restartsDelta += change;
+		}
 
 		const failureReasons: string[] = [];
 		const missingProofs: string[] = [];
@@ -943,12 +954,12 @@ export function createOperationalHealthObserver(
 		)
 			missingProofs.push("short_idle_supervisor_unavailable");
 		if (
-			![beforeCounters, afterCounters].every((c) =>
-				[c.modelSpend, c.unsolicitedNotices, c.dbWrites].every(
-					(n) => n != null && Number.isSafeInteger(n) && n >= 0,
-				),
-			) ||
-			(dbWritesDelta !== null && dbWritesDelta < 0)
+			[
+				modelSpendDelta,
+				unsolicitedNoticesDelta,
+				dbWritesDelta,
+				restartsDelta,
+			].includes(null)
 		)
 			missingProofs.push("short_idle_invalid_counters");
 		return assessShortIdle({
@@ -995,6 +1006,7 @@ export function createOperationalHealthObserver(
 		const evidenceGaps: EvidenceGap[] = [];
 		const pendingProofs: string[] = [];
 		const blockedWork: BlockedWorkObservation[] = [];
+		const candidateBlocks = new Map<CandidateFinding, BlockedWorkObservation>();
 		const candidates: CandidateFinding[] = [];
 		const missingConditions = new Set<HealthCondition>();
 
@@ -1181,7 +1193,7 @@ export function createOperationalHealthObserver(
 							: `Worker ${mandate.id} lost (${mandate.lastStatus ?? "unresponsive"})`;
 					const evidenceState: EvidenceState =
 						effectiveFreshness === "stale" ? "stale" : "present";
-					candidates.push({
+					const candidate: CandidateFinding = {
 						fromSupervisor: true,
 						condition: "lost_worker",
 						severity: exhausted ? "critical" : "warning",
@@ -1193,8 +1205,9 @@ export function createOperationalHealthObserver(
 						recovery: recoveryFor("lost_worker", {
 							restartsExhausted: exhausted,
 						}),
-					});
-					blockedWork.push({
+					};
+					candidates.push(candidate);
+					candidateBlocks.set(candidate, {
 						entityKey: mandate.id,
 						mandateId: mandate.id,
 						condition: "lost_worker",
@@ -1207,7 +1220,7 @@ export function createOperationalHealthObserver(
 
 				if (mandate.state === "stale_authority") {
 					const detail = `Mandate ${mandate.id} parked in stale_authority (${mandate.lastStatus ?? "denied"})`;
-					candidates.push({
+					const candidate: CandidateFinding = {
 						fromSupervisor: true,
 						condition: "expired_authority",
 						severity: "critical",
@@ -1217,8 +1230,9 @@ export function createOperationalHealthObserver(
 						ageMs,
 						detail,
 						recovery: recoveryFor("expired_authority"),
-					});
-					blockedWork.push({
+					};
+					candidates.push(candidate);
+					candidateBlocks.set(candidate, {
 						entityKey: mandate.id,
 						mandateId: mandate.id,
 						condition: "expired_authority",
@@ -1231,7 +1245,7 @@ export function createOperationalHealthObserver(
 
 				if (mandate.state === "uncertain") {
 					const detail = `Mandate ${mandate.id} parked with uncertain operation (${mandate.lastStatus ?? "uncertain"})`;
-					candidates.push({
+					const candidate: CandidateFinding = {
 						fromSupervisor: true,
 						condition: "uncertain_operation",
 						severity: "critical",
@@ -1241,8 +1255,9 @@ export function createOperationalHealthObserver(
 						ageMs,
 						detail,
 						recovery: recoveryFor("uncertain_operation"),
-					});
-					blockedWork.push({
+					};
+					candidates.push(candidate);
+					candidateBlocks.set(candidate, {
 						entityKey: mandate.id,
 						mandateId: mandate.id,
 						condition: "uncertain_operation",
@@ -1330,7 +1345,7 @@ export function createOperationalHealthObserver(
 								? `Source ${source.sourceId} grant inactive or revoked`
 								: `Source ${source.sourceId} disconnected`,
 						);
-						candidates.push({
+						const candidate: CandidateFinding = {
 							condition: "disconnected_source",
 							severity: "critical",
 							entityKey: source.sourceId,
@@ -1340,9 +1355,10 @@ export function createOperationalHealthObserver(
 							ageMs,
 							detail,
 							recovery: recoveryFor("disconnected_source"),
-						});
+						};
+						candidates.push(candidate);
 						if (source.subscriptionActive) {
-							blockedWork.push({
+							candidateBlocks.set(candidate, {
 								entityKey: source.sourceId,
 								mandateId: source.mandateId,
 								agentId: source.agentId,
@@ -1379,7 +1395,7 @@ export function createOperationalHealthObserver(
 						gapCount > 0
 					) {
 						const detail = `Source ${source.sourceId} with ${source.gapCount} missing change gap(s)`;
-						candidates.push({
+						const candidate: CandidateFinding = {
 							condition: "disconnected_source",
 							severity: "warning",
 							entityKey: source.sourceId,
@@ -1389,7 +1405,8 @@ export function createOperationalHealthObserver(
 							ageMs,
 							detail,
 							recovery: recoveryFor("disconnected_source"),
-						});
+						};
+						candidates.push(candidate);
 					}
 				}
 			}
@@ -1499,7 +1516,7 @@ export function createOperationalHealthObserver(
 								? `Authority ${auth.entityKey} expired at ${auth.expiresAt}`
 								: `Authority ${auth.entityKey} invalid or revoked`,
 						);
-						candidates.push({
+						const candidate: CandidateFinding = {
 							condition: "expired_authority",
 							severity: "critical",
 							entityKey: auth.entityKey,
@@ -1510,8 +1527,9 @@ export function createOperationalHealthObserver(
 							ageMs,
 							detail,
 							recovery: recoveryFor("expired_authority"),
-						});
-						blockedWork.push({
+						};
+						candidates.push(candidate);
+						candidateBlocks.set(candidate, {
 							entityKey: auth.entityKey,
 							mandateId: auth.mandateId,
 							goalId: auth.goalId,
@@ -1597,7 +1615,7 @@ export function createOperationalHealthObserver(
 								? `Pending approval ${approval.entityKey} passed expiry window`
 								: `Pending approval ${approval.entityKey} overdue (${ageMs}ms > ${approvalOverdueMs}ms)`,
 						);
-						candidates.push({
+						const candidate: CandidateFinding = {
 							condition: "overdue_approval",
 							severity: expired ? "critical" : "warning",
 							entityKey: approval.entityKey,
@@ -1608,8 +1626,9 @@ export function createOperationalHealthObserver(
 							ageMs,
 							detail,
 							recovery: recoveryFor("overdue_approval"),
-						});
-						blockedWork.push({
+						};
+						candidates.push(candidate);
+						candidateBlocks.set(candidate, {
 							entityKey: approval.entityKey,
 							mandateId: approval.mandateId,
 							goalId: approval.goalId,
@@ -1667,7 +1686,7 @@ export function createOperationalHealthObserver(
 							op.detail,
 							`Operation ${op.operationId} in ${op.state} state${op.resource ? ` (${op.resource})` : ""}`,
 						);
-						candidates.push({
+						const candidate: CandidateFinding = {
 							condition: "uncertain_operation",
 							severity: "critical",
 							entityKey: op.operationId,
@@ -1678,8 +1697,9 @@ export function createOperationalHealthObserver(
 							ageMs,
 							detail,
 							recovery: recoveryFor("uncertain_operation"),
-						});
-						blockedWork.push({
+						};
+						candidates.push(candidate);
+						candidateBlocks.set(candidate, {
 							entityKey: op.operationId,
 							mandateId: op.mandateId,
 							goalId: op.goalId,
@@ -1742,7 +1762,7 @@ export function createOperationalHealthObserver(
 						const detail = budget.invalidUsage
 							? `Budget ${budget.entityKey} (${budget.resource}) blocked by invalid usage pending reconciliation`
 							: `Budget ${budget.entityKey} (${budget.resource}) depleted (${budget.available} available of ${budget.ceiling})`;
-						candidates.push({
+						const candidate: CandidateFinding = {
 							condition: "depleted_budget",
 							severity: "critical",
 							entityKey: `${budget.entityKey}:${budget.resource}`,
@@ -1752,8 +1772,9 @@ export function createOperationalHealthObserver(
 							ageMs,
 							detail,
 							recovery: recoveryFor("depleted_budget"),
-						});
-						blockedWork.push({
+						};
+						candidates.push(candidate);
+						candidateBlocks.set(candidate, {
 							entityKey: `${budget.entityKey}:${budget.resource}`,
 							goalId: budget.goalId,
 							agentId: budget.agentId,
@@ -1827,16 +1848,12 @@ export function createOperationalHealthObserver(
 		function missingSurface(f: InternalFinding): EvidenceGap["surface"] | null {
 			const id = f.entityKey;
 			if (f.dedupeKey === conditionKey(input.scopeId, f.condition, id, true)) {
-				return processes.some(
-					(p) => p.mandateId === id && p.freshness === "fresh",
-				)
-					? null
-					: "process";
+				return processes.some((p) => p.mandateId === id) ? null : "process";
 			}
 			switch (f.condition) {
 				case "disconnected_source":
 					return coverage?.sources === true ||
-						sources.some((s) => s.sourceId === id && s.freshness === "fresh")
+						sources.some((s) => s.sourceId === id)
 						? null
 						: "source";
 				case "expired_authority":
@@ -1935,13 +1952,9 @@ export function createOperationalHealthObserver(
 				Number(a[1].severity === "critical"),
 		)) {
 			const existing = activeFindings.get(dedupeKey);
+			const block = candidateBlocks.get(candidate);
+			if (block) blockedWork.push(block);
 			if (existing || activeFindings.size < maxFindings) {
-				const block = blockedWork.find(
-					(b) =>
-						b.condition === candidate.condition &&
-						b.entityKey === candidate.entityKey &&
-						b.mandateId === candidate.mandateId,
-				);
 				if (block) priorBlocks.set(dedupeKey, { ...block });
 				else priorBlocks.delete(dedupeKey);
 			}

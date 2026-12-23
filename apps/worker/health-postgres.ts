@@ -23,26 +23,12 @@ export interface PostgresHealthProbeConfig {
 	readonly peer?: Execution | null;
 	readonly mandateId?: string;
 	readonly clock?: () => Date;
-	readonly sourceConnected?:
-		| boolean
-		| (() => Promise<boolean | null> | boolean | null);
-	readonly providerDependency?:
-		| {
-				readonly status: DependencyStatus;
-				readonly observedAt?: number | null;
-				readonly detail?: string;
-		  }
-		| (() =>
-				| Promise<{
-						readonly status: DependencyStatus;
-						readonly observedAt?: number | null;
-						readonly detail?: string;
-				  }>
-				| {
-						readonly status: DependencyStatus;
-						readonly observedAt?: number | null;
-						readonly detail?: string;
-				  });
+	readonly sourceConnected?: boolean | null;
+	readonly providerDependency?: {
+		readonly status: DependencyStatus;
+		readonly observedAt?: number | null;
+		readonly detail?: string;
+	};
 	readonly brokerDependency?: {
 		readonly status: DependencyStatus;
 		readonly observedAt?: number | null;
@@ -65,7 +51,7 @@ async function tableExists(tx: TransactionSQL, name: string) {
 	return row?.exists === true;
 }
 
-// Discovery delivery is optional. Its policy or destination indicates the route is installed.
+// Discovery delivery is optional. The policy or receipt table indicates the route is installed.
 async function discoveryCoverage(
 	tx: TransactionSQL,
 	hasReceipts: boolean,
@@ -315,19 +301,6 @@ export async function probePostgresHealth(
 	const clock = config.clock ?? (() => new Date());
 	const hostNowMs = clock().getTime();
 
-	const sourceConnected =
-		typeof config.sourceConnected === "function"
-			? await config.sourceConnected()
-			: (config.sourceConnected ?? null);
-
-	const providerDep =
-		typeof config.providerDependency === "function"
-			? await config.providerDependency()
-			: (config.providerDependency ?? {
-					status: "missing" as const,
-					observedAt: null,
-				});
-
 	return config.db.begin("READ ONLY", async (tx) => {
 		const [timeRow] = await tx`select clock_timestamp() as now`;
 		const dbNowMs = asMs(timeRow?.now) ?? hostNowMs;
@@ -429,6 +402,11 @@ export async function probePostgresHealth(
 							]
 						: null,
 			};
+		const sourceConnected = config.sourceConnected ?? null;
+		const providerDep = config.providerDependency ?? {
+			status: "missing",
+			observedAt: null,
+		};
 		// 2. Source freshness (metadata only — zero raw content or credentials)
 		const sources: SourceHealthInput[] = [];
 		const sourceRows = await tx`

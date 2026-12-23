@@ -2862,6 +2862,28 @@ test("bounded idle probes keep missing evidence pending and observed spend faile
 		readCounters: () => new Promise<never>(() => {}),
 	});
 	expect(stalled.status).toBe("pending");
+	expect(stalled.modelSpendDelta).toBeNull();
+	expect(stalled.unsolicitedNoticesDelta).toBeNull();
+	for (const initial of [-1, 0.5, NaN, Number.MAX_SAFE_INTEGER + 1, 1]) {
+		let first = true;
+		const invalid = await health.measureShortIdle({
+			...input,
+			readCounters: () => {
+				const count = first ? initial : 0;
+				first = false;
+				return {
+					modelSpend: count,
+					unsolicitedNotices: count,
+					dbWrites: count,
+				};
+			},
+		});
+		expect(invalid.status).toBe("pending");
+		expect(invalid.failureReasons).toEqual([]);
+		expect(invalid.modelSpendDelta).toBeNull();
+		expect(invalid.unsolicitedNoticesDelta).toBeNull();
+		expect(invalid.dbWritesDelta).toBeNull();
+	}
 	let spend = 0;
 	const partial = await health.measureShortIdle({
 		...input,
@@ -2911,4 +2933,30 @@ test("invalid expiration cannot clear an unresolved authority or approval", asyn
 			"healthy_idle",
 		);
 	}
+});
+
+test("a stale source remains observed and repeated rows produce one block", async () => {
+	const now = Date.now();
+	const observe = observeLocalHealth(now);
+	const base = makeHealthyProbe(now);
+	if (!base.sources?.[0]) throw Error("Missing source fixture");
+	const source = {
+		...base.sources[0],
+		connected: false,
+		subscriptionActive: true,
+	};
+	const blocked = await observe({ ...base, sources: [source, source] });
+	expect(blocked.blockedWork).toHaveLength(1);
+	expect(blocked.activeFindings).toHaveLength(1);
+	const stale = await observe({
+		...base,
+		sources: [{ ...source, connected: true, lastCheckedAt: now - 86400000 }],
+	});
+	expect(
+		stale.evidenceGaps
+			.filter((g) => g.surface === "source")
+			.map((g) => g.state),
+	).toEqual(["stale"]);
+	expect(stale.blockedWork).toHaveLength(1);
+	expect(stale.activeFindings).toHaveLength(1);
 });
