@@ -706,6 +706,14 @@ describe("Operational health — service-free contracts and red/green controls",
 				shortIdle: shortGreen,
 			});
 			expect(snapWithShortOnly.shortIdle.status).toBe("passed");
+			const invalidProbe = await health.observe({
+				scopeId: "solo-horizons",
+				supervisor: () => supervisor.snapshot(),
+				probe: { ...makeHealthyProbe(Date.now()), idleModelSpend: -1 },
+				shortIdle: shortGreen,
+			});
+			expect(invalidProbe.invariants.zeroIdleModelSpend).toBeNull();
+			expect(invalidProbe.overallStatus).toBe("incomplete");
 			expect(snapWithShortOnly.elapsedIdle.status).toBe("pending");
 			expect(snapWithShortOnly.pendingProofs).toContain(
 				"elapsed_24h_observation_not_executed",
@@ -732,6 +740,13 @@ describe("Operational health — service-free contracts and red/green controls",
 				shortIdle: { ...shortRed, observedAt: 0 },
 			});
 			expect(staleFailure.overallStatus).toBe("unhealthy");
+			expect(staleFailure.evidenceGaps).toContainEqual(
+				expect.objectContaining({
+					surface: "short_idle",
+					state: "stale",
+					ageMs: expect.any(Number),
+				}),
+			);
 			expect(staleFailure.shortIdle.modelSpendDelta).toBe(5);
 			expect(staleFailure.invariants.noUnsolicitedNotices).toBe(false);
 			expect(shortRed.failureReasons).toContain(
@@ -1389,7 +1404,7 @@ describe.skipIf(!socket)(
 				});
 				expect(afterExpRecover.overallStatus).toBe("healthy_idle");
 
-				// --- 3. Overdue approval (real worker_owner_decision aged past bound -> resolve) ---
+				// --- 3. Overdue approval (undated owner decision, synthetic age -> resolve) ---
 				const events = new Events(
 					db,
 					() => key,
@@ -1422,17 +1437,40 @@ describe.skipIf(!socket)(
 				await db`insert into worker_owner_decision(batch, owner_id, revision, question, choices)
 					values(${claimed.batch}, ${direct.personId}, 'evt-1', 'PRIVATE_QUESTION_MUST_NOT_APPEAR', '["approve","dismiss"]'::jsonb)`;
 
+				const pending = await probePostgresHealth({
+					db,
+					scope: "solo",
+					direct,
+					source: recoveredSourceExec,
+					mandateId: "primary",
+				});
+				expect(pending.approvals).toHaveLength(1);
+				expect(pending.approvals?.[0]?.requestedAt).toBeNull();
+				const undated = await health.observe({
+					scopeId: goalId,
+					supervisor: supSnap,
+					probe: pending,
+				});
+				expect(undated.pendingProofs).toContain(
+					`approval_timestamp_missing:owner-decision:${claimed.batch}`,
+				);
+				expect(
+					undated.activeFindings.some(
+						(f) => f.condition === "overdue_approval",
+					),
+				).toBe(false);
+
+				// A separate synthetic timestamp exercises the dated approval contract.
 				const overdueSnap = await health.observe({
 					scopeId: goalId,
 					supervisor: supSnap,
-					probe: () =>
-						probePostgresHealth({
-							db,
-							scope: "solo",
-							direct,
-							source: recoveredSourceExec,
-							mandateId: "primary",
-						}),
+					probe: {
+						...pending,
+						approvals: pending.approvals?.map((a) => ({
+							...a,
+							requestedAt: Date.now() - 10000,
+						})),
+					},
 				});
 				const overdueFinding = overdueSnap.activeFindings.find(
 					(f) => f.condition === "overdue_approval",
@@ -2945,7 +2983,10 @@ test("a stale source remains observed and repeated rows produce one block", asyn
 		connected: false,
 		subscriptionActive: true,
 	};
-	const blocked = await observe({ ...base, sources: [source, source] });
+	const blocked = await observe({
+		...base,
+		sources: [{ ...source, subscriptionActive: false }, source],
+	});
 	expect(blocked.blockedWork).toHaveLength(1);
 	expect(blocked.activeFindings).toHaveLength(1);
 	const stale = await observe({
@@ -2959,4 +3000,48 @@ test("a stale source remains observed and repeated rows produce one block", asyn
 	).toEqual(["stale"]);
 	expect(stale.blockedWork).toHaveLength(1);
 	expect(stale.activeFindings).toHaveLength(1);
+	expect(stale.activeFindings[0]?.evidenceState).toBe("stale");
+	expect(stale.blockedWork[0]?.evidenceState).toBe("stale");
+	expect(stale.blockedWork[0]?.ageMs).toBeNull();
+});
+
+test("invalid direct counters cannot prove idle or activity", async () => {
+	const now = Date.now();
+	const observe = observeLocalHealth(now);
+	const base = makeHealthyProbe(now);
+	for (const value of [-1, NaN, 0.5, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+		const snap = await observe({
+			...base,
+			idleModelSpend: value,
+			unsolicitedNotices: value,
+		});
+		expect(snap.overallStatus).toBe("incomplete");
+		expect(snap.evidenceState).toBe("missing");
+		expect(snap.invariants.zeroIdleModelSpend).toBeNull();
+		expect(snap.invariants.noUnsolicitedNotices).toBeNull();
+	}
+	const mixed = await observe({
+		...base,
+		idleModelSpend: NaN,
+		unsolicitedNotices: 1,
+	});
+	expect(mixed.overallStatus).toBe("unhealthy");
+	expect(mixed.invariants.zeroIdleModelSpend).toBeNull();
+	expect(mixed.invariants.noUnsolicitedNotices).toBe(false);
+});
+
+test("child startup respects process capacity occupied by direct signals", () => {
+	const health = createOperationalHealthObserver({
+		scope: "solo",
+		maxEvents: 1,
+	});
+	const signal = {
+		pid: 1,
+		alive: true,
+		lastSeenAt: Date.now(),
+		phase: "startup" as const,
+	};
+	health.recordProcessSignal("primary", signal);
+	expect(() => health.processHook("other")(signal)).not.toThrow();
+	expect(() => health.processHook("primary")(signal)).not.toThrow();
 });

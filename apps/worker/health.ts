@@ -815,7 +815,8 @@ export function createOperationalHealthObserver(
 		return (signal: ProcessSignalInput) => {
 			if (exited) return;
 			if (signal.phase === "exit") exited = true;
-			if (!generations.has(mandateId) && generations.size >= maxEvents) return;
+			if (!processSignals.has(mandateId) && processSignals.size >= maxEvents)
+				return;
 			if (signal.phase === "startup") generations.set(mandateId, generation);
 			if (generations.get(mandateId) === generation)
 				recordProcessSignal(mandateId, signal);
@@ -1838,7 +1839,10 @@ export function createOperationalHealthObserver(
 			if (prior) dedupedObservations++;
 			if (
 				!prior ||
-				(candidate.severity === "critical" && prior.severity !== "critical")
+				(candidate.severity === "critical" && prior.severity !== "critical") ||
+				(candidate.severity === prior.severity &&
+					candidateBlocks.has(candidate) &&
+					!candidateBlocks.has(prior))
 			)
 				unique.set(key, candidate);
 		}
@@ -1916,19 +1920,24 @@ export function createOperationalHealthObserver(
 			const surface = supervisorFinding
 				? "process"
 				: surfaces[existing.condition];
-			const incomplete =
+			const gaps = evidenceGaps.filter(
+				(g) => g.surface === surface && g.entityKey === existing.entityKey,
+			);
+			const unavailable =
+				missing ||
 				missingConditions.has(
 					supervisorFinding ? "lost_worker" : existing.condition,
-				) ||
-				evidenceGaps.some(
-					(g) => g.surface === surface && g.entityKey === existing.entityKey,
 				);
-			if (incomplete || missing) {
-				existing.evidenceState = "missing";
+			if (unavailable || gaps.length) {
+				const evidenceState =
+					unavailable || gaps.some((g) => g.state === "missing")
+						? "missing"
+						: "stale";
+				existing.evidenceState = evidenceState;
+				// The age of the new observation does not date the retained fault.
 				existing.ageMs = null;
 				const block = priorBlocks.get(key);
-				if (block)
-					blockedWork.push({ ...block, ageMs: null, evidenceState: "missing" });
+				if (block) blockedWork.push({ ...block, ageMs: null, evidenceState });
 				continue;
 			}
 			priorBlocks.delete(key);
@@ -2044,17 +2053,22 @@ export function createOperationalHealthObserver(
 			receipt.horizon === "short"
 				? assessShortIdle(receipt)
 				: null;
-		const validIdle =
-			scopedIdle &&
-			classifyFreshness(scopedIdle.observedAt, nowMs, dependencyFreshnessMs)
-				.freshness === "fresh";
-		if (receipt && !validIdle)
+		const idleTime = classifyFreshness(
+			scopedIdle?.observedAt ?? null,
+			nowMs,
+			dependencyFreshnessMs,
+		);
+		const validIdle = idleTime.freshness === "fresh";
+		if (receipt && idleTime.freshness !== "fresh")
 			evidenceGaps.push({
-				surface: "dependency",
+				surface: "short_idle",
 				entityKey: input.scopeId,
-				state: "missing",
-				ageMs: null,
-				reason: "Short idle receipt scope, horizon or timestamp invalid",
+				state: idleTime.freshness,
+				ageMs: idleTime.ageMs,
+				reason:
+					idleTime.freshness === "stale"
+						? "Short idle receipt stale"
+						: "Short idle receipt scope, horizon or timestamp invalid",
 			});
 		const shortIdle =
 			scopedIdle && (validIdle || scopedIdle.status === "failed")
@@ -2104,8 +2118,12 @@ export function createOperationalHealthObserver(
 			measured: number | null | undefined,
 			delta: number | null,
 		) {
-			if (delta !== null && delta > 0) return false;
-			if (measured != null && measured !== 0) return false;
+			if (delta !== null && Number.isSafeInteger(delta) && delta > 0)
+				return false;
+			if (measured != null) {
+				if (!Number.isSafeInteger(measured) || measured < 0) return null;
+				if (measured > 0) return false;
+			}
 			if (measured === 0 && !pendingProofs.includes("operational_probe_failed"))
 				return true;
 			return shortIdle.status === "passed" ? delta === 0 : null;

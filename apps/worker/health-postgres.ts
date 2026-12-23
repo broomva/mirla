@@ -503,41 +503,27 @@ export async function probePostgresHealth(
 			const rows = hasOwnerResolution
 				? await tx`
 						select d.batch::text as batch_id,
-						       coalesce(w.checked_at, max(c.occurred_at)) as requested_at,
 						       w.agent_id
 						from worker_owner_decision d
 						join worker_discovery w on w.batch=d.batch
 						join personal_batch b on b.id=d.batch
 						join personal_commitment s on s.id=b.subscription
-						left join personal_change c
-						  on c.person_id=s.person_id and c.workspace_id=s.workspace_id
-						 and c.goal_id=s.goal_id and c.source=s.source
-						 and c.grant_revision=s.grant_revision and c.resource=s.resource
-						 and c.version=w.version
 						left join worker_owner_resolution r on r.batch=d.batch
 						where d.owner_id=${config.direct.personId}
 						  and s.workspace_id=${config.direct.workspaceId}
 						  and s.goal_id=${config.direct.goalId}
 						  and r.batch is null
-						group by d.batch, w.checked_at, w.agent_id
 					`
 				: await tx`
 						select d.batch::text as batch_id,
-						       coalesce(w.checked_at, max(c.occurred_at)) as requested_at,
 						       w.agent_id
 						from worker_owner_decision d
 						join worker_discovery w on w.batch=d.batch
 						join personal_batch b on b.id=d.batch
 						join personal_commitment s on s.id=b.subscription
-						left join personal_change c
-						  on c.person_id=s.person_id and c.workspace_id=s.workspace_id
-						 and c.goal_id=s.goal_id and c.source=s.source
-						 and c.grant_revision=s.grant_revision and c.resource=s.resource
-						 and c.version=w.version
 						where d.owner_id=${config.direct.personId}
 						  and s.workspace_id=${config.direct.workspaceId}
 						  and s.goal_id=${config.direct.goalId}
-						group by d.batch, w.checked_at, w.agent_id
 					`;
 			for (const row of rows) {
 				approvals.push({
@@ -545,7 +531,8 @@ export async function probePostgresHealth(
 					mandateId: config.mandateId,
 					goalId: config.direct.goalId,
 					agentId: row.agent_id ? String(row.agent_id) : undefined,
-					requestedAt: asMs(row.requested_at),
+					// Neither source occurrence nor discovery inspection dates the owner request.
+					requestedAt: null,
 					pending: true,
 				});
 			}
