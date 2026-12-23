@@ -43,3 +43,15 @@ Choose **Business** to see the brief and test the Lumbre sample cart, budget, su
 ## Scroll study
 
 Choose **Explore the work** to start with a brief. On wide screens at least 700 pixels tall, scroll forward and back to fold the ribbon into the model. **Create** skips to its controls. Narrow screens use the natural entry into the viewport. Reduced motion opens directly on a still sculpture. Rendering a clip temporarily pauses the rotating preview.
+
+## Later studies
+
+With the same preview running, open any of these paths on the local server.
+
+- [Afterdark](afterdark/index.html) at `/landing/afterdark/index.html`
+- [Atlas](atlas/index.html) at `/landing/atlas/index.html`
+- [Tidelight](tidelight/index.html) at `/landing/tidelight/index.html`
+- [Horizon](horizon/index.html) at `/landing/horizon/index.html`
+- [Prism](prism/index.html) at `/landing/prism/index.html`
+
+Atlas shares artwork with Afterdark. Prism shares artwork with Horizon and uses WebGL2 for refraction. Append `?flat` to compare the glass treatment. The [creative brief](START-HERE.md) and [reference notes](REFERENCE-NOTES.md) capture the thinking behind the studies.

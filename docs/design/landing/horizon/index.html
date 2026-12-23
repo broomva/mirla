@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mirla — A mind of your own</title>
+<link rel="icon" href="../../favicon.png">
+<link rel="stylesheet" href="../../world/glass.css">
+<link rel="stylesheet" href="horizon.css">
+<script defer src="../../world/glass.js"></script>
+<script defer src="world.js"></script>
+<script defer src="journey.js"></script>
+</head>
+<body>
+<main>
+<canvas id="world" aria-hidden="true"></canvas>
+<canvas id="air" aria-hidden="true"></canvas>
+<header>
+<a href="#/mind" class="logo" aria-label="Mirla home"><img src="../../bird.svg" alt="Mirla"><span class="name">Mirla</span></a>
+<button type="button" id="chapters" aria-controls="index" aria-expanded="false" data-lens="pearl">Explore &nbsp; +</button>
+<nav id="index" data-lens="pearl" hidden aria-label="Chapters">
+<a href="#/mind">Intelligence</a><a href="#/create">Creation</a><a href="#/team">Agents</a><a href="#/research">Research</a><a href="#/memory">Memory</a><a href="#/reach">Operations</a><a href="#/control">Control</a>
+</nav>
+<button type="button" id="pause" aria-label="Pause motion">Ⅱ</button>
+</header>
+<section id="mind">
+<small>Personal superintelligence</small>
+<h1>Mirla</h1>
+<p>A mind of your own.</p>
+</section>
+<section id="create">
+<small>01 &nbsp; / &nbsp; Creation</small>
+<h2>Give an idea<br> a body.</h2>
+<p>“Make a sculpture that moves like water.” On her own computer, Mirla writes the code, models the surface and sets it in motion.</p>
+<p class="cue">Move over the sculpture. Tap to see its structure.</p>
+</section>
+<section id="team">
+<small>02 &nbsp; / &nbsp; Parallel agents</small>
+<h2>One vision.<br> Many minds.</h2>
+<p>Turn the sculpture into a film. Mirla gives each agent a different shot, then brings their work together in one cut.</p>
+<p class="cue">Lead the flock. Tap to bring the shots together.</p>
+</section>
+<section id="research">
+<small>03 &nbsp; / &nbsp; Research</small>
+<h2>Read beneath<br> the surface.</h2>
+<p>The bay looks warmer. Mirla compares the sensor readings with maintenance logs and finds a gap in the data.</p>
+<p class="cue">Sweep across the bay to inspect the readings.</p>
+</section>
+<section id="memory">
+<small>04 &nbsp; / &nbsp; Memory</small>
+<h2>She keeps<br> watching.</h2>
+<p>“Only tell me if the bay stays above 22° for three days.” Mirla remembers the threshold and checks each new reading while you’re away.</p>
+<p class="cue" id="record"></p>
+</section>
+<section id="reach">
+<small>05 &nbsp; / &nbsp; Operations</small>
+<h2>A city<br> at work.</h2>
+<p>At the freight terminal, the studio and the nursery, Mirla checks commitments and prepares the next move.</p>
+<p class="cue" id="operation"></p>
+</section>
+<section id="control">
+<small>06 &nbsp; / &nbsp; Control</small>
+<h2>Yours to direct.</h2>
+<p id="decision"></p>
+<p class="cue" id="permission"></p>
+</section>
+<button type="button" id="field" aria-label="Interact with the scene"></button>
+<div id="caption"></div>
+<footer>
+<span class="note">Illustrative experience</span>
+<a id="next" href="#/create">Scroll to explore ↓</a>
+<span id="count">01 / 07</span>
+</footer>
+</main>
+</body></html>

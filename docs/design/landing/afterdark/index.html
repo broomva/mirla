@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mirla — A sky full of stars</title>
+<link rel="icon" href="../../favicon.png">
+<link rel="stylesheet" href="../../world/glass.css">
+<link rel="stylesheet" href="sky.css">
+<script defer src="../../world/glass.js"></script>
+<script defer src="sky.js"></script>
+</head>
+<body>
+<main>
+<div class="world" aria-hidden="true"><div id="sunset"></div><div id="galaxy"></div></div>
+<canvas aria-hidden="true"></canvas>
+<header>
+<a href="#/start" class="brand">Mirla</a>
+<nav aria-label="Chapters" data-lens="clear">
+<a href="#/start">Question</a>
+<a href="#/team">Agents</a>
+<a href="#/model">Model</a>
+<a href="#/change">Change</a>
+<a href="#/sky">Sky</a>
+</nav>
+<button type="button" id="pause" aria-label="Pause motion">Ⅱ</button>
+</header>
+<section id="start">
+<small>Personal superintelligence</small>
+<h1>Mirla</h1>
+<p>“Could we bring the Milky Way<br> back to our city for one night?”</p>
+</section>
+<section id="team">
+<small>01 &nbsp; / &nbsp; One question</small>
+<h2>A whole team<br> takes shape.</h2>
+<p>While you’re away, Mirla puts three agents to work on her computer.</p>
+<p>One maps the lights. One looks for a moonless night. One checks which lights must stay on.</p>
+</section>
+<section id="model">
+<small>02 &nbsp; / &nbsp; The simulation</small>
+<h2>4,096 ways<br> to light a city.</h2>
+<p>Mirla writes a program to try every combination of 12 districts. Roads stay lit. How few districts could cut the glow from decorative lights by 60%?</p>
+<div class="result" aria-live="polite"></div>
+<button type="button" id="compare">Show all lights</button>
+</section>
+<section id="change">
+<small>03 &nbsp; / &nbsp; A late change</small>
+<h2>The stadium<br> needs its lights.</h2>
+<p>A match runs late. Mirla keeps the stadium lit and finds another way to meet your target.</p>
+<div class="result" aria-live="polite"></div>
+<button type="button" id="restore">Keep the market lit too</button>
+</section>
+<section id="sky">
+<small>04 &nbsp; / &nbsp; The proposal</small>
+<h2>Look up.</h2>
+<p id="outcome"></p>
+<button type="button" id="inspect">Read the plan</button> <button type="button" id="before">See the city before</button>
+</section>
+<div class="readout" aria-hidden="true"></div>
+<footer>
+<span>Illustrative simulation</span>
+<a href="#/team" id="next">Follow the idea <b>↓</b></a>
+<span id="count">01 / 05</span>
+</footer>
+</main>
+<dialog aria-labelledby="title">
+<form method="dialog"><button type="submit" aria-label="Close proposal">×</button></form>
+<small>Draft &nbsp; / &nbsp; Illustrative simulation</small>
+<h2 id="title">One hour of stars</h2>
+<p>For the next new moon, from 23:00 to midnight. All road lights stay on.</p>
+<p id="limits"></p>
+<div id="schedule"></div>
+<p id="note"></p>
+<small>Unsent letters &nbsp; / &nbsp; Select a district</small>
+<div id="letters"></div>
+<p class="letter"></p>
+</dialog>
+</body></html>

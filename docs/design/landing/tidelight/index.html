@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mirla — A personal agent with a computer of her own</title>
+<link rel="icon" href="../../favicon.png">
+<link rel="stylesheet" href="../../world/glass.css">
+<link rel="stylesheet" href="tide.css">
+<script defer src="../../world/glass.js"></script>
+<script defer src="tide.js"></script>
+</head>
+<body>
+<nav data-lens="pearl" aria-label="Explore Mirla">
+<a href="#home" aria-label="Mirla home"><img src="../../bird.svg" alt="Mirla"></a>
+<a href="#create">Create</a><a href="#build">Build</a><a href="#coordinate">Coordinate</a>
+<button type="button" id="motion" aria-label="Pause motion">Ⅱ</button>
+</nav>
+<main>
+<section id="home">
+<div class="coast"></div>
+<div class="intro">
+<small>Personal intelligence</small>
+<h1>Mirla</h1>
+<p>Give her a goal. With a computer of her own, <br> she keeps working while you’re away.</p>
+</div>
+<a class="down" href="#create">Explore the examples <span>↓</span></a>
+</section>
+<section id="create">
+<canvas id="sea" aria-label="Animated jellyfish with a pulsing bell and trailing filaments"></canvas>
+<div class="copy">
+<small>01 &nbsp; / &nbsp; Animation &amp; 3D</small>
+<h2>Animate <br>a sketch.</h2>
+<p>“Make it breathe like a jellyfish.”</p>
+<p>Mirla models the bell and writes the code that makes it pulse. Slow the opening shot and the tentacles follow.</p>
+<button type="button" id="mesh" aria-pressed="false">Reveal mesh</button> <button type="button" id="speed" aria-pressed="false">Slow motion</button>
+</div>
+<aside>Illustrative project &nbsp; / &nbsp; <span id="frame">Moon jelly</span></aside>
+</section>
+<section id="build">
+<div class="copy">
+<small>02 &nbsp; / &nbsp; Research &amp; software</small>
+<h2>When can <br>we cross?</h2>
+<p>Mirla turns tide readings into an app for islanders who walk to the mainland at low tide.</p>
+<p>Move the clock. The crossing closes at 1.2 metres.</p><button type="button" id="boundary">Test the cutoff</button>
+</div>
+<div class="instrument">
+<svg viewBox="0 0 600 390" aria-hidden="true">
+<defs><clipPath id="dial"><circle cx="300" cy="300" r="268"/></clipPath>
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#e99c61"/><stop offset=".54" stop-color="#ffe5ac"/><stop offset="1" stop-color="#f8eed8"/></linearGradient></defs>
+<g clip-path="url(#dial)"><rect width="600" height="600" fill="url(#sky)"/>
+<circle id="sun" cx="300" cy="150" r="64" fill="#fffbe2"/>
+<path fill="#af7658" d="M0 198L96 210 140 260 165 268 220 305 320 312 390 280 410 274 445 250 480 240 545 183 600 139V480H0Z"/>
+<path fill="#254b4b" d="M0 230L115 265 152 280 185 300H428L460 263 538 228 600 227V480H0Z"/>
+<g id="waves"></g></g>
+<path stroke="currentColor" stroke-dasharray="1 6" stroke-width="10" fill="none" d="M17 300A283 283 0 0 1 583 300"/>
+</svg>
+<output id="reading" for="time"></output>
+<input type="range" aria-label="Time of day" id="time" min="0" max="1435" step="5" value="555">
+<div class="ticks"><span>00:00</span><span>12:00</span><span>24:00</span></div>
+</div>
+<aside>Simulated tides &nbsp; / &nbsp; For illustration only</aside>
+</section>
+<section id="coordinate">
+<div class="map">
+<svg viewBox="0 0 1000 563" preserveAspectRatio="none" aria-hidden="true">
+<path id="old" d="M493 356 Q529 108 855 167"/>
+<path id="route" d="M493 356 Q529 108 855 167"/>
+<circle cx="493" cy="356" r="6"/><circle id="port" cx="855" cy="167" r="6"/>
+</svg>
+<span class="pin">North Pier</span>
+</div>
+<div class="copy">
+<small>03 &nbsp; / &nbsp; Operations &amp; agents</small>
+<h2>Keep the fleet <br>on course.</h2>
+<div aria-live="polite" id="plan"></div>
+<button type="button" id="change">Close North Pier</button>
+</div>
+<aside>Simulated dispatch &nbsp; / &nbsp; No orders placed</aside>
+</section>
+</main>
+</body></html>

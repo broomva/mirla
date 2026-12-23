@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mirla · A mind of your own</title>
+<link rel="icon" href="../../favicon.png">
+<link rel="stylesheet" href="../../world/glass.css">
+<link rel="stylesheet" href="atlas.css">
+<script defer src="../../world/glass.js"></script>
+<script defer src="atlas.js"></script>
+</head>
+<body>
+<main>
+<header>
+<a href="#/mind" class="logo" aria-label="Mirla home"><img src="../../bird.svg" alt="Mirla"></a>
+<nav data-lens="clear" id="nav" aria-label="Chapters">
+<a href="#/mind">Mind</a><a href="#/studio">Studio</a><a href="#/agents">Agents</a><a href="#/research">Research</a><a href="#/memory">Memory</a><a href="#/reach">Reach</a><a href="#/control">Control</a>
+</nav>
+<button type="button" id="menu" data-lens="clear" aria-controls="nav" aria-expanded="false">Chapters</button>
+<button type="button" id="pause" aria-label="Pause motion">Ⅱ</button>
+</header>
+
+<section id="mind">
+<div class="paint"></div>
+<div class="copy">
+<small>Personal superintelligence</small>
+<h1>Mirla</h1>
+<p>A mind of your own.</p>
+</div>
+</section>
+<section id="studio">
+<div class="paint"></div>
+<div class="copy">
+<small>01 &nbsp; / &nbsp; A computer of her own</small>
+<h2>From a sketch<br> to a world.</h2>
+<p>Ask Mirla for a film about a city that never was. On her computer, she writes the code, builds a 3D model and animates a camera around it.</p>
+<div class="actions"><button type="button" id="film">▷ &nbsp; Play the shot</button><button type="button" id="save">Save model ↓</button></div>
+<label>Rotate the model<input type="range" id="rotate" min="-180" max="180" value="0"></label>
+</div>
+</section>
+<section id="agents">
+<div class="copy">
+<small>02 &nbsp; / &nbsp; Parallel agents</small>
+<h2>One direction.<br> Many minds.</h2>
+<p>Mirla divides six shots among a team of agents. Each gets the same model and a different camera brief. She brings their work back into one cut.</p>
+<label><span id="team"></span><input type="range" id="number" min="1" max="6" value="3" aria-label="Number of agents"></label>
+<div class="actions"><button type="button" id="run">Run the sequence</button><output id="status" aria-live="polite"></output><button type="button" id="watch" hidden>▷ &nbsp; Watch the cut</button></div>
+</div>
+</section>
+<section id="research">
+<div class="copy">
+<small>03 &nbsp; / &nbsp; Research &amp; synthesis</small>
+<h2>What did<br> we miss?</h2>
+<p>Two orchards. The same weather. Why did one flower earlier? Mirla compares the field notes with the planting records.</p>
+<p id="finding" aria-live="polite"></p>
+<button type="button" id="source">Check the planting records</button>
+</div>
+</section>
+<section id="memory">
+<div class="paint"></div><div class="paint spring"></div>
+<div class="copy">
+<small>04 &nbsp; / &nbsp; Continuity</small>
+<h2>Months later,<br> she remembers.</h2>
+<p>“Keep the journal up to date. Only interrupt me if the trees bloom a week early.”</p>
+<label><span id="date"></span><input type="range" id="season" min="0" max="90" value="0" aria-label="Days since January 1"></label>
+<p id="journal" aria-live="polite"></p>
+</div>
+</section>
+<section id="reach">
+<div class="paint"></div>
+<div class="copy">
+<small>05 &nbsp; / &nbsp; Business operations</small>
+<h2>Across a<br> living city.</h2>
+<p>Mirla checks orders, ticket sales and stock while you’re away. Choose a place to see which decision needs you.</p>
+<div class="places"><button type="button">Docks</button><button type="button">Theatre</button><button type="button">Glasshouse</button></div>
+<p id="work" aria-live="polite"></p>
+</div>
+<div class="pins"><button type="button" aria-label="Docks">01</button><button type="button" aria-label="Theatre">02</button><button type="button" aria-label="Glasshouse">03</button></div>
+</section>
+<section id="control">
+<div class="paint"></div>
+<div class="copy">
+<small>06 &nbsp; / &nbsp; Your permission</small>
+<h2>Yours to direct.</h2>
+<p id="decision"></p>
+<label><span id="cap"></span><input type="range" min="0" max="150" step="5" value="50" id="budget" aria-label="Spending limit in dollars"></label>
+<p id="verdict" aria-live="polite"></p>
+<button type="button" id="grant">Allow this purchase</button>
+</div>
+</section>
+<canvas id="art" aria-hidden="true"></canvas>
+<footer><small>Interactive illustration</small><a href="#/studio" id="next">Enter the studio ↓</a><span id="index">01 / 07</span></footer>
+</main>
+<dialog aria-label="Six shots of an imaginary city">
+<canvas id="movie" width="1280" height="720" aria-label="Animated architectural study"></canvas>
+<form method="dialog"><button type="button" id="play">Pause</button><input type="range" id="seek" min="0" max="1199" value="0" aria-label="Film position"><span id="shotName"></span><button type="submit">Close ×</button></form>
+</dialog>
+</body></html>
