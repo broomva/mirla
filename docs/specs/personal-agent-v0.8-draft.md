@@ -177,6 +177,14 @@ For PA-26–28, keep identity linking separate from sharing. A verified guest co
 
 Bind the reply to a membership and sharing revision. If access narrows, signal cancellation through `AbortSignal`, invalidate queued output and reject late chunks at the server even if the generator ignores cancellation. Discard the draft. Previously delivered text cannot be recalled. Test two accounts, a role change during generation, reconnect and replay. Require zero newly excluded content after the change. Which identities may link remains an owner decision.
 
+### Returning to a draft on another device
+
+Design review only for PA-30–33. Show who made the change, what awaits approval and the exact version the person edited. Keep an unsent edit private across reconnects while access remains valid. If another device changes the draft, preserve both authorized versions for comparison and require a fresh decision. Show completion only after the matching receipt arrives.
+
+For [Open Question 4](personal-agent.md#open-questions), consider tracking verification and revocation separately for each endpoint. A forwarded link may open a confirmation step only. Require both devices to prove control of the same intended account and explicitly confirm the same pairing before linking. Reject mismatched accounts even if each confirmation succeeds. A passkey speeds confirmation for someone who still has it. A restricted recovery period delays access after device loss and gives the owner time to contest a mistaken link. Revocation cannot undo a disclosure. Run the four checks in [Open Question 4](personal-agent.md#open-questions). Reject revoked endpoints regardless of how revocation is stored. Eligible identities and recovery rules remain open.
+
+Silent refresh avoids interruptions. An optional, content-free progress indicator can explain a slow reconnect. Neither may approve work or reveal private content on a locked device. Coalesce duplicate updates and honor quiet hours. With diagnostics enabled, use fixed first-party markers for update received, authorized refresh complete and view ready. Measure delays and interruptions separately from the voice target. A refresh cannot prove that anyone read the result. Compare with diagnostics off and verify identical behavior.
+
 ### Future transactions and browser sessions
 
 For PA-04, PA-15 and PA-20, keep payment and browser access disabled by default. If approved later, prefer one single-use virtual card locked to a verified merchant, exact amount, currency and expiry over a reusable stored card. Require explicit approval per purchase. Reconcile uncertain charges before another attempt. A merchant or price change requires fresh approval. Raw card details stay outside agent context.
@@ -185,7 +193,7 @@ Use an ephemeral browser profile per grant. On expiry, cancellation, disconnect 
 
 ## Open questions
 
-Which verified identities may share a conversation? Which devices can sustain local motion without compromising speech or accessibility? What evidence would justify any paid action?
+Which verified identities may share a conversation? How should a person recover a lost endpoint without linking the wrong device? Which devices can sustain local motion without compromising speech or accessibility? What evidence would justify any paid action?
 
 ## Drawbacks
 
