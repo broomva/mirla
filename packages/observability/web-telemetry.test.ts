@@ -434,6 +434,7 @@ describe("PA-12 third-party pixel prohibition", () => {
 			{ imageUrl: undefined },
 			{ pixels: false },
 			{ pixels: null },
+			{ pixels: undefined },
 		]) {
 			const input = { ...policy, ...extra };
 			expect(checkNoThirdPartyPixels(input).allowed).toBe(false);
