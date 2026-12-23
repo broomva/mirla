@@ -3,6 +3,12 @@ import {
 	AccessDenied,
 	type Connection,
 } from "../../packages/capabilities/broker/connection";
+import {
+	type DestinationRequest,
+	guardDestination,
+	type McpOperationBinding,
+	parseAuthorizationUrl,
+} from "../../packages/capabilities/broker/destination";
 import type { Execution } from "../../packages/identity";
 import { json, requireValid } from "./response";
 
@@ -69,25 +75,70 @@ export function providers(
 	approved: readonly Route[],
 	send: Send = (request) => fetch(request),
 ) {
-	const base = new URL(endpoint);
-	requireValid(
-		base.origin === connection.binding.origin &&
-			base.protocol === "https:" &&
-			!base.username &&
-			!base.password &&
-			!base.hash,
-	);
+	function approvedUrl(raw: string) {
+		const parsed = parseAuthorizationUrl(raw);
+		requireValid(parsed.ok && parsed.value.scheme === "https");
+		const url = new URL(parsed.value.url);
+		requireValid(
+			url.origin === connection.binding.origin && url.href === parsed.value.url,
+		);
+		return url;
+	}
+	const base = approvedUrl(endpoint);
+	function httpUrl(path: string) {
+		if (path.startsWith("/")) return approvedUrl(`${base.origin}${path}`);
+		if (/^https:/i.test(path)) return approvedUrl(path);
+		// Keep the raw segments intact until the authorization parser checks them.
+		requireValid(!/^[a-z][a-z0-9+.-]*:/i.test(path) && path.length > 0);
+		return approvedUrl(`${new URL(".", base).href}${path}`);
+	}
+	async function readPage(
+		token: string,
+		signal: AbortSignal,
+		url: URL,
+		request: DestinationRequest,
+		mcp?: McpOperationBinding,
+	) {
+		const checked = guardDestination(
+			{
+				kind: mcp ? "mcp" : "http",
+				scheme: "https",
+				host: base.hostname,
+				port: Number(base.port || 443),
+				method: mcp ? "POST" : "GET",
+				pathPrefix: url.pathname,
+				allowQuery: true,
+				mcp,
+			},
+			request,
+		);
+		if (!checked.ok || checked.request.url !== url.href || signal.aborted)
+			throw new AccessDenied();
+		const spec = checked.request;
+		const headers = new Headers(Object.fromEntries(spec.headers));
+		headers.set("Authorization", `Bearer ${token}`);
+		const response = await send(
+			new Request(spec.url, {
+				method: spec.method,
+				headers,
+				body: spec.body,
+				redirect: "error",
+				cache: "no-store",
+				credentials: "omit",
+				signal,
+			}),
+		);
+		if (response.url && response.url !== spec.url) {
+			void response.body?.cancel().catch(() => {});
+			throw new AccessDenied();
+		}
+		return json(response);
+	}
 	const routes = structuredClone(approved);
 	for (const route of routes) {
 		requireValid(route.label.trim() && route.reference.trim());
 		if (route.kind === "http") {
-			const url = new URL(route.path, base);
-			requireValid(
-				url.origin === base.origin &&
-					!url.username &&
-					!url.password &&
-					!url.hash,
-			);
+			httpUrl(route.path);
 		} else {
 			const name = route.kind === "tool" ? route.name : route.uri;
 			requireValid(/^[!-~]+$/.test(name) && !name.startsWith(":"));
@@ -109,40 +160,43 @@ export function providers(
 	) {
 		const id = crypto.randomUUID();
 		const name = params.name ?? params.uri;
-		const result = await json(
-			await send(
-				new Request(base, {
-					method: "POST",
-					signal,
-					redirect: "error",
-					credentials: "omit",
-					cache: "no-store",
-					headers: {
-						Authorization: `Bearer ${token}`,
-						Accept: "application/json, text/event-stream",
-						"Content-Type": "application/json",
-						"MCP-Protocol-Version": protocol,
-						"Mcp-Method": method,
-						...(name ? { "Mcp-Name": String(name) } : {}),
-					},
-					body: JSON.stringify({
-						jsonrpc: "2.0",
-						id,
-						method,
-						params: {
-							...params,
-							_meta: {
-								"io.modelcontextprotocol/protocolVersion": protocol,
-								"io.modelcontextprotocol/clientInfo": {
-									name: "mirla",
-									version: "1",
-								},
-								"io.modelcontextprotocol/clientCapabilities": {},
+		const result = await readPage(
+			token,
+			signal,
+			base,
+			{
+				kind: "mcp",
+				url: endpoint,
+				method: "POST",
+				headers: {
+					Accept: "application/json, text/event-stream",
+					"Content-Type": "application/json",
+					"MCP-Protocol-Version": protocol,
+					"Mcp-Method": method,
+					...(name ? { "Mcp-Name": String(name) } : {}),
+				},
+				body: JSON.stringify({
+					jsonrpc: "2.0",
+					id,
+					method,
+					params: {
+						...params,
+						_meta: {
+							"io.modelcontextprotocol/protocolVersion": protocol,
+							"io.modelcontextprotocol/clientInfo": {
+								name: "mirla",
+								version: "1",
 							},
+							"io.modelcontextprotocol/clientCapabilities": {},
 						},
-					}),
+					},
 				}),
-			),
+			},
+			{
+				rpcMethod: method,
+				target: typeof name === "string" ? name : undefined,
+				protocolVersion: protocol,
+			},
 		);
 		requireValid(
 			result.jsonrpc === "2.0" &&
@@ -244,22 +298,14 @@ export function providers(
 					requireValid(active.get(handle) === route);
 					let data: unknown;
 					if (route.kind === "http") {
-						const url = new URL(route.path, base);
+						const url = httpUrl(route.path);
 						if (cursor) url.searchParams.set("cursor", cursor);
-						const page = await json(
-							await send(
-								new Request(url, {
-									signal,
-									redirect: "error",
-									credentials: "omit",
-									cache: "no-store",
-									headers: {
-										Authorization: `Bearer ${token}`,
-										Accept: "application/json",
-									},
-								}),
-							),
-						);
+						const page = await readPage(token, signal, url, {
+							kind: "http",
+							url: url.href,
+							method: "GET",
+							headers: { Accept: "application/json" },
+						});
 						const next: unknown = page.nextCursor;
 						requireValid(
 							next === undefined ||

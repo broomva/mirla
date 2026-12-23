@@ -4,6 +4,8 @@ This is a server library with no workspace manifest, startup script, listener or
 
 Use `connect` from the broker, then `providers(connection, endpoint, routes)`. Approve exact read-only operations and fixed arguments independently of server descriptions, annotations and schemas. Re-discover on catalog changes. A refresh discards old handles even if the next list fails. Treat text as untrusted evidence. Rebuild context on revocation and never persist handles or reuse results as authorization. Store independently owned work and permitted citations under their own retention rules. The host must budget each request including pagination and persist source revocation through identity for cross-process enforcement. Call `disconnect` to abort local reads and disable event intake.
 
+The [broker destination guard](../../packages/capabilities/broker/destination.ts) checks the original HTTPS endpoint and export route before normalization. Use canonical paths without dot segments or batch endpoints. Each page is checked again before attaching the authorization header. Keep automatic redirects disabled in custom senders.
+
 ## Wire profiles
 
 - [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) with [Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) request metadata and headers. Supports complete JSON responses, paginated [tool](https://modelcontextprotocol.io/specification/2026-07-28/server/tools) and [resource](https://modelcontextprotocol.io/specification/2026-07-28/server/resources) lists, plain ASCII names and single text results containing JSON. Streaming responses, interactive requests, prompts and older handshakes are unsupported.

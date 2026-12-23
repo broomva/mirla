@@ -3,6 +3,7 @@ import type { Authority, Execution } from "../../identity";
 import {
 	bindBrokerDestination,
 	createDestinationTransport,
+	type DenialReason,
 	type DestinationBinding,
 	type DestinationOutcome,
 	type DestinationRequest,
@@ -502,12 +503,13 @@ test("PA-15/20: ambiguous normalization, scheme, host, port, method, and header 
 	for (const url of ambiguousUrls) {
 		const outcome = await fx.guarded.send({ kind: "http", url, method: "GET" });
 		expect(outcome.ok, url).toBe(false);
-		if (!outcome.ok) expect(outcome.reason, url).toBe("ambiguous_normalization");
+		if (!outcome.ok)
+			expect(outcome.reason, url).toBe("ambiguous_normalization");
 		assertDenialHasNoPayload(outcome, [fx.token, fx.secretBody]);
 	}
 
 	// Scheme, host, port, and method mismatches.
-	const mismatches: Array<{ req: DestinationRequest; reason: string }> = [
+	const mismatches: Array<{ req: DestinationRequest; reason: DenialReason }> = [
 		{
 			req: {
 				kind: "http",
@@ -733,9 +735,13 @@ test("PA-15/20: redirect escape triggers zero transport calls on request redirec
 		method: "GET",
 	});
 	expect(sneakyOutcome.ok).toBe(false);
-	if (!sneakyOutcome.ok) expect(sneakyOutcome.reason).toBe("redirect_disallowed");
+	if (!sneakyOutcome.ok)
+		expect(sneakyOutcome.reason).toBe("redirect_disallowed");
 	expect(sneakyFx.cancelledBodies).toBe(1);
-	assertDenialHasNoPayload(sneakyOutcome, [sneakyFx.token, sneakyFx.secretBody]);
+	assertDenialHasNoPayload(sneakyOutcome, [
+		sneakyFx.token,
+		sneakyFx.secretBody,
+	]);
 });
 
 test("PA-15/20: opaque and multiplexed batches trigger zero transport calls, zero injections, and payload-free denial across MCP and HTTP", async () => {
@@ -888,7 +894,10 @@ test("PA-15/20: opaque and multiplexed batches trigger zero transport calls, zer
 		const outcome = await httpPostFx.guarded.send(req);
 		expect(outcome.ok).toBe(false);
 		if (!outcome.ok) expect(outcome.reason).toBe("opaque_or_batch_request");
-		assertDenialHasNoPayload(outcome, [httpPostFx.token, httpPostFx.secretBody]);
+		assertDenialHasNoPayload(outcome, [
+			httpPostFx.token,
+			httpPostFx.secretBody,
+		]);
 	}
 
 	// Cross-transport smuggling: JSON-RPC payload on HTTP route rejected before dispatch.
@@ -996,7 +1005,7 @@ test("PA-15/20: expired and revoked grants trigger zero transport calls before d
 
 test("PA-15/20: MCP operation binding rejects method, target, header, query, and protocol mismatches with zero calls", async () => {
 	const fx = createFakeTransportFixture(mcpBinding);
-	const cases: Array<{ req: DestinationRequest; reason: string }> = [
+	const cases: Array<{ req: DestinationRequest; reason: DenialReason }> = [
 		{
 			req: {
 				kind: "mcp",
@@ -1088,14 +1097,20 @@ test("PA-15/20: MCP operation binding rejects method, target, header, query, and
 });
 
 test("PA-15/20: invalid bindings fail closed and post-construction mutation cannot weaken the bound destination", async () => {
-	expect(normalizeBinding({ ...httpBinding, host: "api.example.test." })).toBeNull();
-	expect(normalizeBinding({ ...httpBinding, pathPrefix: "/v1/../admin" })).toBeNull();
-	expect(normalizeBinding({ ...httpBinding, pathPrefix: "/v1/$batch" })).toBeNull();
+	expect(
+		normalizeBinding({ ...httpBinding, host: "api.example.test." }),
+	).toBeNull();
+	expect(
+		normalizeBinding({ ...httpBinding, pathPrefix: "/v1/../admin" }),
+	).toBeNull();
+	expect(
+		normalizeBinding({ ...httpBinding, pathPrefix: "/v1/$batch" }),
+	).toBeNull();
 	expect(normalizeBinding({ ...httpBinding, port: 0 })).toBeNull();
 	expect(normalizeBinding({ ...mcpBinding, method: "GET" })).toBeNull();
-	expect(
-		parseAuthorizationUrl("https://api.example.test/v1/reports").ok,
-	).toBe(true);
+	expect(parseAuthorizationUrl("https://api.example.test/v1/reports").ok).toBe(
+		true,
+	);
 
 	const mutableBinding: DestinationBinding = { ...httpBinding };
 	const fx = createFakeTransportFixture(mutableBinding);
@@ -1350,4 +1365,9 @@ test("PA-15/20: canonical IPv6 hosts and injector routing-header protection enfo
 	if (!blocked.ok) expect(blocked.reason).toBe("disallowed_header");
 	expect(badTransportCalls).toBe(0);
 	assertDenialHasNoPayload(blocked, ["leaked"]);
+});
+
+test("trusted destinations require HTTPS and a named MCP operation", () => {
+	expect(normalizeBinding({ ...httpBinding, scheme: "http" })).toBeNull();
+	expect(normalizeBinding({ ...mcpBinding, mcp: undefined })).toBeNull();
 });

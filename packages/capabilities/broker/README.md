@@ -15,3 +15,9 @@ Run `bun test packages/capabilities/broker` with the disposable PostgreSQL socke
 ## Durable intent and reconciliation
 
 Use [createIntentBroker](intent.ts) with [createSqliteIntentStore](intent-store.ts) for PA-15/16 external mutations. Persist the scoped operation intent and budget hold in a single SQLite `BEGIN IMMEDIATE` transaction before invoking the adapter, and settle confirmed results and budget charges coherently in one transaction. Reconcile uncertain outcomes against an authoritative lookup proof before retrying; missing or forged proof keeps the hold open across restarts. Local tests exercise synthetic SQLite stores, child processes and fake destinations only.
+
+## Destination checks
+
+Use [guardDestination](destination.ts) before attaching credentials. Provision an HTTPS host, port, method and segment-bounded path prefix on the trusted server. For MCP, bind the RPC method and the approved tool name or resource URI. Compare the original URL with the transport interpretation before dispatch. Send only the verified request with automatic redirects disabled. A denied request returns a reason without a response body. A redirect response can follow one initial request and must never cause a second call.
+
+The [provider reader](../../../integrations/providers/index.ts) binds each catalog read and export page inside the existing connection grant. The local tests use fake senders. They exercise request construction and response rejection. They do not establish network routing, real provider behavior or remote authorization.

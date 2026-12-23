@@ -368,7 +368,7 @@ function validateCanonicalHost(rawHost: string): string | null {
 }
 
 function validateStrictPath(rawPath: string): string | null {
-	if (!rawPath || !rawPath.startsWith("/")) return null;
+	if (!rawPath?.startsWith("/")) return null;
 	if (hasControlOrNonAscii(rawPath)) return null;
 	if (
 		rawPath.includes(BACKSLASH) ||
@@ -486,7 +486,10 @@ export function parseAuthorizationUrl(
 		return Object.freeze({ ok: false, reason: "ambiguous_normalization" });
 
 	const rawScheme = rawUrl.slice(0, schemeEnd);
-	if (rawScheme !== rawScheme.toLowerCase() || !/^[a-z][a-z0-9+.-]*$/.test(rawScheme))
+	if (
+		rawScheme !== rawScheme.toLowerCase() ||
+		!/^[a-z][a-z0-9+.-]*$/.test(rawScheme)
+	)
 		return Object.freeze({ ok: false, reason: "ambiguous_normalization" });
 
 	if (!ALLOWED_SCHEMES.has(rawScheme as DestinationScheme))
@@ -539,7 +542,11 @@ export function parseAuthorizationUrl(
 		if (!/^[1-9]\d{0,4}$/.test(rawPort))
 			return Object.freeze({ ok: false, reason: "ambiguous_normalization" });
 		const parsedPort = Number(rawPort);
-		if (!Number.isSafeInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535)
+		if (
+			!Number.isSafeInteger(parsedPort) ||
+			parsedPort < 1 ||
+			parsedPort > 65535
+		)
 			return Object.freeze({ ok: false, reason: "ambiguous_normalization" });
 		port = parsedPort;
 	}
@@ -568,6 +575,8 @@ export function parseAuthorizationUrl(
 	if (!path)
 		return Object.freeze({ ok: false, reason: "ambiguous_normalization" });
 
+	if (hasBatchPathSegment(path))
+		return Object.freeze({ ok: false, reason: "opaque_or_batch_request" });
 	const query = validateStrictQuery(rawQuery);
 	if (query === null)
 		return Object.freeze({ ok: false, reason: "ambiguous_normalization" });
@@ -649,7 +658,7 @@ export function normalizeBinding(
 ): NormalizedBinding | null {
 	if (!binding || typeof binding !== "object") return null;
 	if (binding.kind !== "http" && binding.kind !== "mcp") return null;
-	if (!ALLOWED_SCHEMES.has(binding.scheme)) return null;
+	if (binding.scheme !== "https") return null;
 
 	const host = validateCanonicalHost(binding.host);
 	if (!host) return null;
@@ -664,13 +673,13 @@ export function normalizeBinding(
 		return null;
 
 	// Streamable HTTP MCP operations must bind POST for single JSON-RPC payloads.
-	if (binding.kind === "mcp" && binding.method !== "POST") return null;
+	if (binding.kind === "mcp" && (binding.method !== "POST" || !binding.mcp))
+		return null;
 
 	const pathPrefix = validateStrictPath(binding.pathPrefix);
 	if (!pathPrefix || hasBatchPathSegment(pathPrefix)) return null;
 
-	const allowQuery =
-		binding.allowQuery ?? (binding.kind === "http" ? true : false);
+	const allowQuery = binding.allowQuery ?? binding.kind === "http";
 	if (typeof allowQuery !== "boolean") return null;
 
 	let mcp: NormalizedBinding["mcp"];
@@ -726,10 +735,12 @@ export function normalizeBinding(
 	});
 }
 
-function collectHeaders(
-	raw: DestinationRequest["headers"],
-):
-	| Readonly<{ ok: true; entries: ReadonlyArray<readonly [string, string]>; map: Map<string, string> }>
+function collectHeaders(raw: DestinationRequest["headers"]):
+	| Readonly<{
+			ok: true;
+			entries: ReadonlyArray<readonly [string, string]>;
+			map: Map<string, string>;
+	  }>
 	| Readonly<{ ok: false; reason: DenialReason }> {
 	const entries: Array<readonly [string, string]> = [];
 	const seenSingletons = new Set<string>();
@@ -823,7 +834,9 @@ function containsBatchEnvelope(obj: Record<string, unknown>): boolean {
 	return false;
 }
 
-function parseSingleJsonObjectBody(body: unknown): Record<string, unknown> | null {
+function parseSingleJsonObjectBody(
+	body: unknown,
+): Record<string, unknown> | null {
 	if (typeof body === "string") {
 		if (!body.trim()) return null;
 		let parsed: unknown;
@@ -1011,9 +1024,6 @@ export function guardDestination(
 	if (!parsedAuth.ok) return parsedAuth;
 	const auth = parsedAuth.value;
 
-	if (hasBatchPathSegment(auth.path))
-		return Object.freeze({ ok: false, reason: "opaque_or_batch_request" });
-
 	// Compare authorization parsing against the runtime transport parser and
 	// any caller-supplied transport parser before accepting the destination.
 	const runtimeTransport = parseTransportDestination(request.url, method);
@@ -1046,7 +1056,9 @@ export function guardDestination(
 	if (!bodyCheck.ok)
 		return Object.freeze({ ok: false, reason: bodyCheck.reason });
 
-	const finalHeaders: Array<readonly [string, string]> = [...headerCheck.entries];
+	const finalHeaders: Array<readonly [string, string]> = [
+		...headerCheck.entries,
+	];
 	if (
 		bodyCheck.serializedBody !== undefined &&
 		!headerCheck.map.has("content-type")
@@ -1095,10 +1107,7 @@ export function guardDestination(
 	});
 }
 
-function isRedirectResponse(
-	response: Response,
-	expectedUrl: string,
-): boolean {
+function isRedirectResponse(response: Response, expectedUrl: string): boolean {
 	if (response.redirected === true) return true;
 	if (response.status >= 300 && response.status < 400) return true;
 	if (response.url && response.url !== expectedUrl) return true;
@@ -1177,7 +1186,8 @@ export function createDestinationTransport<T = Response>(
 	const readResponse = options.readResponse;
 
 	async function checkGrant(): Promise<
-		{ ok: true } | { ok: false; status: "expired" | "revoked"; reason: DenialReason }
+		| { ok: true }
+		| { ok: false; status: "expired" | "revoked"; reason: DenialReason }
 	> {
 		if (!Number.isSafeInteger(expiresAt) || now() >= expiresAt)
 			return { ok: false, status: "expired", reason: "grant_expired" };

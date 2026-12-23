@@ -554,3 +554,35 @@ test.skipIf(!socket)(
 		}
 	},
 );
+
+test("PA-15/20 reject ambiguous routes before provider registration or transport", async () => {
+	const connection = await open();
+	if (!connection) throw Error();
+	let calls = 0;
+	const send = async () => {
+		calls++;
+		return new Response();
+	};
+	const base = connection.binding.origin;
+	try {
+		for (const path of [
+			"/reports/../export",
+			"/v1/$batch",
+			"/v1//export",
+			"/v1/%2e%2e/export",
+		]) {
+			expect(() =>
+				providers(
+					connection,
+					base + "/mcp",
+					[{ kind: "http", path, label: "report", reference: "report" }],
+					send,
+				),
+			).toThrow();
+			expect(() => providers(connection, base + path, [], send)).toThrow();
+		}
+		expect(calls).toBe(0);
+	} finally {
+		connection.disconnect();
+	}
+});
