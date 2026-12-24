@@ -3,6 +3,16 @@ import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { type Argument, parseSync, Visitor } from "oxc-parser";
 
+import {
+	checkCredentialExits,
+	formatCredentialExitsReport,
+} from "./credential-exits";
+
+test("broker credential accesses match reviewed destinations", () => {
+	const report = checkCredentialExits();
+	expect(report.ok, formatCredentialExitsReport(report)).toBe(true);
+});
+
 const root = resolve(import.meta.dir, "..");
 const spec = readFileSync(
 	resolve(root, "docs/specs/personal-agent.md"),
