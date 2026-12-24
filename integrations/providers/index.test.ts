@@ -554,3 +554,185 @@ test.skipIf(!socket)(
 		}
 	},
 );
+
+test("PA-15/20 reject ambiguous routes before provider registration or transport", async () => {
+	const connection = await open();
+	if (!connection) throw Error();
+	let calls = 0;
+	const send = async () => {
+		calls++;
+		return new Response();
+	};
+	const base = connection.binding.origin;
+	try {
+		for (const path of [
+			"/reports/../export",
+			"/v1/$batch",
+			"/v1//export",
+			"/v1/%2e%2e/export",
+			"/v1/%24batch",
+			"/v1/%62atch",
+			"/v1/reports?",
+		]) {
+			expect(() =>
+				providers(
+					connection,
+					`${base}/mcp`,
+					[{ kind: "http", path, label: "report", reference: "report" }],
+					send,
+				),
+			).toThrow();
+			expect(() => providers(connection, `${base}${path}`, [], send)).toThrow();
+		}
+		expect(() =>
+			providers(
+				connection,
+				`${base}/mcp`,
+				[
+					{
+						kind: "tool",
+						name: "a,b",
+						arguments: {},
+						label: "bad",
+						reference: "bad",
+					},
+				],
+				send,
+			),
+		).toThrow();
+		expect(() =>
+			providers(
+				connection,
+				`${base}/mcp`,
+				[
+					{
+						kind: "resource",
+						uri: "https://weather.example.test/a,b",
+						label: "bad",
+						reference: "bad",
+					},
+				],
+				send,
+			),
+		).toThrow();
+		expect(calls).toBe(0);
+	} finally {
+		connection.disconnect();
+	}
+});
+
+test("PA-15/20 provider readPage denies redirected and 3xx responses and cancels body", async () => {
+	const connection = await open();
+	if (!connection) throw Error();
+	const base = connection.binding.origin;
+	try {
+		let cancelled3xx = false;
+		const send3xx = async () =>
+			new Response(
+				new ReadableStream({
+					cancel() {
+						cancelled3xx = true;
+					},
+				}),
+				{
+					status: 302,
+					headers: { Location: "https://evil.example/steal" },
+				},
+			);
+		const provider3xx = providers(
+			connection,
+			`${base}/mcp`,
+			[
+				{
+					kind: "http",
+					path: "/reports",
+					label: "report",
+					reference: "report",
+				},
+			],
+			send3xx,
+		);
+		const listed3xx = await provider3xx.discover(execution);
+		if (listed3xx.status !== "completed" || !listed3xx.value[0]) throw Error();
+		expect(
+			(await provider3xx.read(execution, listed3xx.value[0].handle)).status,
+		).toBe("denied");
+		expect(cancelled3xx).toBe(true);
+
+		let cancelledRedirected = false;
+		const sendRedirected = async () => {
+			const response = new Response(
+				new ReadableStream({
+					cancel() {
+						cancelledRedirected = true;
+					},
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+			Object.defineProperty(response, "redirected", { value: true });
+			return response;
+		};
+		const providerRedirected = providers(
+			connection,
+			`${base}/mcp`,
+			[
+				{
+					kind: "http",
+					path: "/reports",
+					label: "report",
+					reference: "report",
+				},
+			],
+			sendRedirected,
+		);
+		const listedRedirected = await providerRedirected.discover(execution);
+		if (listedRedirected.status !== "completed" || !listedRedirected.value[0])
+			throw Error();
+		expect(
+			(
+				await providerRedirected.read(
+					execution,
+					listedRedirected.value[0].handle,
+				)
+			).status,
+		).toBe("denied");
+		expect(cancelledRedirected).toBe(true);
+
+		let cancelledOpaque = false;
+		const sendOpaque = async () => {
+			const response = new Response(
+				new ReadableStream({
+					cancel() {
+						cancelledOpaque = true;
+					},
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+			Object.defineProperty(response, "type", { value: "opaqueredirect" });
+			return response;
+		};
+		const providerOpaque = providers(
+			connection,
+			`${base}/mcp`,
+			[
+				{
+					kind: "http",
+					path: "/reports",
+					label: "report",
+					reference: "report",
+				},
+			],
+			sendOpaque,
+		);
+		const listedOpaque = await providerOpaque.discover(execution);
+		if (listedOpaque.status !== "completed" || !listedOpaque.value[0])
+			throw Error();
+		expect(
+			(await providerOpaque.read(execution, listedOpaque.value[0].handle))
+				.status,
+		).toBe("denied");
+		expect(cancelledOpaque).toBe(true);
+	} finally {
+		connection.disconnect();
+	}
+});
