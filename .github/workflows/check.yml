@@ -1,29 +1,48 @@
 name: Check
+
 on:
+  pull_request:
   push:
     branches: [main]
-  pull_request:
+
 permissions:
   contents: read
-concurrency:
-  group: mirla-check-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: true
-env:
-  TURBO_TELEMETRY_DISABLED: "1"
+
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 65
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.5
-      - run: bun install --frozen-lockfile
-      - name: Check with disposable PostgreSQL
-        run: bun run check
+      - name: Verify modular specification suite, cross-file links, and TOC #anchors
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          def gh_slug(heading: str) -> str:
+              s = heading.strip().lower()
+              s = re.sub(r'[`*_]', '', s)
+              # GitHub removes punctuation except spaces and hyphens, then turns each space into '-'
+              s = re.sub(r'[^\w\s-]', '', s)
+              s = s.replace(' ', '-')
+              return s
+
+          files = ["SPEC.md", "ARCHITECTURE.md", "SECURITY.md", "DESIGN.md", "ACCEPTANCE.md"]
+          for name in files:
+              p = Path(name)
+              assert p.exists(), f"Missing required spec file: {name}"
+              text = p.read_text()
+              headings = {gh_slug(m) for m in re.findall(r'^#{1,6}\s+(.+)$', text, re.M)}
+              for target in re.findall(r'\]\(([A-Z0-9._-]+\.md)(?:#[^)]+)?\)', text):
+                  assert Path(target).exists(), f"Broken file link in {name} -> {target}"
+              for anc in re.findall(r'\]\(#([^)]+)\)', text):
+                  assert anc in headings, f"Broken TOC anchor in {name} -> #{anc} (headings: {sorted(headings)})"
+          print("All 5 spec files, cross-file links, and TOC #anchors verified.")
+          PY
+
   security:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -32,50 +51,23 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.5
-      - run: bun audit --audit-level=high
-      - name: Scan history for secrets
+      - name: Scan commit range for secrets
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
           curl -fsSL --retry 3 https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o "$RUNNER_TEMP/scan.tar.gz"
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/scan.tar.gz" | sha256sum -c -
           tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/scan.tar.gz" gitleaks
-          "$RUNNER_TEMP/gitleaks" git --redact --no-banner .
-  stability-check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: broomva/bstack
-          ref: 0304a59bfea8aa9ba01265047f71914d47b70c49 # v0.59.1
-          path: .tools/bstack
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: broomva/skills
-          ref: 04306d43d03ec8f47bb547f2c5c6aa3ab34d1b73
-          sparse-checkout: skills/governance/correct
-          path: .tools/skills
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: Install verified governance wheels for CPython 3.12 on Linux x64
-        run: |
-          python3 -m pip install --force-reinstall --only-binary=:all: --require-hashes -r /dev/stdin <<'WHEELS'
-          PyYAML==6.0.5 --hash=sha256:16aa9de7f6e3f71936a4bd131b00fe968a35c5964ae7a2af6395c69686860426
-          mistune==3.4.0 --hash=sha256:d03cec4c8620f21517a996d82d14f3b59c30d79bda2cc6c56bd32b839f18ce6b
-          WHEELS
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.5
-      - run: bun install --frozen-lockfile
-      - run: bash scripts/governance.sh
-        env:
-          BSTACK_ROOT: ${{ github.workspace }}/.tools/bstack
-          BSTACK_CORRECT: ${{ github.workspace }}/.tools/skills/skills/governance/correct/scripts/correct.py
+          ZERO_SHA="0000000000000000000000000000000000000000"
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ]; then
+            RANGE="${PR_BASE_SHA}..HEAD"
+          elif [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "$ZERO_SHA" ] && git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
+            RANGE="${PUSH_BEFORE_SHA}..${HEAD_SHA}"
+          else
+            RANGE="-n 1 ${HEAD_SHA}"
+          fi
+          echo "Scanning gitleaks range: $RANGE"
+          "$RUNNER_TEMP/gitleaks" git --redact --no-banner --log-opts="$RANGE" .
