@@ -1,0 +1,756 @@
+{
+	"schema": "mirla.decision.provenance.v1",
+	"exampleVersion": "1.0.0",
+	"generatedFor": "audit_lane",
+	"synthetic": true,
+	"invariants": [
+		"allowlisted_metadata_only",
+		"no_chain_of_thought_secrets_or_raw_inputs",
+		"no_inferred_approvals",
+		"strict_scope_isolation",
+		"missing_proof_stays_pending"
+	],
+	"solo": {
+		"scope": {
+			"personId": "person_solo_synthetic",
+			"workspaceId": "workspace_solo_synthetic",
+			"goalId": "goal_solo_travel_v1"
+		},
+		"records": [
+			{
+				"schema": "mirla.decision.provenance.v1",
+				"decisionId": "dec_solo_allow_01",
+				"recordedAt": "2026-12-22T10:00:00.000Z",
+				"operationId": "op_solo_connector_read_01",
+				"parentOperationId": null,
+				"surface": "capability_broker",
+				"outcome": "allow",
+				"reasonCode": "broker_completed",
+				"scope": {
+					"personId": "person_solo_synthetic",
+					"workspaceId": "workspace_solo_synthetic",
+					"goalId": "goal_solo_travel_v1"
+				},
+				"trigger": {
+					"mode": "request",
+					"turnTrigger": "request",
+					"claimReason": "request",
+					"triggerId": "trig_solo_01",
+					"causeOperationId": null
+				},
+				"actor": {
+					"executionId": "exec_solo_source_01",
+					"agentId": "agent_mirla_primary",
+					"agentRevision": "arev_primary_01",
+					"rootAgentId": "agent_mirla_primary",
+					"role": "primary",
+					"narrowerThanRoot": false,
+					"taskId": "task_solo_01",
+					"parentTaskId": null,
+					"fence": "fence_solo_01",
+					"sourceId": "source_calendar_ro"
+				},
+				"versions": {
+					"policyId": "policy_solo_default",
+					"policyRevision": "prev_01",
+					"grantRevision": "11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222/33333333-3333-4333-8333-333333333333/44444444-4444-4444-8444-444444444444/66666666-6666-4666-8666-666666666666",
+					"goalRevision": 1,
+					"taskRevision": 1,
+					"rosterRevision": "rrev_solo_01",
+					"brokerHandleId": null
+				},
+				"approval": {
+					"required": false,
+					"status": "not_required",
+					"approvalId": null,
+					"approverId": null,
+					"approverKind": null,
+					"approvedGrantRevision": null,
+					"approvedPolicyRevision": null,
+					"currentGrantRevision": "11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222/33333333-3333-4333-8333-333333333333/44444444-4444-4444-8444-444444444444/66666666-6666-4666-8666-666666666666",
+					"revokedAfterApproval": false,
+					"inferred": false
+				},
+				"cost": {
+					"status": "known",
+					"resource": "tokens",
+					"operationId": "op_solo_connector_read_01",
+					"reserved": 10,
+					"spent": 3,
+					"held": 0,
+					"ledgerState": "settled"
+				},
+				"effect": {
+					"status": "verified",
+					"capability": "connector.read",
+					"destinationRef": "dest_calendar_synthetic",
+					"operationId": "op_solo_connector_read_01",
+					"brokerReceiptId": "br_solo_01",
+					"brokerOutcome": "completed",
+					"deliveryOutcome": null,
+					"commitmentEffectObserved": true,
+					"artifactRevision": "art_itinerary_v1",
+					"sideEffectOccurred": true
+				},
+				"evidenceRefs": {
+					"workerTraceOperation": "turn_solo_01",
+					"billingOperationId": "op_solo_connector_read_01",
+					"usageTracePresent": true,
+					"brokerReceiptId": "br_solo_01",
+					"commitmentEffectId": "op_solo_connector_read_01",
+					"workerReceiptId": "op_solo_connector_read_01",
+					"deliveryReceiptId": null,
+					"ownerDecisionBatchId": null,
+					"peerQuestionId": null,
+					"agentEventId": null
+				},
+				"unknowns": [],
+				"proofStatus": "verified"
+			},
+			{
+				"schema": "mirla.decision.provenance.v1",
+				"decisionId": "dec_solo_deny_02",
+				"recordedAt": "2026-12-22T10:01:00.000Z",
+				"operationId": "op_solo_ungranted_write_02",
+				"parentOperationId": null,
+				"surface": "worker_policy",
+				"outcome": "deny",
+				"reasonCode": "policy_denied",
+				"scope": {
+					"personId": "person_solo_synthetic",
+					"workspaceId": "workspace_solo_synthetic",
+					"goalId": "goal_solo_travel_v1"
+				},
+				"trigger": {
+					"mode": "request",
+					"turnTrigger": "request",
+					"claimReason": "request",
+					"triggerId": "trig_solo_02",
+					"causeOperationId": null
+				},
+				"actor": {
+					"executionId": "exec_solo_direct_01",
+					"agentId": "agent_mirla_primary",
+					"agentRevision": "arev_primary_01",
+					"rootAgentId": "agent_mirla_primary",
+					"role": "primary",
+					"narrowerThanRoot": false,
+					"taskId": "task_solo_01",
+					"parentTaskId": null,
+					"fence": "fence_solo_01",
+					"sourceId": null
+				},
+				"versions": {
+					"policyId": "policy_solo_default",
+					"policyRevision": "prev_01",
+					"grantRevision": "11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222/33333333-3333-4333-8333-333333333333/44444444-4444-4444-8444-444444444444",
+					"goalRevision": 1,
+					"taskRevision": 1,
+					"rosterRevision": "rrev_solo_01",
+					"brokerHandleId": null
+				},
+				"approval": {
+					"required": false,
+					"status": "not_required",
+					"approvalId": null,
+					"approverId": null,
+					"approverKind": null,
+					"approvedGrantRevision": null,
+					"approvedPolicyRevision": null,
+					"currentGrantRevision": "11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222/33333333-3333-4333-8333-333333333333/44444444-4444-4444-8444-444444444444",
+					"revokedAfterApproval": false,
+					"inferred": false
+				},
+				"cost": {
+					"status": "known",
+					"resource": "tokens",
+					"operationId": "op_solo_ungranted_write_02",
+					"reserved": 0,
+					"spent": 0,
+					"held": 0,
+					"ledgerState": "not_applicable"
+				},
+				"effect": {
+					"status": "none",
+					"capability": "external.send",
+					"destinationRef": "dest_external_blocked",
+					"operationId": "op_solo_ungranted_write_02",
+					"brokerReceiptId": null,
+					"brokerOutcome": null,
+					"deliveryOutcome": null,
+					"commitmentEffectObserved": false,
+					"artifactRevision": null,
+					"sideEffectOccurred": false
+				},
+				"evidenceRefs": {
+					"workerTraceOperation": "turn_solo_02",
+					"billingOperationId": null,
+					"usageTracePresent": false,
+					"brokerReceiptId": null,
+					"commitmentEffectId": null,
+					"workerReceiptId": null,
+					"deliveryReceiptId": null,
+					"ownerDecisionBatchId": null,
+					"peerQuestionId": null,
+					"agentEventId": null
+				},
+				"unknowns": [],
+				"proofStatus": "verified"
+			},
+			{
+				"schema": "mirla.decision.provenance.v1",
+				"decisionId": "dec_solo_pending_03",
+				"recordedAt": "2026-12-22T10:02:00.000Z",
+				"operationId": "op_solo_approval_req_03",
+				"parentOperationId": null,
+				"surface": "worker_policy",
+				"outcome": "pending_approval",
+				"reasonCode": "approval_required",
+				"scope": {
+					"personId": "person_solo_synthetic",
+					"workspaceId": "workspace_solo_synthetic",
+					"goalId": "goal_solo_travel_v1"
+				},
+				"trigger": {
+					"mode": "wake",
+					"turnTrigger": "change",
+					"claimReason": "change",
+					"triggerId": "trig_solo_03",
+					"causeOperationId": null
+				},
+				"actor": {
+					"executionId": "exec_solo_direct_01",
+					"agentId": "agent_mirla_primary",
+					"agentRevision": "arev_primary_01",
+					"rootAgentId": "agent_mirla_primary",
+					"role": "primary",
+					"narrowerThanRoot": false,
+					"taskId": "task_solo_01",
+					"parentTaskId": null,
+					"fence": "fence_solo_02",
+					"sourceId": null
+				},
+				"versions": {
+					"policyId": "policy_solo_default",
+					"policyRevision": "prev_01",
+					"grantRevision": "11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222/33333333-3333-4333-8333-333333333333/44444444-4444-4444-8444-444444444444",
+					"goalRevision": 1,
+					"taskRevision": 2,
+					"rosterRevision": "rrev_solo_01",
+					"brokerHandleId": null
+				},
+				"approval": {
+					"required": true,
+					"status": "pending",
+					"approvalId": "appr_solo_03",
+					"approverId": null,
+					"approverKind": null,
+					"approvedGrantRevision": null,
+					"approvedPolicyRevision": null,
+					"currentGrantRevision": "11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222/33333333-3333-4333-8333-333333333333/44444444-4444-4444-8444-444444444444",
+					"revokedAfterApproval": false,
+					"inferred": false
+				},
+				"cost": {
+					"status": "known",
+					"resource": "tokens",
+					"operationId": "op_solo_approval_req_03",
+					"reserved": 1,
+					"spent": 0,
+					"held": 0,
+					"ledgerState": "settled"
+				},
+				"effect": {
+					"status": "pending",
+					"capability": "booking.revise",
+					"destinationRef": "dest_booking_synthetic",
+					"operationId": "op_solo_approval_req_03",
+					"brokerReceiptId": null,
+					"brokerOutcome": null,
+					"deliveryOutcome": null,
+					"commitmentEffectObserved": false,
+					"artifactRevision": null,
+					"sideEffectOccurred": false
+				},
+				"evidenceRefs": {
+					"workerTraceOperation": "turn_solo_03",
+					"billingOperationId": "op_solo_approval_req_03",
+					"usageTracePresent": true,
+					"brokerReceiptId": null,
+					"commitmentEffectId": null,
+					"workerReceiptId": null,
+					"deliveryReceiptId": null,
+					"ownerDecisionBatchId": "appr_solo_03",
+					"peerQuestionId": null,
+					"agentEventId": null
+				},
+				"unknowns": [],
+				"proofStatus": "pending"
+			},
+			{
+				"schema": "mirla.decision.provenance.v1",
+				"decisionId": "dec_solo_refusal_04",
+				"recordedAt": "2026-12-22T10:03:00.000Z",
+				"operationId": "op_solo_approval_req_03",
+				"parentOperationId": null,
+				"surface": "owner_decision",
+				"outcome": "refusal",
+				"reasonCode": "approval_refused",
+				"scope": {
+					"personId": "person_solo_synthetic",
+					"workspaceId": "workspace_solo_synthetic",
+					"goalId": "goal_solo_travel_v1"
+				},
+				"trigger": {
+					"mode": "request",
+					"turnTrigger": "request",
+					"claimReason": "request",
+					"triggerId": "trig_solo_04",
+					"causeOperationId": null
+				},
+				"actor": {
+					"executionId": "exec_solo_direct_01",
+					"agentId": "agent_mirla_primary",
+					"agentRevision": "arev_primary_01",
+					"rootAgentId": "agent_mirla_primary",
+					"role": "owner",
+					"narrowerThanRoot": false,
+					"taskId": "task_solo_01",
+					"parentTaskId": null,
+					"fence": "fence_solo_02",
+					"sourceId": null
+				},
+				"versions": {
+					"policyId": "policy_solo_default",
+					"policyRevision": "prev_01",
+					"grantRevision": "11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222/33333333-3333-4333-8333-333333333333/44444444-4444-4444-8444-444444444444",
+					"goalRevision": 1,
+					"taskRevision": 2,
+					"rosterRevision": "rrev_solo_01",
+					"brokerHandleId": null
+				},
+				"approval": {
+					"required": true,
+					"status": "refused",
+					"approvalId": "appr_solo_03",
+					"approverId": "person_solo_synthetic",
+					"approverKind": "owner",
+					"approvedGrantRevision": null,
+					"approvedPolicyRevision": null,
+					"currentGrantRevision": "11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222/33333333-3333-4333-8333-333333333333/44444444-4444-4444-8444-444444444444",
+					"revokedAfterApproval": false,
+					"inferred": false
+				},
+				"cost": {
+					"status": "known",
+					"resource": "tokens",
+					"operationId": "op_solo_approval_req_03",
+					"reserved": 1,
+					"spent": 0,
+					"held": 0,
+					"ledgerState": "settled"
+				},
+				"effect": {
+					"status": "none",
+					"capability": "booking.revise",
+					"destinationRef": "dest_booking_synthetic",
+					"operationId": "op_solo_approval_req_03",
+					"brokerReceiptId": null,
+					"brokerOutcome": null,
+					"deliveryOutcome": null,
+					"commitmentEffectObserved": false,
+					"artifactRevision": null,
+					"sideEffectOccurred": false
+				},
+				"evidenceRefs": {
+					"workerTraceOperation": "turn_solo_03",
+					"billingOperationId": "op_solo_approval_req_03",
+					"usageTracePresent": true,
+					"brokerReceiptId": null,
+					"commitmentEffectId": null,
+					"workerReceiptId": null,
+					"deliveryReceiptId": null,
+					"ownerDecisionBatchId": "appr_solo_03",
+					"peerQuestionId": null,
+					"agentEventId": null
+				},
+				"unknowns": [],
+				"proofStatus": "verified"
+			},
+			{
+				"schema": "mirla.decision.provenance.v1",
+				"decisionId": "dec_solo_stale_05",
+				"recordedAt": "2026-12-22T10:05:00.000Z",
+				"operationId": "op_solo_stale_after_revoke_05",
+				"parentOperationId": null,
+				"surface": "capability_broker",
+				"outcome": "stale_approval_after_revocation",
+				"reasonCode": "approval_stale_grant_rotated",
+				"scope": {
+					"personId": "person_solo_synthetic",
+					"workspaceId": "workspace_solo_synthetic",
+					"goalId": "goal_solo_travel_v1"
+				},
+				"trigger": {
+					"mode": "wake",
+					"turnTrigger": "change",
+					"claimReason": "retry",
+					"triggerId": "trig_solo_05",
+					"causeOperationId": null
+				},
+				"actor": {
+					"executionId": "exec_solo_source_01",
+					"agentId": "agent_mirla_primary",
+					"agentRevision": "arev_primary_01",
+					"rootAgentId": "agent_mirla_primary",
+					"role": "primary",
+					"narrowerThanRoot": false,
+					"taskId": "task_solo_01",
+					"parentTaskId": null,
+					"fence": "fence_solo_03",
+					"sourceId": "source_calendar_ro"
+				},
+				"versions": {
+					"policyId": "policy_solo_default",
+					"policyRevision": "prev_02",
+					"grantRevision": "11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222/33333333-3333-4333-8333-333333333333/44444444-4444-4444-8444-444444444444/66666666-6666-4666-8666-666666666666",
+					"goalRevision": 2,
+					"taskRevision": 3,
+					"rosterRevision": "rrev_solo_01",
+					"brokerHandleId": null
+				},
+				"approval": {
+					"required": true,
+					"status": "stale_after_revocation",
+					"approvalId": "appr_solo_v1",
+					"approverId": "person_solo_synthetic",
+					"approverKind": "owner",
+					"approvedGrantRevision": "11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222/33333333-3333-4333-8333-333333333333/44444444-4444-4444-8444-444444444444/66666666-6666-4666-8666-666666666666",
+					"approvedPolicyRevision": "prev_01",
+					"currentGrantRevision": "11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222/33333333-3333-4333-8333-333333333333/55555555-5555-4555-8555-555555555555/66666666-6666-4666-8666-666666666666",
+					"revokedAfterApproval": true,
+					"inferred": false
+				},
+				"cost": {
+					"status": "known",
+					"resource": "toolCalls",
+					"operationId": "op_solo_stale_after_revoke_05",
+					"reserved": 0,
+					"spent": 0,
+					"held": 0,
+					"ledgerState": "not_applicable"
+				},
+				"effect": {
+					"status": "unknown",
+					"capability": "connector.read",
+					"destinationRef": "dest_calendar_synthetic",
+					"operationId": "op_solo_stale_after_revoke_05",
+					"brokerReceiptId": "br_solo_revoked_05",
+					"brokerOutcome": "revoked",
+					"deliveryOutcome": null,
+					"commitmentEffectObserved": false,
+					"artifactRevision": null,
+					"sideEffectOccurred": null
+				},
+				"evidenceRefs": {
+					"workerTraceOperation": "turn_solo_05",
+					"billingOperationId": null,
+					"usageTracePresent": false,
+					"brokerReceiptId": "br_solo_revoked_05",
+					"commitmentEffectId": null,
+					"workerReceiptId": null,
+					"deliveryReceiptId": null,
+					"ownerDecisionBatchId": null,
+					"peerQuestionId": null,
+					"agentEventId": null
+				},
+				"unknowns": ["approval_binding_missing", "effect_receipt_missing"],
+				"proofStatus": "pending"
+			}
+		]
+	},
+	"team": {
+		"scope": {
+			"personId": "person_team_synthetic",
+			"workspaceId": "workspace_team_synthetic",
+			"goalId": "goal_team_brief_v1"
+		},
+		"records": [
+			{
+				"schema": "mirla.decision.provenance.v1",
+				"decisionId": "dec_team_peer_allow_01",
+				"recordedAt": "2026-12-22T11:00:00.000Z",
+				"operationId": "op_team_peer_research_01",
+				"parentOperationId": "op_team_root_delegate_00",
+				"surface": "peer_delegation",
+				"outcome": "allow",
+				"reasonCode": "narrower_peer_capability_allowed",
+				"scope": {
+					"personId": "person_team_synthetic",
+					"workspaceId": "workspace_team_synthetic",
+					"goalId": "goal_team_brief_v1"
+				},
+				"trigger": {
+					"mode": "branch",
+					"turnTrigger": "request",
+					"claimReason": "branch",
+					"triggerId": "trig_team_branch_01",
+					"causeOperationId": "op_team_root_delegate_00"
+				},
+				"actor": {
+					"executionId": "exec_team_peer_01",
+					"agentId": "agent_research_peer",
+					"agentRevision": "arev_peer_01",
+					"rootAgentId": "agent_mirla_primary",
+					"role": "peer",
+					"narrowerThanRoot": true,
+					"taskId": "task_team_child_01",
+					"parentTaskId": "task_team_root_01",
+					"fence": "fence_team_child_01",
+					"sourceId": null
+				},
+				"versions": {
+					"policyId": "policy_team_narrower_peer",
+					"policyRevision": "prev_team_01",
+					"grantRevision": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/cccccccc-cccc-4ccc-8ccc-cccccccccccc/dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+					"goalRevision": 1,
+					"taskRevision": 1,
+					"rosterRevision": "rrev_team_01",
+					"brokerHandleId": null
+				},
+				"approval": {
+					"required": false,
+					"status": "not_required",
+					"approvalId": null,
+					"approverId": null,
+					"approverKind": null,
+					"approvedGrantRevision": null,
+					"approvedPolicyRevision": null,
+					"currentGrantRevision": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/cccccccc-cccc-4ccc-8ccc-cccccccccccc/dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+					"revokedAfterApproval": false,
+					"inferred": false
+				},
+				"cost": {
+					"status": "known",
+					"resource": "tokens",
+					"operationId": "op_team_peer_research_01",
+					"reserved": 8,
+					"spent": 4,
+					"held": 0,
+					"ledgerState": "settled"
+				},
+				"effect": {
+					"status": "verified",
+					"capability": "research.read",
+					"destinationRef": null,
+					"operationId": "op_team_peer_research_01",
+					"brokerReceiptId": null,
+					"brokerOutcome": null,
+					"deliveryOutcome": null,
+					"commitmentEffectObserved": true,
+					"artifactRevision": "art_peer_note_v1",
+					"sideEffectOccurred": true
+				},
+				"evidenceRefs": {
+					"workerTraceOperation": "turn_team_peer_01",
+					"billingOperationId": "op_team_peer_research_01",
+					"usageTracePresent": true,
+					"brokerReceiptId": null,
+					"commitmentEffectId": "op_team_peer_research_01",
+					"workerReceiptId": null,
+					"deliveryReceiptId": null,
+					"ownerDecisionBatchId": null,
+					"peerQuestionId": null,
+					"agentEventId": null
+				},
+				"unknowns": [],
+				"proofStatus": "verified"
+			},
+			{
+				"schema": "mirla.decision.provenance.v1",
+				"decisionId": "dec_team_peer_deny_02",
+				"recordedAt": "2026-12-22T11:01:00.000Z",
+				"operationId": "op_team_peer_notify_blocked_02",
+				"parentOperationId": "op_team_root_delegate_00",
+				"surface": "peer_delegation",
+				"outcome": "deny",
+				"reasonCode": "narrower_peer_scope_denied",
+				"scope": {
+					"personId": "person_team_synthetic",
+					"workspaceId": "workspace_team_synthetic",
+					"goalId": "goal_team_brief_v1"
+				},
+				"trigger": {
+					"mode": "branch",
+					"turnTrigger": "request",
+					"claimReason": "branch",
+					"triggerId": "trig_team_branch_01",
+					"causeOperationId": "op_team_root_delegate_00"
+				},
+				"actor": {
+					"executionId": "exec_team_peer_01",
+					"agentId": "agent_research_peer",
+					"agentRevision": "arev_peer_01",
+					"rootAgentId": "agent_mirla_primary",
+					"role": "peer",
+					"narrowerThanRoot": true,
+					"taskId": "task_team_child_01",
+					"parentTaskId": "task_team_root_01",
+					"fence": "fence_team_child_01",
+					"sourceId": null
+				},
+				"versions": {
+					"policyId": "policy_team_narrower_peer",
+					"policyRevision": "prev_team_01",
+					"grantRevision": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/cccccccc-cccc-4ccc-8ccc-cccccccccccc/dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+					"goalRevision": 1,
+					"taskRevision": 1,
+					"rosterRevision": "rrev_team_01",
+					"brokerHandleId": null
+				},
+				"approval": {
+					"required": false,
+					"status": "not_required",
+					"approvalId": null,
+					"approverId": null,
+					"approverKind": null,
+					"approvedGrantRevision": null,
+					"approvedPolicyRevision": null,
+					"currentGrantRevision": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/cccccccc-cccc-4ccc-8ccc-cccccccccccc/dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+					"revokedAfterApproval": false,
+					"inferred": false
+				},
+				"cost": {
+					"status": "known",
+					"resource": "tokens",
+					"operationId": "op_team_peer_notify_blocked_02",
+					"reserved": 0,
+					"spent": 0,
+					"held": 0,
+					"ledgerState": "not_applicable"
+				},
+				"effect": {
+					"status": "none",
+					"capability": "notify",
+					"destinationRef": "dest_owner_channel_blocked",
+					"operationId": "op_team_peer_notify_blocked_02",
+					"brokerReceiptId": null,
+					"brokerOutcome": null,
+					"deliveryOutcome": "denied",
+					"commitmentEffectObserved": false,
+					"artifactRevision": null,
+					"sideEffectOccurred": false
+				},
+				"evidenceRefs": {
+					"workerTraceOperation": "turn_team_peer_01",
+					"billingOperationId": null,
+					"usageTracePresent": false,
+					"brokerReceiptId": null,
+					"commitmentEffectId": null,
+					"workerReceiptId": null,
+					"deliveryReceiptId": null,
+					"ownerDecisionBatchId": null,
+					"peerQuestionId": null,
+					"agentEventId": null
+				},
+				"unknowns": [],
+				"proofStatus": "verified"
+			},
+			{
+				"schema": "mirla.decision.provenance.v1",
+				"decisionId": "dec_team_missing_proof_03",
+				"recordedAt": "2026-12-22T11:02:00.000Z",
+				"operationId": "op_team_unreconciled_03",
+				"parentOperationId": "op_team_root_delegate_00",
+				"surface": "worker_policy",
+				"outcome": "allow",
+				"reasonCode": "policy_allowed",
+				"scope": {
+					"personId": "person_team_synthetic",
+					"workspaceId": "workspace_team_synthetic",
+					"goalId": "goal_team_brief_v1"
+				},
+				"trigger": {
+					"mode": "branch",
+					"turnTrigger": "request",
+					"claimReason": "branch",
+					"triggerId": "trig_team_branch_02",
+					"causeOperationId": "op_team_root_delegate_00"
+				},
+				"actor": {
+					"executionId": "exec_team_peer_01",
+					"agentId": "agent_research_peer",
+					"agentRevision": "arev_peer_01",
+					"rootAgentId": "agent_mirla_primary",
+					"role": "peer",
+					"narrowerThanRoot": true,
+					"taskId": "task_team_child_01",
+					"parentTaskId": "task_team_root_01",
+					"fence": "fence_team_child_01",
+					"sourceId": null
+				},
+				"versions": {
+					"policyId": "policy_team_narrower_peer",
+					"policyRevision": "prev_team_01",
+					"grantRevision": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/cccccccc-cccc-4ccc-8ccc-cccccccccccc/dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+					"goalRevision": 1,
+					"taskRevision": 1,
+					"rosterRevision": "rrev_team_01",
+					"brokerHandleId": null
+				},
+				"approval": {
+					"required": false,
+					"status": "not_required",
+					"approvalId": null,
+					"approverId": null,
+					"approverKind": null,
+					"approvedGrantRevision": null,
+					"approvedPolicyRevision": null,
+					"currentGrantRevision": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/cccccccc-cccc-4ccc-8ccc-cccccccccccc/dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+					"revokedAfterApproval": false,
+					"inferred": false
+				},
+				"cost": {
+					"status": "unknown",
+					"resource": "tokens",
+					"operationId": "op_team_unreconciled_03",
+					"reserved": 6,
+					"spent": null,
+					"held": null,
+					"ledgerState": "missing"
+				},
+				"effect": {
+					"status": "unknown",
+					"capability": "research.read",
+					"destinationRef": null,
+					"operationId": "op_team_unreconciled_03",
+					"brokerReceiptId": null,
+					"brokerOutcome": null,
+					"deliveryOutcome": null,
+					"commitmentEffectObserved": false,
+					"artifactRevision": null,
+					"sideEffectOccurred": null
+				},
+				"evidenceRefs": {
+					"workerTraceOperation": null,
+					"billingOperationId": null,
+					"usageTracePresent": false,
+					"brokerReceiptId": null,
+					"commitmentEffectId": null,
+					"workerReceiptId": null,
+					"deliveryReceiptId": null,
+					"ownerDecisionBatchId": null,
+					"peerQuestionId": null,
+					"agentEventId": null
+				},
+				"unknowns": [
+					"actor_unknown",
+					"cost_unverified",
+					"effect_receipt_missing",
+					"worker_trace_missing"
+				],
+				"proofStatus": "pending"
+			}
+		]
+	}
+}
