@@ -2502,3 +2502,146 @@ test("PA-15/20 regression (review2): MCP_TOKEN_PATTERN rejects commas consistent
 	expect(fx.calls).toHaveLength(0);
 	expect(fx.injections).toBe(0);
 });
+
+test("PA-15/20 regression (review3): bindBrokerDestination re-checks broker.current after async injectCredentials before calling transport", async () => {
+	const execution: Execution = {
+		personId: "owner",
+		workspaceId: "desk",
+		goalId: "report",
+		sourceId: "archive",
+		agentId: "mirla",
+		agentRevision: "rev-1",
+		grantRevision: "1/2",
+		executionId: crypto.randomUUID(),
+	};
+	const token = `synthetic-recheck-token-${crypto.randomUUID()}`;
+	const authority: Authority = {
+		work: true,
+		initiative: false,
+		notify: false,
+		state: "active",
+		paused: false,
+		expiresAt: new Date(10_000),
+		role: "editor",
+	};
+	let transportCalls = 0;
+	const broker = createBroker(
+		{
+			async recheck() {
+				return authority;
+			},
+		},
+		() => {},
+		() => 1_000,
+	);
+	const abort = new AbortController();
+	const wired = bindBrokerDestination(broker, execution, {
+		binding: httpBinding,
+		sourceId: "archive",
+		operation: "connector.read",
+		expiresAt: 5_000,
+		signal: abort.signal,
+		now: () => 1_000,
+		async injectCredentials(headers) {
+			await Promise.resolve();
+			// Cross-process identity revocation without local AbortSignal abort.
+			authority.work = false;
+			headers.set("Authorization", `Bearer ${token}`);
+		},
+		async transport() {
+			transportCalls++;
+			return Response.json({ leaked: true });
+		},
+	});
+
+	const outcome = await wired.send(execution, {
+		kind: "http",
+		url: "https://api.example.test/v1/reports/q1",
+		method: "GET",
+	});
+	expect(outcome.ok).toBe(false);
+	if (!outcome.ok) {
+		expect(outcome.status).toBe("revoked");
+		expect(outcome.reason).toBe("grant_revoked");
+	}
+	expect(transportCalls).toBe(0);
+	assertDenialHasNoPayload(outcome, [token, "leaked"]);
+});
+
+test("PA-15/20 regression (review3): all targeted prompts/* methods bind strictly to params.name", async () => {
+	const promptFx = createFakeTransportFixture({
+		...mcpBinding,
+		mcp: {
+			rpcMethod: "prompts/custom",
+			target: "daily-brief",
+			protocolVersion: "2026-07-28",
+		},
+	});
+
+	for (const params of [
+		{ uri: "daily-brief" },
+		{ name: "daily-brief", uri: "other" },
+		{ name: 99 },
+		{},
+	]) {
+		const outcome = await promptFx.guarded.send({
+			kind: "mcp",
+			url: "https://mcp.example.test/mcp",
+			method: "POST",
+			headers: { "MCP-Protocol-Version": "2026-07-28" },
+			body: {
+				jsonrpc: "2.0",
+				id: "1",
+				method: "prompts/custom",
+				params,
+			},
+		});
+		expect(outcome.ok).toBe(false);
+		if (!outcome.ok) expect(outcome.reason).toBe("mcp_mismatch");
+		assertDenialHasNoPayload(outcome, [promptFx.token, promptFx.secretBody]);
+	}
+	expect(promptFx.calls).toHaveLength(0);
+	expect(promptFx.injections).toBe(0);
+
+	const ok = await promptFx.guarded.send({
+		kind: "mcp",
+		url: "https://mcp.example.test/mcp",
+		method: "POST",
+		headers: { "MCP-Protocol-Version": "2026-07-28" },
+		body: {
+			jsonrpc: "2.0",
+			id: "1",
+			method: "prompts/custom",
+			params: { name: "daily-brief" },
+		},
+	});
+	expect(ok.ok).toBe(true);
+	expect(promptFx.calls).toHaveLength(1);
+});
+
+test("PA-15/20 regression (review3): non-ByteString (> 0xff) header values fail closed as disallowed_header inside guardDestination", async () => {
+	const nonByteString = `note-${String.fromCharCode(0x100)}`;
+	const guarded = guardDestination(httpBinding, {
+		kind: "http",
+		url: "https://api.example.test/v1/reports",
+		method: "GET",
+		headers: { "X-Note": nonByteString },
+	});
+	expect(guarded).toEqual({ ok: false, reason: "disallowed_header" });
+
+	const fx = createFakeTransportFixture(httpBinding);
+	const outcome = await fx.guarded.send({
+		kind: "http",
+		url: "https://api.example.test/v1/reports",
+		method: "GET",
+		headers: { "X-Note": nonByteString },
+	});
+	expect(outcome.ok).toBe(false);
+	if (!outcome.ok) {
+		expect(outcome.status).toBe("denied");
+		expect(outcome.reason).toBe("disallowed_header");
+	}
+	expect(fx.calls).toHaveLength(0);
+	expect(fx.injections).toBe(0);
+	assertDenialHasNoPayload(outcome, [fx.token, fx.secretBody]);
+});

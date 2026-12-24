@@ -329,7 +329,13 @@ function hasControlOrNonAscii(value: string): boolean {
 function hasHeaderControl(value: string): boolean {
 	for (let i = 0; i < value.length; i++) {
 		const code = value.charCodeAt(i);
-		if (code === 0x0d || code === 0x0a || code === 0x00 || code === 0x7f)
+		if (
+			code === 0x0d ||
+			code === 0x0a ||
+			code === 0x00 ||
+			code === 0x7f ||
+			code > 0xff
+		)
 			return true;
 		if (code < 0x20 && code !== 0x09) return true;
 	}
@@ -999,11 +1005,10 @@ function resolveMcpTarget(
 		return { ok: true, target: params.uri };
 	}
 
-	if (method === "prompts/list") {
-		return hasName || hasUri ? { ok: false } : { ok: true };
-	}
-
-	if (method === "prompts/get") {
+	if (method.startsWith("prompts/")) {
+		if (method === "prompts/list") {
+			return hasName || hasUri ? { ok: false } : { ok: true };
+		}
 		if (hasUri || !hasName || !isValidMcpTargetToken(params.name))
 			return { ok: false };
 		return { ok: true, target: params.name };
@@ -1540,6 +1545,19 @@ export function bindBrokerDestination<T = Response>(
 						failure.reason = "disallowed_header";
 						failure.hardDenied = true;
 						throw new Error("Disallowed header");
+					}
+					if (now() >= expiresAt) {
+						failure.reason = "grant_expired";
+						throw new Error("Destination grant expired");
+					}
+					if (abort.aborted || signal.aborted) {
+						failure.reason = "grant_revoked";
+						throw new Error("Destination call aborted");
+					}
+					if (!(await broker.current(pinnedExecution, expiresAt))) {
+						failure.reason =
+							now() >= expiresAt ? "grant_expired" : "grant_revoked";
+						throw new Error("Destination authority no longer current");
 					}
 					if (now() >= expiresAt) {
 						failure.reason = "grant_expired";

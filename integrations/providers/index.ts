@@ -77,7 +77,9 @@ export function providers(
 ) {
 	function approvedUrl(raw: string) {
 		const parsed = parseAuthorizationUrl(raw);
-		requireValid(parsed.ok && parsed.value.scheme === "https");
+		requireValid(
+			parsed.ok && parsed.value.scheme === "https" && !raw.endsWith("?"),
+		);
 		const url = new URL(parsed.value.url);
 		requireValid(
 			url.origin === connection.binding.origin && url.href === parsed.value.url,
@@ -147,7 +149,7 @@ export function providers(
 			httpUrl(route.path);
 		} else {
 			const name = route.kind === "tool" ? route.name : route.uri;
-			requireValid(/^[!-~]+$/.test(name) && !name.startsWith(":"));
+			requireValid(/^(?!.*,)[!-~]+$/.test(name) && !name.startsWith(":"));
 		}
 	}
 	const active = new Map<string, Route>();

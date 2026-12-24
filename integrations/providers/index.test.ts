@@ -572,6 +572,7 @@ test("PA-15/20 reject ambiguous routes before provider registration or transport
 			"/v1/%2e%2e/export",
 			"/v1/%24batch",
 			"/v1/%62atch",
+			"/v1/reports?",
 		]) {
 			expect(() =>
 				providers(
@@ -583,6 +584,37 @@ test("PA-15/20 reject ambiguous routes before provider registration or transport
 			).toThrow();
 			expect(() => providers(connection, `${base}${path}`, [], send)).toThrow();
 		}
+		expect(() =>
+			providers(
+				connection,
+				`${base}/mcp`,
+				[
+					{
+						kind: "tool",
+						name: "a,b",
+						arguments: {},
+						label: "bad",
+						reference: "bad",
+					},
+				],
+				send,
+			),
+		).toThrow();
+		expect(() =>
+			providers(
+				connection,
+				`${base}/mcp`,
+				[
+					{
+						kind: "resource",
+						uri: "https://weather.example.test/a,b",
+						label: "bad",
+						reference: "bad",
+					},
+				],
+				send,
+			),
+		).toThrow();
 		expect(calls).toBe(0);
 	} finally {
 		connection.disconnect();
