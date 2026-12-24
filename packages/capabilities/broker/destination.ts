@@ -102,6 +102,7 @@ export type DenialReason =
 	| "query_disallowed"
 	| "parser_disagreement"
 	| "redirect_disallowed"
+	| "batch_disallowed"
 	| "opaque_or_batch_request"
 	| "mcp_mismatch"
 	| "disallowed_header"
@@ -204,14 +205,13 @@ const ALLOWED_METHODS = new Set<HttpMethod>([
 ]);
 const ALLOWED_SCHEMES = new Set<DestinationScheme>(["https", "http"]);
 
-// Routing, framing, method-override, and caller-supplied credential headers
-// are forbidden before trusted credential injection.
-const DISALLOWED_HEADERS = new Set([
-	"authorization",
-	"proxy-authorization",
-	"cookie",
+// Routing, framing, proxy, and method-override headers are forbidden from both
+// untrusted callers and credential injectors.
+const ROUTING_AND_FRAMING_HEADERS = new Set([
 	"host",
 	"location",
+	"via",
+	"expect",
 	"connection",
 	"keep-alive",
 	"transfer-encoding",
@@ -220,17 +220,25 @@ const DISALLOWED_HEADERS = new Set([
 	"trailer",
 	"upgrade",
 	"forwarded",
-	"x-forwarded-for",
-	"x-forwarded-host",
-	"x-forwarded-proto",
-	"x-forwarded-port",
-	"x-forwarded-prefix",
 	"x-real-ip",
 	"x-http-method",
 	"x-http-method-override",
 	"x-method-override",
 	"x-original-url",
 	"x-rewrite-url",
+]);
+
+// Caller-supplied credential headers are also forbidden before trusted injection.
+const DISALLOWED_HEADERS = new Set([
+	...ROUTING_AND_FRAMING_HEADERS,
+	"authorization",
+	"proxy-authorization",
+	"cookie",
+	"x-forwarded-for",
+	"x-forwarded-host",
+	"x-forwarded-proto",
+	"x-forwarded-port",
+	"x-forwarded-prefix",
 ]);
 
 // Headers that must appear at most once to prevent first-vs-last disagreement.
@@ -240,6 +248,28 @@ const SINGLETON_HEADERS = new Set([
 	"mcp-name",
 	"mcp-protocol-version",
 ]);
+
+const MEDIA_TYPE_PATTERN = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/;
+
+function isDisallowedRoutingOrFramingHeader(lower: string): boolean {
+	return (
+		ROUTING_AND_FRAMING_HEADERS.has(lower) ||
+		lower.startsWith("x-forwarded-") ||
+		lower.startsWith("proxy-")
+	);
+}
+
+function isDisallowedCallerHeader(lower: string): boolean {
+	return (
+		DISALLOWED_HEADERS.has(lower) || isDisallowedRoutingOrFramingHeader(lower)
+	);
+}
+
+function isDisallowedInjectorHeader(lower: string): boolean {
+	return (
+		isDisallowedRoutingOrFramingHeader(lower) || SINGLETON_HEADERS.has(lower)
+	);
+}
 
 const BATCH_ENVELOPE_ARRAY_KEYS = new Set([
 	"requests",
@@ -367,9 +397,31 @@ function validateCanonicalHost(rawHost: string): string | null {
 	return rawHost;
 }
 
-function validateStrictPath(rawPath: string): string | null {
-	if (!rawPath?.startsWith("/")) return null;
-	if (hasControlOrNonAscii(rawPath)) return null;
+function decodePathSegment(segment: string): string | null {
+	try {
+		return decodeURIComponent(segment);
+	} catch {
+		return null;
+	}
+}
+
+function isBatchSegment(segment: string): boolean {
+	const decoded = decodePathSegment(segment);
+	if (decoded === null) return false;
+	const lower = decoded.toLowerCase();
+	return lower === "$batch" || lower === "batch";
+}
+
+function validateStrictPath(rawPath: string):
+	| Readonly<{ ok: true; path: string }>
+	| Readonly<{
+			ok: false;
+			reason: "ambiguous_normalization" | "batch_disallowed";
+	  }> {
+	if (!rawPath?.startsWith("/"))
+		return { ok: false, reason: "ambiguous_normalization" };
+	if (hasControlOrNonAscii(rawPath))
+		return { ok: false, reason: "ambiguous_normalization" };
 	if (
 		rawPath.includes(BACKSLASH) ||
 		rawPath.includes("//") ||
@@ -377,22 +429,24 @@ function validateStrictPath(rawPath: string): string | null {
 		rawPath.includes("?") ||
 		rawPath.includes("#")
 	)
-		return null;
+		return { ok: false, reason: "ambiguous_normalization" };
 
+	let hasEncodedUnreserved = false;
 	const segments = rawPath.slice(1).split("/");
 	for (let i = 0; i < segments.length; i++) {
 		const segment = segments[i];
 		const isTrailingEmpty = i === segments.length - 1 && segment === "";
 		if (isTrailingEmpty) continue;
-		if (segment === "" || segment === "." || segment === "..") return null;
+		if (segment === "" || segment === "." || segment === "..")
+			return { ok: false, reason: "ambiguous_normalization" };
 
 		for (let j = 0; j < segment.length; j++) {
 			if (segment[j] !== "%") continue;
 			const hex = segment.slice(j + 1, j + 3);
-			if (!/^[0-9A-Fa-f]{2}$/.test(hex)) return null;
+			if (!/^[0-9A-Fa-f]{2}$/.test(hex))
+				return { ok: false, reason: "ambiguous_normalization" };
 			const byte = Number.parseInt(hex, 16);
-			// Reject encoded delimiters, dots, double-encoding, controls, and
-			// percent-encoded unreserved characters that normalize inconsistently.
+			// Reject encoded delimiters, dots, double-encoding, and controls.
 			if (
 				byte <= 0x1f ||
 				byte === 0x7f ||
@@ -402,14 +456,21 @@ function validateStrictPath(rawPath: string): string | null {
 				byte === 0x2f || // /
 				byte === 0x3b || // ;
 				byte === 0x3f || // ?
-				byte === 0x5c || // backslash
-				isUnreservedByte(byte)
+				byte === 0x5c // backslash
 			)
-				return null;
+				return { ok: false, reason: "ambiguous_normalization" };
+			if (isUnreservedByte(byte)) hasEncodedUnreserved = true;
 			j += 2;
 		}
+
+		if (isBatchSegment(segment))
+			return { ok: false, reason: "batch_disallowed" };
 	}
-	return rawPath;
+
+	if (hasEncodedUnreserved)
+		return { ok: false, reason: "ambiguous_normalization" };
+
+	return { ok: true, path: rawPath };
 }
 
 function validateStrictQuery(rawQuery: string): string | null {
@@ -427,13 +488,6 @@ function validateStrictQuery(rawQuery: string): string | null {
 		i += 2;
 	}
 	return rawQuery;
-}
-
-function hasBatchPathSegment(path: string): boolean {
-	return path
-		.slice(1)
-		.split("/")
-		.some((segment) => segment.toLowerCase() === "$batch");
 }
 
 function matchesSegmentPrefix(path: string, prefix: string): boolean {
@@ -571,12 +625,11 @@ export function parseAuthorizationUrl(
 		}
 	}
 
-	const path = validateStrictPath(rawPath);
-	if (!path)
-		return Object.freeze({ ok: false, reason: "ambiguous_normalization" });
+	const pathCheck = validateStrictPath(rawPath);
+	if (!pathCheck.ok)
+		return Object.freeze({ ok: false, reason: pathCheck.reason });
+	const path = pathCheck.path;
 
-	if (hasBatchPathSegment(path))
-		return Object.freeze({ ok: false, reason: "opaque_or_batch_request" });
 	const query = validateStrictQuery(rawQuery);
 	if (query === null)
 		return Object.freeze({ ok: false, reason: "ambiguous_normalization" });
@@ -676,8 +729,9 @@ export function normalizeBinding(
 	if (binding.kind === "mcp" && (binding.method !== "POST" || !binding.mcp))
 		return null;
 
-	const pathPrefix = validateStrictPath(binding.pathPrefix);
-	if (!pathPrefix || hasBatchPathSegment(pathPrefix)) return null;
+	const pathCheck = validateStrictPath(binding.pathPrefix);
+	if (!pathCheck.ok) return null;
+	const pathPrefix = pathCheck.path;
 
 	const allowQuery = binding.allowQuery ?? binding.kind === "http";
 	if (typeof allowQuery !== "boolean") return null;
@@ -780,10 +834,10 @@ function collectHeaders(raw: DestinationRequest["headers"]):
 		if (!HEADER_NAME_PATTERN.test(name) || hasHeaderControl(value))
 			return { ok: false, reason: "disallowed_header" };
 		const lower = name.toLowerCase();
-		if (DISALLOWED_HEADERS.has(lower))
+		if (isDisallowedCallerHeader(lower))
 			return { ok: false, reason: "disallowed_header" };
 		if (SINGLETON_HEADERS.has(lower)) {
-			if (seenSingletons.has(lower))
+			if (seenSingletons.has(lower) || value.includes(","))
 				return { ok: false, reason: "disallowed_header" };
 			seenSingletons.add(lower);
 		}
@@ -794,10 +848,14 @@ function collectHeaders(raw: DestinationRequest["headers"]):
 	return { ok: true, entries, map };
 }
 
-function parseMediaType(contentType: string | undefined): string | null {
-	if (contentType === undefined) return null;
+function parseMediaType(
+	contentType: string | undefined,
+): { ok: true; mediaType: string | null } | { ok: false } {
+	if (contentType === undefined) return { ok: true, mediaType: null };
+	if (contentType.includes(",")) return { ok: false };
 	const media = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
-	return media || null;
+	if (!media || !MEDIA_TYPE_PATTERN.test(media)) return { ok: false };
+	return { ok: true, mediaType: media };
 }
 
 function isDisallowedBatchContentType(mediaType: string | null): boolean {
@@ -836,7 +894,8 @@ function containsBatchEnvelope(obj: Record<string, unknown>): boolean {
 
 function parseSingleJsonObjectBody(
 	body: unknown,
-): Record<string, unknown> | null {
+): Readonly<{ obj: Record<string, unknown>; wireJson: string }> | null {
+	let wireJson: string;
 	if (typeof body === "string") {
 		if (!body.trim()) return null;
 		let parsed: unknown;
@@ -845,10 +904,99 @@ function parseSingleJsonObjectBody(
 		} catch {
 			return null;
 		}
-		return isPlainObject(parsed) ? parsed : null;
+		if (!isPlainObject(parsed)) return null;
+		try {
+			wireJson = JSON.stringify(parsed);
+		} catch {
+			return null;
+		}
+		let canonical: unknown;
+		try {
+			canonical = JSON.parse(wireJson);
+		} catch {
+			return null;
+		}
+		return isPlainObject(canonical) ? { obj: canonical, wireJson } : null;
 	}
-	if (isPlainObject(body)) return body;
-	return null;
+
+	if (!isPlainObject(body)) return null;
+
+	// Serialize non-string objects once up front so toJSON() or mutating getters
+	// cannot emit a different payload on the wire than what the guard validates.
+	try {
+		const serialized = JSON.stringify(body);
+		if (typeof serialized !== "string") return null;
+		wireJson = serialized;
+	} catch {
+		return null;
+	}
+
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(wireJson);
+	} catch {
+		return null;
+	}
+	if (!isPlainObject(parsed)) return null;
+	return { obj: parsed, wireJson };
+}
+
+function isValidMcpTargetToken(value: unknown): value is string {
+	return (
+		typeof value === "string" &&
+		MCP_TOKEN_PATTERN.test(value) &&
+		!value.startsWith(":")
+	);
+}
+
+function resolveMcpTarget(
+	method: string,
+	params: Record<string, unknown> | undefined,
+): Readonly<{ ok: true; target?: string }> | Readonly<{ ok: false }> {
+	const hasName =
+		params !== undefined &&
+		Object.hasOwn(params, "name") &&
+		params.name !== undefined;
+	const hasUri =
+		params !== undefined &&
+		Object.hasOwn(params, "uri") &&
+		params.uri !== undefined;
+
+	// Never allow ambiguous dual target fields on any MCP request.
+	if (hasName && hasUri) return { ok: false };
+
+	if (method.startsWith("tools/")) {
+		if (method === "tools/list") {
+			return hasName || hasUri ? { ok: false } : { ok: true };
+		}
+		if (hasUri || !hasName || !isValidMcpTargetToken(params.name))
+			return { ok: false };
+		return { ok: true, target: params.name };
+	}
+
+	if (method.startsWith("resources/")) {
+		if (method === "resources/list" || method === "resources/templates/list") {
+			return hasName || hasUri ? { ok: false } : { ok: true };
+		}
+		if (hasName || !hasUri || !isValidMcpTargetToken(params.uri))
+			return { ok: false };
+		return { ok: true, target: params.uri };
+	}
+
+	if (method === "prompts/list") {
+		return hasName || hasUri ? { ok: false } : { ok: true };
+	}
+
+	if (method === "prompts/get") {
+		if (hasUri || !hasName || !isValidMcpTargetToken(params.name))
+			return { ok: false };
+		return { ok: true, target: params.name };
+	}
+
+	const rawTarget = hasName ? params.name : hasUri ? params.uri : undefined;
+	if (rawTarget === undefined) return { ok: true };
+	if (!isValidMcpTargetToken(rawTarget)) return { ok: false };
+	return { ok: true, target: rawTarget };
 }
 
 function inspectBody(
@@ -862,7 +1010,9 @@ function inspectBody(
 			mcp?: Readonly<{ rpcMethod: string; target?: string }>;
 	  }>
 	| Readonly<{ ok: false; reason: DenialReason }> {
-	const mediaType = parseMediaType(headers.get("content-type"));
+	const parsedMedia = parseMediaType(headers.get("content-type"));
+	if (!parsedMedia.ok) return { ok: false, reason: "disallowed_header" };
+	const mediaType = parsedMedia.mediaType;
 	if (isDisallowedBatchContentType(mediaType))
 		return { ok: false, reason: "opaque_or_batch_request" };
 
@@ -876,9 +1026,10 @@ function inspectBody(
 		if (mediaType !== null && mediaType !== "application/json")
 			return { ok: false, reason: "opaque_or_batch_request" };
 
-		const obj = parseSingleJsonObjectBody(body);
-		if (!obj || containsBatchEnvelope(obj))
+		const parsedBody = parseSingleJsonObjectBody(body);
+		if (!parsedBody || containsBatchEnvelope(parsedBody.obj))
 			return { ok: false, reason: "opaque_or_batch_request" };
+		const { obj, wireJson } = parsedBody;
 
 		if (
 			obj.jsonrpc !== "2.0" ||
@@ -901,16 +1052,10 @@ function inspectBody(
 		const params = isPlainObject(obj.params) ? obj.params : undefined;
 		if (params && containsBatchEnvelope(params))
 			return { ok: false, reason: "opaque_or_batch_request" };
-		const rawTarget = params?.name ?? params?.uri;
-		if (
-			rawTarget !== undefined &&
-			(typeof rawTarget !== "string" ||
-				!MCP_TOKEN_PATTERN.test(rawTarget) ||
-				rawTarget.startsWith(":"))
-		)
-			return { ok: false, reason: "mcp_mismatch" };
 
-		const target = typeof rawTarget === "string" ? rawTarget : undefined;
+		const resolvedTarget = resolveMcpTarget(obj.method, params);
+		if (!resolvedTarget.ok) return { ok: false, reason: "mcp_mismatch" };
+		const target = resolvedTarget.target;
 
 		// Header-vs-body consistency prevents proxy/server MCP parser splits.
 		const headerMethod = headers.get("mcp-method");
@@ -933,16 +1078,9 @@ function inspectBody(
 			}
 		}
 
-		let serializedBody: string;
-		try {
-			serializedBody = JSON.stringify(obj);
-		} catch {
-			return { ok: false, reason: "opaque_or_batch_request" };
-		}
-
 		return {
 			ok: true,
-			serializedBody,
+			serializedBody: wireJson,
 			mcp: Object.freeze({
 				rpcMethod: obj.method,
 				...(target !== undefined ? { target } : {}),
@@ -960,21 +1098,15 @@ function inspectBody(
 	)
 		return { ok: false, reason: "opaque_or_batch_request" };
 
-	const obj = parseSingleJsonObjectBody(body);
-	if (!obj || containsBatchEnvelope(obj))
+	const parsedBody = parseSingleJsonObjectBody(body);
+	if (!parsedBody || containsBatchEnvelope(parsedBody.obj))
 		return { ok: false, reason: "opaque_or_batch_request" };
+	const { obj, wireJson } = parsedBody;
 
 	// Never allow MCP JSON-RPC smuggling across an HTTP-bound route (PA-20).
 	if ("jsonrpc" in obj) return { ok: false, reason: "kind_mismatch" };
 
-	let serializedBody: string;
-	try {
-		serializedBody = JSON.stringify(obj);
-	} catch {
-		return { ok: false, reason: "opaque_or_batch_request" };
-	}
-
-	return { ok: true, serializedBody };
+	return { ok: true, serializedBody: wireJson };
 }
 
 /**
@@ -1137,22 +1269,21 @@ async function buildAuthorizedRequest(
 	injectCredentials: CredentialInjector | undefined,
 ): Promise<Request | null> {
 	const headers = new Headers();
+	const verifiedNames = new Set<string>();
 	for (const [name, value] of spec.headers) {
 		headers.append(name, value);
+		verifiedNames.add(name.toLowerCase());
 	}
 	if (injectCredentials) {
-		await injectCredentials(headers, destination);
-		for (const key of headers.keys()) {
-			const lower = key.toLowerCase();
-			if (
-				lower === "host" ||
-				lower === "x-original-url" ||
-				lower === "x-rewrite-url" ||
-				lower === "x-http-method" ||
-				lower === "x-http-method-override" ||
-				lower === "x-method-override"
-			)
+		const injected = new Headers();
+		await injectCredentials(injected, destination);
+		for (const [name, value] of injected.entries()) {
+			if (!HEADER_NAME_PATTERN.test(name) || hasHeaderControl(value))
 				return null;
+			const lower = name.toLowerCase();
+			if (isDisallowedInjectorHeader(lower) || verifiedNames.has(lower))
+				return null;
+			headers.append(name, value);
 		}
 	}
 	return new Request(spec.url, {
@@ -1347,8 +1478,11 @@ export function bindBrokerDestination<T = Response>(
 		const once = new AbortController();
 		const callSignal = AbortSignal.any([signal, once.signal]);
 		let staged: { value: T } | undefined;
-		let failureReason: DenialReason = "transport_error";
-		let hardDenied = false;
+		const failure: { reason: DenialReason; hardDenied: boolean } = {
+			reason: "transport_error",
+			hardDenied: false,
+		};
+		let keepHandleLive = false;
 
 		try {
 			const handle = await broker.issue(pinnedExecution, {
@@ -1359,15 +1493,15 @@ export function bindBrokerDestination<T = Response>(
 				signal: callSignal,
 				async run(_receiptId, abort) {
 					if (now() >= expiresAt) {
-						failureReason = "grant_expired";
+						failure.reason = "grant_expired";
 						throw new Error("Destination grant expired");
 					}
 					const rechecked = guardDestination(bound, snapshot, {
 						parseTransport,
 					});
 					if (!rechecked.ok) {
-						failureReason = rechecked.reason;
-						hardDenied = true;
+						failure.reason = rechecked.reason;
+						failure.hardDenied = true;
 						throw new Error("Destination guard failed");
 					}
 					const outbound = await buildAuthorizedRequest(
@@ -1377,26 +1511,43 @@ export function bindBrokerDestination<T = Response>(
 						injectCredentials,
 					);
 					if (!outbound) {
-						failureReason = "disallowed_header";
-						hardDenied = true;
+						failure.reason = "disallowed_header";
+						failure.hardDenied = true;
 						throw new Error("Disallowed header");
 					}
 					const response = await transport(outbound);
 					if (isRedirectResponse(response, rechecked.destination.url)) {
 						cancelBody(response);
-						failureReason = "redirect_disallowed";
-						hardDenied = true;
+						failure.reason = "redirect_disallowed";
+						failure.hardDenied = true;
 						throw new Error("Redirect disallowed");
 					}
-					if (abort.aborted) {
+					if (now() >= expiresAt) {
 						cancelBody(response);
-						failureReason = "grant_revoked";
+						failure.reason = "grant_expired";
+						throw new Error("Destination grant expired");
+					}
+					if (abort.aborted || signal.aborted) {
+						cancelBody(response);
+						failure.reason = "grant_revoked";
 						throw new Error("Destination call aborted");
 					}
 					if (readResponse) {
-						staged = {
-							value: await readResponse(response, rechecked.destination),
-						};
+						try {
+							const value = await readResponse(response, rechecked.destination);
+							if (now() >= expiresAt) {
+								failure.reason = "grant_expired";
+								throw new Error("Destination grant expired");
+							}
+							if (abort.aborted || signal.aborted) {
+								failure.reason = "grant_revoked";
+								throw new Error("Destination call aborted");
+							}
+							staged = { value };
+						} catch (error) {
+							cancelBody(response);
+							throw error;
+						}
 					} else {
 						staged = { value: response as T };
 					}
@@ -1415,18 +1566,33 @@ export function bindBrokerDestination<T = Response>(
 				destination: guarded.destination.routeId,
 			});
 
-			if (receipt.outcome === "expired")
+			if (receipt.outcome === "expired") {
+				if (staged && staged.value instanceof Response)
+					cancelBody(staged.value);
 				return deny("expired", "grant_expired", receipt.id);
-			if (receipt.outcome === "revoked")
+			}
+			if (receipt.outcome === "revoked") {
+				if (staged && staged.value instanceof Response)
+					cancelBody(staged.value);
 				return deny("revoked", "grant_revoked", receipt.id);
-			if (receipt.outcome === "denied")
+			}
+			if (receipt.outcome === "denied") {
+				if (staged && staged.value instanceof Response)
+					cancelBody(staged.value);
 				return deny("denied", "grant_denied", receipt.id);
-			if (receipt.outcome === "failed")
-				return deny(
-					hardDenied ? "denied" : "failed",
-					failureReason,
-					receipt.id,
-				);
+			}
+			if (receipt.outcome === "failed") {
+				if (staged && staged.value instanceof Response)
+					cancelBody(staged.value);
+				const status = failure.hardDenied
+					? "denied"
+					: failure.reason === "grant_expired"
+						? "expired"
+						: failure.reason === "grant_revoked"
+							? "revoked"
+							: "failed";
+				return deny(status, failure.reason, receipt.id);
+			}
 
 			if (
 				signal.aborted ||
@@ -1444,6 +1610,10 @@ export function bindBrokerDestination<T = Response>(
 				);
 			}
 
+			if (!readResponse) {
+				keepHandleLive = true;
+			}
+
 			return Object.freeze({
 				ok: true,
 				status: "completed",
@@ -1452,7 +1622,7 @@ export function bindBrokerDestination<T = Response>(
 				receiptId: receipt.id,
 			});
 		} finally {
-			once.abort();
+			if (!keepHandleLive) once.abort();
 		}
 	}
 

@@ -129,7 +129,11 @@ export function providers(
 				signal,
 			}),
 		);
-		if (response.url && response.url !== spec.url) {
+		if (
+			response.redirected === true ||
+			(response.status >= 300 && response.status < 400) ||
+			(response.url && response.url !== spec.url)
+		) {
 			void response.body?.cancel().catch(() => {});
 			throw new AccessDenied();
 		}

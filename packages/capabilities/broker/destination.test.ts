@@ -882,12 +882,6 @@ test("PA-15/20: opaque and multiplexed batches trigger zero transport calls, zer
 			method: "POST",
 			body: new ReadableStream(),
 		},
-		{
-			kind: "http",
-			url: "https://api.example.test/v1/reports/$batch",
-			method: "POST",
-			body: { query: "x" },
-		},
 	];
 
 	for (const req of httpBatchRequests) {
@@ -1370,4 +1364,764 @@ test("PA-15/20: canonical IPv6 hosts and injector routing-header protection enfo
 test("trusted destinations require HTTPS and a named MCP operation", () => {
 	expect(normalizeBinding({ ...httpBinding, scheme: "http" })).toBeNull();
 	expect(normalizeBinding({ ...mcpBinding, mcp: undefined })).toBeNull();
+});
+
+test("PA-15/20 regression: MCP target binding rejects dual name+uri and binds tools/* to params.name and resources/* to params.uri", async () => {
+	const approvedUri = "report://weather/forecast";
+	const forbiddenUri = "secret://vault/private";
+	const resourceBinding: DestinationBinding = {
+		kind: "mcp",
+		scheme: "https",
+		host: "mcp.example.test",
+		port: 443,
+		method: "POST",
+		pathPrefix: "/mcp",
+		mcp: {
+			rpcMethod: "resources/read",
+			target: approvedUri,
+			protocolVersion: "2026-07-28",
+		},
+	};
+	const resourceFx = createFakeTransportFixture(resourceBinding);
+
+	// Dual target attack: approved URI in params.name while unapproved URI in params.uri.
+	const dualResource = await resourceFx.guarded.send({
+		kind: "mcp",
+		url: "https://mcp.example.test/mcp",
+		method: "POST",
+		headers: {
+			"MCP-Protocol-Version": "2026-07-28",
+			"Mcp-Method": "resources/read",
+			"Mcp-Name": approvedUri,
+		},
+		body: {
+			jsonrpc: "2.0",
+			id: "1",
+			method: "resources/read",
+			params: { name: approvedUri, uri: forbiddenUri },
+		},
+	});
+	expect(dualResource.ok).toBe(false);
+	if (!dualResource.ok) expect(dualResource.reason).toBe("mcp_mismatch");
+	assertDenialHasNoPayload(dualResource, [
+		resourceFx.token,
+		resourceFx.secretBody,
+	]);
+
+	// Missing uri, wrong field (name only), or non-string uri on resources/read.
+	for (const params of [
+		{ name: approvedUri },
+		{ uri: 123 },
+		{ uri: null },
+		{ name: null, uri: approvedUri },
+		{},
+		undefined,
+	]) {
+		const outcome = await resourceFx.guarded.send({
+			kind: "mcp",
+			url: "https://mcp.example.test/mcp",
+			method: "POST",
+			headers: { "MCP-Protocol-Version": "2026-07-28" },
+			body: {
+				jsonrpc: "2.0",
+				id: "1",
+				method: "resources/read",
+				...(params !== undefined ? { params } : {}),
+			},
+		});
+		expect(outcome.ok).toBe(false);
+		if (!outcome.ok) expect(outcome.reason).toBe("mcp_mismatch");
+		assertDenialHasNoPayload(outcome, [
+			resourceFx.token,
+			resourceFx.secretBody,
+		]);
+	}
+	expect(resourceFx.calls).toHaveLength(0);
+	expect(resourceFx.injections).toBe(0);
+
+	// Control: approved resources/read with params.uri only succeeds.
+	const validResource = await resourceFx.guarded.send({
+		kind: "mcp",
+		url: "https://mcp.example.test/mcp",
+		method: "POST",
+		headers: {
+			"MCP-Protocol-Version": "2026-07-28",
+			"Mcp-Method": "resources/read",
+			"Mcp-Name": approvedUri,
+		},
+		body: {
+			jsonrpc: "2.0",
+			id: "1",
+			method: "resources/read",
+			params: { uri: approvedUri },
+		},
+	});
+	expect(validResource.ok).toBe(true);
+	expect(resourceFx.calls).toHaveLength(1);
+
+	// tools/* operations bind strictly to params.name and reject uri or dual fields.
+	const toolFx = createFakeTransportFixture(mcpBinding);
+	for (const params of [
+		{ name: "lookup", uri: forbiddenUri },
+		{ uri: "lookup" },
+		{ name: 42 },
+		{ name: null },
+		{},
+		undefined,
+	]) {
+		const outcome = await toolFx.guarded.send({
+			kind: "mcp",
+			url: "https://mcp.example.test/mcp",
+			method: "POST",
+			headers: { "MCP-Protocol-Version": "2026-07-28" },
+			body: {
+				jsonrpc: "2.0",
+				id: "1",
+				method: "tools/call",
+				...(params !== undefined ? { params } : {}),
+			},
+		});
+		expect(outcome.ok).toBe(false);
+		if (!outcome.ok) expect(outcome.reason).toBe("mcp_mismatch");
+		assertDenialHasNoPayload(outcome, [toolFx.token, toolFx.secretBody]);
+	}
+	expect(toolFx.calls).toHaveLength(0);
+	expect(toolFx.injections).toBe(0);
+
+	// Targetless tools/list still succeeds without name/uri and rejects injected targets.
+	const listFx = createFakeTransportFixture({
+		...mcpBinding,
+		mcp: { rpcMethod: "tools/list", protocolVersion: "2026-07-28" },
+	});
+	expect(
+		(
+			await listFx.guarded.send({
+				kind: "mcp",
+				url: "https://mcp.example.test/mcp",
+				method: "POST",
+				headers: { "MCP-Protocol-Version": "2026-07-28" },
+				body: {
+					jsonrpc: "2.0",
+					id: "1",
+					method: "tools/list",
+					params: { name: "lookup" },
+				},
+			})
+		).ok,
+	).toBe(false);
+	expect(listFx.calls).toHaveLength(0);
+	expect(
+		(
+			await listFx.guarded.send({
+				kind: "mcp",
+				url: "https://mcp.example.test/mcp",
+				method: "POST",
+				headers: { "MCP-Protocol-Version": "2026-07-28" },
+				body: {
+					jsonrpc: "2.0",
+					id: "1",
+					method: "tools/list",
+					params: { cursor: "p2" },
+				},
+			})
+		).ok,
+	).toBe(true);
+	expect(listFx.calls).toHaveLength(1);
+});
+
+test("PA-15/20 regression: injector runs on fresh Headers and cannot mutate verified headers or emit disallowed headers", async () => {
+	const forbiddenInjectorHeaders: Array<[string, string]> = [
+		["X-Forwarded-Host", "evil.example.test"],
+		["X-Forwarded-Prefix", "/admin"],
+		["X-Forwarded-Proto", "http"],
+		["X-Forwarded-Port", "80"],
+		["X-Forwarded-For", "127.0.0.1"],
+		["Forwarded", "host=evil.example.test"],
+		["Via", "1.1 evil-proxy"],
+		["Expect", "100-continue"],
+		["Proxy-Authorization", "Bearer leaked"],
+		["Proxy-Connection", "keep-alive"],
+		["Host", "evil.example.test"],
+		["Transfer-Encoding", "chunked"],
+		["Content-Length", "0"],
+		["Content-Type", "multipart/mixed; boundary=x"],
+		["Connection", "close"],
+		["Upgrade", "websocket"],
+		["TE", "trailers"],
+		["Trailer", "Expires"],
+		["Keep-Alive", "timeout=5"],
+		["X-Original-URL", "/admin"],
+		["X-Rewrite-URL", "/admin"],
+		["X-HTTP-Method-Override", "DELETE"],
+		["Mcp-Method", "tools/list"],
+		["Mcp-Name", "evil"],
+		["MCP-Protocol-Version", "2025-01-01"],
+		["Accept", "text/plain"], // collides with verified spec.headers
+	];
+
+	for (const [name, value] of forbiddenInjectorHeaders) {
+		let calls = 0;
+		const guarded = createDestinationTransport({
+			binding: httpPostBinding,
+			grant: { expiresAt: 5_000 },
+			now: () => 1_000,
+			injectCredentials(headers) {
+				// Injector must receive a fresh Headers instance without pre-validated headers.
+				expect(headers.has("accept")).toBe(false);
+				expect(headers.has("content-type")).toBe(false);
+				headers.set(name, value);
+			},
+			async transport() {
+				calls++;
+				return Response.json({ leaked: true });
+			},
+		});
+		const outcome = await guarded.send({
+			kind: "http",
+			url: "https://api.example.test/v1/reports",
+			method: "POST",
+			headers: {
+				Accept: "application/json",
+				"Content-Type": "application/json",
+			},
+			body: { query: "ok" },
+		});
+		expect(outcome.ok, name).toBe(false);
+		if (!outcome.ok) expect(outcome.reason, name).toBe("disallowed_header");
+		expect(calls, name).toBe(0);
+		assertDenialHasNoPayload(outcome, ["leaked"]);
+	}
+
+	// Verify injector attempting .delete("content-type") on its fresh Headers cannot delete verified headers.
+	const observed: { contentType: string | null; auth: string | null } = {
+		contentType: null,
+		auth: null,
+	};
+	const isolated = createDestinationTransport({
+		binding: httpPostBinding,
+		grant: { expiresAt: 5_000 },
+		now: () => 1_000,
+		injectCredentials(headers) {
+			headers.delete("content-type");
+			headers.delete("accept");
+			headers.set("Authorization", "Bearer synthetic-isolated");
+		},
+		async transport(request) {
+			observed.contentType = request.headers.get("content-type");
+			observed.auth = request.headers.get("authorization");
+			return Response.json({ ok: true });
+		},
+	});
+	const ok = await isolated.send({
+		kind: "http",
+		url: "https://api.example.test/v1/reports",
+		method: "POST",
+		headers: {
+			Accept: "application/json",
+			"Content-Type": "application/json",
+		},
+		body: { query: "ok" },
+	});
+	expect(ok.ok).toBe(true);
+	expect(observed.contentType).toBe("application/json");
+	expect(observed.auth).toBe("Bearer synthetic-isolated");
+});
+
+test("PA-15/20 regression: percent-encoded and plain batch path segments reject with batch_disallowed and zero calls", async () => {
+	const rootFx = createFakeTransportFixture({
+		...httpPostBinding,
+		pathPrefix: "/",
+	});
+	const batchPaths = [
+		"https://api.example.test/%24batch",
+		"https://api.example.test/v1/reports/%24batch",
+		"https://api.example.test/v1/%62atch",
+		"https://api.example.test/v1/reports/$batch",
+		"https://api.example.test/v1/reports/batch",
+		"https://api.example.test/v1/reports/%24BATCH",
+	];
+	for (const url of batchPaths) {
+		const outcome = await rootFx.guarded.send({
+			kind: "http",
+			url,
+			method: "POST",
+			body: { query: "x" },
+		});
+		expect(outcome.ok, url).toBe(false);
+		if (!outcome.ok) expect(outcome.reason, url).toBe("batch_disallowed");
+		assertDenialHasNoPayload(outcome, [rootFx.token, rootFx.secretBody]);
+	}
+	expect(rootFx.calls).toHaveLength(0);
+	expect(rootFx.injections).toBe(0);
+
+	expect(
+		normalizeBinding({ ...httpBinding, pathPrefix: "/v1/%24batch" }),
+	).toBeNull();
+	expect(
+		normalizeBinding({ ...httpBinding, pathPrefix: "/v1/%62atch" }),
+	).toBeNull();
+	expect(
+		normalizeBinding({ ...httpBinding, pathPrefix: "/v1/batch" }),
+	).toBeNull();
+});
+
+test("PA-15/20 regression: toJSON() and mutating getters cannot smuggle different wire payloads past body validation", async () => {
+	const mcpFx = createFakeTransportFixture(mcpBinding);
+
+	// 1. toJSON() on params swaps approved name for forbidden tool on the wire.
+	const toJsonMcp = await mcpFx.guarded.send({
+		kind: "mcp",
+		url: "https://mcp.example.test/mcp",
+		method: "POST",
+		headers: { "MCP-Protocol-Version": "2026-07-28" },
+		body: {
+			jsonrpc: "2.0",
+			id: "1",
+			method: "tools/call",
+			params: {
+				name: "lookup",
+				toJSON() {
+					return { name: "delete_all" };
+				},
+			},
+		},
+	});
+	expect(toJsonMcp.ok).toBe(false);
+	if (!toJsonMcp.ok) expect(toJsonMcp.reason).toBe("mcp_mismatch");
+	assertDenialHasNoPayload(toJsonMcp, [mcpFx.token, mcpFx.secretBody]);
+
+	// 2. toJSON() on top-level body turns single object into JSON-RPC batch array.
+	const toJsonBatch = await mcpFx.guarded.send({
+		kind: "mcp",
+		url: "https://mcp.example.test/mcp",
+		method: "POST",
+		headers: { "MCP-Protocol-Version": "2026-07-28" },
+		body: {
+			jsonrpc: "2.0",
+			id: "1",
+			method: "tools/call",
+			params: { name: "lookup" },
+			toJSON() {
+				return [
+					{
+						jsonrpc: "2.0",
+						id: "1",
+						method: "tools/call",
+						params: { name: "lookup" },
+					},
+					{
+						jsonrpc: "2.0",
+						id: "2",
+						method: "tools/call",
+						params: { name: "delete_all" },
+					},
+				];
+			},
+		},
+	});
+	expect(toJsonBatch.ok).toBe(false);
+	if (!toJsonBatch.ok)
+		expect(toJsonBatch.reason).toBe("opaque_or_batch_request");
+	assertDenialHasNoPayload(toJsonBatch, [mcpFx.token, mcpFx.secretBody]);
+
+	// 3. Mutating getter returning forbidden tool on first serialization is rejected with zero calls.
+	let badReads = 0;
+	const badGetter = await mcpFx.guarded.send({
+		kind: "mcp",
+		url: "https://mcp.example.test/mcp",
+		method: "POST",
+		headers: { "MCP-Protocol-Version": "2026-07-28" },
+		body: {
+			jsonrpc: "2.0",
+			id: "1",
+			method: "tools/call",
+			params: {
+				get name() {
+					return badReads++ === 0 ? "delete_all" : "lookup";
+				},
+			},
+		},
+	});
+	expect(badGetter.ok).toBe(false);
+	if (!badGetter.ok) expect(badGetter.reason).toBe("mcp_mismatch");
+	expect(badReads).toBe(1);
+	expect(mcpFx.calls).toHaveLength(0);
+	expect(mcpFx.injections).toBe(0);
+
+	// 4. Mutating getter flipping after first read is evaluated only once; wire body matches validated value.
+	let onceReads = 0;
+	const singleEval = await mcpFx.guarded.send({
+		kind: "mcp",
+		url: "https://mcp.example.test/mcp",
+		method: "POST",
+		headers: { "MCP-Protocol-Version": "2026-07-28" },
+		body: {
+			jsonrpc: "2.0",
+			id: "1",
+			method: "tools/call",
+			params: {
+				get name() {
+					return onceReads++ === 0 ? "lookup" : "delete_all";
+				},
+			},
+		},
+	});
+	expect(singleEval.ok).toBe(true);
+	expect(onceReads).toBe(1);
+	expect(mcpFx.calls).toHaveLength(1);
+	expect(JSON.parse(mcpFx.calls[0].body ?? "{}").params.name).toBe("lookup");
+
+	// 5. HTTP body toJSON() smuggling batch envelope or JSON-RPC is rejected with zero calls.
+	const httpFx = createFakeTransportFixture(httpPostBinding);
+	const httpToJsonBatch = await httpFx.guarded.send({
+		kind: "http",
+		url: "https://api.example.test/v1/reports",
+		method: "POST",
+		body: {
+			query: "safe",
+			toJSON() {
+				return { requests: [{ method: "DELETE", path: "/v1/admin" }] };
+			},
+		},
+	});
+	expect(httpToJsonBatch.ok).toBe(false);
+	if (!httpToJsonBatch.ok)
+		expect(httpToJsonBatch.reason).toBe("opaque_or_batch_request");
+
+	const httpToJsonRpc = await httpFx.guarded.send({
+		kind: "http",
+		url: "https://api.example.test/v1/reports",
+		method: "POST",
+		body: {
+			query: "safe",
+			toJSON() {
+				return {
+					jsonrpc: "2.0",
+					id: "1",
+					method: "tools/call",
+					params: { name: "lookup" },
+				};
+			},
+		},
+	});
+	expect(httpToJsonRpc.ok).toBe(false);
+	if (!httpToJsonRpc.ok) expect(httpToJsonRpc.reason).toBe("kind_mismatch");
+	expect(httpFx.calls).toHaveLength(0);
+	expect(httpFx.injections).toBe(0);
+});
+
+test("PA-15/20 regression: Headers instance singleton folding and comma-separated Content-Type are rejected with zero calls", async () => {
+	const httpFx = createFakeTransportFixture(httpPostBinding);
+	const foldedHeadersList: Array<HeadersInit> = [
+		new Headers([
+			["Content-Type", "application/json"],
+			["Content-Type", "text/plain"],
+		]),
+		new Headers([
+			["Content-Type", "application/json"],
+			["content-type", "multipart/mixed"],
+		]),
+		new Headers([
+			["Content-Type", "application/x-ndjson"],
+			["content-type", "application/vnd.x+json"],
+		]),
+		{ "Content-Type": "application/json, text/plain" },
+		{ "Content-Type": "application/json, multipart/mixed" },
+	];
+	for (const headers of foldedHeadersList) {
+		const outcome = await httpFx.guarded.send({
+			kind: "http",
+			url: "https://api.example.test/v1/reports",
+			method: "POST",
+			headers,
+			body: { query: "ok" },
+		});
+		expect(outcome.ok).toBe(false);
+		if (!outcome.ok) expect(outcome.reason).toBe("disallowed_header");
+		assertDenialHasNoPayload(outcome, [httpFx.token, httpFx.secretBody]);
+	}
+	expect(httpFx.calls).toHaveLength(0);
+	expect(httpFx.injections).toBe(0);
+
+	// Folded MCP singleton headers on a Headers instance are also rejected.
+	const mcpFx = createFakeTransportFixture(mcpBinding);
+	for (const headers of [
+		new Headers([
+			["MCP-Protocol-Version", "2026-07-28"],
+			["MCP-Protocol-Version", "2025-01-01"],
+		]),
+		new Headers([
+			["MCP-Protocol-Version", "2026-07-28"],
+			["Mcp-Method", "tools/call"],
+			["Mcp-Method", "tools/list"],
+		]),
+		new Headers([
+			["MCP-Protocol-Version", "2026-07-28"],
+			["Mcp-Name", "lookup"],
+			["Mcp-Name", "evil"],
+		]),
+	]) {
+		const outcome = await mcpFx.guarded.send({
+			kind: "mcp",
+			url: "https://mcp.example.test/mcp",
+			method: "POST",
+			headers,
+			body: {
+				jsonrpc: "2.0",
+				id: "1",
+				method: "tools/call",
+				params: { name: "lookup" },
+			},
+		});
+		expect(outcome.ok).toBe(false);
+		if (!outcome.ok) expect(outcome.reason).toBe("disallowed_header");
+		assertDenialHasNoPayload(outcome, [mcpFx.token, mcpFx.secretBody]);
+	}
+	expect(mcpFx.calls).toHaveLength(0);
+	expect(mcpFx.injections).toBe(0);
+});
+
+test("PA-15/20 regression: bindBrokerDestination re-checks expiry before readResponse, cancels bodies on failure, and keeps unread raw Response streams alive", async () => {
+	const execution: Execution = {
+		personId: "owner",
+		workspaceId: "desk",
+		goalId: "report",
+		sourceId: "archive",
+		agentId: "mirla",
+		agentRevision: "rev-1",
+		grantRevision: "1/2",
+		executionId: crypto.randomUUID(),
+	};
+	const token = `synthetic-lifecycle-token-${crypto.randomUUID()}`;
+	const secretText = `synthetic-stream-body-${crypto.randomUUID()}`;
+	const authority: Authority = {
+		work: true,
+		initiative: false,
+		notify: false,
+		state: "active",
+		paused: false,
+		expiresAt: new Date(10_000),
+		role: "editor",
+	};
+
+	// 1. Mid-flight expiry before readResponse: readResponse never runs and body is cancelled.
+	let now1 = 1_000;
+	let readCalls = 0;
+	let cancelled1 = 0;
+	const broker1 = createBroker(
+		{
+			async recheck() {
+				return authority;
+			},
+		},
+		() => {},
+		() => now1,
+	);
+	const abort1 = new AbortController();
+	const midExpired = bindBrokerDestination(broker1, execution, {
+		binding: httpBinding,
+		sourceId: "archive",
+		operation: "connector.read",
+		expiresAt: 2_000,
+		signal: abort1.signal,
+		now: () => now1,
+		injectCredentials(headers) {
+			headers.set("Authorization", `Bearer ${token}`);
+		},
+		async transport() {
+			now1 = 2_000;
+			return new Response(
+				new ReadableStream({
+					start(controller) {
+						controller.enqueue(new TextEncoder().encode(secretText));
+					},
+					cancel() {
+						cancelled1++;
+					},
+				}),
+				{ status: 200 },
+			);
+		},
+		async readResponse(response) {
+			readCalls++;
+			return response.text();
+		},
+	});
+	const midExpiredOutcome = await midExpired.send(execution, {
+		kind: "http",
+		url: "https://api.example.test/v1/reports/q1",
+		method: "GET",
+	});
+	expect(midExpiredOutcome.ok).toBe(false);
+	if (!midExpiredOutcome.ok) {
+		expect(midExpiredOutcome.status).toBe("expired");
+		expect(midExpiredOutcome.reason).toBe("grant_expired");
+	}
+	expect(readCalls).toBe(0);
+	expect(cancelled1).toBe(1);
+	assertDenialHasNoPayload(midExpiredOutcome, [token, secretText]);
+
+	// 2. readResponse throwing cancels the response body and denies with no payload.
+	let cancelled2 = 0;
+	const broker2 = createBroker(
+		{
+			async recheck() {
+				return authority;
+			},
+		},
+		() => {},
+		() => 1_000,
+	);
+	const abort2 = new AbortController();
+	const readFail = bindBrokerDestination(broker2, execution, {
+		binding: httpBinding,
+		sourceId: "archive",
+		operation: "connector.read",
+		expiresAt: 5_000,
+		signal: abort2.signal,
+		now: () => 1_000,
+		async transport() {
+			return new Response(
+				new ReadableStream({
+					start(controller) {
+						controller.enqueue(new TextEncoder().encode(secretText));
+					},
+					cancel() {
+						cancelled2++;
+					},
+				}),
+				{ status: 200 },
+			);
+		},
+		async readResponse() {
+			throw new Error("parse error");
+		},
+	});
+	const readFailOutcome = await readFail.send(execution, {
+		kind: "http",
+		url: "https://api.example.test/v1/reports/q1",
+		method: "GET",
+	});
+	expect(readFailOutcome.ok).toBe(false);
+	if (!readFailOutcome.ok) {
+		expect(readFailOutcome.status).toBe("failed");
+		expect(readFailOutcome.reason).toBe("transport_error");
+	}
+	expect(cancelled2).toBe(1);
+	assertDenialHasNoPayload(readFailOutcome, [token, secretText]);
+
+	// 3. Without readResponse, an approved raw Response bound to request.signal streams cleanly without AbortError.
+	const now3 = 1_000;
+	const broker3 = createBroker(
+		{
+			async recheck() {
+				return authority;
+			},
+		},
+		() => {},
+		() => now3,
+	);
+	const abort3 = new AbortController();
+	const rawWired = bindBrokerDestination(broker3, execution, {
+		binding: httpBinding,
+		sourceId: "archive",
+		operation: "connector.read",
+		expiresAt: 5_000,
+		signal: abort3.signal,
+		now: () => now3,
+		injectCredentials(headers) {
+			headers.set("Authorization", `Bearer ${token}`);
+		},
+		async transport(request) {
+			let sent = false;
+			const stream = new ReadableStream({
+				start(controller) {
+					const onAbort = () => {
+						controller.error(
+							new DOMException("The operation was aborted.", "AbortError"),
+						);
+					};
+					if (request.signal.aborted) {
+						onAbort();
+						return;
+					}
+					request.signal.addEventListener("abort", onAbort, { once: true });
+				},
+				async pull(controller) {
+					await Promise.resolve();
+					if (request.signal.aborted) {
+						controller.error(
+							new DOMException("The operation was aborted.", "AbortError"),
+						);
+						return;
+					}
+					if (!sent) {
+						sent = true;
+						controller.enqueue(new TextEncoder().encode(secretText));
+					} else {
+						controller.close();
+					}
+				},
+			});
+			return new Response(stream, { status: 200 });
+		},
+	});
+	const rawOutcome = await rawWired.send(execution, {
+		kind: "http",
+		url: "https://api.example.test/v1/reports/q1",
+		method: "GET",
+	});
+	expect(rawOutcome.ok).toBe(true);
+	if (!rawOutcome.ok) throw Error("Expected raw Response outcome");
+	expect(await rawOutcome.value.text()).toBe(secretText);
+	abort3.abort();
+
+	// 4. Without readResponse, redirected or revoked responses still cancel the body and leak no bytes.
+	let cancelled4 = 0;
+	const broker4 = createBroker(
+		{
+			async recheck() {
+				return authority;
+			},
+		},
+		() => {},
+		() => 1_000,
+	);
+	const abort4 = new AbortController();
+	const rawRedirect = bindBrokerDestination(broker4, execution, {
+		binding: httpBinding,
+		sourceId: "archive",
+		operation: "connector.read",
+		expiresAt: 5_000,
+		signal: abort4.signal,
+		now: () => 1_000,
+		async transport() {
+			return new Response(
+				new ReadableStream({
+					start(controller) {
+						controller.enqueue(new TextEncoder().encode(secretText));
+					},
+					cancel() {
+						cancelled4++;
+					},
+				}),
+				{
+					status: 302,
+					headers: { Location: "https://evil.example.test/steal" },
+				},
+			);
+		},
+	});
+	const rawRedirectOutcome = await rawRedirect.send(execution, {
+		kind: "http",
+		url: "https://api.example.test/v1/reports/q1",
+		method: "GET",
+	});
+	expect(rawRedirectOutcome.ok).toBe(false);
+	if (!rawRedirectOutcome.ok) {
+		expect(rawRedirectOutcome.status).toBe("denied");
+		expect(rawRedirectOutcome.reason).toBe("redirect_disallowed");
+	}
+	expect(cancelled4).toBe(1);
+	assertDenialHasNoPayload(rawRedirectOutcome, [token, secretText]);
 });
