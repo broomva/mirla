@@ -163,3 +163,9 @@ export class Usage {
 	}
 }
 export * from "./decision-provenance";
+export {
+	createDecisionProvenanceAdapter,
+	DEFAULT_DECISION_PROVENANCE_SOURCE_ID,
+	type DecisionProvenanceAdapterOptions,
+	type DecisionProvenanceErrorCode,
+} from "./owner-audit-provenance";
