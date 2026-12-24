@@ -14,6 +14,7 @@ import {
 	type NotCommittedProof,
 	type OperationProof,
 	type OperationScope,
+	type ProofOutcome,
 	type ProofVerifier,
 	type ReconcileInput,
 	type ReconcileResult,
@@ -50,6 +51,8 @@ function isValidCommittedProof(
 	intent: IntentRecordedEvent,
 	scopeKey: string,
 	operationId: string,
+	expectedOutcome: ProofOutcome,
+	expectedActualCost: unknown,
 	expectedReceiptId: string | undefined,
 	verifier?: ProofVerifier,
 ): proof is OperationProof {
@@ -57,6 +60,10 @@ function isValidCommittedProof(
 	const candidate = proof as Partial<OperationProof>;
 	if (
 		candidate.authoritative !== true ||
+		candidate.outcome !== expectedOutcome ||
+		typeof candidate.actualCost !== "number" ||
+		!Number.isFinite(candidate.actualCost) ||
+		candidate.actualCost !== expectedActualCost ||
 		candidate.grantRevision !== intent.grantRevision ||
 		candidate.mandateRevision !== intent.mandateRevision ||
 		candidate.policyRevision !== intent.policyRevision ||
@@ -496,42 +503,425 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 			"intent_recorded",
 		);
 
-		// Final authority and cancellation guard strictly before adapter invocation.
-		const preInvokeAuth = input.signal?.aborted
-			? ({ ok: false, reason: "cancelled" } as const)
-			: await checkAuthority(options.identity, execution, input.expiresAt, now);
-		if (!preInvokeAuth.ok) {
-			const abortReason =
-				preInvokeAuth.reason === "cancelled"
-					? "cancelled"
-					: preInvokeAuth.reason === "authority_expired"
-						? "authority_expired"
-						: "authority_revoked";
+		try {
+			// Final authority and cancellation guard strictly before adapter invocation.
+			const preInvokeAuth = input.signal?.aborted
+				? ({ ok: false, reason: "cancelled" } as const)
+				: await checkAuthority(
+						options.identity,
+						execution,
+						input.expiresAt,
+						now,
+					);
+			if (!preInvokeAuth.ok) {
+				const abortReason =
+					preInvokeAuth.reason === "cancelled"
+						? "cancelled"
+						: preInvokeAuth.reason === "authority_expired"
+							? "authority_expired"
+							: "authority_revoked";
+				try {
+					const abortedState = await options.store.abortBeforeInvoke({
+						scope: input.scope,
+						operationId: input.operationId,
+						attemptId,
+						workerId: input.workerId,
+						reservationId,
+						reason: abortReason,
+					});
+					emitTrace(
+						"aborted_before_invoke",
+						scopeKey,
+						input.operationId,
+						abortReason,
+					);
+					return {
+						status: "denied",
+						scopeKey,
+						operationId: input.operationId,
+						invoked: false,
+						holdRetained: false,
+						externalReceiptId: null,
+						actualCost: 0,
+						reason: abortReason,
+						state: abortedState,
+					};
+				} catch {
+					emitTrace(
+						"storage_failed",
+						scopeKey,
+						input.operationId,
+						"result_persistence_failed",
+					);
+					return {
+						status: "unknown_hold",
+						scopeKey,
+						operationId: input.operationId,
+						invoked: false,
+						holdRetained: true,
+						externalReceiptId: null,
+						actualCost: null,
+						reason: "result_persistence_failed",
+						state: null,
+					};
+				}
+			}
+
+			// Re-verify durable intent and active dispatch lease immediately before invocation.
+			let activeCheck: Awaited<
+				ReturnType<IntentBrokerOptions["store"]["verifyDispatchActive"]>
+			>;
 			try {
-				const abortedState = await options.store.abortBeforeInvoke({
+				activeCheck = await options.store.verifyDispatchActive({
 					scope: input.scope,
 					operationId: input.operationId,
 					attemptId,
-					workerId: input.workerId,
 					reservationId,
-					reason: abortReason,
 				});
-				emitTrace(
-					"aborted_before_invoke",
+			} catch (error) {
+				const code =
+					error instanceof IntentStoreError
+						? error.code
+						: "storage_unavailable";
+				emitTrace("storage_failed", scopeKey, input.operationId, code);
+				return {
+					status: "storage_failed",
 					scopeKey,
-					input.operationId,
-					abortReason,
-				);
+					operationId: input.operationId,
+					invoked: false,
+					holdRetained: true,
+					externalReceiptId: null,
+					actualCost: null,
+					reason: code,
+					state: null,
+				};
+			}
+			if (!activeCheck.active) {
+				if (activeCheck.reason === "already_settled" && activeCheck.state) {
+					return {
+						status: "already_settled",
+						scopeKey,
+						operationId: input.operationId,
+						invoked: false,
+						holdRetained: false,
+						externalReceiptId: activeCheck.state.externalReceiptId,
+						actualCost: activeCheck.state.actualCost,
+						reason: activeCheck.state.status,
+						state: activeCheck.state,
+					};
+				}
 				return {
 					status: "denied",
 					scopeKey,
 					operationId: input.operationId,
 					invoked: false,
-					holdRetained: false,
+					holdRetained: activeCheck.state?.holdRetained ?? false,
+					externalReceiptId: activeCheck.state?.externalReceiptId ?? null,
+					actualCost: activeCheck.state?.actualCost ?? null,
+					reason: activeCheck.reason,
+					state: activeCheck.state,
+				};
+			}
+
+			// Invoke external adapter. Any uncertain outcome from here requires reconciliation.
+			const localController = new AbortController();
+			const invokeSignal = input.signal
+				? AbortSignal.any([input.signal, localController.signal])
+				: localController.signal;
+
+			let outcome: Awaited<ReturnType<DispatchInput["adapter"]["invoke"]>>;
+			try {
+				outcome = await input.adapter.invoke({
+					scope: input.scope,
+					scopeKey,
+					grantRevision: execution.grantRevision,
+					mandateRevision: input.mandateRevision,
+					policyRevision: input.policyRevision,
+					operationId: input.operationId,
+					attemptId,
+					operation: input.operation,
+					destination: input.destination,
+					requestDigest: input.requestDigest,
+					maximumCost: input.maximumCost,
+					signal: invokeSignal,
+				});
+			} catch {
+				const holdReason = invokeSignal.aborted
+					? "cancelled_during_dispatch"
+					: "adapter_error";
+				const state = await safeRecordUnknownHold({
+					scope: input.scope,
+					scopeKey,
+					operationId: input.operationId,
+					attemptId,
+					workerId: input.workerId,
+					reservationId,
+					source: "dispatch",
+					reason: holdReason,
+				});
+				return {
+					status: "unknown_hold",
+					scopeKey,
+					operationId: input.operationId,
+					invoked: true,
+					holdRetained: true,
 					externalReceiptId: null,
-					actualCost: 0,
-					reason: abortReason,
-					state: abortedState,
+					actualCost: null,
+					reason: holdReason,
+					state,
+				};
+			}
+
+			if (invokeSignal.aborted) {
+				const state = await safeRecordUnknownHold({
+					scope: input.scope,
+					scopeKey,
+					operationId: input.operationId,
+					attemptId,
+					workerId: input.workerId,
+					reservationId,
+					source: "dispatch",
+					reason: "cancelled_during_dispatch",
+				});
+				return {
+					status: "unknown_hold",
+					scopeKey,
+					operationId: input.operationId,
+					invoked: true,
+					holdRetained: true,
+					externalReceiptId: null,
+					actualCost: null,
+					reason: "cancelled_during_dispatch",
+					state,
+				};
+			}
+
+			const postInvokeAuth = await checkAuthority(
+				options.identity,
+				execution,
+				input.expiresAt,
+				now,
+			);
+			if (!postInvokeAuth.ok) {
+				const holdReason =
+					postInvokeAuth.reason === "authority_expired"
+						? "expired_during_dispatch"
+						: "revoked_during_dispatch";
+				const state = await safeRecordUnknownHold({
+					scope: input.scope,
+					scopeKey,
+					operationId: input.operationId,
+					attemptId,
+					workerId: input.workerId,
+					reservationId,
+					source: "dispatch",
+					reason: holdReason,
+				});
+				return {
+					status: "unknown_hold",
+					scopeKey,
+					operationId: input.operationId,
+					invoked: true,
+					holdRetained: true,
+					externalReceiptId: null,
+					actualCost: null,
+					reason: holdReason,
+					state,
+				};
+			}
+
+			// Guard nullish, non-object, or unrecognized runtime adapter outcomes fail-closed.
+			if (!outcome || typeof outcome !== "object") {
+				const state = await safeRecordUnknownHold({
+					scope: input.scope,
+					scopeKey,
+					operationId: input.operationId,
+					attemptId,
+					workerId: input.workerId,
+					reservationId,
+					source: "dispatch",
+					reason: "adapter_ambiguous",
+				});
+				return {
+					status: "unknown_hold",
+					scopeKey,
+					operationId: input.operationId,
+					invoked: true,
+					holdRetained: true,
+					externalReceiptId: null,
+					actualCost: null,
+					reason: "adapter_ambiguous",
+					state,
+				};
+			}
+
+			if (
+				outcome.status === "accepted_unverified" ||
+				outcome.status === "ambiguous"
+			) {
+				const holdReason =
+					outcome.status === "accepted_unverified"
+						? "unverified_acceptance"
+						: "adapter_ambiguous";
+				const state = await safeRecordUnknownHold({
+					scope: input.scope,
+					scopeKey,
+					operationId: input.operationId,
+					attemptId,
+					workerId: input.workerId,
+					reservationId,
+					source: "dispatch",
+					reason: holdReason,
+				});
+				return {
+					status: "unknown_hold",
+					scopeKey,
+					operationId: input.operationId,
+					invoked: true,
+					holdRetained: true,
+					externalReceiptId: null,
+					actualCost: null,
+					reason: holdReason,
+					state,
+				};
+			}
+
+			if (outcome.status !== "completed" && outcome.status !== "failed") {
+				const state = await safeRecordUnknownHold({
+					scope: input.scope,
+					scopeKey,
+					operationId: input.operationId,
+					attemptId,
+					workerId: input.workerId,
+					reservationId,
+					source: "dispatch",
+					reason: "adapter_ambiguous",
+				});
+				return {
+					status: "unknown_hold",
+					scopeKey,
+					operationId: input.operationId,
+					invoked: true,
+					holdRetained: true,
+					externalReceiptId: null,
+					actualCost: null,
+					reason: "adapter_ambiguous",
+					state,
+				};
+			}
+
+			const resolution: ProofOutcome = outcome.status;
+
+			// Verify authoritative proof BEFORE checking usage bounds so unproved
+			// adapter failures or forged proofs never freeze workspace budgets.
+			if (
+				!isValidCommittedProof(
+					outcome.proof,
+					intentEvent,
+					scopeKey,
+					input.operationId,
+					resolution,
+					outcome.actualCost,
+					outcome.externalReceiptId,
+					options.proofVerifier,
+				)
+			) {
+				const state = await safeRecordUnknownHold({
+					scope: input.scope,
+					scopeKey,
+					operationId: input.operationId,
+					attemptId,
+					workerId: input.workerId,
+					reservationId,
+					source: "dispatch",
+					reason: "invalid_proof",
+				});
+				return {
+					status: "unknown_hold",
+					scopeKey,
+					operationId: input.operationId,
+					invoked: true,
+					holdRetained: true,
+					externalReceiptId: null,
+					actualCost: null,
+					reason: "invalid_proof",
+					state,
+				};
+			}
+
+			if (!isValidUsage(outcome.actualCost, input.maximumCost)) {
+				const reportedCost =
+					typeof outcome.actualCost === "number" &&
+					Number.isFinite(outcome.actualCost)
+						? outcome.actualCost
+						: null;
+				const state = await safeRecordUnknownHold({
+					scope: input.scope,
+					scopeKey,
+					operationId: input.operationId,
+					attemptId,
+					workerId: input.workerId,
+					reservationId,
+					source: "dispatch",
+					reason: "invalid_usage",
+					reportedCost,
+					freezeAccount: true,
+				});
+				return {
+					status: "unknown_hold",
+					scopeKey,
+					operationId: input.operationId,
+					invoked: true,
+					holdRetained: true,
+					externalReceiptId: null,
+					actualCost: null,
+					reason: "invalid_usage",
+					state,
+				};
+			}
+
+			const actualCost = outcome.actualCost;
+			const proof = outcome.proof;
+
+			// Coherent settlement: debit budget, release unused hold, and append settled record atomically.
+			try {
+				const settled = await options.store.settleOperation({
+					scope: input.scope,
+					operationId: input.operationId,
+					attemptId,
+					workerId: input.workerId,
+					reservationId,
+					resolution,
+					source: "dispatch",
+					externalReceiptId: proof.externalReceiptId,
+					proofDigest: proof.proofDigest,
+					actualCost,
+					reason: outcome.reason ?? null,
+				});
+				if (settled.kind === "already_settled") {
+					return {
+						status: "already_settled",
+						scopeKey,
+						operationId: input.operationId,
+						invoked: true,
+						holdRetained: false,
+						externalReceiptId: settled.state.externalReceiptId,
+						actualCost: settled.state.actualCost,
+						reason: settled.state.status,
+						state: settled.state,
+					};
+				}
+				emitTrace("settled", scopeKey, input.operationId, resolution);
+				return {
+					status: resolution === "completed" ? "completed" : "settled_failed",
+					scopeKey,
+					operationId: input.operationId,
+					invoked: true,
+					holdRetained: false,
+					externalReceiptId: settled.state.externalReceiptId,
+					actualCost: settled.state.actualCost,
+					reason: outcome.reason ?? null,
+					state: settled.state,
 				};
 			} catch {
 				emitTrace(
@@ -544,7 +934,7 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 					status: "unknown_hold",
 					scopeKey,
 					operationId: input.operationId,
-					invoked: false,
+					invoked: true,
 					holdRetained: true,
 					externalReceiptId: null,
 					actualCost: null,
@@ -552,259 +942,16 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 					state: null,
 				};
 			}
-		}
-
-		// Invoke external adapter. Any uncertain outcome from here requires reconciliation.
-		const localController = new AbortController();
-		const invokeSignal = input.signal
-			? AbortSignal.any([input.signal, localController.signal])
-			: localController.signal;
-
-		let outcome: Awaited<ReturnType<DispatchInput["adapter"]["invoke"]>>;
-		try {
-			outcome = await input.adapter.invoke({
-				scope: input.scope,
-				scopeKey,
-				grantRevision: execution.grantRevision,
-				mandateRevision: input.mandateRevision,
-				policyRevision: input.policyRevision,
-				operationId: input.operationId,
-				attemptId,
-				operation: input.operation,
-				destination: input.destination,
-				requestDigest: input.requestDigest,
-				maximumCost: input.maximumCost,
-				signal: invokeSignal,
-			});
-		} catch {
-			const holdReason = invokeSignal.aborted
-				? "cancelled_during_dispatch"
-				: "adapter_error";
-			const state = await safeRecordUnknownHold({
-				scope: input.scope,
-				scopeKey,
-				operationId: input.operationId,
-				attemptId,
-				workerId: input.workerId,
-				reservationId,
-				source: "dispatch",
-				reason: holdReason,
-			});
-			return {
-				status: "unknown_hold",
-				scopeKey,
-				operationId: input.operationId,
-				invoked: true,
-				holdRetained: true,
-				externalReceiptId: null,
-				actualCost: null,
-				reason: holdReason,
-				state,
-			};
-		}
-
-		if (invokeSignal.aborted) {
-			const state = await safeRecordUnknownHold({
-				scope: input.scope,
-				scopeKey,
-				operationId: input.operationId,
-				attemptId,
-				workerId: input.workerId,
-				reservationId,
-				source: "dispatch",
-				reason: "cancelled_during_dispatch",
-			});
-			return {
-				status: "unknown_hold",
-				scopeKey,
-				operationId: input.operationId,
-				invoked: true,
-				holdRetained: true,
-				externalReceiptId: null,
-				actualCost: null,
-				reason: "cancelled_during_dispatch",
-				state,
-			};
-		}
-
-		const postInvokeAuth = await checkAuthority(
-			options.identity,
-			execution,
-			input.expiresAt,
-			now,
-		);
-		if (!postInvokeAuth.ok) {
-			const holdReason =
-				postInvokeAuth.reason === "authority_expired"
-					? "expired_during_dispatch"
-					: "revoked_during_dispatch";
-			const state = await safeRecordUnknownHold({
-				scope: input.scope,
-				scopeKey,
-				operationId: input.operationId,
-				attemptId,
-				workerId: input.workerId,
-				reservationId,
-				source: "dispatch",
-				reason: holdReason,
-			});
-			return {
-				status: "unknown_hold",
-				scopeKey,
-				operationId: input.operationId,
-				invoked: true,
-				holdRetained: true,
-				externalReceiptId: null,
-				actualCost: null,
-				reason: holdReason,
-				state,
-			};
-		}
-
-		if (
-			outcome.status === "accepted_unverified" ||
-			outcome.status === "ambiguous"
-		) {
-			const holdReason =
-				outcome.status === "accepted_unverified"
-					? "unverified_acceptance"
-					: "adapter_ambiguous";
-			const state = await safeRecordUnknownHold({
-				scope: input.scope,
-				scopeKey,
-				operationId: input.operationId,
-				attemptId,
-				workerId: input.workerId,
-				reservationId,
-				source: "dispatch",
-				reason: holdReason,
-			});
-			return {
-				status: "unknown_hold",
-				scopeKey,
-				operationId: input.operationId,
-				invoked: true,
-				holdRetained: true,
-				externalReceiptId: null,
-				actualCost: null,
-				reason: holdReason,
-				state,
-			};
-		}
-
-		if (!isValidUsage(outcome.actualCost, input.maximumCost)) {
-			const reportedCost =
-				typeof outcome.actualCost === "number" &&
-				Number.isFinite(outcome.actualCost)
-					? outcome.actualCost
-					: null;
-			const state = await safeRecordUnknownHold({
-				scope: input.scope,
-				scopeKey,
-				operationId: input.operationId,
-				attemptId,
-				workerId: input.workerId,
-				reservationId,
-				source: "dispatch",
-				reason: "invalid_usage",
-				reportedCost,
-				freezeAccount: true,
-			});
-			return {
-				status: "unknown_hold",
-				scopeKey,
-				operationId: input.operationId,
-				invoked: true,
-				holdRetained: true,
-				externalReceiptId: null,
-				actualCost: null,
-				reason: "invalid_usage",
-				state,
-			};
-		}
-
-		if (
-			!isValidCommittedProof(
-				outcome.proof,
-				intentEvent,
-				scopeKey,
-				input.operationId,
-				outcome.externalReceiptId,
-				options.proofVerifier,
-			)
-		) {
-			const state = await safeRecordUnknownHold({
-				scope: input.scope,
-				scopeKey,
-				operationId: input.operationId,
-				attemptId,
-				workerId: input.workerId,
-				reservationId,
-				source: "dispatch",
-				reason: "invalid_proof",
-			});
-			return {
-				status: "unknown_hold",
-				scopeKey,
-				operationId: input.operationId,
-				invoked: true,
-				holdRetained: true,
-				externalReceiptId: null,
-				actualCost: null,
-				reason: "invalid_proof",
-				state,
-			};
-		}
-
-		const actualCost = outcome.actualCost;
-		const proof = outcome.proof;
-		const resolution = outcome.status === "completed" ? "completed" : "failed";
-
-		// Coherent settlement: debit budget, release unused hold, and append settled record atomically.
-		try {
-			const settled = await options.store.settleOperation({
-				scope: input.scope,
-				operationId: input.operationId,
-				attemptId,
-				workerId: input.workerId,
-				reservationId,
-				resolution,
-				source: "dispatch",
-				externalReceiptId: proof.externalReceiptId,
-				proofDigest: proof.proofDigest,
-				actualCost,
-				reason: outcome.reason ?? null,
-			});
-			emitTrace("settled", scopeKey, input.operationId, resolution);
-			return {
-				status: resolution === "completed" ? "completed" : "settled_failed",
-				scopeKey,
-				operationId: input.operationId,
-				invoked: true,
-				holdRetained: false,
-				externalReceiptId: settled.state.externalReceiptId,
-				actualCost: settled.state.actualCost,
-				reason: outcome.reason ?? null,
-				state: settled.state,
-			};
-		} catch {
-			emitTrace(
-				"storage_failed",
-				scopeKey,
-				input.operationId,
-				"result_persistence_failed",
-			);
-			return {
-				status: "unknown_hold",
-				scopeKey,
-				operationId: input.operationId,
-				invoked: true,
-				holdRetained: true,
-				externalReceiptId: null,
-				actualCost: null,
-				reason: "result_persistence_failed",
-				state: null,
-			};
+		} finally {
+			try {
+				await options.store.releaseDispatchLease({
+					scope: input.scope,
+					operationId: input.operationId,
+					attemptId,
+				});
+			} catch {
+				// Best-effort cleanup; expired/dead-PID leases are reclaimed on reconcile.
+			}
 		}
 	}
 
@@ -830,9 +977,14 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 		}
 		const scopeKey = scopeKeyFor(input.scope);
 
-		let state: ReplayedOperationState | null;
+		let claimed: Awaited<
+			ReturnType<IntentBrokerOptions["store"]["claimReconciliation"]>
+		>;
 		try {
-			state = await options.store.get(input.scope, input.operationId);
+			claimed = await options.store.claimReconciliation(
+				input.scope,
+				input.operationId,
+			);
 		} catch (error) {
 			const code =
 				error instanceof IntentStoreError ? error.code : "storage_unavailable";
@@ -849,7 +1001,7 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 			};
 		}
 
-		if (!state) {
+		if (claimed.kind === "not_found") {
 			return {
 				status: "not_found",
 				scopeKey,
@@ -862,25 +1014,47 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 			};
 		}
 
-		if (state.settled) {
+		if (claimed.kind === "already_settled") {
 			return {
 				status: "already_settled",
 				scopeKey,
 				operationId: input.operationId,
 				holdRetained: false,
-				externalReceiptId: state.externalReceiptId,
-				actualCost: state.actualCost,
-				reason: state.status,
-				state,
+				externalReceiptId: claimed.state.externalReceiptId,
+				actualCost: claimed.state.actualCost,
+				reason: claimed.state.status,
+				state: claimed.state,
 			};
 		}
 
-		if (
-			!state.requiresReconciliation ||
-			!state.intent ||
-			!state.attemptId ||
-			!state.reservationId
-		) {
+		if (claimed.kind === "no_dispatch") {
+			return {
+				status: "no_dispatch",
+				scopeKey,
+				operationId: input.operationId,
+				holdRetained: false,
+				externalReceiptId: null,
+				actualCost: 0,
+				reason: claimed.state.holdReason ?? claimed.state.status,
+				state: claimed.state,
+			};
+		}
+
+		if (claimed.kind === "in_flight") {
+			return {
+				status: "in_flight",
+				scopeKey,
+				operationId: input.operationId,
+				holdRetained: true,
+				externalReceiptId: null,
+				actualCost: null,
+				reason: "dispatch_in_flight",
+				state: claimed.state,
+			};
+		}
+
+		const state = claimed.state;
+		if (!state.intent || !state.attemptId || !state.reservationId) {
 			return {
 				status: "no_dispatch",
 				scopeKey,
@@ -937,9 +1111,7 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 			};
 		}
 
-		if (lookupResult === null || lookupResult.status === "unknown") {
-			const holdReason =
-				lookupResult === null ? "missing_proof" : "lookup_unknown";
+		if (lookupResult === null) {
 			const updated = await safeRecordUnknownHold({
 				scope: input.scope,
 				scopeKey,
@@ -948,7 +1120,7 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 				workerId: input.workerId,
 				reservationId,
 				source: "lookup",
-				reason: holdReason,
+				reason: "missing_proof",
 			});
 			return {
 				status: "unknown_hold",
@@ -957,14 +1129,38 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 				holdRetained: true,
 				externalReceiptId: null,
 				actualCost: null,
-				reason: holdReason,
+				reason: "missing_proof",
+				state: updated,
+			};
+		}
+
+		if (typeof lookupResult !== "object" || lookupResult.status === "unknown") {
+			const updated = await safeRecordUnknownHold({
+				scope: input.scope,
+				scopeKey,
+				operationId: input.operationId,
+				attemptId,
+				workerId: input.workerId,
+				reservationId,
+				source: "lookup",
+				reason: "lookup_unknown",
+			});
+			return {
+				status: "unknown_hold",
+				scopeKey,
+				operationId: input.operationId,
+				holdRetained: true,
+				externalReceiptId: null,
+				actualCost: null,
+				reason: "lookup_unknown",
 				state: updated,
 			};
 		}
 
 		if (lookupResult.status === "not_committed") {
+			// Verify NotCommittedProof BEFORE evaluating usage so forged/missing
+			// proofs never freeze the workspace budget account.
 			if (
-				lookupResult.actualCost !== 0 ||
 				!isValidNotCommittedProof(
 					lookupResult.proof,
 					intent,
@@ -991,6 +1187,36 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 					externalReceiptId: null,
 					actualCost: null,
 					reason: "missing_proof",
+					state: updated,
+				};
+			}
+
+			const rawAbsentCost: unknown = lookupResult.actualCost;
+			if (rawAbsentCost !== 0) {
+				const reportedCost =
+					typeof rawAbsentCost === "number" && Number.isFinite(rawAbsentCost)
+						? rawAbsentCost
+						: null;
+				const updated = await safeRecordUnknownHold({
+					scope: input.scope,
+					scopeKey,
+					operationId: input.operationId,
+					attemptId,
+					workerId: input.workerId,
+					reservationId,
+					source: "lookup",
+					reason: "invalid_usage",
+					reportedCost,
+					freezeAccount: true,
+				});
+				return {
+					status: "unknown_hold",
+					scopeKey,
+					operationId: input.operationId,
+					holdRetained: true,
+					externalReceiptId: null,
+					actualCost: null,
+					reason: "invalid_usage",
 					state: updated,
 				};
 			}
@@ -1046,6 +1272,71 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 			}
 		}
 
+		if (
+			lookupResult.status !== "committed" &&
+			lookupResult.status !== "failed"
+		) {
+			const updated = await safeRecordUnknownHold({
+				scope: input.scope,
+				scopeKey,
+				operationId: input.operationId,
+				attemptId,
+				workerId: input.workerId,
+				reservationId,
+				source: "lookup",
+				reason: "lookup_unknown",
+			});
+			return {
+				status: "unknown_hold",
+				scopeKey,
+				operationId: input.operationId,
+				holdRetained: true,
+				externalReceiptId: null,
+				actualCost: null,
+				reason: "lookup_unknown",
+				state: updated,
+			};
+		}
+
+		const resolution: ProofOutcome =
+			lookupResult.status === "committed" ? "completed" : "failed";
+
+		// Verify authoritative proof BEFORE checking usage bounds so forged/missing
+		// lookup proofs never freeze workspace budgets.
+		if (
+			!isValidCommittedProof(
+				lookupResult.proof,
+				intent,
+				scopeKey,
+				input.operationId,
+				resolution,
+				lookupResult.actualCost,
+				undefined,
+				options.proofVerifier,
+			)
+		) {
+			const updated = await safeRecordUnknownHold({
+				scope: input.scope,
+				scopeKey,
+				operationId: input.operationId,
+				attemptId,
+				workerId: input.workerId,
+				reservationId,
+				source: "lookup",
+				reason: "missing_proof",
+			});
+			return {
+				status: "unknown_hold",
+				scopeKey,
+				operationId: input.operationId,
+				holdRetained: true,
+				externalReceiptId: null,
+				actualCost: null,
+				reason: "missing_proof",
+				state: updated,
+			};
+		}
+
 		if (!isValidUsage(lookupResult.actualCost, state.maximumCost)) {
 			const reportedCost =
 				typeof lookupResult.actualCost === "number" &&
@@ -1076,42 +1367,8 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 			};
 		}
 
-		if (
-			!isValidCommittedProof(
-				lookupResult.proof,
-				intent,
-				scopeKey,
-				input.operationId,
-				undefined,
-				options.proofVerifier,
-			)
-		) {
-			const updated = await safeRecordUnknownHold({
-				scope: input.scope,
-				scopeKey,
-				operationId: input.operationId,
-				attemptId,
-				workerId: input.workerId,
-				reservationId,
-				source: "lookup",
-				reason: "missing_proof",
-			});
-			return {
-				status: "unknown_hold",
-				scopeKey,
-				operationId: input.operationId,
-				holdRetained: true,
-				externalReceiptId: null,
-				actualCost: null,
-				reason: "missing_proof",
-				state: updated,
-			};
-		}
-
 		const actualCost = lookupResult.actualCost;
 		const proof = lookupResult.proof;
-		const resolution =
-			lookupResult.status === "committed" ? "completed" : "failed";
 		const settleReason =
 			lookupResult.status === "failed" ? lookupResult.reason : null;
 

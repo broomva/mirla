@@ -9,6 +9,7 @@ import {
 	accountKeyFor,
 	type BudgetEntry,
 	type BudgetSnapshot,
+	type ClaimReconciliationResult,
 	type ConfigureBudgetInput,
 	durableKeyFor,
 	type IntentEvent,
@@ -24,6 +25,8 @@ import {
 	type SettleOperationInput,
 	type SettleOperationResult,
 	scopeKeyFor,
+	type VerifyDispatchActiveInput,
+	type VerifyDispatchActiveResult,
 	validateScope,
 } from "./intent-types";
 
@@ -74,6 +77,17 @@ interface BudgetAccountRow {
 	readonly released: number;
 	readonly frozen: number;
 	readonly invalid_reports: number;
+	readonly unfrozen_reports: number;
+}
+
+interface ActiveDispatchRow {
+	readonly durable_key: string;
+	readonly scope_key: string;
+	readonly operation_id: string;
+	readonly attempt_id: string;
+	readonly worker_id: string;
+	readonly holder_pid: number;
+	readonly lease_expires_at: number;
 }
 
 interface BudgetReservationRow {
@@ -540,12 +554,22 @@ function sleep(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function parseEventRow(row: EventRow): IntentRecordEnvelope {
-	let scope: OperationScope;
-	let event: IntentEvent;
+function isPidAlive(pid: number): boolean {
+	if (!Number.isInteger(pid) || pid <= 0) return false;
 	try {
-		scope = JSON.parse(row.scope_json) as OperationScope;
-		event = JSON.parse(row.event_json) as IntentEvent;
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException)?.code === "EPERM";
+	}
+}
+
+function parseEventRow(row: EventRow): IntentRecordEnvelope {
+	let rawScope: unknown;
+	let rawEvent: unknown;
+	try {
+		rawScope = JSON.parse(row.scope_json);
+		rawEvent = JSON.parse(row.event_json);
 	} catch (error) {
 		throw new IntentStoreError(
 			"corrupted_log",
@@ -553,6 +577,26 @@ function parseEventRow(row: EventRow): IntentRecordEnvelope {
 			error,
 		);
 	}
+	if (!isRecordObject(rawScope) || !isRecordObject(rawEvent)) {
+		throw new IntentStoreError(
+			"corrupted_log",
+			`Expected JSON objects in intent_events seq ${row.seq}`,
+		);
+	}
+	const scope = rawScope as unknown as OperationScope;
+	if (!validateScope(scope)) {
+		throw new IntentStoreError(
+			"corrupted_log",
+			`Invalid operation scope in intent_events seq ${row.seq}`,
+		);
+	}
+	if (!isNonEmptyString(rawEvent.kind)) {
+		throw new IntentStoreError(
+			"corrupted_log",
+			`Missing event kind in intent_events seq ${row.seq}`,
+		);
+	}
+	const event = rawEvent as unknown as IntentEvent;
 	if (row.event_kind !== event.kind) {
 		throw new IntentStoreError(
 			"corrupted_log",
@@ -605,7 +649,9 @@ CREATE TABLE IF NOT EXISTS budget_accounts (
 	released INTEGER NOT NULL DEFAULT 0 CHECK (released >= 0),
 	frozen INTEGER NOT NULL DEFAULT 0 CHECK (frozen IN (0, 1)),
 	invalid_reports INTEGER NOT NULL DEFAULT 0 CHECK (invalid_reports >= 0),
-	CHECK (spent + held <= ceiling)
+	unfrozen_reports INTEGER NOT NULL DEFAULT 0 CHECK (unfrozen_reports >= 0),
+	CHECK (spent + held <= ceiling),
+	CHECK (unfrozen_reports <= invalid_reports)
 );
 
 CREATE TABLE IF NOT EXISTS budget_reservations (
@@ -620,6 +666,16 @@ CREATE TABLE IF NOT EXISTS budget_reservations (
 	released_cost INTEGER NOT NULL DEFAULT 0 CHECK (released_cost >= 0),
 	external_receipt_id TEXT,
 	reason TEXT
+);
+
+CREATE TABLE IF NOT EXISTS active_dispatches (
+	durable_key TEXT PRIMARY KEY,
+	scope_key TEXT NOT NULL,
+	operation_id TEXT NOT NULL,
+	attempt_id TEXT NOT NULL,
+	worker_id TEXT NOT NULL,
+	holder_pid INTEGER NOT NULL,
+	lease_expires_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS intent_events (
@@ -792,9 +848,30 @@ export function createSqliteIntentStore(
 		const envelopes = readEnvelopesUnlocked(conn);
 		const summary = replayIntentEnvelopes(envelopes);
 
+		const invalidUsageByAccount = new Map<string, number>();
+		const invalidUsageOperations = new Set<string>();
+		for (const envelope of envelopes) {
+			if (
+				envelope.event.kind === "unknown_hold" &&
+				envelope.event.reason === "invalid_usage"
+			) {
+				const aKey = accountKeyFor(
+					envelope.scope.personId,
+					envelope.scope.workspaceId,
+				);
+				invalidUsageByAccount.set(
+					aKey,
+					(invalidUsageByAccount.get(aKey) ?? 0) + 1,
+				);
+				invalidUsageOperations.add(
+					durableKeyFor(envelope.scope, envelope.operationId),
+				);
+			}
+		}
+
 		const accounts = conn
 			.query<BudgetAccountRow, []>(
-				`SELECT account_key, person_id, workspace_id, ceiling, spent, held, released, frozen, invalid_reports
+				`SELECT account_key, person_id, workspace_id, ceiling, spent, held, released, frozen, invalid_reports, unfrozen_reports
 				 FROM budget_accounts`,
 			)
 			.all();
@@ -867,15 +944,16 @@ export function createSqliteIntentStore(
 					`Reservation state drift for intent_recorded ${state.operationId}: ${res.state}`,
 				);
 			}
-			if (
-				state.status === "unknown_hold" &&
-				res.state !== "unknown_hold" &&
-				res.state !== "invalid"
-			) {
-				throw new IntentStoreError(
-					"corrupted_log",
-					`Reservation state drift for unknown_hold ${state.operationId}: ${res.state}`,
-				);
+			if (state.status === "unknown_hold") {
+				const expectedState = invalidUsageOperations.has(key)
+					? "invalid"
+					: "unknown_hold";
+				if (res.state !== expectedState) {
+					throw new IntentStoreError(
+						"corrupted_log",
+						`Reservation state drift for unknown_hold ${state.operationId}: expected ${expectedState}, found ${res.state}`,
+					);
+				}
 			}
 			if (
 				state.status === "aborted_before_invoke" &&
@@ -912,22 +990,29 @@ export function createSqliteIntentStore(
 			}
 		}
 
-		// Account totals must match reservation sums exactly.
+		// Account totals, invalid report counts, and freeze status must match the durable log.
 		for (const account of accounts) {
 			const totals = totalsByAccount.get(account.account_key) ?? {
 				spent: 0,
 				held: 0,
 				released: 0,
 			};
+			const expectedInvalidReports =
+				invalidUsageByAccount.get(account.account_key) ?? 0;
+			const expectedFrozen =
+				expectedInvalidReports > account.unfrozen_reports ? 1 : 0;
 			if (
 				account.spent !== totals.spent ||
 				account.held !== totals.held ||
 				account.released !== totals.released ||
-				account.spent + account.held > account.ceiling
+				account.spent + account.held > account.ceiling ||
+				account.invalid_reports !== expectedInvalidReports ||
+				account.unfrozen_reports > expectedInvalidReports ||
+				account.frozen !== expectedFrozen
 			) {
 				throw new IntentStoreError(
 					"corrupted_log",
-					`Budget account totals diverged from durable intent log for ${account.account_key}`,
+					`Budget account state diverged from durable intent log for ${account.account_key}`,
 				);
 			}
 		}
@@ -987,7 +1072,7 @@ export function createSqliteIntentStore(
 		const key = accountKeyFor(personId, workspaceId);
 		const account = conn
 			.query<BudgetAccountRow, [string]>(
-				`SELECT account_key, person_id, workspace_id, ceiling, spent, held, released, frozen, invalid_reports
+				`SELECT account_key, person_id, workspace_id, ceiling, spent, held, released, frozen, invalid_reports, unfrozen_reports
 				 FROM budget_accounts
 				 WHERE account_key = ?`,
 			)
@@ -1047,7 +1132,7 @@ export function createSqliteIntentStore(
 			const key = accountKeyFor(input.personId, input.workspaceId);
 			const existing = conn
 				.query<BudgetAccountRow, [string]>(
-					`SELECT account_key, person_id, workspace_id, ceiling, spent, held, released, frozen, invalid_reports
+					`SELECT account_key, person_id, workspace_id, ceiling, spent, held, released, frozen, invalid_reports, unfrozen_reports
 					 FROM budget_accounts
 					 WHERE account_key = ?`,
 				)
@@ -1055,8 +1140,8 @@ export function createSqliteIntentStore(
 			if (!existing) {
 				conn.run(
 					`INSERT INTO budget_accounts (
-						account_key, person_id, workspace_id, ceiling, spent, held, released, frozen, invalid_reports
-					) VALUES (?, ?, ?, ?, 0, 0, 0, 0, 0)`,
+						account_key, person_id, workspace_id, ceiling, spent, held, released, frozen, invalid_reports, unfrozen_reports
+					) VALUES (?, ?, ?, ?, 0, 0, 0, 0, 0, 0)`,
 					[key, input.personId, input.workspaceId, input.ceiling],
 				);
 			} else {
@@ -1067,11 +1152,14 @@ export function createSqliteIntentStore(
 					);
 				}
 				const nextFrozen = input.unfreeze ? 0 : existing.frozen;
+				const nextUnfrozenReports = input.unfreeze
+					? existing.invalid_reports
+					: existing.unfrozen_reports;
 				conn.run(
 					`UPDATE budget_accounts
-					 SET ceiling = ?, frozen = ?
+					 SET ceiling = ?, frozen = ?, unfrozen_reports = ?
 					 WHERE account_key = ?`,
-					[input.ceiling, nextFrozen, key],
+					[input.ceiling, nextFrozen, nextUnfrozenReports, key],
 				);
 			}
 			const snapshot = readBudgetSnapshotUnlocked(
@@ -1112,8 +1200,8 @@ export function createSqliteIntentStore(
 
 	async function exportNdjson(): Promise<string> {
 		return withReadTx((conn) => {
+			verifyCoherenceUnlocked(conn);
 			const envelopes = readEnvelopesUnlocked(conn);
-			replayIntentEnvelopes(envelopes);
 			if (envelopes.length === 0) return "";
 			return `${envelopes.map((env) => JSON.stringify(env)).join(LINE_FEED)}${LINE_FEED}`;
 		});
@@ -1177,7 +1265,7 @@ export function createSqliteIntentStore(
 
 			const account = conn
 				.query<BudgetAccountRow, [string]>(
-					`SELECT account_key, person_id, workspace_id, ceiling, spent, held, released, frozen, invalid_reports
+					`SELECT account_key, person_id, workspace_id, ceiling, spent, held, released, frozen, invalid_reports, unfrozen_reports
 					 FROM budget_accounts
 					 WHERE account_key = ?`,
 				)
@@ -1216,7 +1304,24 @@ export function createSqliteIntentStore(
 				],
 			);
 
-			// Atomic write #2: append immutable intent record in the same transaction.
+			// Atomic write #2: record active dispatch lease so concurrent reconciliation
+			// cannot prematurely release the hold while this worker is live.
+			conn.run(
+				`INSERT INTO active_dispatches (
+					durable_key, scope_key, operation_id, attempt_id, worker_id, holder_pid, lease_expires_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				[
+					dKey,
+					scopeKey,
+					input.operationId,
+					input.attemptId,
+					input.workerId,
+					process.pid,
+					input.expiresAt,
+				],
+			);
+
+			// Atomic write #3: append immutable intent record in the same transaction.
 			const intentEvent: IntentRecordedEvent = {
 				kind: "intent",
 				attemptId: input.attemptId,
@@ -1269,6 +1374,110 @@ export function createSqliteIntentStore(
 		return result;
 	}
 
+	async function verifyDispatchActive(
+		input: VerifyDispatchActiveInput,
+	): Promise<VerifyDispatchActiveResult> {
+		if (!validateScope(input.scope) || !isNonEmptyString(input.operationId)) {
+			return { active: false, reason: "not_active", state: null };
+		}
+		const scopeKey = scopeKeyFor(input.scope);
+		const dKey = durableKeyFor(input.scope, input.operationId);
+		return withReadTx<VerifyDispatchActiveResult>((conn) => {
+			const summary = verifyCoherenceUnlocked(conn);
+			const current = summary.operations.get(dKey);
+			if (!current || current.scopeKey !== scopeKey) {
+				return { active: false, reason: "not_active", state: null };
+			}
+			if (current.settled) {
+				return { active: false, reason: "already_settled", state: current };
+			}
+			if (
+				current.status !== "intent_recorded" ||
+				current.attemptId !== input.attemptId ||
+				current.reservationId !== input.reservationId
+			) {
+				return { active: false, reason: "not_active", state: current };
+			}
+			const lease = conn
+				.query<ActiveDispatchRow, [string]>(
+					`SELECT durable_key, scope_key, operation_id, attempt_id, worker_id, holder_pid, lease_expires_at
+					 FROM active_dispatches
+					 WHERE durable_key = ?`,
+				)
+				.get(dKey);
+			if (!lease || lease.attempt_id !== input.attemptId) {
+				return { active: false, reason: "lease_expired", state: current };
+			}
+			if (now() >= lease.lease_expires_at) {
+				return { active: false, reason: "lease_expired", state: current };
+			}
+			return { active: true };
+		});
+	}
+
+	async function claimReconciliation(
+		scope: OperationScope,
+		operationId: string,
+	): Promise<ClaimReconciliationResult> {
+		if (!validateScope(scope) || !isNonEmptyString(operationId)) {
+			return { kind: "not_found" };
+		}
+		const scopeKey = scopeKeyFor(scope);
+		const dKey = durableKeyFor(scope, operationId);
+		return withImmediateTx<ClaimReconciliationResult>((conn) => {
+			const summary = verifyCoherenceUnlocked(conn);
+			const current = summary.operations.get(dKey);
+			if (!current || current.scopeKey !== scopeKey) {
+				return { kind: "not_found" };
+			}
+			if (current.settled) {
+				return { kind: "already_settled", state: current };
+			}
+			if (
+				!current.requiresReconciliation ||
+				!current.intent ||
+				!current.attemptId ||
+				!current.reservationId
+			) {
+				return { kind: "no_dispatch", state: current };
+			}
+			const lease = conn
+				.query<ActiveDispatchRow, [string]>(
+					`SELECT durable_key, scope_key, operation_id, attempt_id, worker_id, holder_pid, lease_expires_at
+					 FROM active_dispatches
+					 WHERE durable_key = ?`,
+				)
+				.get(dKey);
+			if (lease) {
+				const liveLease =
+					now() < lease.lease_expires_at && isPidAlive(lease.holder_pid);
+				if (liveLease) {
+					return { kind: "in_flight", state: current };
+				}
+				// Reclaim dead-process or expired lease so a paused worker cannot invoke.
+				conn.run("DELETE FROM active_dispatches WHERE durable_key = ?", [dKey]);
+			}
+			return { kind: "ready", state: current };
+		});
+	}
+
+	async function releaseDispatchLease(input: {
+		readonly scope: OperationScope;
+		readonly operationId: string;
+		readonly attemptId: string;
+	}): Promise<void> {
+		if (!validateScope(input.scope) || !isNonEmptyString(input.operationId)) {
+			return;
+		}
+		const dKey = durableKeyFor(input.scope, input.operationId);
+		await withImmediateTx((conn) => {
+			conn.run(
+				"DELETE FROM active_dispatches WHERE durable_key = ? AND attempt_id = ?",
+				[dKey, input.attemptId],
+			);
+		});
+	}
+
 	async function abortBeforeInvoke(
 		input: AbortBeforeInvokeInput,
 	): Promise<ReplayedOperationState> {
@@ -1299,6 +1508,7 @@ export function createSqliteIntentStore(
 				);
 			}
 
+			conn.run("DELETE FROM active_dispatches WHERE durable_key = ?", [dKey]);
 			conn.run(
 				`UPDATE budget_accounts
 				 SET held = held - ?, released = released + ?
@@ -1379,6 +1589,8 @@ export function createSqliteIntentStore(
 				);
 			}
 
+			conn.run("DELETE FROM active_dispatches WHERE durable_key = ?", [dKey]);
+
 			const freezeAccount = input.freezeAccount === true;
 			if (freezeAccount) {
 				conn.run(
@@ -1388,16 +1600,22 @@ export function createSqliteIntentStore(
 					[aKey],
 				);
 			}
+			const existingRes = conn
+				.query<{ state: BudgetEntry["state"] }, [string, string]>(
+					`SELECT state
+					 FROM budget_reservations
+					 WHERE durable_key = ? AND reservation_id = ?`,
+				)
+				.get(dKey, input.reservationId);
+			const nextResState =
+				freezeAccount || existingRes?.state === "invalid"
+					? "invalid"
+					: "unknown_hold";
 			conn.run(
 				`UPDATE budget_reservations
 				 SET state = ?, reason = ?
 				 WHERE durable_key = ? AND reservation_id = ?`,
-				[
-					freezeAccount ? "invalid" : "unknown_hold",
-					input.reason,
-					dKey,
-					input.reservationId,
-				],
+				[nextResState, input.reason, dKey, input.reservationId],
 			);
 
 			const envelope = insertEnvelopeUnlocked(
@@ -1475,6 +1693,25 @@ export function createSqliteIntentStore(
 					`Cannot settle operation ${input.operationId} in status ${current.status}`,
 				);
 			}
+			if (input.source === "lookup" && input.resolution === "not_committed") {
+				const lease = conn
+					.query<ActiveDispatchRow, [string]>(
+						`SELECT durable_key, scope_key, operation_id, attempt_id, worker_id, holder_pid, lease_expires_at
+						 FROM active_dispatches
+						 WHERE durable_key = ?`,
+					)
+					.get(dKey);
+				if (
+					lease &&
+					now() < lease.lease_expires_at &&
+					isPidAlive(lease.holder_pid)
+				) {
+					throw new IntentStoreError(
+						"conflict",
+						`Cannot settle active in-flight dispatch ${input.operationId} as not_committed`,
+					);
+				}
+			}
 			if (
 				!Number.isSafeInteger(input.actualCost) ||
 				input.actualCost < 0 ||
@@ -1497,6 +1734,8 @@ export function createSqliteIntentStore(
 			}
 
 			const releasedCost = current.maximumCost - input.actualCost;
+
+			conn.run("DELETE FROM active_dispatches WHERE durable_key = ?", [dKey]);
 
 			// Coherent settlement: update account, reservation, and append-only log in one transaction.
 			conn.run(
@@ -1582,6 +1821,9 @@ export function createSqliteIntentStore(
 		exportNdjson,
 		get,
 		admitIntent,
+		verifyDispatchActive,
+		claimReconciliation,
+		releaseDispatchLease,
 		abortBeforeInvoke,
 		recordUnknownHold,
 		settleOperation,

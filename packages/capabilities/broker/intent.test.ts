@@ -4,11 +4,15 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	type AdapterOutcome,
+	type AuthoritativeLookupResult,
 	corruptIntentStoreForTest,
 	createIntentBroker,
 	createSqliteIntentStore,
+	durableKeyFor,
 	INTENT_DB_FILENAME,
 	IntentStoreError,
+	type IntentTraceEvent,
 	operationScopeFromExecution,
 	replayIntentLog,
 	scopeKeyFor,
@@ -1427,5 +1431,589 @@ test("PA-15/16: cancellation, cross-scope reconciliation isolation, confirmed fa
 		}
 	} finally {
 		fixture.cleanup();
+	}
+});
+
+test("PA-15/16: dispatch() returns already_settled without contradictory settled trace when reconciled concurrently", async () => {
+	let currentTime = 1_000;
+	const traces: IntentTraceEvent[] = [];
+	const fixture = await createIntentFixture({
+		ceiling: 200,
+		defaultActualCost: 30,
+		expiresAtMs: 500_000,
+		now: () => currentTime,
+		tracing: {
+			enabled: true,
+			emit(event) {
+				traces.push(event);
+			},
+		},
+	});
+	try {
+		const operationId = "op-dispatch-already-settled";
+		const req = fixture.createRequest({
+			operationId,
+			maximumCost: 100,
+			expiresAt: 10_000,
+		});
+
+		// Adapter invokes while lease is live, commits externally, then before
+		// dispatch() reaches settleOperation(), time advances past lease expiry
+		// and a reconciler settles the operation via authoritative lookup (still
+		// keeping execution authority valid via extended expiresAt on the check).
+		const reconcileAfterInvoke = createIntentBroker({
+			store: fixture.store,
+			identity: fixture.authority,
+			lookup: fixture.destination.createLookup("confirmed_failed"),
+			proofVerifier: fixture.proofVerifier,
+			tracing: { enabled: false },
+			now: () => currentTime,
+		});
+
+		const baseAdapter = fixture.destination.createAdapter({ actualCost: 30 });
+		const dispatchResult = await fixture.broker.dispatch({
+			...req,
+			adapter: {
+				async invoke(context) {
+					const outcome = await baseAdapter.invoke(context);
+					// Advance clock past lease expiry so reconciler takes over and settles
+					// as confirmed_failed, then restore clock before postInvokeAuth so
+					// dispatch() reaches store.settleOperation() with a conflicting local outcome.
+					currentTime = 20_000;
+					const rec = await reconcileAfterInvoke.reconcile({
+						scope: fixture.scope,
+						operationId,
+						workerId: "reconciler-won",
+					});
+					expect(rec.status).toBe("settled_failed");
+					currentTime = 5_000;
+					return outcome;
+				},
+			},
+		});
+
+		expect(dispatchResult.status).toBe("already_settled");
+		expect(dispatchResult.invoked).toBe(true);
+		expect(dispatchResult.holdRetained).toBe(false);
+		expect(dispatchResult.reason).toBe("settled_failed");
+		expect(dispatchResult.actualCost).toBe(30);
+		expect(dispatchResult.state?.status).toBe("settled_failed");
+		// No contradictory "settled" trace may be emitted by dispatch() for its unpersisted local outcome.
+		expect(traces.filter((event) => event.stage === "settled")).toHaveLength(0);
+		await fixture.store.verifyCoherence();
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("PA-15/16: verify proof before freezing budget on invalid usage and bind outcome + actualCost in OperationProof", async () => {
+	const fixture = await createIntentFixture({
+		ceiling: 400,
+		defaultActualCost: 40,
+	});
+	try {
+		// 1. Unproved adapter failure omitting actualCost/proof must NOT freeze workspace budget.
+		const unprovedRes = await fixture.broker.dispatch({
+			...fixture.createRequest({
+				operationId: "op-unproved-failure",
+				maximumCost: 60,
+			}),
+			adapter: fixture.destination.createAdapter({
+				faultMode: "unproved_failure_direct",
+			}),
+		});
+		expect(unprovedRes.status).toBe("unknown_hold");
+		expect(unprovedRes.reason).toBe("invalid_proof");
+		expect(await fixture.budgetSnapshot()).toMatchObject({
+			frozen: false,
+			invalidReports: 0,
+			held: 60,
+		});
+
+		// 2. Forged proof carrying out-of-range cost must NOT freeze workspace budget.
+		const forgedInvalidRes = await fixture.broker.dispatch({
+			...fixture.createRequest({
+				operationId: "op-forged-invalid-usage",
+				maximumCost: 60,
+			}),
+			adapter: fixture.destination.createAdapter({
+				faultMode: "forged_invalid_usage_direct",
+			}),
+		});
+		expect(forgedInvalidRes.status).toBe("unknown_hold");
+		expect(forgedInvalidRes.reason).toBe("invalid_proof");
+		expect(await fixture.budgetSnapshot()).toMatchObject({
+			frozen: false,
+			invalidReports: 0,
+			held: 120,
+		});
+
+		// 3. Proof signed for "completed" at cost 40 cannot verify "failed" or cost 0.
+		const outcomeMismatch = await fixture.broker.dispatch({
+			...fixture.createRequest({
+				operationId: "op-outcome-mismatch",
+				maximumCost: 60,
+			}),
+			adapter: fixture.destination.createAdapter({
+				faultMode: "outcome_mismatch_proof_direct",
+				actualCost: 40,
+			}),
+		});
+		expect(outcomeMismatch.status).toBe("unknown_hold");
+		expect(outcomeMismatch.reason).toBe("invalid_proof");
+
+		const costMismatch = await fixture.broker.dispatch({
+			...fixture.createRequest({
+				operationId: "op-cost-mismatch",
+				maximumCost: 60,
+			}),
+			adapter: fixture.destination.createAdapter({
+				faultMode: "cost_mismatch_proof_direct",
+				actualCost: 40,
+			}),
+		});
+		expect(costMismatch.status).toBe("unknown_hold");
+		expect(costMismatch.reason).toBe("invalid_proof");
+
+		// Account is still NOT frozen, so a normal operation can still proceed!
+		expect(await fixture.budgetSnapshot()).toMatchObject({
+			frozen: false,
+			invalidReports: 0,
+		});
+
+		// 4. Lookup path: forged invalid usage, outcome mismatch, cost mismatch, and forged not_committed nonzero cost do NOT freeze.
+		for (const mode of [
+			"forged_invalid_usage",
+			"outcome_mismatch_proof",
+			"cost_mismatch_proof",
+		] as const) {
+			const reopened = reopenIntentFixture(fixture.dir, {
+				lookupMode: mode,
+				tracing: { enabled: false },
+			});
+			try {
+				const rec = await reopened.broker.reconcile({
+					scope: reopened.scope,
+					operationId: "op-outcome-mismatch",
+					workerId: `reconciler-${mode}`,
+				});
+				expect(rec.status).toBe("unknown_hold");
+				expect(rec.reason).toBe("missing_proof");
+				expect(await reopened.budgetSnapshot()).toMatchObject({
+					frozen: false,
+					invalidReports: 0,
+				});
+			} finally {
+				reopened.cleanup();
+			}
+		}
+
+		// Forged NotCommittedProof with non-zero cost does NOT freeze.
+		const forgedAbsent = reopenIntentFixture(fixture.dir, {
+			lookupMode: "forged_not_committed_nonzero_cost",
+			tracing: { enabled: false },
+		});
+		try {
+			const rec = await forgedAbsent.broker.reconcile({
+				scope: forgedAbsent.scope,
+				operationId: "op-unproved-failure",
+				workerId: "reconciler-forged-absent",
+			});
+			expect(rec.status).toBe("unknown_hold");
+			expect(rec.reason).toBe("missing_proof");
+			expect(await forgedAbsent.budgetSnapshot()).toMatchObject({
+				frozen: false,
+				invalidReports: 0,
+			});
+		} finally {
+			forgedAbsent.cleanup();
+		}
+
+		// 5. Proven NotCommittedProof with non-zero actualCost DOES record invalid_usage and freeze.
+		const provenBadAbsent = reopenIntentFixture(fixture.dir, {
+			lookupMode: "not_committed_nonzero_cost",
+			tracing: { enabled: false },
+		});
+		try {
+			const rec = await provenBadAbsent.broker.reconcile({
+				scope: provenBadAbsent.scope,
+				operationId: "op-unproved-failure",
+				workerId: "reconciler-bad-absent",
+			});
+			expect(rec.status).toBe("unknown_hold");
+			expect(rec.reason).toBe("invalid_usage");
+			expect(await provenBadAbsent.budgetSnapshot()).toMatchObject({
+				frozen: true,
+				invalidReports: 1,
+			});
+			const entryKey = durableKeyFor(fixture.scope, "op-unproved-failure");
+			expect(
+				(await provenBadAbsent.budgetSnapshot()).entries[entryKey]?.state,
+			).toBe("invalid");
+		} finally {
+			provenBadAbsent.cleanup();
+		}
+
+		// 6. A subsequent non-freeze lookup ("unknown") must NOT downgrade reservation state from "invalid" to "unknown_hold".
+		const laterUnknown = reopenIntentFixture(fixture.dir, {
+			lookupMode: "unknown",
+			tracing: { enabled: false },
+		});
+		try {
+			const rec = await laterUnknown.broker.reconcile({
+				scope: laterUnknown.scope,
+				operationId: "op-unproved-failure",
+				workerId: "reconciler-later-unknown",
+			});
+			expect(rec.status).toBe("unknown_hold");
+			expect(rec.reason).toBe("lookup_unknown");
+			const entryKey = durableKeyFor(fixture.scope, "op-unproved-failure");
+			expect(
+				(await laterUnknown.budgetSnapshot()).entries[entryKey]?.state,
+			).toBe("invalid");
+			await laterUnknown.store.verifyCoherence();
+		} finally {
+			laterUnknown.cleanup();
+		}
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("PA-15/16: active dispatch lease blocks concurrent reconcile/reconcilePending, pre-invoke re-verifies active state, and destination enforces sealedAbsent", async () => {
+	// Part 1: Concurrent reconcile() and reconcilePending() while dispatch() is in-flight and non-expired.
+	const liveFixture = await createIntentFixture({
+		ceiling: 200,
+		defaultActualCost: 40,
+	});
+	try {
+		const opId = "op-live-race";
+		let enteredInvoke!: () => void;
+		const invokeStarted = new Promise<void>((resolve) => {
+			enteredInvoke = resolve;
+		});
+		let releaseInvoke!: () => void;
+		const canFinishInvoke = new Promise<void>((resolve) => {
+			releaseInvoke = resolve;
+		});
+
+		const baseAdapter = liveFixture.destination.createAdapter({
+			actualCost: 40,
+		});
+		const dispatchPromise = liveFixture.broker.dispatch({
+			...liveFixture.createRequest({ operationId: opId, maximumCost: 100 }),
+			adapter: {
+				async invoke(context) {
+					enteredInvoke();
+					await canFinishInvoke;
+					return baseAdapter.invoke(context);
+				},
+			},
+		});
+
+		await invokeStarted;
+
+		// While Worker A is active and non-expired, reconcile() and reconcilePending()
+		// MUST report in_flight, preserve the hold, and perform ZERO lookups.
+		const raceReconcile = await liveFixture.broker.reconcile({
+			scope: liveFixture.scope,
+			operationId: opId,
+			workerId: "reconciler-concurrent",
+		});
+		expect(raceReconcile.status).toBe("in_flight");
+		expect(raceReconcile.holdRetained).toBe(true);
+		expect(raceReconcile.reason).toBe("dispatch_in_flight");
+
+		const racePending = await liveFixture.broker.reconcilePending({
+			scope: liveFixture.scope,
+			workerId: "reconciler-pending",
+		});
+		expect(racePending).toHaveLength(1);
+		expect(racePending[0]?.status).toBe("in_flight");
+		expect(liveFixture.destination.snapshot().lookupCalls).toBe(0);
+		expect(await liveFixture.budgetSnapshot()).toMatchObject({
+			spent: 0,
+			held: 100,
+			available: 100,
+		});
+
+		// Release Worker A: it commits once and settles coherently at cost 40.
+		releaseInvoke();
+		const completed = await dispatchPromise;
+		expect(completed.status).toBe("completed");
+		expect(completed.actualCost).toBe(40);
+		expect(
+			liveFixture.destination.submissionCount(liveFixture.scope, opId),
+		).toBe(1);
+		expect(await liveFixture.budgetSnapshot()).toMatchObject({
+			spent: 40,
+			held: 0,
+			released: 60,
+			available: 160,
+		});
+		await liveFixture.store.verifyCoherence();
+	} finally {
+		liveFixture.cleanup();
+	}
+
+	// Part 2: Expired lease between admitIntent() and adapter.invoke() -> reconciler
+	// settles not_committed & seals absent; paused Worker A refuses to invoke adapter.
+	let currentTime = 1_000;
+	const expiryFixture = await createIntentFixture({
+		ceiling: 200,
+		defaultActualCost: 40,
+		expiresAtMs: 500_000,
+		now: () => currentTime,
+	});
+	try {
+		const opId = "op-expired-before-invoke";
+		let authChecks = 0;
+		const slowAuthority = {
+			async recheck(
+				execution: Parameters<typeof expiryFixture.authority.recheck>[0],
+			) {
+				authChecks++;
+				const result = await expiryFixture.authority.recheck(execution);
+				if (authChecks === 2) {
+					// Worker A is between admitIntent() and verifyDispatchActive()!
+					// Advance clock past lease expiry and let reconciler settle not_committed.
+					currentTime = 20_000;
+					const rec = await expiryFixture.broker.reconcile({
+						scope: expiryFixture.scope,
+						operationId: opId,
+						workerId: "reconciler-expired",
+					});
+					expect(rec.status).toBe("settled_not_committed");
+					// Restore clock so preInvokeAuth itself succeeds, proving verifyDispatchActive()
+					// blocks adapter.invoke() even if authority appears valid.
+					currentTime = 5_000;
+				}
+				return result;
+			},
+		};
+		const racedBroker = createIntentBroker({
+			store: expiryFixture.store,
+			identity: slowAuthority,
+			lookup: expiryFixture.destination.createLookup("authoritative"),
+			proofVerifier: expiryFixture.proofVerifier,
+			tracing: { enabled: false },
+			now: () => currentTime,
+		});
+
+		const req = expiryFixture.createRequest({
+			operationId: opId,
+			maximumCost: 100,
+			expiresAt: 10_000,
+		});
+		const adapter = expiryFixture.destination.createAdapter({ actualCost: 40 });
+		const dispatchResult = await racedBroker.dispatch({
+			...req,
+			adapter,
+		});
+
+		expect(dispatchResult.status).toBe("already_settled");
+		expect(dispatchResult.invoked).toBe(false);
+		expect(dispatchResult.reason).toBe("settled_not_committed");
+		expect(expiryFixture.destination.snapshot().invocationAttempts).toBe(0);
+		expect(expiryFixture.destination.totalSubmissions()).toBe(0);
+
+		// Part 3: Even if a late request bypasses the broker and hits destination directly,
+		// sealedAbsent prevents an external commit after NotCommittedProof was issued.
+		const lateDirectOutcome = await adapter.invoke({
+			scope: expiryFixture.scope,
+			scopeKey: scopeKeyFor(expiryFixture.scope),
+			grantRevision: req.execution.grantRevision,
+			mandateRevision: req.mandateRevision,
+			policyRevision: req.policyRevision,
+			operationId: opId,
+			attemptId: "late-direct",
+			operation: req.operation,
+			destination: req.destination,
+			requestDigest: req.requestDigest,
+			maximumCost: req.maximumCost,
+			signal: new AbortController().signal,
+		});
+		expect(lateDirectOutcome.status).toBe("ambiguous");
+		expect(lateDirectOutcome.reason).toBe("sealed_absent");
+		expect(expiryFixture.destination.totalSubmissions()).toBe(0);
+		await expiryFixture.store.verifyCoherence();
+	} finally {
+		expiryFixture.cleanup();
+	}
+});
+
+test("PA-15/16: coherence checks detect frozen/invalid_reports/reservation tampering, exportNdjson enforces coherence, and non-object JSON/runtime outcomes fail closed", async () => {
+	// Part 1: Tampering frozen, invalid_reports, and reservation state fails closed on verifyCoherence() & exportNdjson().
+	const fixture = await createIntentFixture({ ceiling: 200 });
+	try {
+		const opId = "op-tamper-freeze";
+		const res = await fixture.broker.dispatch({
+			...fixture.createRequest({ operationId: opId, maximumCost: 80 }),
+			adapter: fixture.destination.createAdapter({
+				faultMode: "invalid_usage_direct",
+			}),
+		});
+		expect(res.status).toBe("unknown_hold");
+		expect(res.reason).toBe("invalid_usage");
+		expect(await fixture.budgetSnapshot()).toMatchObject({
+			frozen: true,
+			invalidReports: 1,
+		});
+		fixture.store.close();
+
+		const dbPath = join(fixture.dir, INTENT_DB_FILENAME);
+
+		// Tamper #1: flip frozen back to 0 without unfreeze -> corrupted_log on verifyCoherence & exportNdjson.
+		{
+			const rawDb = new Database(dbPath);
+			rawDb.run("UPDATE budget_accounts SET frozen = 0");
+			rawDb.close();
+			const check = reopenIntentFixture(fixture.dir, {
+				tracing: { enabled: false },
+			});
+			try {
+				await expect(check.store.verifyCoherence()).rejects.toThrow(
+					IntentStoreError,
+				);
+				await expect(check.store.exportNdjson()).rejects.toThrow(
+					IntentStoreError,
+				);
+			} finally {
+				check.cleanup();
+			}
+			const restoreDb = new Database(dbPath);
+			restoreDb.run("UPDATE budget_accounts SET frozen = 1");
+			restoreDb.close();
+		}
+
+		// Tamper #2: zero out invalid_reports -> corrupted_log.
+		{
+			const rawDb = new Database(dbPath);
+			rawDb.run("UPDATE budget_accounts SET invalid_reports = 0");
+			rawDb.close();
+			const check = reopenIntentFixture(fixture.dir, {
+				tracing: { enabled: false },
+			});
+			try {
+				await expect(check.store.verifyCoherence()).rejects.toThrow(
+					IntentStoreError,
+				);
+			} finally {
+				check.cleanup();
+			}
+			const restoreDb = new Database(dbPath);
+			restoreDb.run("UPDATE budget_accounts SET invalid_reports = 1");
+			restoreDb.close();
+		}
+
+		// Tamper #3: downgrade reservation state from 'invalid' to 'unknown_hold' -> corrupted_log.
+		{
+			const rawDb = new Database(dbPath);
+			rawDb.run("UPDATE budget_reservations SET state = 'unknown_hold'");
+			rawDb.close();
+			const check = reopenIntentFixture(fixture.dir, {
+				tracing: { enabled: false },
+			});
+			try {
+				await expect(check.store.verifyCoherence()).rejects.toThrow(
+					IntentStoreError,
+				);
+			} finally {
+				check.cleanup();
+			}
+			const restoreDb = new Database(dbPath);
+			restoreDb.run("UPDATE budget_reservations SET state = 'invalid'");
+			restoreDb.close();
+		}
+
+		// Tamper #4: non-object JSON ('null') in intent_events classifies as corrupted_log (not storage_unavailable).
+		{
+			const rawDb = new Database(dbPath);
+			rawDb.run("DROP TRIGGER intent_events_no_update");
+			rawDb.run("UPDATE intent_events SET scope_json = 'null' WHERE seq = 1");
+			rawDb.close();
+			const check = reopenIntentFixture(fixture.dir, {
+				tracing: { enabled: false },
+			});
+			try {
+				let caught: unknown = null;
+				try {
+					await check.store.replay();
+				} catch (error) {
+					caught = error;
+				}
+				expect(caught).toBeInstanceOf(IntentStoreError);
+				expect((caught as IntentStoreError).code).toBe("corrupted_log");
+			} finally {
+				check.cleanup();
+			}
+		}
+	} finally {
+		fixture.cleanup();
+	}
+
+	// Part 2: Malformed runtime adapter outcomes and lookup results fail closed to unknown_hold without TypeError or freeze.
+	const runtimeFixture = await createIntentFixture({ ceiling: 300 });
+	try {
+		for (const [index, badOutcome] of [
+			null,
+			undefined,
+			"bad-string",
+			{ status: "unrecognized_status" },
+		].entries()) {
+			const res = await runtimeFixture.broker.dispatch({
+				...runtimeFixture.createRequest({
+					operationId: `op-bad-outcome-${index}`,
+					maximumCost: 20,
+				}),
+				adapter: {
+					async invoke() {
+						return badOutcome as unknown as AdapterOutcome;
+					},
+				},
+			});
+			expect(res.status).toBe("unknown_hold");
+			expect(res.reason).toBe("adapter_ambiguous");
+			expect(res.holdRetained).toBe(true);
+		}
+		expect(await runtimeFixture.budgetSnapshot()).toMatchObject({
+			frozen: false,
+			invalidReports: 0,
+			held: 80,
+		});
+
+		for (const [index, badLookup] of [
+			undefined,
+			"bad-lookup",
+			{ status: "unrecognized_lookup_status" },
+		].entries()) {
+			const broker = createIntentBroker({
+				store: runtimeFixture.store,
+				identity: runtimeFixture.authority,
+				lookup: {
+					async lookup() {
+						return badLookup as unknown as AuthoritativeLookupResult;
+					},
+				},
+				proofVerifier: runtimeFixture.proofVerifier,
+				tracing: { enabled: false },
+			});
+			const rec = await broker.reconcile({
+				scope: runtimeFixture.scope,
+				operationId: `op-bad-outcome-${index}`,
+				workerId: `reconciler-bad-${index}`,
+			});
+			expect(rec.status).toBe("unknown_hold");
+			expect(rec.reason).toBe("lookup_unknown");
+			expect(rec.holdRetained).toBe(true);
+		}
+		expect(await runtimeFixture.budgetSnapshot()).toMatchObject({
+			frozen: false,
+			invalidReports: 0,
+			held: 80,
+		});
+		await runtimeFixture.store.verifyCoherence();
+	} finally {
+		runtimeFixture.cleanup();
 	}
 });

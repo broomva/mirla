@@ -23,8 +23,12 @@ export interface RevisionBinding {
 	readonly policyRevision: string;
 }
 
+export type ProofOutcome = "completed" | "failed";
+
 export interface OperationProof extends RevisionBinding {
 	readonly authoritative: true;
+	readonly outcome: ProofOutcome;
+	readonly actualCost: number;
 	readonly operationId: string;
 	readonly destination: string;
 	readonly scopeKey: string;
@@ -343,6 +347,40 @@ export type SettleOperationResult =
 			readonly state: ReplayedOperationState;
 	  };
 
+export interface VerifyDispatchActiveInput {
+	readonly scope: OperationScope;
+	readonly operationId: string;
+	readonly attemptId: string;
+	readonly reservationId: string;
+}
+
+export type VerifyDispatchActiveResult =
+	| { readonly active: true }
+	| {
+			readonly active: false;
+			readonly reason: "already_settled" | "lease_expired" | "not_active";
+			readonly state: ReplayedOperationState | null;
+	  };
+
+export type ClaimReconciliationResult =
+	| { readonly kind: "not_found" }
+	| {
+			readonly kind: "already_settled";
+			readonly state: ReplayedOperationState;
+	  }
+	| {
+			readonly kind: "no_dispatch";
+			readonly state: ReplayedOperationState;
+	  }
+	| {
+			readonly kind: "in_flight";
+			readonly state: ReplayedOperationState;
+	  }
+	| {
+			readonly kind: "ready";
+			readonly state: ReplayedOperationState;
+	  };
+
 export interface IntentStore {
 	configureBudget(input: ConfigureBudgetInput): Promise<BudgetSnapshot>;
 	budgetSnapshot(
@@ -357,6 +395,18 @@ export interface IntentStore {
 		operationId: string,
 	): Promise<ReplayedOperationState | null>;
 	admitIntent(input: AdmitIntentInput): Promise<AdmitIntentResult>;
+	verifyDispatchActive(
+		input: VerifyDispatchActiveInput,
+	): Promise<VerifyDispatchActiveResult>;
+	claimReconciliation(
+		scope: OperationScope,
+		operationId: string,
+	): Promise<ClaimReconciliationResult>;
+	releaseDispatchLease(input: {
+		readonly scope: OperationScope;
+		readonly operationId: string;
+		readonly attemptId: string;
+	}): Promise<void>;
 	abortBeforeInvoke(
 		input: AbortBeforeInvokeInput,
 	): Promise<ReplayedOperationState>;
@@ -495,6 +545,7 @@ export interface ReconcileResult {
 	readonly status:
 		| "not_found"
 		| "already_settled"
+		| "in_flight"
 		| "settled_completed"
 		| "settled_not_committed"
 		| "settled_failed"

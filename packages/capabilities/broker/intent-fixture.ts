@@ -38,6 +38,7 @@ import {
 	type OperationProof,
 	type OperationScope,
 	operationKeyFor,
+	type ProofOutcome,
 	type ProofVerifier,
 	type RevisionBinding,
 	scopeKeyFor,
@@ -53,6 +54,10 @@ export type IntentFaultMode =
 	| "fake_acceptance_direct"
 	| "forged_proof_direct"
 	| "mismatched_revision_proof_direct"
+	| "outcome_mismatch_proof_direct"
+	| "cost_mismatch_proof_direct"
+	| "unproved_failure_direct"
+	| "forged_invalid_usage_direct"
 	| "storage_failure_before_intent"
 	| "storage_failure_before_result"
 	| "revoke_before_invoke"
@@ -66,7 +71,12 @@ export type SyntheticLookupMode =
 	| "unknown"
 	| "forged_proof"
 	| "mismatched_revision_proof"
+	| "outcome_mismatch_proof"
+	| "cost_mismatch_proof"
 	| "invalid_usage"
+	| "forged_invalid_usage"
+	| "not_committed_nonzero_cost"
+	| "forged_not_committed_nonzero_cost"
 	| "error";
 
 interface FixtureMeta {
@@ -220,6 +230,8 @@ function mutateJsonState<T, R>(
 function signCommittedProof(
 	secret: string,
 	input: RevisionBinding & {
+		readonly outcome: ProofOutcome;
+		readonly actualCost: number;
 		readonly operationId: string;
 		readonly destination: string;
 		readonly scopeKey: string;
@@ -231,6 +243,8 @@ function signCommittedProof(
 		.update(
 			JSON.stringify([
 				"committed",
+				input.outcome,
+				input.actualCost,
 				input.scopeKey,
 				input.grantRevision,
 				input.mandateRevision,
@@ -244,6 +258,8 @@ function signCommittedProof(
 		.digest("hex");
 	return Object.freeze({
 		authoritative: true,
+		outcome: input.outcome,
+		actualCost: input.actualCost,
 		grantRevision: input.grantRevision,
 		mandateRevision: input.mandateRevision,
 		policyRevision: input.policyRevision,
@@ -486,6 +502,8 @@ function openFixtureComponents(
 	const proofVerifier: ProofVerifier = {
 		verifyCommitted(proof, intent, scopeKey, operationId) {
 			const expected = signCommittedProof(meta.proofSecret, {
+				outcome: proof.outcome,
+				actualCost: proof.actualCost,
 				grantRevision: intent.grantRevision,
 				mandateRevision: intent.mandateRevision,
 				policyRevision: intent.policyRevision,
@@ -551,6 +569,20 @@ function openFixtureComponents(
 						crash("before_commit");
 					}
 
+					if (faultMode === "unproved_failure_direct") {
+						mutateJsonState<DestinationStateFile, void>(
+							destPath,
+							destLock,
+							(state) => {
+								state.invocationAttempts++;
+							},
+						);
+						return {
+							status: "failed",
+							reason: "unproved_provider_503",
+						};
+					}
+
 					if (
 						faultMode === "fake_acceptance_direct" ||
 						faultMode === "crash_after_fake_acceptance"
@@ -575,9 +607,14 @@ function openFixtureComponents(
 
 					const committed = mutateJsonState<
 						DestinationStateFile,
-						DestinationCommittedRecord
+						DestinationCommittedRecord | null
 					>(destPath, destLock, (state) => {
 						state.invocationAttempts++;
+						// Enforce sealed absence: once destination issued an authoritative
+						// NotCommittedProof, a late dispatch cannot commit externally.
+						if (state.sealedAbsent[key]) {
+							return null;
+						}
 						const existing = state.committed[key];
 						if (existing) {
 							existing.commitCount++;
@@ -601,11 +638,20 @@ function openFixtureComponents(
 						return record;
 					});
 
+					if (!committed) {
+						return {
+							status: "ambiguous",
+							reason: "sealed_absent",
+						};
+					}
+
 					if (faultMode === "crash_after_commit") {
 						crash("after_commit");
 					}
 
 					const proof = signCommittedProof(meta.proofSecret, {
+						outcome: "completed",
+						actualCost: committed.actualCost,
 						grantRevision: context.grantRevision,
 						mandateRevision: context.mandateRevision,
 						policyRevision: context.policyRevision,
@@ -628,8 +674,42 @@ function openFixtureComponents(
 						};
 					}
 
+					if (faultMode === "forged_invalid_usage_direct") {
+						return {
+							status: "completed",
+							externalReceiptId: committed.externalReceiptId,
+							actualCost: context.maximumCost + 50,
+							proof: {
+								...proof,
+								actualCost: context.maximumCost + 50,
+								proofDigest: "forged-invalid-usage-digest",
+							},
+						};
+					}
+
+					if (faultMode === "outcome_mismatch_proof_direct") {
+						return {
+							status: "failed",
+							externalReceiptId: committed.externalReceiptId,
+							actualCost: committed.actualCost,
+							proof,
+							reason: "spoofed_failure_with_completed_proof",
+						};
+					}
+
+					if (faultMode === "cost_mismatch_proof_direct") {
+						return {
+							status: "completed",
+							externalReceiptId: committed.externalReceiptId,
+							actualCost: 0,
+							proof,
+						};
+					}
+
 					if (faultMode === "mismatched_revision_proof_direct") {
 						const wrongProof = signCommittedProof(meta.proofSecret, {
+							outcome: "completed",
+							actualCost: committed.actualCost,
 							grantRevision: context.grantRevision,
 							mandateRevision: `${context.mandateRevision}-stale`,
 							policyRevision: context.policyRevision,
@@ -648,11 +728,24 @@ function openFixtureComponents(
 					}
 
 					if (faultMode === "invalid_usage_direct") {
+						const invalidCost = context.maximumCost + 50;
+						const invalidCostProof = signCommittedProof(meta.proofSecret, {
+							outcome: "completed",
+							actualCost: invalidCost,
+							grantRevision: context.grantRevision,
+							mandateRevision: context.mandateRevision,
+							policyRevision: context.policyRevision,
+							operationId: context.operationId,
+							destination: context.destination,
+							scopeKey: context.scopeKey,
+							requestDigest: context.requestDigest,
+							externalReceiptId: committed.externalReceiptId,
+						});
 						return {
 							status: "completed",
 							externalReceiptId: committed.externalReceiptId,
-							actualCost: context.maximumCost + 50,
-							proof,
+							actualCost: invalidCost,
+							proof: invalidCostProof,
 						};
 					}
 
@@ -678,7 +771,11 @@ function openFixtureComponents(
 					>(destPath, destLock, (state) => {
 						state.lookupCalls++;
 						const existing = state.committed[key] ?? null;
-						if (!existing && mode === "authoritative") {
+						if (
+							!existing &&
+							(mode === "authoritative" ||
+								mode === "not_committed_nonzero_cost")
+						) {
 							state.sealedAbsent[key] = true;
 						}
 						return existing;
@@ -712,6 +809,20 @@ function openFixtureComponents(
 								proof: { ...proof, proofDigest: "forged-absent-digest" },
 							};
 						}
+						if (mode === "not_committed_nonzero_cost") {
+							return {
+								status: "not_committed",
+								actualCost: 10 as unknown as 0,
+								proof,
+							};
+						}
+						if (mode === "forged_not_committed_nonzero_cost") {
+							return {
+								status: "not_committed",
+								actualCost: 10 as unknown as 0,
+								proof: { ...proof, proofDigest: "forged-absent-nonzero" },
+							};
+						}
 						if (mode === "mismatched_revision_proof") {
 							return {
 								status: "not_committed",
@@ -734,6 +845,8 @@ function openFixtureComponents(
 					}
 
 					const proof = signCommittedProof(meta.proofSecret, {
+						outcome: "completed",
+						actualCost: snapshot.actualCost,
 						grantRevision: snapshot.grantRevision,
 						mandateRevision: snapshot.mandateRevision,
 						policyRevision: snapshot.policyRevision,
@@ -751,11 +864,39 @@ function openFixtureComponents(
 							proof: { ...proof, proofDigest: "forged-committed-digest" },
 						};
 					}
+					if (mode === "forged_invalid_usage") {
+						return {
+							status: "committed",
+							actualCost: -5,
+							proof: {
+								...proof,
+								actualCost: -5,
+								proofDigest: "forged-invalid-usage-digest",
+							},
+						};
+					}
+					if (mode === "outcome_mismatch_proof") {
+						return {
+							status: "failed",
+							actualCost: snapshot.actualCost,
+							proof,
+							reason: "spoofed_failure_with_completed_proof",
+						};
+					}
+					if (mode === "cost_mismatch_proof") {
+						return {
+							status: "committed",
+							actualCost: 0,
+							proof,
+						};
+					}
 					if (mode === "mismatched_revision_proof") {
 						return {
 							status: "committed",
 							actualCost: snapshot.actualCost,
 							proof: signCommittedProof(meta.proofSecret, {
+								outcome: "completed",
+								actualCost: snapshot.actualCost,
 								grantRevision: `${snapshot.grantRevision}-other`,
 								mandateRevision: snapshot.mandateRevision,
 								policyRevision: snapshot.policyRevision,
@@ -768,17 +909,42 @@ function openFixtureComponents(
 						};
 					}
 					if (mode === "invalid_usage") {
+						const invalidCost = -5;
+						const invalidProof = signCommittedProof(meta.proofSecret, {
+							outcome: "completed",
+							actualCost: invalidCost,
+							grantRevision: snapshot.grantRevision,
+							mandateRevision: snapshot.mandateRevision,
+							policyRevision: snapshot.policyRevision,
+							operationId: input.operationId,
+							destination: input.destination,
+							scopeKey: input.scopeKey,
+							requestDigest: input.requestDigest,
+							externalReceiptId: snapshot.externalReceiptId,
+						});
 						return {
 							status: "committed",
-							actualCost: -5,
-							proof,
+							actualCost: invalidCost,
+							proof: invalidProof,
 						};
 					}
 					if (mode === "confirmed_failed") {
+						const failedProof = signCommittedProof(meta.proofSecret, {
+							outcome: "failed",
+							actualCost: snapshot.actualCost,
+							grantRevision: snapshot.grantRevision,
+							mandateRevision: snapshot.mandateRevision,
+							policyRevision: snapshot.policyRevision,
+							operationId: input.operationId,
+							destination: input.destination,
+							scopeKey: input.scopeKey,
+							requestDigest: input.requestDigest,
+							externalReceiptId: snapshot.externalReceiptId,
+						});
 						return {
 							status: "failed",
 							actualCost: snapshot.actualCost,
-							proof,
+							proof: failedProof,
 							reason: "destination_confirmed_failure",
 						};
 					}
