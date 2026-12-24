@@ -108,3 +108,9 @@ Use trusted, nonblocking local callbacks only. A timer cannot preempt synchronou
 Call `project` before any recording. Discard a null result. A recognized route contributes only the template, never its parameter values, query or fragment. A valid referrer contributes its origin, which still identifies a site. The event may also contain a validated UTC timestamp. Omit unrecognized fields and never fall back to the raw input. Omit `pixels` or set it to an empty array. Undeclared fields such as `pixelUrl` and `scripts` fail validation even when disabled or empty. Endpoints and target URLs must be first-party. Decoded path segments cannot contain control characters or end in a recognized image extension, even before another segment.
 
 Run `bun run check:fast packages/observability/web-telemetry.test.ts` to replay synthetic handles, invites, forwarding tokens and malformed URLs, inspect serialized output and verify zero network calls. This module installs no browser instrumentation or transport. Browser integration and collection remain pending.
+
+## Private owner audits
+
+Use [readOwnerAudit](owner-audit.ts) with the current reader, owner scope and a half-open time range. The reader must retain access at inspection time. Use a trusted local trace directory and a scoped decision adapter. Treat the resulting summary and JSON as private. Use `exportOwnerAuditJson` for deterministic serialization and `verifyOwnerAuditExport` to compare with reopened records. A digest alone cannot verify the claims.
+
+Keep solo and team results separate. Inspect missing intervals, deleted sources, unsettled costs and discrepancies before interpreting quiet periods. An accepted operation needs matching destination evidence. A receipt cannot establish human attention. The [synthetic tests](owner-audit.test.ts) exercise the read-only interface with disposable PostgreSQL and fixture decision records. They leave live collection and product integration pending.
