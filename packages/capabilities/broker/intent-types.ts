@@ -17,8 +17,13 @@ export interface OperationScope {
 	readonly sourceId: string;
 }
 
-export interface OperationProof {
+export interface RevisionBinding {
 	readonly grantRevision: string;
+	readonly mandateRevision: string;
+	readonly policyRevision: string;
+}
+
+export interface OperationProof extends RevisionBinding {
 	readonly authoritative: true;
 	readonly operationId: string;
 	readonly destination: string;
@@ -28,8 +33,7 @@ export interface OperationProof {
 	readonly proofDigest: string;
 }
 
-export interface NotCommittedProof {
-	readonly grantRevision: string;
+export interface NotCommittedProof extends RevisionBinding {
 	readonly authoritative: true;
 	readonly sealedAbsent: true;
 	readonly operationId: string;
@@ -39,13 +43,13 @@ export interface NotCommittedProof {
 }
 
 export interface ProofVerifier {
-	verifyCommitted?(
+	verifyCommitted(
 		proof: OperationProof,
 		intent: IntentRecordedEvent,
 		scopeKey: string,
 		operationId: string,
 	): boolean;
-	verifyNotCommitted?(
+	verifyNotCommitted(
 		proof: NotCommittedProof,
 		intent: IntentRecordedEvent,
 		scopeKey: string,
@@ -53,12 +57,11 @@ export interface ProofVerifier {
 	): boolean;
 }
 
-export interface IntentRecordedEvent {
+export interface IntentRecordedEvent extends RevisionBinding {
 	readonly kind: "intent";
 	readonly attemptId: string;
 	readonly workerId: string;
 	readonly executionId: string;
-	readonly grantRevision: string;
 	readonly agentRevision: string | null;
 	readonly operation: IntentOperation;
 	readonly destination: string;
@@ -68,11 +71,10 @@ export interface IntentRecordedEvent {
 	readonly reservationId: string;
 }
 
-export interface DeniedBeforeDispatchEvent {
+export interface DeniedBeforeDispatchEvent extends RevisionBinding {
 	readonly kind: "denied_before_dispatch";
 	readonly workerId: string;
 	readonly executionId: string;
-	readonly grantRevision: string;
 	readonly agentRevision: string | null;
 	readonly operation: IntentOperation;
 	readonly destination: string;
@@ -162,7 +164,7 @@ export type ReplayedOperationStatus =
 	| "settled_not_committed"
 	| "settled_failed";
 
-export interface ReplayedOperationState {
+export interface ReplayedOperationState extends RevisionBinding {
 	readonly status: ReplayedOperationStatus;
 	readonly scope: OperationScope;
 	readonly scopeKey: string;
@@ -176,7 +178,6 @@ export interface ReplayedOperationState {
 	readonly attemptId: string | null;
 	readonly workerId: string;
 	readonly executionId: string;
-	readonly grantRevision: string;
 	readonly agentRevision: string | null;
 	readonly intent: IntentRecordedEvent | null;
 	readonly dispatched: boolean;
@@ -221,69 +222,152 @@ export class IntentStoreError extends Error {
 	}
 }
 
-export interface BudgetReservation {
+export interface BudgetEntry {
 	readonly reservationId: string;
-	readonly operationId: string;
 	readonly scopeKey: string;
+	readonly operationId: string;
 	readonly maximumCost: number;
+	readonly state:
+		| "reserved"
+		| "unknown_hold"
+		| "settled"
+		| "released"
+		| "invalid";
+	readonly actualCost: number | null;
+	readonly releasedCost: number;
+	readonly externalReceiptId: string | null;
+	readonly reason: string | null;
 }
 
-export type BudgetReserveResult =
+export interface BudgetSnapshot {
+	readonly personId: string;
+	readonly workspaceId: string;
+	readonly ceiling: number;
+	readonly spent: number;
+	readonly held: number;
+	readonly released: number;
+	readonly available: number;
+	readonly frozen: boolean;
+	readonly invalidReports: number;
+	readonly entries: Readonly<Record<string, BudgetEntry>>;
+}
+
+export interface ConfigureBudgetInput {
+	readonly personId: string;
+	readonly workspaceId: string;
+	readonly ceiling: number;
+	readonly unfreeze?: boolean;
+}
+
+export interface AdmitIntentInput extends RevisionBinding {
+	readonly scope: OperationScope;
+	readonly operationId: string;
+	readonly attemptId: string;
+	readonly workerId: string;
+	readonly executionId: string;
+	readonly agentRevision: string | null;
+	readonly operation: IntentOperation;
+	readonly destination: string;
+	readonly requestDigest: string;
+	readonly maximumCost: number;
+	readonly expiresAt: number;
+}
+
+export type AdmitIntentResult =
 	| {
-			readonly ok: true;
-			readonly reservation: BudgetReservation;
+			readonly kind: "admitted";
+			readonly envelope: IntentRecordEnvelope;
+			readonly reservationId: string;
+			readonly state: ReplayedOperationState;
 	  }
 	| {
-			readonly ok: false;
+			readonly kind: "existing";
+			readonly conflict: boolean;
+			readonly existing: ReplayedOperationState;
+	  }
+	| {
+			readonly kind: "cross_scope_conflict";
+	  }
+	| {
+			readonly kind: "budget_denied";
 			readonly reason:
 				| "insufficient_budget"
 				| "frozen"
 				| "invalid_amount"
-				| "denied";
+				| "account_missing";
 	  };
 
-export interface BudgetController {
-	reserve(input: {
-		readonly scope: OperationScope;
-		readonly scopeKey: string;
-		readonly execution: Execution;
-		readonly operationId: string;
-		readonly maximumCost: number;
-	}): Promise<BudgetReserveResult>;
-	release(input: {
-		readonly scope: OperationScope;
-		readonly scopeKey: string;
-		readonly operationId: string;
-		readonly reservationId: string;
-		readonly reason: string;
-	}): Promise<void>;
-	settle(input: {
-		readonly scope: OperationScope;
-		readonly scopeKey: string;
-		readonly operationId: string;
-		readonly reservationId: string;
-		readonly actualCost: number;
-		readonly externalReceiptId: string | null;
-	}): Promise<void>;
-	retainUnknown(input: {
-		readonly scope: OperationScope;
-		readonly scopeKey: string;
-		readonly operationId: string;
-		readonly reservationId: string;
-		readonly reason: string;
-	}): Promise<void>;
-	flagInvalidUsage(input: {
-		readonly scope: OperationScope;
-		readonly scopeKey: string;
-		readonly operationId: string;
-		readonly reservationId: string;
-		readonly reportedCost: unknown;
-		readonly reason: string;
-	}): Promise<void>;
+export interface AbortBeforeInvokeInput {
+	readonly scope: OperationScope;
+	readonly operationId: string;
+	readonly attemptId: string;
+	readonly workerId: string;
+	readonly reservationId: string;
+	readonly reason: AbortedBeforeInvokeEvent["reason"];
 }
 
-export interface AdapterInvokeContext {
-	readonly grantRevision: string;
+export interface RecordUnknownHoldInput {
+	readonly scope: OperationScope;
+	readonly operationId: string;
+	readonly attemptId: string;
+	readonly workerId: string;
+	readonly reservationId: string;
+	readonly source: "dispatch" | "lookup";
+	readonly reason: UnknownHoldEvent["reason"];
+	readonly reportedCost?: number | null;
+	readonly freezeAccount?: boolean;
+}
+
+export interface SettleOperationInput {
+	readonly scope: OperationScope;
+	readonly operationId: string;
+	readonly attemptId: string;
+	readonly workerId: string;
+	readonly reservationId: string;
+	readonly resolution: SettledEvent["resolution"];
+	readonly source: "dispatch" | "lookup";
+	readonly externalReceiptId: string | null;
+	readonly proofDigest: string;
+	readonly actualCost: number;
+	readonly reason: string | null;
+}
+
+export type SettleOperationResult =
+	| {
+			readonly kind: "settled";
+			readonly envelope: IntentRecordEnvelope;
+			readonly state: ReplayedOperationState;
+	  }
+	| {
+			readonly kind: "already_settled";
+			readonly state: ReplayedOperationState;
+	  };
+
+export interface IntentStore {
+	configureBudget(input: ConfigureBudgetInput): Promise<BudgetSnapshot>;
+	budgetSnapshot(
+		personId: string,
+		workspaceId: string,
+	): Promise<BudgetSnapshot | null>;
+	replay(): Promise<ReplaySummary>;
+	verifyCoherence(): Promise<ReplaySummary>;
+	exportNdjson(): Promise<string>;
+	get(
+		scope: OperationScope,
+		operationId: string,
+	): Promise<ReplayedOperationState | null>;
+	admitIntent(input: AdmitIntentInput): Promise<AdmitIntentResult>;
+	abortBeforeInvoke(
+		input: AbortBeforeInvokeInput,
+	): Promise<ReplayedOperationState>;
+	recordUnknownHold(
+		input: RecordUnknownHoldInput,
+	): Promise<ReplayedOperationState>;
+	settleOperation(input: SettleOperationInput): Promise<SettleOperationResult>;
+	close(): void;
+}
+
+export interface AdapterInvokeContext extends RevisionBinding {
 	readonly scope: OperationScope;
 	readonly scopeKey: string;
 	readonly operationId: string;
@@ -331,16 +415,17 @@ export type AuthoritativeLookupResult =
 	| null;
 
 export interface AuthoritativeLookup {
-	lookup(input: {
-		readonly grantRevision: string;
-		readonly scope: OperationScope;
-		readonly scopeKey: string;
-		readonly operationId: string;
-		readonly operation: IntentOperation;
-		readonly destination: string;
-		readonly requestDigest: string;
-		readonly signal: AbortSignal;
-	}): Promise<AuthoritativeLookupResult>;
+	lookup(
+		input: RevisionBinding & {
+			readonly scope: OperationScope;
+			readonly scopeKey: string;
+			readonly operationId: string;
+			readonly operation: IntentOperation;
+			readonly destination: string;
+			readonly requestDigest: string;
+			readonly signal: AbortSignal;
+		},
+	): Promise<AuthoritativeLookupResult>;
 }
 
 export interface IntentTraceEvent {
@@ -363,42 +448,13 @@ export interface IntentTracingOptions {
 	readonly emit?: (event: Readonly<IntentTraceEvent>) => void;
 }
 
-export interface ClaimIntentInput {
-	readonly scope: OperationScope;
-	readonly operationId: string;
-	readonly event: IntentRecordedEvent;
-}
-
-export type ClaimIntentResult =
-	| {
-			readonly claimed: true;
-			readonly envelope: IntentRecordEnvelope;
-	  }
-	| {
-			readonly claimed: false;
-			readonly conflict: boolean;
-			readonly existing: ReplayedOperationState;
-	  };
-
-export interface IntentStore {
-	replay(): Promise<ReplaySummary>;
-	get(
-		scope: OperationScope,
-		operationId: string,
-	): Promise<ReplayedOperationState | null>;
-	claimIntent(input: ClaimIntentInput): Promise<ClaimIntentResult>;
-	append(input: {
-		readonly scope: OperationScope;
-		readonly operationId: string;
-		readonly event: Exclude<IntentEvent, IntentRecordedEvent>;
-	}): Promise<IntentRecordEnvelope>;
-}
-
 export interface DispatchInput {
 	readonly execution: Execution;
 	readonly scope: OperationScope;
 	readonly operationId: string;
 	readonly workerId: string;
+	readonly mandateRevision: string;
+	readonly policyRevision: string;
 	readonly operation: IntentOperation;
 	readonly destination: string;
 	readonly requestDigest: string;
@@ -457,7 +513,6 @@ export interface ReconcileResult {
 export interface IntentBrokerOptions {
 	readonly store: IntentStore;
 	readonly identity: AuthorityChecker;
-	readonly budget: BudgetController;
 	readonly lookup: AuthoritativeLookup;
 	readonly proofVerifier?: ProofVerifier;
 	readonly tracing?: IntentTracingOptions;
@@ -477,6 +532,10 @@ export interface IntentBroker {
 		operationId: string,
 	): Promise<ReplayedOperationState | null>;
 	replay(): Promise<ReplaySummary>;
+	budgetSnapshot(
+		personId: string,
+		workspaceId: string,
+	): Promise<BudgetSnapshot | null>;
 }
 
 export function isNonEmptyString(value: unknown): value is string {
@@ -536,6 +595,19 @@ export function scopeKeyFor(scope: OperationScope): string {
 			]),
 		)
 		.digest("hex");
+}
+
+export function accountKeyFor(personId: string, workspaceId: string): string {
+	return JSON.stringify([personId, workspaceId]);
+}
+
+// Identity survives changes to executor, source and mandate within an owner
+// workspace. The narrower scopeKey still gates visibility and later events.
+export function durableKeyFor(
+	scope: OperationScope,
+	operationId: string,
+): string {
+	return JSON.stringify([scope.personId, scope.workspaceId, operationId]);
 }
 
 export function operationKeyFor(scopeKey: string, operationId: string): string {

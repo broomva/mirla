@@ -7,3 +7,5 @@ Pair [broker tests](broker/index.test.ts) with [identity integration](broker/ide
 From the [repository root](../../AGENTS.md) run `bun run check packages/capabilities`.
 
 A43 binds a credential to one source and agent revision. Try the same handle with a substituted agent and check that the adapter call count remains zero. The authorized control should still run.
+
+For PA-15/16 durable intent admission and reconciliation follow [intent broker](broker/intent.ts) and [SQLite intent store](broker/intent-store.ts). Run `bun run check packages/capabilities tests/architecture.test.ts`. Check in [intent tests](broker/intent.test.ts) that process loss before admission commit leaves zero held budget and zero orphaned intent, while post-commit loss reconciles to a single submission and single coherent charge with tracing disabled.

@@ -1,58 +1,93 @@
+import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import {
-	closeSync,
-	existsSync,
-	fsyncSync,
-	mkdirSync,
-	openSync,
-	readFileSync,
-	renameSync,
-	unlinkSync,
-	writeFileSync,
-	writeSync,
-} from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-	type ClaimIntentInput,
-	type ClaimIntentResult,
+	type AbortBeforeInvokeInput,
+	type AdmitIntentInput,
+	type AdmitIntentResult,
+	accountKeyFor,
+	type BudgetEntry,
+	type BudgetSnapshot,
+	type ConfigureBudgetInput,
+	durableKeyFor,
 	type IntentEvent,
 	type IntentRecordEnvelope,
+	type IntentRecordedEvent,
 	type IntentStore,
 	IntentStoreError,
 	isNonEmptyString,
 	type OperationScope,
+	type RecordUnknownHoldInput,
 	type ReplayedOperationState,
 	type ReplaySummary,
+	type SettleOperationInput,
+	type SettleOperationResult,
 	scopeKeyFor,
 	validateScope,
 } from "./intent-types";
 
-export const INTENT_LOG_FILENAME = "intents.ndjson";
-export const INTENT_LOCK_FILENAME = "intents.lock";
+export const INTENT_DB_FILENAME = "intents.sqlite";
 export const INTENT_GENESIS_HASH = "genesis";
 
-export interface FileIntentStoreOptions {
+const LINE_FEED = String.fromCharCode(10);
+
+export type StoreWritePhase =
+	"admit_intent" | "abort_before_invoke" | "unknown_hold" | "settle_operation";
+
+export interface SqliteIntentStoreOptions {
 	readonly dir: string;
-	readonly logFilename?: string;
-	readonly lockFilename?: string;
+	readonly dbFilename?: string;
 	readonly lockTimeoutMs?: number;
 	readonly now?: () => number;
-	readonly onBeforeWrite?: (
-		phase: "claim_intent" | "append",
-		event: IntentEvent,
-		scopeKey: string,
-		operationId: string,
-	) => void | Promise<void>;
-	readonly onAfterWrite?: (
-		phase: "claim_intent" | "append",
+	readonly onBeforeCommit?: (
+		phase: StoreWritePhase,
 		envelope: IntentRecordEnvelope,
-	) => void | Promise<void>;
+	) => void;
+	readonly onAfterCommit?: (
+		phase: StoreWritePhase,
+		envelope: IntentRecordEnvelope,
+	) => void;
 }
 
-interface LockInfo {
-	readonly pid: number;
-	readonly lockId: string;
-	readonly acquiredAt: number;
+interface EventRow {
+	readonly seq: number;
+	readonly version: number;
+	readonly prev_hash: string;
+	readonly record_hash: string;
+	readonly recorded_at: number;
+	readonly durable_key: string;
+	readonly scope_key: string;
+	readonly scope_json: string;
+	readonly operation_id: string;
+	readonly event_kind: string;
+	readonly event_json: string;
+}
+
+interface BudgetAccountRow {
+	readonly account_key: string;
+	readonly person_id: string;
+	readonly workspace_id: string;
+	readonly ceiling: number;
+	readonly spent: number;
+	readonly held: number;
+	readonly released: number;
+	readonly frozen: number;
+	readonly invalid_reports: number;
+}
+
+interface BudgetReservationRow {
+	readonly durable_key: string;
+	readonly account_key: string;
+	readonly reservation_id: string;
+	readonly scope_key: string;
+	readonly operation_id: string;
+	readonly maximum_cost: number;
+	readonly state: BudgetEntry["state"];
+	readonly actual_cost: number | null;
+	readonly released_cost: number;
+	readonly external_receipt_id: string | null;
+	readonly reason: string | null;
 }
 
 function computeRecordHash(
@@ -72,21 +107,6 @@ function computeRecordHash(
 			}),
 		)
 		.digest("hex");
-}
-
-function isProcessAlive(pid: number): boolean {
-	if (!Number.isInteger(pid) || pid <= 0) return false;
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (error) {
-		const code = (error as NodeJS.ErrnoException)?.code;
-		return code === "EPERM";
-	}
-}
-
-function sleep(ms: number): Promise<void> {
-	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function isRecordObject(value: unknown): value is Record<string, unknown> {
@@ -139,23 +159,18 @@ function validateEnvelopeShape(raw: unknown): IntentRecordEnvelope {
 	return raw as unknown as IntentRecordEnvelope;
 }
 
-// Identity survives changes to the executor, source and mandate. The
-// narrower scope still gates access to the stored state and later events.
-function durableKey(scope: OperationScope, operationId: string) {
-	return JSON.stringify([scope.personId, scope.workspaceId, operationId]);
-}
-
 function applyEnvelope(
 	operations: Map<string, ReplayedOperationState>,
 	envelope: IntentRecordEnvelope,
 ): void {
-	const key = durableKey(envelope.scope, envelope.operationId);
+	const key = durableKeyFor(envelope.scope, envelope.operationId);
 	const current = operations.get(key);
-	if (current && current.scopeKey !== envelope.scopeKey)
+	if (current && current.scopeKey !== envelope.scopeKey) {
 		throw new IntentStoreError(
 			"conflict",
 			"Operation belongs to a different mandate",
 		);
+	}
 	const { event } = envelope;
 
 	switch (event.kind) {
@@ -164,6 +179,16 @@ function applyEnvelope(
 				throw new IntentStoreError(
 					"corrupted_log",
 					`Unexpected denied_before_dispatch after ${current.status} for ${envelope.operationId}`,
+				);
+			}
+			if (
+				!isNonEmptyString(event.grantRevision) ||
+				!isNonEmptyString(event.mandateRevision) ||
+				!isNonEmptyString(event.policyRevision)
+			) {
+				throw new IntentStoreError(
+					"corrupted_log",
+					`Missing revision bindings on denied_before_dispatch for ${envelope.operationId}`,
 				);
 			}
 			operations.set(key, {
@@ -181,6 +206,8 @@ function applyEnvelope(
 				workerId: event.workerId,
 				executionId: event.executionId,
 				grantRevision: event.grantRevision,
+				mandateRevision: event.mandateRevision,
+				policyRevision: event.policyRevision,
 				agentRevision: event.agentRevision,
 				intent: null,
 				dispatched: false,
@@ -206,6 +233,20 @@ function applyEnvelope(
 					`Duplicate intent record after ${current.status} for ${envelope.operationId}`,
 				);
 			}
+			if (
+				!isNonEmptyString(event.grantRevision) ||
+				!isNonEmptyString(event.mandateRevision) ||
+				!isNonEmptyString(event.policyRevision) ||
+				!isNonEmptyString(event.reservationId) ||
+				!isNonEmptyString(event.attemptId) ||
+				!Number.isSafeInteger(event.maximumCost) ||
+				event.maximumCost < 0
+			) {
+				throw new IntentStoreError(
+					"corrupted_log",
+					`Invalid intent fields for ${envelope.operationId}`,
+				);
+			}
 			operations.set(key, {
 				status: "intent_recorded",
 				scope: envelope.scope,
@@ -221,6 +262,8 @@ function applyEnvelope(
 				workerId: event.workerId,
 				executionId: event.executionId,
 				grantRevision: event.grantRevision,
+				mandateRevision: event.mandateRevision,
+				policyRevision: event.policyRevision,
 				agentRevision: event.agentRevision,
 				intent: event,
 				dispatched: true,
@@ -242,7 +285,8 @@ function applyEnvelope(
 		case "aborted_before_invoke": {
 			if (
 				current?.status !== "intent_recorded" ||
-				current.attemptId !== event.attemptId
+				current.attemptId !== event.attemptId ||
+				current.reservationId !== event.reservationId
 			) {
 				throw new IntentStoreError(
 					"corrupted_log",
@@ -268,7 +312,8 @@ function applyEnvelope(
 			if (
 				!current ||
 				(current.status !== "intent_recorded" &&
-					current.status !== "unknown_hold")
+					current.status !== "unknown_hold") ||
+				current.reservationId !== event.reservationId
 			) {
 				throw new IntentStoreError(
 					"corrupted_log",
@@ -294,7 +339,8 @@ function applyEnvelope(
 			if (
 				!current ||
 				(current.status !== "intent_recorded" &&
-					current.status !== "unknown_hold")
+					current.status !== "unknown_hold") ||
+				current.reservationId !== event.reservationId
 			) {
 				throw new IntentStoreError(
 					"corrupted_log",
@@ -356,47 +402,15 @@ function applyEnvelope(
 	}
 }
 
-export function replayIntentLog(raw: string): ReplaySummary {
+export function replayIntentEnvelopes(
+	envelopes: readonly IntentRecordEnvelope[],
+): ReplaySummary {
 	const operations = new Map<string, ReplayedOperationState>();
-	if (raw.length === 0) {
-		return {
-			totalRecords: 0,
-			lastSeq: 0,
-			lastHash: INTENT_GENESIS_HASH,
-			operations,
-			pendingReconciliation: [],
-			unknownHolds: [],
-			settled: [],
-		};
-	}
-	if (!raw.endsWith("\n")) {
-		throw new IntentStoreError(
-			"corrupted_log",
-			"Intent log has a truncated trailing record without newline",
-		);
-	}
-	const lines = raw.slice(0, -1).split("\n");
 	let expectedSeq = 1;
 	let expectedPrevHash = INTENT_GENESIS_HASH;
 
-	for (const line of lines) {
-		if (!line.trim()) {
-			throw new IntentStoreError(
-				"corrupted_log",
-				`Unexpected empty line at sequence ${expectedSeq}`,
-			);
-		}
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(line);
-		} catch (error) {
-			throw new IntentStoreError(
-				"corrupted_log",
-				`Invalid JSON at sequence ${expectedSeq}`,
-				error,
-			);
-		}
-		const envelope = validateEnvelopeShape(parsed);
+	for (const raw of envelopes) {
+		const envelope = validateEnvelopeShape(raw);
 		if (envelope.seq !== expectedSeq) {
 			throw new IntentStoreError(
 				"corrupted_log",
@@ -450,19 +464,212 @@ export function replayIntentLog(raw: string): ReplaySummary {
 	};
 }
 
-export function createFileIntentStore(
-	options: FileIntentStoreOptions,
-): IntentStore {
-	const logPath = join(options.dir, options.logFilename ?? INTENT_LOG_FILENAME);
-	const lockPath = join(
-		options.dir,
-		options.lockFilename ?? INTENT_LOCK_FILENAME,
+export function replayIntentLog(raw: string): ReplaySummary {
+	if (raw.length === 0) {
+		return replayIntentEnvelopes([]);
+	}
+	if (!raw.endsWith(LINE_FEED)) {
+		throw new IntentStoreError(
+			"corrupted_log",
+			"Intent log has a truncated trailing record without newline",
+		);
+	}
+	const lines = raw.slice(0, -1).split(LINE_FEED);
+	const envelopes: IntentRecordEnvelope[] = [];
+	for (let index = 0; index < lines.length; index++) {
+		const line = lines[index] ?? "";
+		if (!line.trim()) {
+			throw new IntentStoreError(
+				"corrupted_log",
+				`Unexpected empty line at sequence ${index + 1}`,
+			);
+		}
+		try {
+			envelopes.push(JSON.parse(line) as IntentRecordEnvelope);
+		} catch (error) {
+			throw new IntentStoreError(
+				"corrupted_log",
+				`Invalid JSON at sequence ${index + 1}`,
+				error,
+			);
+		}
+	}
+	return replayIntentEnvelopes(envelopes);
+}
+
+function classifySqliteError(
+	error: unknown,
+	fallbackMessage: string,
+): IntentStoreError {
+	if (error instanceof IntentStoreError) return error;
+	const message = error instanceof Error ? error.message : String(error);
+	const lower = message.toLowerCase();
+	if (
+		lower.includes("not a database") ||
+		lower.includes("malformed") ||
+		lower.includes("corrupt") ||
+		lower.includes("file is encrypted")
+	) {
+		return new IntentStoreError(
+			"corrupted_log",
+			`${fallbackMessage}: ${message}`,
+			error,
+		);
+	}
+	if (lower.includes("busy") || lower.includes("locked")) {
+		return new IntentStoreError(
+			"lock_timeout",
+			`${fallbackMessage}: ${message}`,
+			error,
+		);
+	}
+	return new IntentStoreError(
+		"storage_unavailable",
+		`${fallbackMessage}: ${message}`,
+		error,
 	);
+}
+
+function isSqliteBusyError(error: unknown): boolean {
+	const message = error instanceof Error ? error.message : String(error);
+	const lower = message.toLowerCase();
+	return lower.includes("busy") || lower.includes("locked");
+}
+
+function sleep(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function parseEventRow(row: EventRow): IntentRecordEnvelope {
+	let scope: OperationScope;
+	let event: IntentEvent;
+	try {
+		scope = JSON.parse(row.scope_json) as OperationScope;
+		event = JSON.parse(row.event_json) as IntentEvent;
+	} catch (error) {
+		throw new IntentStoreError(
+			"corrupted_log",
+			`Malformed JSON in intent_events seq ${row.seq}`,
+			error,
+		);
+	}
+	if (row.event_kind !== event.kind) {
+		throw new IntentStoreError(
+			"corrupted_log",
+			`Event kind column mismatch at seq ${row.seq}`,
+		);
+	}
+	if (row.durable_key !== durableKeyFor(scope, row.operation_id)) {
+		throw new IntentStoreError(
+			"corrupted_log",
+			`Durable key column mismatch at seq ${row.seq}`,
+		);
+	}
+	return {
+		version: row.version as 1,
+		seq: row.seq,
+		prevHash: row.prev_hash,
+		recordHash: row.record_hash,
+		recordedAt: row.recorded_at,
+		scopeKey: row.scope_key,
+		scope,
+		operationId: row.operation_id,
+		event,
+	};
+}
+
+function sameAdmissionRequest(
+	existing: ReplayedOperationState,
+	input: AdmitIntentInput,
+): boolean {
+	return (
+		existing.grantRevision === input.grantRevision &&
+		existing.mandateRevision === input.mandateRevision &&
+		existing.policyRevision === input.policyRevision &&
+		existing.agentRevision === input.agentRevision &&
+		existing.operation === input.operation &&
+		existing.destination === input.destination &&
+		existing.requestDigest === input.requestDigest &&
+		existing.maximumCost === input.maximumCost
+	);
+}
+
+const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS budget_accounts (
+	account_key TEXT PRIMARY KEY,
+	person_id TEXT NOT NULL,
+	workspace_id TEXT NOT NULL,
+	ceiling INTEGER NOT NULL CHECK (ceiling >= 0),
+	spent INTEGER NOT NULL DEFAULT 0 CHECK (spent >= 0),
+	held INTEGER NOT NULL DEFAULT 0 CHECK (held >= 0),
+	released INTEGER NOT NULL DEFAULT 0 CHECK (released >= 0),
+	frozen INTEGER NOT NULL DEFAULT 0 CHECK (frozen IN (0, 1)),
+	invalid_reports INTEGER NOT NULL DEFAULT 0 CHECK (invalid_reports >= 0),
+	CHECK (spent + held <= ceiling)
+);
+
+CREATE TABLE IF NOT EXISTS budget_reservations (
+	durable_key TEXT PRIMARY KEY,
+	account_key TEXT NOT NULL REFERENCES budget_accounts(account_key),
+	reservation_id TEXT NOT NULL UNIQUE,
+	scope_key TEXT NOT NULL,
+	operation_id TEXT NOT NULL,
+	maximum_cost INTEGER NOT NULL CHECK (maximum_cost >= 0),
+	state TEXT NOT NULL CHECK (state IN ('reserved', 'unknown_hold', 'settled', 'released', 'invalid')),
+	actual_cost INTEGER,
+	released_cost INTEGER NOT NULL DEFAULT 0 CHECK (released_cost >= 0),
+	external_receipt_id TEXT,
+	reason TEXT
+);
+
+CREATE TABLE IF NOT EXISTS intent_events (
+	seq INTEGER PRIMARY KEY CHECK (seq >= 1),
+	version INTEGER NOT NULL CHECK (version = 1),
+	prev_hash TEXT NOT NULL,
+	record_hash TEXT NOT NULL UNIQUE,
+	recorded_at INTEGER NOT NULL,
+	durable_key TEXT NOT NULL,
+	scope_key TEXT NOT NULL,
+	scope_json TEXT NOT NULL,
+	operation_id TEXT NOT NULL,
+	event_kind TEXT NOT NULL,
+	event_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_intent_events_durable_key
+	ON intent_events (durable_key, seq);
+
+CREATE TRIGGER IF NOT EXISTS intent_events_no_update
+BEFORE UPDATE ON intent_events
+BEGIN
+	SELECT RAISE(ABORT, 'intent_events is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS intent_events_no_delete
+BEFORE DELETE ON intent_events
+BEGIN
+	SELECT RAISE(ABORT, 'intent_events is append-only');
+END;
+`;
+
+export function createSqliteIntentStore(
+	options: SqliteIntentStoreOptions,
+): IntentStore {
+	const dbPath = join(options.dir, options.dbFilename ?? INTENT_DB_FILENAME);
 	const lockTimeoutMs = options.lockTimeoutMs ?? 5000;
 	const now = options.now ?? Date.now;
+	let db: Database | null = null;
+	let closed = false;
 	let queue: Promise<void> = Promise.resolve();
 
-	function ensureDirectory(): void {
+	function ensureDb(): Database {
+		if (closed) {
+			throw new IntentStoreError(
+				"storage_unavailable",
+				"Intent store has been closed",
+			);
+		}
+		if (db) return db;
 		try {
 			mkdirSync(options.dir, { recursive: true, mode: 0o700 });
 		} catch (error) {
@@ -472,112 +679,264 @@ export function createFileIntentStore(
 				error,
 			);
 		}
-	}
-
-	async function acquireFileLock(): Promise<string> {
-		ensureDirectory();
-		const lockId = crypto.randomUUID();
-		const deadline = Date.now() + lockTimeoutMs;
-		for (;;) {
-			try {
-				const fd = openSync(lockPath, "wx", 0o600);
-				try {
-					const payload: LockInfo = {
-						pid: process.pid,
-						lockId,
-						acquiredAt: Date.now(),
-					};
-					writeSync(fd, JSON.stringify(payload), null, "utf8");
-					fsyncSync(fd);
-				} finally {
-					closeSync(fd);
-				}
-				return lockId;
-			} catch (error) {
-				const code = (error as NodeJS.ErrnoException)?.code;
-				if (code !== "EEXIST") {
-					throw new IntentStoreError(
-						"storage_unavailable",
-						"Failed to acquire intent store lock",
-						error,
-					);
-				}
-				try {
-					const raw = readFileSync(lockPath, "utf8");
-					const info = JSON.parse(raw) as Partial<LockInfo>;
-					if (typeof info.pid === "number" && !isProcessAlive(info.pid)) {
-						const reclaimed = `${lockPath}.reclaim.${crypto.randomUUID()}`;
-						try {
-							renameSync(lockPath, reclaimed);
-							unlinkSync(reclaimed);
-							continue;
-						} catch {
-							// Another worker reclaimed or released the lock first.
-						}
-					}
-				} catch {
-					// Lock file may be mid-write or already released.
-				}
-				if (Date.now() >= deadline) {
-					throw new IntentStoreError(
-						"lock_timeout",
-						"Timed out waiting for intent store lock",
-					);
-				}
-				await sleep(5 + Math.floor(Math.random() * 10));
-			}
-		}
-	}
-
-	function releaseFileLock(lockId: string): void {
+		let instance: Database | null = null;
 		try {
-			const raw = readFileSync(lockPath, "utf8");
-			const info = JSON.parse(raw) as Partial<LockInfo>;
-			if (info.lockId === lockId) {
-				unlinkSync(lockPath);
+			instance = new Database(dbPath, { create: true, strict: true });
+			instance.run(`PRAGMA busy_timeout = ${lockTimeoutMs}`);
+			instance.run("PRAGMA journal_mode = WAL");
+			instance.run("PRAGMA synchronous = FULL");
+			instance.run("PRAGMA foreign_keys = ON");
+			instance.run(SCHEMA_SQL);
+			db = instance;
+			return instance;
+		} catch (error) {
+			if (instance) {
+				try {
+					instance.close();
+				} catch {
+					// Ignore close error after open failure.
+				}
 			}
-		} catch {
-			// Lock already removed or unreadable during cleanup.
+			throw classifySqliteError(error, "Failed to open SQLite intent store");
 		}
 	}
 
-	async function withExclusiveLock<T>(fn: () => Promise<T>): Promise<T> {
+	async function serialized<T>(fn: () => Promise<T>): Promise<T> {
 		const previous = queue;
-		let releaseQueue!: () => void;
+		let release!: () => void;
 		queue = new Promise<void>((resolve) => {
-			releaseQueue = resolve;
+			release = resolve;
 		});
 		await previous;
 		try {
-			const lockId = await acquireFileLock();
-			try {
-				return await fn();
-			} finally {
-				releaseFileLock(lockId);
-			}
+			return await fn();
 		} finally {
-			releaseQueue();
+			release();
 		}
 	}
 
-	function readReplayUnlocked(): ReplaySummary {
-		if (!existsSync(logPath)) {
-			return replayIntentLog("");
+	async function withImmediateTx<T>(fn: (conn: Database) => T): Promise<T> {
+		return serialized(async () => {
+			const conn = ensureDb();
+			const deadline = Date.now() + lockTimeoutMs;
+			for (;;) {
+				try {
+					conn.run("BEGIN IMMEDIATE");
+					break;
+				} catch (error) {
+					if (isSqliteBusyError(error) && Date.now() < deadline) {
+						await sleep(5 + Math.floor(Math.random() * 10));
+						continue;
+					}
+					throw classifySqliteError(error, "Failed to begin transaction");
+				}
+			}
+			try {
+				const result = fn(conn);
+				conn.run("COMMIT");
+				return result;
+			} catch (error) {
+				try {
+					conn.run("ROLLBACK");
+				} catch {
+					// Ignore rollback failure when transaction already aborted.
+				}
+				throw classifySqliteError(error, "Transaction failed");
+			}
+		});
+	}
+
+	async function withReadTx<T>(fn: (conn: Database) => T): Promise<T> {
+		return serialized(async () => {
+			const conn = ensureDb();
+			const deadline = Date.now() + lockTimeoutMs;
+			for (;;) {
+				try {
+					conn.run("BEGIN DEFERRED");
+					break;
+				} catch (error) {
+					if (isSqliteBusyError(error) && Date.now() < deadline) {
+						await sleep(5 + Math.floor(Math.random() * 10));
+						continue;
+					}
+					throw classifySqliteError(error, "Failed to begin read transaction");
+				}
+			}
+			try {
+				const result = fn(conn);
+				conn.run("COMMIT");
+				return result;
+			} catch (error) {
+				try {
+					conn.run("ROLLBACK");
+				} catch {
+					// Ignore rollback error.
+				}
+				throw classifySqliteError(error, "Read transaction failed");
+			}
+		});
+	}
+
+	function readEnvelopesUnlocked(conn: Database): IntentRecordEnvelope[] {
+		const rows = conn
+			.query<EventRow, []>(
+				`SELECT seq, version, prev_hash, record_hash, recorded_at, durable_key, scope_key, scope_json, operation_id, event_kind, event_json
+				 FROM intent_events
+				 ORDER BY seq ASC`,
+			)
+			.all();
+		return rows.map(parseEventRow);
+	}
+
+	function verifyCoherenceUnlocked(conn: Database): ReplaySummary {
+		const envelopes = readEnvelopesUnlocked(conn);
+		const summary = replayIntentEnvelopes(envelopes);
+
+		const accounts = conn
+			.query<BudgetAccountRow, []>(
+				`SELECT account_key, person_id, workspace_id, ceiling, spent, held, released, frozen, invalid_reports
+				 FROM budget_accounts`,
+			)
+			.all();
+		const reservations = conn
+			.query<BudgetReservationRow, []>(
+				`SELECT durable_key, account_key, reservation_id, scope_key, operation_id, maximum_cost, state, actual_cost, released_cost, external_receipt_id, reason
+				 FROM budget_reservations`,
+			)
+			.all();
+
+		const reservationsByKey = new Map<string, BudgetReservationRow>();
+		const totalsByAccount = new Map<
+			string,
+			{ spent: number; held: number; released: number }
+		>();
+
+		for (const res of reservations) {
+			reservationsByKey.set(res.durable_key, res);
+			const totals = totalsByAccount.get(res.account_key) ?? {
+				spent: 0,
+				held: 0,
+				released: 0,
+			};
+			if (
+				res.state === "reserved" ||
+				res.state === "unknown_hold" ||
+				res.state === "invalid"
+			) {
+				totals.held += res.maximum_cost;
+			} else if (res.state === "settled") {
+				totals.spent += res.actual_cost ?? 0;
+				totals.released += res.released_cost;
+			} else if (res.state === "released") {
+				totals.released += res.released_cost;
+			}
+			totalsByAccount.set(res.account_key, totals);
 		}
-		let raw: string;
-		try {
-			raw = readFileSync(logPath, "utf8");
-		} catch (error) {
-			throw new IntentStoreError(
-				"storage_unavailable",
-				"Failed to read intent log",
-				error,
+
+		// Every replayed intent must have an exact coherent reservation row.
+		const expectedReservationKeys = new Set<string>();
+		for (const [key, state] of summary.operations.entries()) {
+			if (!state.intent || !state.reservationId) continue;
+			expectedReservationKeys.add(key);
+			const res = reservationsByKey.get(key);
+			if (!res) {
+				throw new IntentStoreError(
+					"corrupted_log",
+					`Missing budget reservation for intent ${state.operationId}`,
+				);
+			}
+			const expectedAccountKey = accountKeyFor(
+				state.scope.personId,
+				state.scope.workspaceId,
 			);
+			if (
+				res.account_key !== expectedAccountKey ||
+				res.reservation_id !== state.reservationId ||
+				res.scope_key !== state.scopeKey ||
+				res.operation_id !== state.operationId ||
+				res.maximum_cost !== state.maximumCost
+			) {
+				throw new IntentStoreError(
+					"corrupted_log",
+					`Budget reservation metadata drift for ${state.operationId}`,
+				);
+			}
+			if (state.status === "intent_recorded" && res.state !== "reserved") {
+				throw new IntentStoreError(
+					"corrupted_log",
+					`Reservation state drift for intent_recorded ${state.operationId}: ${res.state}`,
+				);
+			}
+			if (
+				state.status === "unknown_hold" &&
+				res.state !== "unknown_hold" &&
+				res.state !== "invalid"
+			) {
+				throw new IntentStoreError(
+					"corrupted_log",
+					`Reservation state drift for unknown_hold ${state.operationId}: ${res.state}`,
+				);
+			}
+			if (
+				state.status === "aborted_before_invoke" &&
+				(res.state !== "released" ||
+					res.actual_cost !== 0 ||
+					res.released_cost !== state.maximumCost)
+			) {
+				throw new IntentStoreError(
+					"corrupted_log",
+					`Reservation state drift for aborted_before_invoke ${state.operationId}`,
+				);
+			}
+			if (
+				state.settled &&
+				(res.state !== "settled" ||
+					res.actual_cost !== state.actualCost ||
+					res.released_cost !== state.releasedCost ||
+					res.external_receipt_id !== state.externalReceiptId)
+			) {
+				throw new IntentStoreError(
+					"corrupted_log",
+					`Reservation state drift for settled ${state.operationId}`,
+				);
+			}
 		}
-		return replayIntentLog(raw);
+
+		// No orphaned reservations without a durable intent event.
+		for (const key of reservationsByKey.keys()) {
+			if (!expectedReservationKeys.has(key)) {
+				throw new IntentStoreError(
+					"corrupted_log",
+					`Orphaned budget reservation without durable intent: ${key}`,
+				);
+			}
+		}
+
+		// Account totals must match reservation sums exactly.
+		for (const account of accounts) {
+			const totals = totalsByAccount.get(account.account_key) ?? {
+				spent: 0,
+				held: 0,
+				released: 0,
+			};
+			if (
+				account.spent !== totals.spent ||
+				account.held !== totals.held ||
+				account.released !== totals.released ||
+				account.spent + account.held > account.ceiling
+			) {
+				throw new IntentStoreError(
+					"corrupted_log",
+					`Budget account totals diverged from durable intent log for ${account.account_key}`,
+				);
+			}
+		}
+
+		return summary;
 	}
 
-	function appendEnvelopeUnlocked(
+	function insertEnvelopeUnlocked(
+		conn: Database,
 		summary: ReplaySummary,
 		scope: OperationScope,
 		scopeKey: string,
@@ -598,32 +957,166 @@ export function createFileIntentStore(
 			...base,
 			recordHash: computeRecordHash(base),
 		});
-		const serialized = `${JSON.stringify(envelope)}\n`;
-		let fd: number | undefined;
-		try {
-			fd = openSync(logPath, "a", 0o600);
-			writeSync(fd, serialized, null, "utf8");
-			fsyncSync(fd);
-		} catch (error) {
-			throw new IntentStoreError(
-				"storage_unavailable",
-				"Failed to durably append intent record",
-				error,
-			);
-		} finally {
-			if (fd !== undefined) {
-				try {
-					closeSync(fd);
-				} catch {
-					// Ignore close error after write failure.
-				}
-			}
-		}
+		conn.run(
+			`INSERT INTO intent_events (
+				seq, version, prev_hash, record_hash, recorded_at,
+				durable_key, scope_key, scope_json, operation_id, event_kind, event_json
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			[
+				envelope.seq,
+				envelope.version,
+				envelope.prevHash,
+				envelope.recordHash,
+				envelope.recordedAt,
+				durableKeyFor(scope, operationId),
+				envelope.scopeKey,
+				JSON.stringify(envelope.scope),
+				envelope.operationId,
+				envelope.event.kind,
+				JSON.stringify(envelope.event),
+			],
+		);
 		return envelope;
 	}
 
+	function readBudgetSnapshotUnlocked(
+		conn: Database,
+		personId: string,
+		workspaceId: string,
+	): BudgetSnapshot | null {
+		const key = accountKeyFor(personId, workspaceId);
+		const account = conn
+			.query<BudgetAccountRow, [string]>(
+				`SELECT account_key, person_id, workspace_id, ceiling, spent, held, released, frozen, invalid_reports
+				 FROM budget_accounts
+				 WHERE account_key = ?`,
+			)
+			.get(key);
+		if (!account) return null;
+		const rows = conn
+			.query<BudgetReservationRow, [string]>(
+				`SELECT durable_key, account_key, reservation_id, scope_key, operation_id, maximum_cost, state, actual_cost, released_cost, external_receipt_id, reason
+				 FROM budget_reservations
+				 WHERE account_key = ?`,
+			)
+			.all(key);
+		const entries: Record<string, BudgetEntry> = {};
+		for (const row of rows) {
+			entries[row.durable_key] = {
+				reservationId: row.reservation_id,
+				scopeKey: row.scope_key,
+				operationId: row.operation_id,
+				maximumCost: row.maximum_cost,
+				state: row.state,
+				actualCost: row.actual_cost,
+				releasedCost: row.released_cost,
+				externalReceiptId: row.external_receipt_id,
+				reason: row.reason,
+			};
+		}
+		return {
+			personId: account.person_id,
+			workspaceId: account.workspace_id,
+			ceiling: account.ceiling,
+			spent: account.spent,
+			held: account.held,
+			released: account.released,
+			available: account.ceiling - account.spent - account.held,
+			frozen: account.frozen === 1,
+			invalidReports: account.invalid_reports,
+			entries,
+		};
+	}
+
+	async function configureBudget(
+		input: ConfigureBudgetInput,
+	): Promise<BudgetSnapshot> {
+		if (
+			!isNonEmptyString(input.personId) ||
+			!isNonEmptyString(input.workspaceId) ||
+			!Number.isSafeInteger(input.ceiling) ||
+			input.ceiling < 0
+		) {
+			throw new IntentStoreError(
+				"invalid_record",
+				"Invalid budget account configuration",
+			);
+		}
+		return withImmediateTx((conn) => {
+			verifyCoherenceUnlocked(conn);
+			const key = accountKeyFor(input.personId, input.workspaceId);
+			const existing = conn
+				.query<BudgetAccountRow, [string]>(
+					`SELECT account_key, person_id, workspace_id, ceiling, spent, held, released, frozen, invalid_reports
+					 FROM budget_accounts
+					 WHERE account_key = ?`,
+				)
+				.get(key);
+			if (!existing) {
+				conn.run(
+					`INSERT INTO budget_accounts (
+						account_key, person_id, workspace_id, ceiling, spent, held, released, frozen, invalid_reports
+					) VALUES (?, ?, ?, ?, 0, 0, 0, 0, 0)`,
+					[key, input.personId, input.workspaceId, input.ceiling],
+				);
+			} else {
+				if (input.ceiling < existing.spent + existing.held) {
+					throw new IntentStoreError(
+						"conflict",
+						"Cannot lower budget ceiling below spent plus active holds",
+					);
+				}
+				const nextFrozen = input.unfreeze ? 0 : existing.frozen;
+				conn.run(
+					`UPDATE budget_accounts
+					 SET ceiling = ?, frozen = ?
+					 WHERE account_key = ?`,
+					[input.ceiling, nextFrozen, key],
+				);
+			}
+			const snapshot = readBudgetSnapshotUnlocked(
+				conn,
+				input.personId,
+				input.workspaceId,
+			);
+			if (!snapshot) {
+				throw new IntentStoreError(
+					"storage_unavailable",
+					"Configured budget account missing",
+				);
+			}
+			return snapshot;
+		});
+	}
+
+	async function budgetSnapshot(
+		personId: string,
+		workspaceId: string,
+	): Promise<BudgetSnapshot | null> {
+		if (!isNonEmptyString(personId) || !isNonEmptyString(workspaceId)) {
+			return null;
+		}
+		return withReadTx((conn) => {
+			verifyCoherenceUnlocked(conn);
+			return readBudgetSnapshotUnlocked(conn, personId, workspaceId);
+		});
+	}
+
 	async function replay(): Promise<ReplaySummary> {
-		return withExclusiveLock(async () => readReplayUnlocked());
+		return withReadTx((conn) => verifyCoherenceUnlocked(conn));
+	}
+
+	async function verifyCoherence(): Promise<ReplaySummary> {
+		return withReadTx((conn) => verifyCoherenceUnlocked(conn));
+	}
+
+	async function exportNdjson(): Promise<string> {
+		return withReadTx((conn) => {
+			const envelopes = readEnvelopesUnlocked(conn);
+			replayIntentEnvelopes(envelopes);
+			if (envelopes.length === 0) return "";
+			return `${envelopes.map((env) => JSON.stringify(env)).join(LINE_FEED)}${LINE_FEED}`;
+		});
 	}
 
 	async function get(
@@ -633,136 +1126,473 @@ export function createFileIntentStore(
 		if (!validateScope(scope) || !isNonEmptyString(operationId)) return null;
 		const scopeKey = scopeKeyFor(scope);
 		const summary = await replay();
-		const state = summary.operations.get(durableKey(scope, operationId));
+		const state = summary.operations.get(durableKeyFor(scope, operationId));
 		return state?.scopeKey === scopeKey ? state : null;
 	}
 
-	async function claimIntent(
-		input: ClaimIntentInput,
-	): Promise<ClaimIntentResult> {
-		if (!validateScope(input.scope) || !isNonEmptyString(input.operationId)) {
+	async function admitIntent(
+		input: AdmitIntentInput,
+	): Promise<AdmitIntentResult> {
+		if (
+			!validateScope(input.scope) ||
+			!isNonEmptyString(input.operationId) ||
+			!isNonEmptyString(input.attemptId) ||
+			!isNonEmptyString(input.workerId) ||
+			!isNonEmptyString(input.executionId) ||
+			!isNonEmptyString(input.grantRevision) ||
+			!isNonEmptyString(input.mandateRevision) ||
+			!isNonEmptyString(input.policyRevision) ||
+			!isNonEmptyString(input.operation) ||
+			!isNonEmptyString(input.destination) ||
+			!isNonEmptyString(input.requestDigest) ||
+			!Number.isSafeInteger(input.expiresAt)
+		) {
 			throw new IntentStoreError(
 				"invalid_record",
-				"Invalid scope or operationId for intent claim",
+				"Invalid admission input for intent store",
 			);
 		}
+		if (!Number.isSafeInteger(input.maximumCost) || input.maximumCost < 0) {
+			return { kind: "budget_denied", reason: "invalid_amount" };
+		}
+
 		const scopeKey = scopeKeyFor(input.scope);
-		return withExclusiveLock(async () => {
-			const summary = readReplayUnlocked();
-			const existing = summary.operations.get(
-				durableKey(input.scope, input.operationId),
-			);
+		const dKey = durableKeyFor(input.scope, input.operationId);
+		const aKey = accountKeyFor(input.scope.personId, input.scope.workspaceId);
+
+		let committedEnvelope: IntentRecordEnvelope | null = null;
+		const result = await withImmediateTx<AdmitIntentResult>((conn) => {
+			const summary = verifyCoherenceUnlocked(conn);
+			const existing = summary.operations.get(dKey);
 			if (existing) {
-				if (existing.scopeKey !== scopeKey)
-					throw new IntentStoreError(
-						"conflict",
-						"Operation belongs to a different mandate",
-					);
-				const samePayload =
-					existing.grantRevision === input.event.grantRevision &&
-					existing.agentRevision === input.event.agentRevision &&
-					existing.operation === input.event.operation &&
-					existing.destination === input.event.destination &&
-					existing.requestDigest === input.event.requestDigest &&
-					existing.maximumCost === input.event.maximumCost;
+				if (existing.scopeKey !== scopeKey) {
+					return { kind: "cross_scope_conflict" };
+				}
 				return {
-					claimed: false,
-					conflict: !samePayload,
+					kind: "existing",
+					conflict: !sameAdmissionRequest(existing, input),
 					existing,
-				} as const;
+				};
 			}
-			if (options.onBeforeWrite) {
-				await options.onBeforeWrite(
-					"claim_intent",
-					input.event,
+
+			const account = conn
+				.query<BudgetAccountRow, [string]>(
+					`SELECT account_key, person_id, workspace_id, ceiling, spent, held, released, frozen, invalid_reports
+					 FROM budget_accounts
+					 WHERE account_key = ?`,
+				)
+				.get(aKey);
+			if (!account) {
+				return { kind: "budget_denied", reason: "account_missing" };
+			}
+			if (account.frozen === 1) {
+				return { kind: "budget_denied", reason: "frozen" };
+			}
+			if (account.spent + account.held + input.maximumCost > account.ceiling) {
+				return { kind: "budget_denied", reason: "insufficient_budget" };
+			}
+
+			const reservationId = crypto.randomUUID();
+
+			// Atomic write #1: reserve budget inside the same SQLite transaction.
+			conn.run(
+				`UPDATE budget_accounts
+				 SET held = held + ?
+				 WHERE account_key = ?`,
+				[input.maximumCost, aKey],
+			);
+			conn.run(
+				`INSERT INTO budget_reservations (
+					durable_key, account_key, reservation_id, scope_key, operation_id,
+					maximum_cost, state, actual_cost, released_cost, external_receipt_id, reason
+				) VALUES (?, ?, ?, ?, ?, ?, 'reserved', NULL, 0, NULL, NULL)`,
+				[
+					dKey,
+					aKey,
+					reservationId,
 					scopeKey,
 					input.operationId,
-				);
-			}
-			const envelope = appendEnvelopeUnlocked(
+					input.maximumCost,
+				],
+			);
+
+			// Atomic write #2: append immutable intent record in the same transaction.
+			const intentEvent: IntentRecordedEvent = {
+				kind: "intent",
+				attemptId: input.attemptId,
+				workerId: input.workerId,
+				executionId: input.executionId,
+				grantRevision: input.grantRevision,
+				mandateRevision: input.mandateRevision,
+				policyRevision: input.policyRevision,
+				agentRevision: input.agentRevision,
+				operation: input.operation,
+				destination: input.destination,
+				requestDigest: input.requestDigest,
+				maximumCost: input.maximumCost,
+				expiresAt: input.expiresAt,
+				reservationId,
+			};
+			const envelope = insertEnvelopeUnlocked(
+				conn,
 				summary,
 				input.scope,
 				scopeKey,
 				input.operationId,
-				input.event,
+				intentEvent,
 			);
-			if (options.onAfterWrite) {
-				await options.onAfterWrite("claim_intent", envelope);
+
+			if (options.onBeforeCommit) {
+				options.onBeforeCommit("admit_intent", envelope);
 			}
-			return { claimed: true, envelope } as const;
+
+			const after = verifyCoherenceUnlocked(conn);
+			const state = after.operations.get(dKey);
+			if (!state) {
+				throw new IntentStoreError(
+					"storage_unavailable",
+					"Admitted intent missing after insert",
+				);
+			}
+			committedEnvelope = envelope;
+			return {
+				kind: "admitted",
+				envelope,
+				reservationId,
+				state,
+			};
 		});
+
+		if (committedEnvelope && options.onAfterCommit) {
+			options.onAfterCommit("admit_intent", committedEnvelope);
+		}
+		return result;
 	}
 
-	async function append(input: {
-		readonly scope: OperationScope;
-		readonly operationId: string;
-		readonly event: Exclude<IntentEvent, { readonly kind: "intent" }>;
-	}): Promise<IntentRecordEnvelope> {
+	async function abortBeforeInvoke(
+		input: AbortBeforeInvokeInput,
+	): Promise<ReplayedOperationState> {
 		if (!validateScope(input.scope) || !isNonEmptyString(input.operationId)) {
 			throw new IntentStoreError(
 				"invalid_record",
-				"Invalid scope or operationId for append",
+				"Invalid scope or operationId for abortBeforeInvoke",
 			);
 		}
 		const scopeKey = scopeKeyFor(input.scope);
-		return withExclusiveLock(async () => {
-			const summary = readReplayUnlocked();
-			const key = durableKey(input.scope, input.operationId);
-			const existing = summary.operations.get(key);
-			// Dry-run state machine transition before touching disk.
-			const preview = new Map<string, ReplayedOperationState>();
-			if (existing) preview.set(key, existing);
-			const candidateBase: Omit<IntentRecordEnvelope, "recordHash"> = {
-				version: 1,
-				seq: summary.lastSeq + 1,
-				prevHash: summary.lastHash,
-				recordedAt: now(),
-				scopeKey,
-				scope: input.scope,
-				operationId: input.operationId,
-				event: input.event,
-			};
-			try {
-				applyEnvelope(preview, {
-					...candidateBase,
-					recordHash: computeRecordHash(candidateBase),
-				});
-			} catch (error) {
+		const dKey = durableKeyFor(input.scope, input.operationId);
+		const aKey = accountKeyFor(input.scope.personId, input.scope.workspaceId);
+
+		let committedEnvelope: IntentRecordEnvelope | null = null;
+		const state = await withImmediateTx<ReplayedOperationState>((conn) => {
+			const summary = verifyCoherenceUnlocked(conn);
+			const current = summary.operations.get(dKey);
+			if (
+				!current ||
+				current.scopeKey !== scopeKey ||
+				current.status !== "intent_recorded" ||
+				current.attemptId !== input.attemptId ||
+				current.reservationId !== input.reservationId
+			) {
 				throw new IntentStoreError(
 					"conflict",
-					`Rejected illegal state transition ${input.event.kind} for ${input.operationId}`,
-					error,
+					`Cannot abort operation ${input.operationId} before invoke`,
 				);
 			}
-			if (options.onBeforeWrite) {
-				await options.onBeforeWrite(
-					"append",
-					input.event,
-					scopeKey,
-					input.operationId,
-				);
-			}
-			const envelope = appendEnvelopeUnlocked(
+
+			conn.run(
+				`UPDATE budget_accounts
+				 SET held = held - ?, released = released + ?
+				 WHERE account_key = ?`,
+				[current.maximumCost, current.maximumCost, aKey],
+			);
+			conn.run(
+				`UPDATE budget_reservations
+				 SET state = 'released', actual_cost = 0, released_cost = ?, reason = ?
+				 WHERE durable_key = ? AND reservation_id = ?`,
+				[current.maximumCost, input.reason, dKey, input.reservationId],
+			);
+
+			const envelope = insertEnvelopeUnlocked(
+				conn,
 				summary,
 				input.scope,
 				scopeKey,
 				input.operationId,
-				input.event,
+				{
+					kind: "aborted_before_invoke",
+					attemptId: input.attemptId,
+					workerId: input.workerId,
+					reservationId: input.reservationId,
+					reason: input.reason,
+				},
 			);
-			if (options.onAfterWrite) {
-				await options.onAfterWrite("append", envelope);
+
+			if (options.onBeforeCommit) {
+				options.onBeforeCommit("abort_before_invoke", envelope);
 			}
-			return envelope;
+
+			const after = verifyCoherenceUnlocked(conn);
+			const updated = after.operations.get(dKey);
+			if (!updated) {
+				throw new IntentStoreError(
+					"storage_unavailable",
+					"Aborted intent missing after update",
+				);
+			}
+			committedEnvelope = envelope;
+			return updated;
 		});
+
+		if (committedEnvelope && options.onAfterCommit) {
+			options.onAfterCommit("abort_before_invoke", committedEnvelope);
+		}
+		return state;
 	}
 
-	return { replay, get, claimIntent, append };
+	async function recordUnknownHold(
+		input: RecordUnknownHoldInput,
+	): Promise<ReplayedOperationState> {
+		if (!validateScope(input.scope) || !isNonEmptyString(input.operationId)) {
+			throw new IntentStoreError(
+				"invalid_record",
+				"Invalid scope or operationId for recordUnknownHold",
+			);
+		}
+		const scopeKey = scopeKeyFor(input.scope);
+		const dKey = durableKeyFor(input.scope, input.operationId);
+		const aKey = accountKeyFor(input.scope.personId, input.scope.workspaceId);
+
+		let committedEnvelope: IntentRecordEnvelope | null = null;
+		const state = await withImmediateTx<ReplayedOperationState>((conn) => {
+			const summary = verifyCoherenceUnlocked(conn);
+			const current = summary.operations.get(dKey);
+			if (
+				!current ||
+				current.scopeKey !== scopeKey ||
+				(current.status !== "intent_recorded" &&
+					current.status !== "unknown_hold") ||
+				current.reservationId !== input.reservationId
+			) {
+				throw new IntentStoreError(
+					"conflict",
+					`Cannot record unknown hold for operation ${input.operationId}`,
+				);
+			}
+
+			const freezeAccount = input.freezeAccount === true;
+			if (freezeAccount) {
+				conn.run(
+					`UPDATE budget_accounts
+					 SET frozen = 1, invalid_reports = invalid_reports + 1
+					 WHERE account_key = ?`,
+					[aKey],
+				);
+			}
+			conn.run(
+				`UPDATE budget_reservations
+				 SET state = ?, reason = ?
+				 WHERE durable_key = ? AND reservation_id = ?`,
+				[
+					freezeAccount ? "invalid" : "unknown_hold",
+					input.reason,
+					dKey,
+					input.reservationId,
+				],
+			);
+
+			const envelope = insertEnvelopeUnlocked(
+				conn,
+				summary,
+				input.scope,
+				scopeKey,
+				input.operationId,
+				{
+					kind: "unknown_hold",
+					attemptId: input.attemptId,
+					workerId: input.workerId,
+					reservationId: input.reservationId,
+					source: input.source,
+					reason: input.reason,
+					reportedCost: input.reportedCost ?? null,
+				},
+			);
+
+			if (options.onBeforeCommit) {
+				options.onBeforeCommit("unknown_hold", envelope);
+			}
+
+			const after = verifyCoherenceUnlocked(conn);
+			const updated = after.operations.get(dKey);
+			if (!updated) {
+				throw new IntentStoreError(
+					"storage_unavailable",
+					"Unknown hold missing after update",
+				);
+			}
+			committedEnvelope = envelope;
+			return updated;
+		});
+
+		if (committedEnvelope && options.onAfterCommit) {
+			options.onAfterCommit("unknown_hold", committedEnvelope);
+		}
+		return state;
+	}
+
+	async function settleOperation(
+		input: SettleOperationInput,
+	): Promise<SettleOperationResult> {
+		if (!validateScope(input.scope) || !isNonEmptyString(input.operationId)) {
+			throw new IntentStoreError(
+				"invalid_record",
+				"Invalid scope or operationId for settleOperation",
+			);
+		}
+		const scopeKey = scopeKeyFor(input.scope);
+		const dKey = durableKeyFor(input.scope, input.operationId);
+		const aKey = accountKeyFor(input.scope.personId, input.scope.workspaceId);
+
+		let committedEnvelope: IntentRecordEnvelope | null = null;
+		const result = await withImmediateTx<SettleOperationResult>((conn) => {
+			const summary = verifyCoherenceUnlocked(conn);
+			const current = summary.operations.get(dKey);
+			if (!current || current.scopeKey !== scopeKey) {
+				throw new IntentStoreError(
+					"conflict",
+					`Cannot settle missing or cross-scope operation ${input.operationId}`,
+				);
+			}
+			if (current.settled) {
+				return { kind: "already_settled", state: current };
+			}
+			if (
+				(current.status !== "intent_recorded" &&
+					current.status !== "unknown_hold") ||
+				current.reservationId !== input.reservationId
+			) {
+				throw new IntentStoreError(
+					"conflict",
+					`Cannot settle operation ${input.operationId} in status ${current.status}`,
+				);
+			}
+			if (
+				!Number.isSafeInteger(input.actualCost) ||
+				input.actualCost < 0 ||
+				input.actualCost > current.maximumCost ||
+				!isNonEmptyString(input.proofDigest)
+			) {
+				throw new IntentStoreError(
+					"invalid_record",
+					`Invalid settlement amount or proof for ${input.operationId}`,
+				);
+			}
+			if (
+				input.resolution === "completed" &&
+				!isNonEmptyString(input.externalReceiptId)
+			) {
+				throw new IntentStoreError(
+					"invalid_record",
+					`Completed settlement missing externalReceiptId for ${input.operationId}`,
+				);
+			}
+
+			const releasedCost = current.maximumCost - input.actualCost;
+
+			// Coherent settlement: update account, reservation, and append-only log in one transaction.
+			conn.run(
+				`UPDATE budget_accounts
+				 SET held = held - ?, spent = spent + ?, released = released + ?
+				 WHERE account_key = ?`,
+				[current.maximumCost, input.actualCost, releasedCost, aKey],
+			);
+			conn.run(
+				`UPDATE budget_reservations
+				 SET state = 'settled', actual_cost = ?, released_cost = ?, external_receipt_id = ?, reason = ?
+				 WHERE durable_key = ? AND reservation_id = ?`,
+				[
+					input.actualCost,
+					releasedCost,
+					input.externalReceiptId,
+					input.reason ?? "settled",
+					dKey,
+					input.reservationId,
+				],
+			);
+
+			const envelope = insertEnvelopeUnlocked(
+				conn,
+				summary,
+				input.scope,
+				scopeKey,
+				input.operationId,
+				{
+					kind: "settled",
+					attemptId: input.attemptId,
+					workerId: input.workerId,
+					reservationId: input.reservationId,
+					resolution: input.resolution,
+					source: input.source,
+					externalReceiptId: input.externalReceiptId,
+					proofDigest: input.proofDigest,
+					actualCost: input.actualCost,
+					releasedCost,
+					reason: input.reason,
+				},
+			);
+
+			if (options.onBeforeCommit) {
+				options.onBeforeCommit("settle_operation", envelope);
+			}
+
+			const after = verifyCoherenceUnlocked(conn);
+			const updated = after.operations.get(dKey);
+			if (!updated) {
+				throw new IntentStoreError(
+					"storage_unavailable",
+					"Settled operation missing after commit",
+				);
+			}
+			committedEnvelope = envelope;
+			return { kind: "settled", envelope, state: updated };
+		});
+
+		if (committedEnvelope && options.onAfterCommit) {
+			options.onAfterCommit("settle_operation", committedEnvelope);
+		}
+		return result;
+	}
+
+	function close(): void {
+		if (db && !closed) {
+			try {
+				db.close();
+			} catch {
+				// Ignore close errors during teardown.
+			}
+			db = null;
+		}
+		closed = true;
+	}
+
+	return {
+		configureBudget,
+		budgetSnapshot,
+		replay,
+		verifyCoherence,
+		exportNdjson,
+		get,
+		admitIntent,
+		abortBeforeInvoke,
+		recordUnknownHold,
+		settleOperation,
+		close,
+	};
 }
 
-export function corruptIntentLogForTest(
+export function corruptIntentStoreForTest(
 	dir: string,
 	content: string,
-	logFilename = INTENT_LOG_FILENAME,
+	dbFilename = INTENT_DB_FILENAME,
 ): void {
-	writeFileSync(join(dir, logFilename), content, "utf8");
+	writeFileSync(join(dir, dbFilename), content, "utf8");
 }

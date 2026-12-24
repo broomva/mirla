@@ -5,11 +5,15 @@ import {
 } from "./intent-fixture";
 import type { OperationScope } from "./intent-types";
 
+const LF = String.fromCharCode(10);
+
 export interface IntentChildCommand {
 	readonly mode: "dispatch" | "reconcile";
 	readonly dir: string;
 	readonly operationId: string;
 	readonly workerId: string;
+	readonly mandateRevision?: string;
+	readonly policyRevision?: string;
 	readonly faultMode?: IntentFaultMode;
 	readonly lookupMode?: SyntheticLookupMode;
 	readonly delayMs?: number;
@@ -23,7 +27,7 @@ export interface IntentChildCommand {
 async function main(): Promise<void> {
 	const raw = process.argv[2];
 	if (!raw) {
-		process.stderr.write("Missing child command payload\n");
+		process.stderr.write(`Missing child command payload${LF}`);
 		process.exit(2);
 	}
 	const command = JSON.parse(raw) as IntentChildCommand;
@@ -38,62 +42,78 @@ async function main(): Promise<void> {
 			},
 		},
 		onCrash(point: string): never {
-			process.stderr.write(`SIMULATED_PROCESS_LOSS:${point}\n`);
+			process.stderr.write(`SIMULATED_PROCESS_LOSS:${point}${LF}`);
 			process.exit(86);
 		},
 	});
 
-	if (command.mode === "dispatch") {
-		const request = fixture.createRequest({
+	try {
+		if (command.mode === "dispatch") {
+			const request = fixture.createRequest({
+				operationId: command.operationId,
+				workerId: command.workerId,
+				mandateRevision: command.mandateRevision,
+				policyRevision: command.policyRevision,
+				maximumCost: command.maximumCost,
+				destination: command.destination,
+				payloadDigest: command.payloadDigest,
+				scope: command.scope,
+			});
+			const result = await fixture.broker.dispatch({
+				...request,
+				adapter: fixture.destination.createAdapter({
+					actualCost: command.actualCost,
+					faultMode: command.faultMode ?? "none",
+					delayMs: command.delayMs,
+					onCrash(point: string): never {
+						process.stderr.write(`SIMULATED_PROCESS_LOSS:${point}${LF}`);
+						process.exit(86);
+					},
+				}),
+			});
+			const targetScope = command.scope ?? fixture.scope;
+			process.stdout.write(
+				JSON.stringify({
+					result,
+					budget: await fixture.budgetSnapshot(
+						targetScope.personId,
+						targetScope.workspaceId,
+					),
+					destination: fixture.destination.snapshot(),
+				}),
+			);
+			return;
+		}
+
+		const targetScope = command.scope ?? fixture.scope;
+		const result = await fixture.broker.reconcile({
+			scope: targetScope,
 			operationId: command.operationId,
 			workerId: command.workerId,
-			maximumCost: command.maximumCost,
-			destination: command.destination,
-			payloadDigest: command.payloadDigest,
-			scope: command.scope,
-		});
-		const result = await fixture.broker.dispatch({
-			...request,
-			adapter: fixture.destination.createAdapter({
-				actualCost: command.actualCost,
-				faultMode: command.faultMode ?? "none",
-				delayMs: command.delayMs,
-				onCrash(point: string): never {
-					process.stderr.write(`SIMULATED_PROCESS_LOSS:${point}\n`);
-					process.exit(86);
-				},
-			}),
 		});
 		process.stdout.write(
 			JSON.stringify({
 				result,
-				budget: fixture.budget.snapshot(),
+				replayed: await fixture.broker.inspect(
+					targetScope,
+					command.operationId,
+				),
+				budget: await fixture.budgetSnapshot(
+					targetScope.personId,
+					targetScope.workspaceId,
+				),
 				destination: fixture.destination.snapshot(),
 			}),
 		);
-		return;
+	} finally {
+		fixture.cleanup();
 	}
-
-	const targetScope = command.scope ?? fixture.scope;
-	const result = await fixture.broker.reconcile({
-		scope: targetScope,
-		operationId: command.operationId,
-		workerId: command.workerId,
-	});
-	process.stdout.write(
-		JSON.stringify({
-			result,
-			replayed: await fixture.broker.inspect(targetScope, command.operationId),
-			budget: fixture.budget.snapshot(),
-			destination: fixture.destination.snapshot(),
-		}),
-	);
 }
 
 if (import.meta.main) {
 	main().catch((error) => {
 		process.stderr.write(
-			`${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,
+			`${error instanceof Error ? (error.stack ?? error.message) : String(error)}${LF}`,
 		);
 		process.exit(1);
 	});

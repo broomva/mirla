@@ -1,6 +1,7 @@
 import type { Execution } from "../../identity";
 import {
 	type AuthorityChecker,
+	type BudgetSnapshot,
 	type DispatchInput,
 	type DispatchResult,
 	executionMatchesScope,
@@ -24,13 +25,14 @@ import {
 } from "./intent-types";
 
 export {
-	corruptIntentLogForTest,
-	createFileIntentStore,
-	type FileIntentStoreOptions,
+	corruptIntentStoreForTest,
+	createSqliteIntentStore,
+	INTENT_DB_FILENAME,
 	INTENT_GENESIS_HASH,
-	INTENT_LOCK_FILENAME,
-	INTENT_LOG_FILENAME,
+	replayIntentEnvelopes,
 	replayIntentLog,
+	type SqliteIntentStoreOptions,
+	type StoreWritePhase,
 } from "./intent-store";
 export * from "./intent-types";
 
@@ -55,9 +57,11 @@ function isValidCommittedProof(
 	const candidate = proof as Partial<OperationProof>;
 	if (
 		candidate.authoritative !== true ||
+		candidate.grantRevision !== intent.grantRevision ||
+		candidate.mandateRevision !== intent.mandateRevision ||
+		candidate.policyRevision !== intent.policyRevision ||
 		candidate.operationId !== operationId ||
 		candidate.destination !== intent.destination ||
-		candidate.grantRevision !== intent.grantRevision ||
 		candidate.scopeKey !== scopeKey ||
 		candidate.requestDigest !== intent.requestDigest ||
 		!isNonEmptyString(candidate.externalReceiptId) ||
@@ -71,21 +75,19 @@ function isValidCommittedProof(
 	) {
 		return false;
 	}
-	if (verifier?.verifyCommitted) {
-		try {
-			return (
-				verifier.verifyCommitted(
-					candidate as OperationProof,
-					intent,
-					scopeKey,
-					operationId,
-				) === true
-			);
-		} catch {
-			return false;
-		}
+	if (!verifier?.verifyCommitted) return false;
+	try {
+		return (
+			verifier.verifyCommitted(
+				candidate as OperationProof,
+				intent,
+				scopeKey,
+				operationId,
+			) === true
+		);
+	} catch {
+		return false;
 	}
-	return false;
 }
 
 function isValidNotCommittedProof(
@@ -100,29 +102,29 @@ function isValidNotCommittedProof(
 	if (
 		candidate.authoritative !== true ||
 		candidate.sealedAbsent !== true ||
+		candidate.grantRevision !== intent.grantRevision ||
+		candidate.mandateRevision !== intent.mandateRevision ||
+		candidate.policyRevision !== intent.policyRevision ||
 		candidate.operationId !== operationId ||
 		candidate.destination !== intent.destination ||
-		candidate.grantRevision !== intent.grantRevision ||
 		candidate.scopeKey !== scopeKey ||
 		!isNonEmptyString(candidate.proofDigest)
 	) {
 		return false;
 	}
-	if (verifier?.verifyNotCommitted) {
-		try {
-			return (
-				verifier.verifyNotCommitted(
-					candidate as NotCommittedProof,
-					intent,
-					scopeKey,
-					operationId,
-				) === true
-			);
-		} catch {
-			return false;
-		}
+	if (!verifier?.verifyNotCommitted) return false;
+	try {
+		return (
+			verifier.verifyNotCommitted(
+				candidate as NotCommittedProof,
+				intent,
+				scopeKey,
+				operationId,
+			) === true
+		);
+	} catch {
+		return false;
 	}
-	return false;
 }
 
 async function checkAuthority(
@@ -194,75 +196,44 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 		}
 	}
 
-	async function safeReleaseBudget(
-		scope: OperationScope,
-		scopeKey: string,
-		operationId: string,
-		reservationId: string,
-		reason: string,
-	): Promise<void> {
+	async function safeRecordUnknownHold(input: {
+		readonly scope: OperationScope;
+		readonly scopeKey: string;
+		readonly operationId: string;
+		readonly attemptId: string;
+		readonly workerId: string;
+		readonly reservationId: string;
+		readonly source: "dispatch" | "lookup";
+		readonly reason: UnknownHoldEvent["reason"];
+		readonly reportedCost?: number | null;
+		readonly freezeAccount?: boolean;
+	}): Promise<ReplayedOperationState | null> {
 		try {
-			await options.budget.release({
-				scope,
-				scopeKey,
-				operationId,
-				reservationId,
-				reason,
+			const state = await options.store.recordUnknownHold({
+				scope: input.scope,
+				operationId: input.operationId,
+				attemptId: input.attemptId,
+				workerId: input.workerId,
+				reservationId: input.reservationId,
+				source: input.source,
+				reason: input.reason,
+				reportedCost: input.reportedCost ?? null,
+				freezeAccount: input.freezeAccount === true,
 			});
+			emitTrace(
+				"unknown_hold",
+				input.scopeKey,
+				input.operationId,
+				input.reason,
+			);
+			return state;
 		} catch {
-			// Release failure is non-fatal when dispatch has not occurred; ledger stays conservative.
-		}
-	}
-
-	async function safeRetainUnknown(
-		scope: OperationScope,
-		scopeKey: string,
-		operationId: string,
-		reservationId: string,
-		reason: string,
-	): Promise<void> {
-		try {
-			await options.budget.retainUnknown({
-				scope,
-				scopeKey,
-				operationId,
-				reservationId,
-				reason,
-			});
-		} catch {
-			// Existing reservation remains held by default.
-		}
-	}
-
-	async function safeAppendUnknownHold(
-		scope: OperationScope,
-		scopeKey: string,
-		operationId: string,
-		attemptId: string,
-		workerId: string,
-		reservationId: string,
-		source: "dispatch" | "lookup",
-		reason: UnknownHoldEvent["reason"],
-		reportedCost: number | null = null,
-	): Promise<ReplayedOperationState | null> {
-		try {
-			await options.store.append({
-				scope,
-				operationId,
-				event: {
-					kind: "unknown_hold",
-					attemptId,
-					workerId,
-					reservationId,
-					source,
-					reason,
-					reportedCost,
-				},
-			});
-			emitTrace("unknown_hold", scopeKey, operationId, reason);
-			return await options.store.get(scope, operationId);
-		} catch {
-			emitTrace("storage_failed", scopeKey, operationId, reason);
+			emitTrace(
+				"storage_failed",
+				input.scopeKey,
+				input.operationId,
+				input.reason,
+			);
 			return null;
 		}
 	}
@@ -270,17 +241,10 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 	function evaluateExisting(
 		scopeKey: string,
 		operationId: string,
-		input: DispatchInput,
+		conflict: boolean,
 		existing: ReplayedOperationState,
 	): DispatchResult {
-		const samePayload =
-			existing.grantRevision === input.execution.grantRevision &&
-			existing.agentRevision === (input.execution.agentRevision ?? null) &&
-			existing.operation === input.operation &&
-			existing.destination === input.destination &&
-			existing.requestDigest === input.requestDigest &&
-			existing.maximumCost === input.maximumCost;
-		if (!samePayload) {
+		if (conflict) {
 			return {
 				status: "conflict",
 				scopeKey,
@@ -343,6 +307,8 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 			!validateScope(input.scope) ||
 			!isNonEmptyString(input.operationId) ||
 			!isNonEmptyString(input.workerId) ||
+			!isNonEmptyString(input.mandateRevision) ||
+			!isNonEmptyString(input.policyRevision) ||
 			!isNonEmptyString(input.operation) ||
 			!isNonEmptyString(input.destination) ||
 			!isNonEmptyString(input.requestDigest) ||
@@ -431,9 +397,29 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 			};
 		}
 
-		let existing: ReplayedOperationState | null;
+		// Atomic durable admission: scoped reuse check + budget reservation +
+		// append-only intent event commit together in one local transaction.
+		const attemptId = crypto.randomUUID();
+		let admission: Awaited<
+			ReturnType<IntentBrokerOptions["store"]["admitIntent"]>
+		>;
 		try {
-			existing = await options.store.get(input.scope, input.operationId);
+			admission = await options.store.admitIntent({
+				scope: input.scope,
+				operationId: input.operationId,
+				attemptId,
+				workerId: input.workerId,
+				executionId: execution.executionId,
+				grantRevision: execution.grantRevision,
+				mandateRevision: input.mandateRevision,
+				policyRevision: input.policyRevision,
+				agentRevision: execution.agentRevision ?? null,
+				operation: input.operation,
+				destination: input.destination,
+				requestDigest: input.requestDigest,
+				maximumCost: input.maximumCost,
+				expiresAt: input.expiresAt,
+			});
 		} catch (error) {
 			const code =
 				error instanceof IntentStoreError ? error.code : "storage_unavailable";
@@ -451,191 +437,58 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 			};
 		}
 
-		if (existing) {
-			return evaluateExisting(scopeKey, input.operationId, input, existing);
-		}
-
-		let reserveResult: Awaited<
-			ReturnType<IntentBrokerOptions["budget"]["reserve"]>
-		>;
-		try {
-			reserveResult = await options.budget.reserve({
-				scope: input.scope,
-				scopeKey,
-				execution,
-				operationId: input.operationId,
-				maximumCost: input.maximumCost,
-			});
-		} catch {
+		if (admission.kind === "cross_scope_conflict") {
 			emitTrace(
 				"dispatch_denied",
 				scopeKey,
 				input.operationId,
-				"budget_denied",
+				"scope_conflict",
 			);
 			return {
-				status: "denied",
+				status: "conflict",
 				scopeKey,
 				operationId: input.operationId,
 				invoked: false,
 				holdRetained: false,
 				externalReceiptId: null,
 				actualCost: null,
-				reason: "budget_denied",
+				reason: "scope_conflict",
 				state: null,
 			};
 		}
 
-		if (!reserveResult.ok) {
-			// A duplicate worker may have claimed the operation concurrently.
-			try {
-				const raced = await options.store.get(input.scope, input.operationId);
-				if (raced) {
-					return evaluateExisting(scopeKey, input.operationId, input, raced);
-				}
-			} catch {
-				// Fall through to budget denial if store cannot be read.
-			}
-			const mappedReason =
-				reserveResult.reason === "frozen"
-					? "budget_frozen"
-					: reserveResult.reason === "invalid_amount"
-						? "budget_invalid"
-						: "budget_denied";
-			emitTrace("dispatch_denied", scopeKey, input.operationId, mappedReason);
-			return {
-				status: "denied",
-				scopeKey,
-				operationId: input.operationId,
-				invoked: false,
-				holdRetained: false,
-				externalReceiptId: null,
-				actualCost: null,
-				reason: mappedReason,
-				state: null,
-			};
-		}
-
-		const { reservation } = reserveResult;
-
-		if (input.signal?.aborted) {
-			await safeReleaseBudget(
-				input.scope,
-				scopeKey,
-				input.operationId,
-				reservation.reservationId,
-				"cancelled",
-			);
-			emitTrace("dispatch_denied", scopeKey, input.operationId, "cancelled");
-			return {
-				status: "denied",
-				scopeKey,
-				operationId: input.operationId,
-				invoked: false,
-				holdRetained: false,
-				externalReceiptId: null,
-				actualCost: null,
-				reason: "cancelled",
-				state: null,
-			};
-		}
-
-		const preClaimAuth = await checkAuthority(
-			options.identity,
-			execution,
-			input.expiresAt,
-			now,
-		);
-		if (!preClaimAuth.ok) {
-			await safeReleaseBudget(
-				input.scope,
-				scopeKey,
-				input.operationId,
-				reservation.reservationId,
-				preClaimAuth.reason,
-			);
-			emitTrace(
-				"dispatch_denied",
-				scopeKey,
-				input.operationId,
-				preClaimAuth.reason,
-			);
-			return {
-				status: "denied",
-				scopeKey,
-				operationId: input.operationId,
-				invoked: false,
-				holdRetained: false,
-				externalReceiptId: null,
-				actualCost: null,
-				reason: preClaimAuth.reason,
-				state: null,
-			};
-		}
-
-		const attemptId = crypto.randomUUID();
-		const intentEvent: IntentRecordedEvent = {
-			kind: "intent",
-			attemptId,
-			workerId: input.workerId,
-			executionId: execution.executionId,
-			grantRevision: execution.grantRevision,
-			agentRevision: execution.agentRevision ?? null,
-			operation: input.operation,
-			destination: input.destination,
-			requestDigest: input.requestDigest,
-			maximumCost: input.maximumCost,
-			expiresAt: input.expiresAt,
-			reservationId: reservation.reservationId,
-		};
-
-		let claim: Awaited<ReturnType<IntentBrokerOptions["store"]["claimIntent"]>>;
-		try {
-			claim = await options.store.claimIntent({
-				scope: input.scope,
-				operationId: input.operationId,
-				event: intentEvent,
-			});
-		} catch (error) {
-			await safeReleaseBudget(
-				input.scope,
-				scopeKey,
-				input.operationId,
-				reservation.reservationId,
-				"storage_failed",
-			);
-			const code =
-				error instanceof IntentStoreError ? error.code : "storage_unavailable";
-			emitTrace("storage_failed", scopeKey, input.operationId, code);
-			return {
-				status: code === "conflict" ? "conflict" : "storage_failed",
-				scopeKey,
-				operationId: input.operationId,
-				invoked: false,
-				holdRetained: false,
-				externalReceiptId: null,
-				actualCost: null,
-				reason: code,
-				state: null,
-			};
-		}
-
-		if (!claim.claimed) {
-			await safeReleaseBudget(
-				input.scope,
-				scopeKey,
-				input.operationId,
-				reservation.reservationId,
-				"duplicate_worker",
-			);
+		if (admission.kind === "existing") {
 			return evaluateExisting(
 				scopeKey,
 				input.operationId,
-				input,
-				claim.existing,
+				admission.conflict,
+				admission.existing,
 			);
 		}
 
+		if (admission.kind === "budget_denied") {
+			const reason =
+				admission.reason === "frozen"
+					? "budget_frozen"
+					: admission.reason === "invalid_amount"
+						? "budget_invalid"
+						: "budget_denied";
+			emitTrace("dispatch_denied", scopeKey, input.operationId, reason);
+			return {
+				status: "denied",
+				scopeKey,
+				operationId: input.operationId,
+				invoked: false,
+				holdRetained: false,
+				externalReceiptId: null,
+				actualCost: null,
+				reason,
+				state: null,
+			};
+		}
+
+		const { reservationId } = admission;
+		const intentEvent = admission.envelope.event as IntentRecordedEvent;
 		emitTrace(
 			"intent_recorded",
 			scopeKey,
@@ -654,34 +507,37 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 					: preInvokeAuth.reason === "authority_expired"
 						? "authority_expired"
 						: "authority_revoked";
-			let abortedState: ReplayedOperationState | null = null;
 			try {
-				await options.store.append({
+				const abortedState = await options.store.abortBeforeInvoke({
 					scope: input.scope,
 					operationId: input.operationId,
-					event: {
-						kind: "aborted_before_invoke",
-						attemptId,
-						workerId: input.workerId,
-						reservationId: reservation.reservationId,
-						reason: abortReason,
-					},
+					attemptId,
+					workerId: input.workerId,
+					reservationId,
+					reason: abortReason,
 				});
-				await safeReleaseBudget(
-					input.scope,
+				emitTrace(
+					"aborted_before_invoke",
 					scopeKey,
 					input.operationId,
-					reservation.reservationId,
 					abortReason,
 				);
-				abortedState = await options.store.get(input.scope, input.operationId);
+				return {
+					status: "denied",
+					scopeKey,
+					operationId: input.operationId,
+					invoked: false,
+					holdRetained: false,
+					externalReceiptId: null,
+					actualCost: 0,
+					reason: abortReason,
+					state: abortedState,
+				};
 			} catch {
-				// If abort record failed to persist, keep reservation conservative until reconciled.
-				await safeRetainUnknown(
-					input.scope,
+				emitTrace(
+					"storage_failed",
 					scopeKey,
 					input.operationId,
-					reservation.reservationId,
 					"result_persistence_failed",
 				);
 				return {
@@ -696,26 +552,9 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 					state: null,
 				};
 			}
-			emitTrace(
-				"aborted_before_invoke",
-				scopeKey,
-				input.operationId,
-				abortReason,
-			);
-			return {
-				status: "denied",
-				scopeKey,
-				operationId: input.operationId,
-				invoked: false,
-				holdRetained: false,
-				externalReceiptId: null,
-				actualCost: 0,
-				reason: abortReason,
-				state: abortedState,
-			};
 		}
 
-		// Invoke external adapter. From here onward, any uncertain outcome requires reconciliation.
+		// Invoke external adapter. Any uncertain outcome from here requires reconciliation.
 		const localController = new AbortController();
 		const invokeSignal = input.signal
 			? AbortSignal.any([input.signal, localController.signal])
@@ -724,9 +563,11 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 		let outcome: Awaited<ReturnType<DispatchInput["adapter"]["invoke"]>>;
 		try {
 			outcome = await input.adapter.invoke({
-				grantRevision: execution.grantRevision,
 				scope: input.scope,
 				scopeKey,
+				grantRevision: execution.grantRevision,
+				mandateRevision: input.mandateRevision,
+				policyRevision: input.policyRevision,
 				operationId: input.operationId,
 				attemptId,
 				operation: input.operation,
@@ -739,23 +580,16 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 			const holdReason = invokeSignal.aborted
 				? "cancelled_during_dispatch"
 				: "adapter_error";
-			await safeRetainUnknown(
-				input.scope,
+			const state = await safeRecordUnknownHold({
+				scope: input.scope,
 				scopeKey,
-				input.operationId,
-				reservation.reservationId,
-				holdReason,
-			);
-			const state = await safeAppendUnknownHold(
-				input.scope,
-				scopeKey,
-				input.operationId,
+				operationId: input.operationId,
 				attemptId,
-				input.workerId,
-				reservation.reservationId,
-				"dispatch",
-				holdReason,
-			);
+				workerId: input.workerId,
+				reservationId,
+				source: "dispatch",
+				reason: holdReason,
+			});
 			return {
 				status: "unknown_hold",
 				scopeKey,
@@ -769,25 +603,17 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 			};
 		}
 
-		// Recheck cancellation and authority after invocation before accepting a direct result.
 		if (invokeSignal.aborted) {
-			await safeRetainUnknown(
-				input.scope,
+			const state = await safeRecordUnknownHold({
+				scope: input.scope,
 				scopeKey,
-				input.operationId,
-				reservation.reservationId,
-				"cancelled_during_dispatch",
-			);
-			const state = await safeAppendUnknownHold(
-				input.scope,
-				scopeKey,
-				input.operationId,
+				operationId: input.operationId,
 				attemptId,
-				input.workerId,
-				reservation.reservationId,
-				"dispatch",
-				"cancelled_during_dispatch",
-			);
+				workerId: input.workerId,
+				reservationId,
+				source: "dispatch",
+				reason: "cancelled_during_dispatch",
+			});
 			return {
 				status: "unknown_hold",
 				scopeKey,
@@ -812,23 +638,16 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 				postInvokeAuth.reason === "authority_expired"
 					? "expired_during_dispatch"
 					: "revoked_during_dispatch";
-			await safeRetainUnknown(
-				input.scope,
+			const state = await safeRecordUnknownHold({
+				scope: input.scope,
 				scopeKey,
-				input.operationId,
-				reservation.reservationId,
-				holdReason,
-			);
-			const state = await safeAppendUnknownHold(
-				input.scope,
-				scopeKey,
-				input.operationId,
+				operationId: input.operationId,
 				attemptId,
-				input.workerId,
-				reservation.reservationId,
-				"dispatch",
-				holdReason,
-			);
+				workerId: input.workerId,
+				reservationId,
+				source: "dispatch",
+				reason: holdReason,
+			});
 			return {
 				status: "unknown_hold",
 				scopeKey,
@@ -850,23 +669,16 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 				outcome.status === "accepted_unverified"
 					? "unverified_acceptance"
 					: "adapter_ambiguous";
-			await safeRetainUnknown(
-				input.scope,
+			const state = await safeRecordUnknownHold({
+				scope: input.scope,
 				scopeKey,
-				input.operationId,
-				reservation.reservationId,
-				holdReason,
-			);
-			const state = await safeAppendUnknownHold(
-				input.scope,
-				scopeKey,
-				input.operationId,
+				operationId: input.operationId,
 				attemptId,
-				input.workerId,
-				reservation.reservationId,
-				"dispatch",
-				holdReason,
-			);
+				workerId: input.workerId,
+				reservationId,
+				source: "dispatch",
+				reason: holdReason,
+			});
 			return {
 				status: "unknown_hold",
 				scopeKey,
@@ -881,40 +693,23 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 		}
 
 		if (!isValidUsage(outcome.actualCost, input.maximumCost)) {
-			try {
-				await options.budget.flagInvalidUsage({
-					scope: input.scope,
-					scopeKey,
-					operationId: input.operationId,
-					reservationId: reservation.reservationId,
-					reportedCost: outcome.actualCost,
-					reason: "invalid_usage",
-				});
-			} catch {
-				await safeRetainUnknown(
-					input.scope,
-					scopeKey,
-					input.operationId,
-					reservation.reservationId,
-					"invalid_usage",
-				);
-			}
 			const reportedCost =
 				typeof outcome.actualCost === "number" &&
 				Number.isFinite(outcome.actualCost)
 					? outcome.actualCost
 					: null;
-			const state = await safeAppendUnknownHold(
-				input.scope,
+			const state = await safeRecordUnknownHold({
+				scope: input.scope,
 				scopeKey,
-				input.operationId,
+				operationId: input.operationId,
 				attemptId,
-				input.workerId,
-				reservation.reservationId,
-				"dispatch",
-				"invalid_usage",
+				workerId: input.workerId,
+				reservationId,
+				source: "dispatch",
+				reason: "invalid_usage",
 				reportedCost,
-			);
+				freezeAccount: true,
+			});
 			return {
 				status: "unknown_hold",
 				scopeKey,
@@ -938,23 +733,16 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 				options.proofVerifier,
 			)
 		) {
-			await safeRetainUnknown(
-				input.scope,
+			const state = await safeRecordUnknownHold({
+				scope: input.scope,
 				scopeKey,
-				input.operationId,
-				reservation.reservationId,
-				"invalid_proof",
-			);
-			const state = await safeAppendUnknownHold(
-				input.scope,
-				scopeKey,
-				input.operationId,
+				operationId: input.operationId,
 				attemptId,
-				input.workerId,
-				reservation.reservationId,
-				"dispatch",
-				"invalid_proof",
-			);
+				workerId: input.workerId,
+				reservationId,
+				source: "dispatch",
+				reason: "invalid_proof",
+			});
 			return {
 				status: "unknown_hold",
 				scopeKey,
@@ -972,64 +760,33 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 		const proof = outcome.proof;
 		const resolution = outcome.status === "completed" ? "completed" : "failed";
 
+		// Coherent settlement: debit budget, release unused hold, and append settled record atomically.
 		try {
-			await options.budget.settle({
+			const settled = await options.store.settleOperation({
 				scope: input.scope,
-				scopeKey,
 				operationId: input.operationId,
-				reservationId: reservation.reservationId,
-				actualCost,
-				externalReceiptId: proof.externalReceiptId,
-			});
-		} catch {
-			await safeRetainUnknown(
-				input.scope,
-				scopeKey,
-				input.operationId,
-				reservation.reservationId,
-				"settlement_failed",
-			);
-			const state = await safeAppendUnknownHold(
-				input.scope,
-				scopeKey,
-				input.operationId,
 				attemptId,
-				input.workerId,
-				reservation.reservationId,
-				"dispatch",
-				"settlement_failed",
-			);
+				workerId: input.workerId,
+				reservationId,
+				resolution,
+				source: "dispatch",
+				externalReceiptId: proof.externalReceiptId,
+				proofDigest: proof.proofDigest,
+				actualCost,
+				reason: outcome.reason ?? null,
+			});
+			emitTrace("settled", scopeKey, input.operationId, resolution);
 			return {
-				status: "unknown_hold",
+				status: resolution === "completed" ? "completed" : "settled_failed",
 				scopeKey,
 				operationId: input.operationId,
 				invoked: true,
-				holdRetained: true,
-				externalReceiptId: null,
-				actualCost: null,
-				reason: "settlement_failed",
-				state,
+				holdRetained: false,
+				externalReceiptId: settled.state.externalReceiptId,
+				actualCost: settled.state.actualCost,
+				reason: outcome.reason ?? null,
+				state: settled.state,
 			};
-		}
-
-		try {
-			await options.store.append({
-				scope: input.scope,
-				operationId: input.operationId,
-				event: {
-					kind: "settled",
-					attemptId,
-					workerId: input.workerId,
-					reservationId: reservation.reservationId,
-					resolution,
-					source: "dispatch",
-					externalReceiptId: proof.externalReceiptId,
-					proofDigest: proof.proofDigest,
-					actualCost,
-					releasedCost: input.maximumCost - actualCost,
-					reason: outcome.reason ?? null,
-				},
-			});
 		} catch {
 			emitTrace(
 				"storage_failed",
@@ -1049,23 +806,6 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 				state: null,
 			};
 		}
-
-		emitTrace("settled", scopeKey, input.operationId, resolution);
-		const settledState = await options.store.get(
-			input.scope,
-			input.operationId,
-		);
-		return {
-			status: resolution === "completed" ? "completed" : "settled_failed",
-			scopeKey,
-			operationId: input.operationId,
-			invoked: true,
-			holdRetained: false,
-			externalReceiptId: proof.externalReceiptId,
-			actualCost,
-			reason: outcome.reason ?? null,
-			state: settledState,
-		};
 	}
 
 	async function reconcile(input: ReconcileInput): Promise<ReconcileResult> {
@@ -1163,9 +903,11 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 		>;
 		try {
 			lookupResult = await options.lookup.lookup({
-				grantRevision: state.grantRevision,
 				scope: input.scope,
 				scopeKey,
+				grantRevision: intent.grantRevision,
+				mandateRevision: intent.mandateRevision,
+				policyRevision: intent.policyRevision,
 				operationId: input.operationId,
 				operation: state.operation,
 				destination: state.destination,
@@ -1173,23 +915,16 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 				signal: lookupSignal,
 			});
 		} catch {
-			await safeRetainUnknown(
-				input.scope,
+			const updated = await safeRecordUnknownHold({
+				scope: input.scope,
 				scopeKey,
-				input.operationId,
-				reservationId,
-				"lookup_error",
-			);
-			const updated = await safeAppendUnknownHold(
-				input.scope,
-				scopeKey,
-				input.operationId,
+				operationId: input.operationId,
 				attemptId,
-				input.workerId,
+				workerId: input.workerId,
 				reservationId,
-				"lookup",
-				"lookup_error",
-			);
+				source: "lookup",
+				reason: "lookup_error",
+			});
 			return {
 				status: "unknown_hold",
 				scopeKey,
@@ -1205,23 +940,16 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 		if (lookupResult === null || lookupResult.status === "unknown") {
 			const holdReason =
 				lookupResult === null ? "missing_proof" : "lookup_unknown";
-			await safeRetainUnknown(
-				input.scope,
+			const updated = await safeRecordUnknownHold({
+				scope: input.scope,
 				scopeKey,
-				input.operationId,
-				reservationId,
-				holdReason,
-			);
-			const updated = await safeAppendUnknownHold(
-				input.scope,
-				scopeKey,
-				input.operationId,
+				operationId: input.operationId,
 				attemptId,
-				input.workerId,
+				workerId: input.workerId,
 				reservationId,
-				"lookup",
-				holdReason,
-			);
+				source: "lookup",
+				reason: holdReason,
+			});
 			return {
 				status: "unknown_hold",
 				scopeKey,
@@ -1245,23 +973,16 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 					options.proofVerifier,
 				)
 			) {
-				await safeRetainUnknown(
-					input.scope,
+				const updated = await safeRecordUnknownHold({
+					scope: input.scope,
 					scopeKey,
-					input.operationId,
-					reservationId,
-					"missing_proof",
-				);
-				const updated = await safeAppendUnknownHold(
-					input.scope,
-					scopeKey,
-					input.operationId,
+					operationId: input.operationId,
 					attemptId,
-					input.workerId,
+					workerId: input.workerId,
 					reservationId,
-					"lookup",
-					"missing_proof",
-				);
+					source: "lookup",
+					reason: "missing_proof",
+				});
 				return {
 					status: "unknown_hold",
 					scopeKey,
@@ -1275,81 +996,43 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 			}
 
 			try {
-				await options.budget.settle({
+				const settled = await options.store.settleOperation({
 					scope: input.scope,
-					scopeKey,
 					operationId: input.operationId,
-					reservationId,
-					actualCost: 0,
-					externalReceiptId: null,
-				});
-			} catch {
-				await safeRetainUnknown(
-					input.scope,
-					scopeKey,
-					input.operationId,
-					reservationId,
-					"settlement_failed",
-				);
-				const updated = await safeAppendUnknownHold(
-					input.scope,
-					scopeKey,
-					input.operationId,
 					attemptId,
-					input.workerId,
+					workerId: input.workerId,
 					reservationId,
-					"lookup",
-					"settlement_failed",
-				);
+					resolution: "not_committed",
+					source: "lookup",
+					externalReceiptId: null,
+					proofDigest: lookupResult.proof.proofDigest,
+					actualCost: 0,
+					reason: "confirmed_not_committed",
+				});
+				if (settled.kind === "already_settled") {
+					return {
+						status: "already_settled",
+						scopeKey,
+						operationId: input.operationId,
+						holdRetained: false,
+						externalReceiptId: settled.state.externalReceiptId,
+						actualCost: settled.state.actualCost,
+						reason: settled.state.status,
+						state: settled.state,
+					};
+				}
+				emitTrace("settled", scopeKey, input.operationId, "not_committed");
 				return {
-					status: "unknown_hold",
+					status: "settled_not_committed",
 					scopeKey,
 					operationId: input.operationId,
-					holdRetained: true,
+					holdRetained: false,
 					externalReceiptId: null,
-					actualCost: null,
-					reason: "settlement_failed",
-					state: updated,
+					actualCost: 0,
+					reason: "confirmed_not_committed",
+					state: settled.state,
 				};
-			}
-
-			try {
-				await options.store.append({
-					scope: input.scope,
-					operationId: input.operationId,
-					event: {
-						kind: "settled",
-						attemptId,
-						workerId: input.workerId,
-						reservationId,
-						resolution: "not_committed",
-						source: "lookup",
-						externalReceiptId: null,
-						proofDigest: lookupResult.proof.proofDigest,
-						actualCost: 0,
-						releasedCost: state.maximumCost,
-						reason: "confirmed_not_committed",
-					},
-				});
-			} catch (error) {
-				if (error instanceof IntentStoreError && error.code === "conflict") {
-					const latest = await options.store.get(
-						input.scope,
-						input.operationId,
-					);
-					if (latest?.settled) {
-						return {
-							status: "already_settled",
-							scopeKey,
-							operationId: input.operationId,
-							holdRetained: false,
-							externalReceiptId: latest.externalReceiptId,
-							actualCost: latest.actualCost,
-							reason: latest.status,
-							state: latest,
-						};
-					}
-				}
+			} catch {
 				return {
 					status: "storage_failed",
 					scopeKey,
@@ -1361,60 +1044,26 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 					state: null,
 				};
 			}
-
-			emitTrace("settled", scopeKey, input.operationId, "not_committed");
-			const settledState = await options.store.get(
-				input.scope,
-				input.operationId,
-			);
-			return {
-				status: "settled_not_committed",
-				scopeKey,
-				operationId: input.operationId,
-				holdRetained: false,
-				externalReceiptId: null,
-				actualCost: 0,
-				reason: "confirmed_not_committed",
-				state: settledState,
-			};
 		}
 
-		// status === "committed" | "failed"
 		if (!isValidUsage(lookupResult.actualCost, state.maximumCost)) {
-			try {
-				await options.budget.flagInvalidUsage({
-					scope: input.scope,
-					scopeKey,
-					operationId: input.operationId,
-					reservationId,
-					reportedCost: lookupResult.actualCost,
-					reason: "invalid_usage",
-				});
-			} catch {
-				await safeRetainUnknown(
-					input.scope,
-					scopeKey,
-					input.operationId,
-					reservationId,
-					"invalid_usage",
-				);
-			}
 			const reportedCost =
 				typeof lookupResult.actualCost === "number" &&
 				Number.isFinite(lookupResult.actualCost)
 					? lookupResult.actualCost
 					: null;
-			const updated = await safeAppendUnknownHold(
-				input.scope,
+			const updated = await safeRecordUnknownHold({
+				scope: input.scope,
 				scopeKey,
-				input.operationId,
+				operationId: input.operationId,
 				attemptId,
-				input.workerId,
+				workerId: input.workerId,
 				reservationId,
-				"lookup",
-				"invalid_usage",
+				source: "lookup",
+				reason: "invalid_usage",
 				reportedCost,
-			);
+				freezeAccount: true,
+			});
 			return {
 				status: "unknown_hold",
 				scopeKey,
@@ -1437,23 +1086,16 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 				options.proofVerifier,
 			)
 		) {
-			await safeRetainUnknown(
-				input.scope,
+			const updated = await safeRecordUnknownHold({
+				scope: input.scope,
 				scopeKey,
-				input.operationId,
-				reservationId,
-				"missing_proof",
-			);
-			const updated = await safeAppendUnknownHold(
-				input.scope,
-				scopeKey,
-				input.operationId,
+				operationId: input.operationId,
 				attemptId,
-				input.workerId,
+				workerId: input.workerId,
 				reservationId,
-				"lookup",
-				"missing_proof",
-			);
+				source: "lookup",
+				reason: "missing_proof",
+			});
 			return {
 				status: "unknown_hold",
 				scopeKey,
@@ -1474,78 +1116,44 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 			lookupResult.status === "failed" ? lookupResult.reason : null;
 
 		try {
-			await options.budget.settle({
+			const settled = await options.store.settleOperation({
 				scope: input.scope,
-				scopeKey,
 				operationId: input.operationId,
-				reservationId,
-				actualCost,
-				externalReceiptId: proof.externalReceiptId,
-			});
-		} catch {
-			await safeRetainUnknown(
-				input.scope,
-				scopeKey,
-				input.operationId,
-				reservationId,
-				"settlement_failed",
-			);
-			const updated = await safeAppendUnknownHold(
-				input.scope,
-				scopeKey,
-				input.operationId,
 				attemptId,
-				input.workerId,
+				workerId: input.workerId,
 				reservationId,
-				"lookup",
-				"settlement_failed",
-			);
+				resolution,
+				source: "lookup",
+				externalReceiptId: proof.externalReceiptId,
+				proofDigest: proof.proofDigest,
+				actualCost,
+				reason: settleReason,
+			});
+			if (settled.kind === "already_settled") {
+				return {
+					status: "already_settled",
+					scopeKey,
+					operationId: input.operationId,
+					holdRetained: false,
+					externalReceiptId: settled.state.externalReceiptId,
+					actualCost: settled.state.actualCost,
+					reason: settled.state.status,
+					state: settled.state,
+				};
+			}
+			emitTrace("settled", scopeKey, input.operationId, resolution);
 			return {
-				status: "unknown_hold",
+				status:
+					resolution === "completed" ? "settled_completed" : "settled_failed",
 				scopeKey,
 				operationId: input.operationId,
-				holdRetained: true,
-				externalReceiptId: null,
-				actualCost: null,
-				reason: "settlement_failed",
-				state: updated,
+				holdRetained: false,
+				externalReceiptId: proof.externalReceiptId,
+				actualCost,
+				reason: settleReason,
+				state: settled.state,
 			};
-		}
-
-		try {
-			await options.store.append({
-				scope: input.scope,
-				operationId: input.operationId,
-				event: {
-					kind: "settled",
-					attemptId,
-					workerId: input.workerId,
-					reservationId,
-					resolution,
-					source: "lookup",
-					externalReceiptId: proof.externalReceiptId,
-					proofDigest: proof.proofDigest,
-					actualCost,
-					releasedCost: state.maximumCost - actualCost,
-					reason: settleReason,
-				},
-			});
-		} catch (error) {
-			if (error instanceof IntentStoreError && error.code === "conflict") {
-				const latest = await options.store.get(input.scope, input.operationId);
-				if (latest?.settled) {
-					return {
-						status: "already_settled",
-						scopeKey,
-						operationId: input.operationId,
-						holdRetained: false,
-						externalReceiptId: latest.externalReceiptId,
-						actualCost: latest.actualCost,
-						reason: latest.status,
-						state: latest,
-					};
-				}
-			}
+		} catch {
 			return {
 				status: "storage_failed",
 				scopeKey,
@@ -1557,23 +1165,6 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 				state: null,
 			};
 		}
-
-		emitTrace("settled", scopeKey, input.operationId, resolution);
-		const settledState = await options.store.get(
-			input.scope,
-			input.operationId,
-		);
-		return {
-			status:
-				resolution === "completed" ? "settled_completed" : "settled_failed",
-			scopeKey,
-			operationId: input.operationId,
-			holdRetained: false,
-			externalReceiptId: proof.externalReceiptId,
-			actualCost,
-			reason: settleReason,
-			state: settledState,
-		};
 	}
 
 	async function reconcilePending(input: {
@@ -1610,5 +1201,19 @@ export function createIntentBroker(options: IntentBrokerOptions): IntentBroker {
 		return options.store.replay();
 	}
 
-	return { dispatch, reconcile, reconcilePending, inspect, replay };
+	async function budgetSnapshot(
+		personId: string,
+		workspaceId: string,
+	): Promise<BudgetSnapshot | null> {
+		return options.store.budgetSnapshot(personId, workspaceId);
+	}
+
+	return {
+		dispatch,
+		reconcile,
+		reconcilePending,
+		inspect,
+		replay,
+		budgetSnapshot,
+	};
 }

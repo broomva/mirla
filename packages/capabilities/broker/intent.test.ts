@@ -1,12 +1,13 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-	corruptIntentLogForTest,
-	createFileIntentStore,
+	corruptIntentStoreForTest,
 	createIntentBroker,
-	INTENT_LOG_FILENAME,
+	createSqliteIntentStore,
+	INTENT_DB_FILENAME,
 	IntentStoreError,
 	operationScopeFromExecution,
 	replayIntentLog,
@@ -42,11 +43,16 @@ async function runChild(command: IntentChildCommand) {
 	};
 }
 
-test("PA-15/16: recheck authority and budget before dispatch and enforce scope isolation", async () => {
-	const fixture = createIntentFixture({ ceiling: 120, defaultActualCost: 35 });
+test("PA-15/16: recheck authority and budget before dispatch and enforce scoped ID reuse across mandate, policy, grant, and agent revisions", async () => {
+	const fixture = await createIntentFixture({
+		ceiling: 120,
+		defaultActualCost: 35,
+	});
 	try {
 		const req = fixture.createRequest({
 			operationId: "op-auth-budget",
+			mandateRevision: "mandate-rev-1",
+			policyRevision: "policy-rev-1",
 			maximumCost: 100,
 		});
 
@@ -60,13 +66,13 @@ test("PA-15/16: recheck authority and budget before dispatch and enforce scope i
 		expect(revoked.reason).toBe("authority_denied");
 		expect(revoked.invoked).toBe(false);
 		expect(fixture.destination.snapshot().invocationAttempts).toBe(0);
-		expect(fixture.budget.snapshot()).toMatchObject({
+		expect(await fixture.budgetSnapshot()).toMatchObject({
 			spent: 0,
 			held: 0,
 			available: 120,
 		});
 
-		// Restore authority, then test scope/execution mismatch (cross-agent / cross-source).
+		// Restore authority, then test scope/execution mismatch.
 		fixture.authority.restore();
 		for (const field of [
 			"personId",
@@ -88,7 +94,7 @@ test("PA-15/16: recheck authority and budget before dispatch and enforce scope i
 		}
 		expect(fixture.destination.snapshot().invocationAttempts).toBe(0);
 
-		// Budget ceiling exceeded prevents invocation and writes no intent.
+		// Budget ceiling exceeded denies atomically without writing any intent.
 		const overBudget = await fixture.broker.dispatch({
 			...fixture.createRequest({
 				operationId: "op-over-budget",
@@ -102,9 +108,10 @@ test("PA-15/16: recheck authority and budget before dispatch and enforce scope i
 		expect(
 			await fixture.broker.inspect(fixture.scope, "op-over-budget"),
 		).toBeNull();
+		expect((await fixture.broker.replay()).totalRecords).toBe(0);
 		expect(fixture.destination.snapshot().invocationAttempts).toBe(0);
 
-		// Authorized dispatch within ceiling commits once and settles actual cost.
+		// Authorized dispatch within ceiling commits once and settles coherently.
 		const completed = await fixture.broker.dispatch({
 			...req,
 			adapter: fixture.destination.createAdapter({ actualCost: 35 }),
@@ -117,89 +124,168 @@ test("PA-15/16: recheck authority and budget before dispatch and enforce scope i
 		expect(
 			fixture.destination.submissionCount(fixture.scope, req.operationId),
 		).toBe(1);
-		expect(fixture.budget.snapshot()).toMatchObject({
+		expect(await fixture.budgetSnapshot()).toMatchObject({
 			spent: 35,
 			held: 0,
 			released: 65,
 			available: 85,
 		});
 
-		const changedRevision = await fixture.broker.dispatch({
-			...req,
-			execution: { ...req.execution, grantRevision: "grant-rev-2" },
-			adapter: fixture.destination.createAdapter(),
-		});
-		expect(changedRevision.invoked).toBe(false);
-		expect(changedRevision.status).toBe("conflict");
-		// A new actor or goal cannot mint a second operation under the same owner.
-		for (const change of [
+		// Lowering budget ceiling below spent + held is rejected.
+		await expect(fixture.configureBudget(34)).rejects.toThrow(IntentStoreError);
+
+		// Reusing the same operationId in the same workspace under another actor, goal, or source conflicts.
+		for (const patch of [
 			{ agentId: "agent-synthetic-2" },
-			{ goalId: "goal-2" },
-			{ sourceId: "source-2" },
+			{ goalId: "goal-synthetic-2" },
+			{ sourceId: "source-synthetic-2" },
 		]) {
-			const scope = { ...fixture.scope, ...change };
-			const changed = fixture.createRequest({
-				scope,
-				operationId: req.operationId,
-				maximumCost: 50,
-			});
-			const result = await fixture.broker.dispatch({
-				...changed,
+			const otherScope = { ...fixture.scope, ...patch };
+			const crossScope = await fixture.broker.dispatch({
+				...fixture.createRequest({
+					scope: otherScope,
+					operationId: req.operationId,
+					maximumCost: 50,
+				}),
 				adapter: fixture.destination.createAdapter({ actualCost: 20 }),
 			});
-			expect(result.status).toBe("conflict");
-			expect(result.invoked).toBe(false);
-			expect(result.state).toBeNull();
-			expect(await fixture.broker.inspect(scope, req.operationId)).toBeNull();
-			expect(fixture.destination.submissionCount(scope, req.operationId)).toBe(
-				0,
-			);
+			expect(crossScope.status).toBe("conflict");
+			expect(crossScope.reason).toBe("scope_conflict");
+			expect(crossScope.state).toBeNull();
+			expect(crossScope.invoked).toBe(false);
+			expect(
+				await fixture.broker.inspect(otherScope, req.operationId),
+			).toBeNull();
+			expect(
+				fixture.destination.submissionCount(otherScope, req.operationId),
+			).toBe(0);
 		}
-		// A different workspace has an independent operation namespace.
-		const otherScope = {
+
+		// Reusing the same operationId with a changed grant, mandate, policy, or agent revision conflicts.
+		for (const override of [
+			{
+				execution: createSyntheticExecution(fixture.scope, {
+					grantRevision: "grant-rev-2",
+				}),
+			},
+			{ mandateRevision: "mandate-rev-2" },
+			{ policyRevision: "policy-rev-2" },
+			{
+				execution: createSyntheticExecution(fixture.scope, {
+					agentRevision: "agent-rev-2",
+				}),
+			},
+			{ destination: "documents/other-destination" },
+			{ maximumCost: 90 },
+		]) {
+			const revisionConflict = await fixture.broker.dispatch({
+				...req,
+				...override,
+				adapter: fixture.destination.createAdapter(),
+			});
+			expect(revisionConflict.status).toBe("conflict");
+			expect(revisionConflict.reason).toBe("payload_mismatch");
+			expect(revisionConflict.invoked).toBe(false);
+		}
+		expect(
+			fixture.destination.submissionCount(fixture.scope, req.operationId),
+		).toBe(1);
+		expect(await fixture.budgetSnapshot()).toMatchObject({
+			spent: 35,
+			held: 0,
+			available: 85,
+		});
+
+		// Another workspace has its own isolated namespace and budget account.
+		const otherWorkspaceScope = {
 			...fixture.scope,
 			workspaceId: "workspace-synthetic-2",
 		};
-		const otherReq = fixture.createRequest({
-			scope: otherScope,
-			operationId: req.operationId,
-			maximumCost: 50,
+		await fixture.configureBudget(100, {
+			personId: otherWorkspaceScope.personId,
+			workspaceId: otherWorkspaceScope.workspaceId,
 		});
 		const isolated = await fixture.broker.dispatch({
-			...otherReq,
+			...fixture.createRequest({
+				scope: otherWorkspaceScope,
+				operationId: req.operationId,
+				maximumCost: 50,
+			}),
 			adapter: fixture.destination.createAdapter({ actualCost: 20 }),
 		});
 		expect(isolated.status).toBe("completed");
 		expect(isolated.scopeKey).not.toBe(completed.scopeKey);
 		expect(
-			fixture.destination.submissionCount(otherScope, req.operationId),
+			fixture.destination.submissionCount(otherWorkspaceScope, req.operationId),
 		).toBe(1);
 
-		// Payload mismatch on an already-recorded operationId is rejected as conflict.
-		const conflicting = await fixture.broker.dispatch({
-			...req,
-			destination: "documents/other-destination",
-			adapter: fixture.destination.createAdapter(),
-		});
-		expect(conflicting.status).toBe("conflict");
-		expect(conflicting.invoked).toBe(false);
-		expect(
-			fixture.destination.submissionCount(fixture.scope, req.operationId),
-		).toBe(1);
-
-		// Replay from raw append-only NDJSON log matches broker state deterministically.
-		const rawLog = readFileSync(join(fixture.dir, INTENT_LOG_FILENAME), "utf8");
+		// Exported NDJSON log replays deterministically and matches store coherence.
+		const rawLog = await fixture.store.exportNdjson();
 		const replayed = replayIntentLog(rawLog);
 		expect(replayed.totalRecords).toBe(4);
 		expect(replayed.settled).toHaveLength(2);
 		expect(replayed.pendingReconciliation).toHaveLength(0);
+		await fixture.store.verifyCoherence();
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("PA-15/16: process loss before atomic admission commit rolls back both budget hold and intent cleanly", async () => {
+	const fixture = await createIntentFixture({
+		ceiling: 200,
+		defaultActualCost: 45,
+	});
+	const operationId = "op-loss-before-admission";
+	try {
+		const crashRun = await runChild({
+			mode: "dispatch",
+			dir: fixture.dir,
+			operationId,
+			workerId: "worker-crash-admit",
+			faultMode: "crash_before_admission_commit",
+			maximumCost: 100,
+		});
+		expect(crashRun.exitCode).toBe(86);
+		expect(crashRun.stderr).toContain(
+			"SIMULATED_PROCESS_LOSS:before_admission_commit",
+		);
+
+		const reopened = reopenIntentFixture(fixture.dir, {
+			tracing: {
+				enabled: false,
+				emit() {
+					throw new Error("Tracing must remain disabled");
+				},
+			},
+		});
+		try {
+			await reopened.store.verifyCoherence();
+			expect(
+				await reopened.broker.inspect(reopened.scope, operationId),
+			).toBeNull();
+			expect((await reopened.broker.replay()).totalRecords).toBe(0);
+			expect(await reopened.budgetSnapshot()).toMatchObject({
+				spent: 0,
+				held: 0,
+				released: 0,
+				available: 200,
+			});
+			expect(reopened.destination.snapshot().invocationAttempts).toBe(0);
+			expect(reopened.destination.totalSubmissions()).toBe(0);
+		} finally {
+			reopened.cleanup();
+		}
 	} finally {
 		fixture.cleanup();
 	}
 });
 
 test("PA-15/16: process loss before commit reconciles to zero submissions on reopen with tracing disabled", async () => {
-	const fixture = createIntentFixture({ ceiling: 200, defaultActualCost: 45 });
+	const fixture = await createIntentFixture({
+		ceiling: 200,
+		defaultActualCost: 45,
+	});
 	const operationId = "op-loss-before-commit";
 	try {
 		const crashRun = await runChild({
@@ -213,7 +299,6 @@ test("PA-15/16: process loss before commit reconciles to zero submissions on reo
 		expect(crashRun.exitCode).toBe(86);
 		expect(crashRun.stderr).toContain("SIMULATED_PROCESS_LOSS:before_commit");
 
-		// Reopen fresh with tracing explicitly disabled.
 		const reopened = reopenIntentFixture(fixture.dir, {
 			lookupMode: "authoritative",
 			tracing: {
@@ -223,63 +308,69 @@ test("PA-15/16: process loss before commit reconciles to zero submissions on reo
 				},
 			},
 		});
-		const beforeReconcile = await reopened.broker.inspect(
-			reopened.scope,
-			operationId,
-		);
-		expect(beforeReconcile?.status).toBe("intent_recorded");
-		expect(beforeReconcile?.requiresReconciliation).toBe(true);
-		expect(beforeReconcile?.holdRetained).toBe(true);
-		expect(reopened.budget.snapshot()).toMatchObject({
-			spent: 0,
-			held: 100,
-			available: 100,
-		});
-		expect(
-			reopened.destination.submissionCount(reopened.scope, operationId),
-		).toBe(0);
+		try {
+			await reopened.store.verifyCoherence();
+			const beforeReconcile = await reopened.broker.inspect(
+				reopened.scope,
+				operationId,
+			);
+			expect(beforeReconcile?.status).toBe("intent_recorded");
+			expect(beforeReconcile?.requiresReconciliation).toBe(true);
+			expect(beforeReconcile?.holdRetained).toBe(true);
+			expect(await reopened.budgetSnapshot()).toMatchObject({
+				spent: 0,
+				held: 100,
+				available: 100,
+			});
+			expect(
+				reopened.destination.submissionCount(reopened.scope, operationId),
+			).toBe(0);
 
-		// Blind retry must be blocked before authoritative lookup settles the intent.
-		const blindRetry = await reopened.broker.dispatch({
-			...reopened.createRequest({ operationId, workerId: "worker-retry" }),
-			adapter: reopened.destination.createAdapter(),
-		});
-		expect(blindRetry.status).toBe("duplicate_blocked");
-		expect(blindRetry.invoked).toBe(false);
-		expect(blindRetry.holdRetained).toBe(true);
-		expect(
-			reopened.destination.submissionCount(reopened.scope, operationId),
-		).toBe(0);
+			// Blind retry is blocked until authoritative lookup reconciles the intent.
+			const blindRetry = await reopened.broker.dispatch({
+				...reopened.createRequest({ operationId, workerId: "worker-retry" }),
+				adapter: reopened.destination.createAdapter(),
+			});
+			expect(blindRetry.status).toBe("duplicate_blocked");
+			expect(blindRetry.invoked).toBe(false);
+			expect(blindRetry.holdRetained).toBe(true);
+			expect(
+				reopened.destination.submissionCount(reopened.scope, operationId),
+			).toBe(0);
 
-		// Reconcile via authoritative lookup in a fresh child process with tracing disabled.
-		const reconcileRun = await runChild({
-			mode: "reconcile",
-			dir: fixture.dir,
-			operationId,
-			workerId: "reconciler-1",
-			lookupMode: "authoritative",
-		});
-		expect(reconcileRun.exitCode).toBe(0);
-		expect(reconcileRun.parsed.result.status).toBe("settled_not_committed");
-		expect(reconcileRun.parsed.result.holdRetained).toBe(false);
-		expect(reconcileRun.parsed.result.actualCost).toBe(0);
-		expect(reconcileRun.parsed.budget).toMatchObject({
-			spent: 0,
-			held: 0,
-			released: 100,
-			available: 200,
-		});
-		expect(
-			reopened.destination.submissionCount(reopened.scope, operationId),
-		).toBe(0);
-		expect(reopened.destination.totalSubmissions()).toBe(0);
+			// Reconcile via authoritative lookup in a fresh child process with tracing disabled.
+			const reconcileRun = await runChild({
+				mode: "reconcile",
+				dir: fixture.dir,
+				operationId,
+				workerId: "reconciler-1",
+				lookupMode: "authoritative",
+			});
+			expect(reconcileRun.exitCode).toBe(0);
+			expect(reconcileRun.parsed.result.status).toBe("settled_not_committed");
+			expect(reconcileRun.parsed.result.holdRetained).toBe(false);
+			expect(reconcileRun.parsed.result.actualCost).toBe(0);
+			expect(reconcileRun.parsed.budget).toMatchObject({
+				spent: 0,
+				held: 0,
+				released: 100,
+				available: 200,
+			});
+			expect(reopened.destination.totalSubmissions()).toBe(0);
+			await reopened.store.verifyCoherence();
+		} finally {
+			reopened.cleanup();
+		}
 	} finally {
 		fixture.cleanup();
 	}
 });
 
-test("PA-15/16: process loss after commit reconciles to single submission and single charge with tracing disabled", async () => {
-	const fixture = createIntentFixture({ ceiling: 200, defaultActualCost: 42 });
+test("PA-15/16: process loss after commit reconciles to single submission and single coherent charge with tracing disabled", async () => {
+	const fixture = await createIntentFixture({
+		ceiling: 200,
+		defaultActualCost: 42,
+	});
 	const operationId = "op-loss-after-commit";
 	try {
 		const crashRun = await runChild({
@@ -294,85 +385,97 @@ test("PA-15/16: process loss after commit reconciles to single submission and si
 		expect(crashRun.exitCode).toBe(86);
 		expect(crashRun.stderr).toContain("SIMULATED_PROCESS_LOSS:after_commit");
 
-		// Reopen with tracing disabled: destination has 1 commit, intent still pending.
 		const reopened = reopenIntentFixture(fixture.dir, {
 			lookupMode: "authoritative",
 			tracing: { enabled: false },
 		});
-		expect(
-			reopened.destination.submissionCount(reopened.scope, operationId),
-		).toBe(1);
-		const pending = await reopened.broker.inspect(reopened.scope, operationId);
-		expect(pending?.status).toBe("intent_recorded");
-		expect(pending?.holdRetained).toBe(true);
-		expect(reopened.budget.snapshot()).toMatchObject({
-			spent: 0,
-			held: 100,
-			available: 100,
-		});
+		try {
+			await reopened.store.verifyCoherence();
+			expect(
+				reopened.destination.submissionCount(reopened.scope, operationId),
+			).toBe(1);
+			const pending = await reopened.broker.inspect(
+				reopened.scope,
+				operationId,
+			);
+			expect(pending?.status).toBe("intent_recorded");
+			expect(pending?.holdRetained).toBe(true);
+			expect(await reopened.budgetSnapshot()).toMatchObject({
+				spent: 0,
+				held: 100,
+				available: 100,
+			});
 
-		// Blind retry must NOT produce a second submission.
-		const blocked = await reopened.broker.dispatch({
-			...reopened.createRequest({ operationId, workerId: "worker-retry" }),
-			adapter: reopened.destination.createAdapter({ actualCost: 42 }),
-		});
-		expect(blocked.status).toBe("duplicate_blocked");
-		expect(blocked.invoked).toBe(false);
-		expect(
-			reopened.destination.submissionCount(reopened.scope, operationId),
-		).toBe(1);
+			const blocked = await reopened.broker.dispatch({
+				...reopened.createRequest({ operationId, workerId: "worker-retry" }),
+				adapter: reopened.destination.createAdapter({ actualCost: 42 }),
+			});
+			expect(blocked.status).toBe("duplicate_blocked");
+			expect(blocked.invoked).toBe(false);
+			expect(
+				reopened.destination.submissionCount(reopened.scope, operationId),
+			).toBe(1);
 
-		// Authoritative lookup reconciles once without resubmitting.
-		const reconciled = await reopened.broker.reconcile({
-			scope: reopened.scope,
-			operationId,
-			workerId: "reconciler-2",
-		});
-		expect(reconciled.status).toBe("settled_completed");
-		expect(reconciled.holdRetained).toBe(false);
-		expect(reconciled.actualCost).toBe(42);
-		expect(reconciled.externalReceiptId).toBeTruthy();
-		expect(
-			reopened.destination.submissionCount(reopened.scope, operationId),
-		).toBe(1);
-		expect(reopened.budget.snapshot()).toMatchObject({
-			spent: 42,
-			held: 0,
-			released: 58,
-			available: 158,
-		});
+			const reconciled = await reopened.broker.reconcile({
+				scope: reopened.scope,
+				operationId,
+				workerId: "reconciler-2",
+			});
+			expect(reconciled.status).toBe("settled_completed");
+			expect(reconciled.holdRetained).toBe(false);
+			expect(reconciled.actualCost).toBe(42);
+			expect(reconciled.externalReceiptId).toBeTruthy();
+			expect(await reopened.budgetSnapshot()).toMatchObject({
+				spent: 42,
+				held: 0,
+				released: 58,
+				available: 158,
+			});
 
-		// Reopening again after settlement stays idempotent with zero additional submissions or charges.
-		const afterRestart = reopenIntentFixture(fixture.dir, {
-			tracing: { enabled: false },
-		});
-		const secondReconcile = await afterRestart.broker.reconcile({
-			scope: afterRestart.scope,
-			operationId,
-			workerId: "reconciler-3",
-		});
-		expect(secondReconcile.status).toBe("already_settled");
-		expect(secondReconcile.externalReceiptId).toBe(
-			reconciled.externalReceiptId,
-		);
+			const afterRestart = reopenIntentFixture(fixture.dir, {
+				tracing: { enabled: false },
+			});
+			try {
+				await afterRestart.store.verifyCoherence();
+				const secondReconcile = await afterRestart.broker.reconcile({
+					scope: afterRestart.scope,
+					operationId,
+					workerId: "reconciler-3",
+				});
+				expect(secondReconcile.status).toBe("already_settled");
+				expect(secondReconcile.externalReceiptId).toBe(
+					reconciled.externalReceiptId,
+				);
 
-		const replayDispatch = await afterRestart.broker.dispatch({
-			...afterRestart.createRequest({ operationId, workerId: "worker-late" }),
-			adapter: afterRestart.destination.createAdapter(),
-		});
-		expect(replayDispatch.status).toBe("already_settled");
-		expect(replayDispatch.invoked).toBe(false);
-		expect(afterRestart.destination.totalSubmissions()).toBe(1);
-		expect(afterRestart.budget.snapshot().spent).toBe(42);
+				const replayDispatch = await afterRestart.broker.dispatch({
+					...afterRestart.createRequest({
+						operationId,
+						workerId: "worker-late",
+					}),
+					adapter: afterRestart.destination.createAdapter(),
+				});
+				expect(replayDispatch.status).toBe("already_settled");
+				expect(replayDispatch.invoked).toBe(false);
+				expect(afterRestart.destination.totalSubmissions()).toBe(1);
+				expect((await afterRestart.budgetSnapshot()).spent).toBe(42);
+			} finally {
+				afterRestart.cleanup();
+			}
+		} finally {
+			reopened.cleanup();
+		}
 	} finally {
 		fixture.cleanup();
 	}
 });
 
-test("PA-15/16: fake acceptance and process loss after fake acceptance never produce false success", async () => {
-	const fixture = createIntentFixture({ ceiling: 300, defaultActualCost: 30 });
+test("PA-15/16: fake acceptance, forged or revision-mismatched proof, and missing verifier never produce false success", async () => {
+	const fixture = await createIntentFixture({
+		ceiling: 400,
+		defaultActualCost: 30,
+	});
 	try {
-		// Case 1: Direct fake acceptance (accepted_unverified without authoritative commit proof).
+		// Direct fake acceptance (accepted_unverified without authoritative commit proof).
 		const directOp = "op-fake-acceptance-direct";
 		const directResult = await fixture.broker.dispatch({
 			...fixture.createRequest({ operationId: directOp, maximumCost: 80 }),
@@ -388,13 +491,12 @@ test("PA-15/16: fake acceptance and process loss after fake acceptance never pro
 			0,
 		);
 		expect(fixture.destination.snapshot().fakeAcceptances).toBe(1);
-		expect(fixture.budget.snapshot()).toMatchObject({
+		expect(await fixture.budgetSnapshot()).toMatchObject({
 			spent: 0,
 			held: 80,
-			available: 220,
+			available: 320,
 		});
 
-		// Authoritative lookup confirms absence (not committed) with zero false success.
 		const directReconciled = await fixture.broker.reconcile({
 			scope: fixture.scope,
 			operationId: directOp,
@@ -402,14 +504,14 @@ test("PA-15/16: fake acceptance and process loss after fake acceptance never pro
 		});
 		expect(directReconciled.status).toBe("settled_not_committed");
 		expect(directReconciled.actualCost).toBe(0);
-		expect(fixture.budget.snapshot()).toMatchObject({
+		expect(await fixture.budgetSnapshot()).toMatchObject({
 			spent: 0,
 			held: 0,
 			released: 80,
-			available: 300,
+			available: 400,
 		});
 
-		// Case 2: Process loss right after fake acceptance.
+		// Process loss right after fake acceptance.
 		const crashOp = "op-loss-after-fake-acceptance";
 		const crashRun = await runChild({
 			mode: "dispatch",
@@ -424,67 +526,111 @@ test("PA-15/16: fake acceptance and process loss after fake acceptance never pro
 			"SIMULATED_PROCESS_LOSS:after_fake_acceptance",
 		);
 
-		// Reopen with missing proof first: unknown hold MUST be preserved, no false success.
 		const missingProofFixture = reopenIntentFixture(fixture.dir, {
 			lookupMode: "missing_proof",
 			tracing: { enabled: false },
 		});
-		const missingReconcile = await missingProofFixture.broker.reconcile({
-			scope: missingProofFixture.scope,
-			operationId: crashOp,
-			workerId: "reconciler-missing",
-		});
-		expect(missingReconcile.status).toBe("unknown_hold");
-		expect(missingReconcile.reason).toBe("missing_proof");
-		expect(missingReconcile.holdRetained).toBe(true);
-		expect(missingProofFixture.budget.snapshot()).toMatchObject({
-			spent: 0,
-			held: 90,
-			available: 210,
-		});
+		try {
+			const missingReconcile = await missingProofFixture.broker.reconcile({
+				scope: missingProofFixture.scope,
+				operationId: crashOp,
+				workerId: "reconciler-missing",
+			});
+			expect(missingReconcile.status).toBe("unknown_hold");
+			expect(missingReconcile.reason).toBe("missing_proof");
+			expect(missingReconcile.holdRetained).toBe(true);
+			expect(await missingProofFixture.budgetSnapshot()).toMatchObject({
+				spent: 0,
+				held: 90,
+				available: 310,
+			});
+		} finally {
+			missingProofFixture.cleanup();
+		}
 
-		// Reopen again with authoritative lookup: settles honestly as not_committed, 0 submissions.
 		const authoritativeFixture = reopenIntentFixture(fixture.dir, {
 			lookupMode: "authoritative",
 			tracing: { enabled: false },
 		});
-		const finalReconcile = await authoritativeFixture.broker.reconcile({
-			scope: authoritativeFixture.scope,
-			operationId: crashOp,
-			workerId: "reconciler-authoritative",
-		});
-		expect(finalReconcile.status).toBe("settled_not_committed");
-		expect(finalReconcile.actualCost).toBe(0);
-		expect(authoritativeFixture.destination.totalSubmissions()).toBe(0);
-		expect(authoritativeFixture.budget.snapshot()).toMatchObject({
-			spent: 0,
-			held: 0,
-			available: 300,
-		});
+		try {
+			const finalReconcile = await authoritativeFixture.broker.reconcile({
+				scope: authoritativeFixture.scope,
+				operationId: crashOp,
+				workerId: "reconciler-authoritative",
+			});
+			expect(finalReconcile.status).toBe("settled_not_committed");
+			expect(finalReconcile.actualCost).toBe(0);
+			expect(authoritativeFixture.destination.totalSubmissions()).toBe(0);
+			expect(await authoritativeFixture.budgetSnapshot()).toMatchObject({
+				spent: 0,
+				held: 0,
+				available: 400,
+			});
 
-		// Case 3: Direct forged proof is rejected and placed on unknown hold.
-		const forgedOp = "op-forged-proof";
-		const forgedResult = await authoritativeFixture.broker.dispatch({
-			...authoritativeFixture.createRequest({
-				operationId: forgedOp,
-				maximumCost: 60,
-			}),
-			adapter: authoritativeFixture.destination.createAdapter({
-				faultMode: "forged_proof_direct",
-				actualCost: 25,
-			}),
+			// Forged proof and mismatched mandateRevision proof both hold without false success.
+			for (const [opId, faultMode] of [
+				["op-forged-proof", "forged_proof_direct"],
+				["op-mismatched-rev-proof", "mismatched_revision_proof_direct"],
+			] as const) {
+				const badProof = await authoritativeFixture.broker.dispatch({
+					...authoritativeFixture.createRequest({
+						operationId: opId,
+						maximumCost: 60,
+					}),
+					adapter: authoritativeFixture.destination.createAdapter({
+						faultMode,
+						actualCost: 25,
+					}),
+				});
+				expect(badProof.status).toBe("unknown_hold");
+				expect(badProof.reason).toBe("invalid_proof");
+				expect(badProof.holdRetained).toBe(true);
+			}
+			expect((await authoritativeFixture.budgetSnapshot()).held).toBe(120);
+		} finally {
+			authoritativeFixture.cleanup();
+		}
+
+		// Missing proofVerifier fails closed on both dispatch and lookup reconciliation.
+		const unverifiedFixture = reopenIntentFixture(fixture.dir, {
+			omitProofVerifier: true,
+			lookupMode: "authoritative",
+			tracing: { enabled: false },
 		});
-		expect(forgedResult.status).toBe("unknown_hold");
-		expect(forgedResult.reason).toBe("invalid_proof");
-		expect(forgedResult.holdRetained).toBe(true);
-		expect(authoritativeFixture.budget.snapshot().held).toBe(60);
+		try {
+			const noVerifierOp = "op-no-verifier";
+			const res = await unverifiedFixture.broker.dispatch({
+				...unverifiedFixture.createRequest({
+					operationId: noVerifierOp,
+					maximumCost: 50,
+				}),
+				adapter: unverifiedFixture.destination.createAdapter({
+					actualCost: 20,
+				}),
+			});
+			expect(res.status).toBe("unknown_hold");
+			expect(res.reason).toBe("invalid_proof");
+			const rec = await unverifiedFixture.broker.reconcile({
+				scope: unverifiedFixture.scope,
+				operationId: noVerifierOp,
+				workerId: "reconciler-no-verifier",
+			});
+			expect(rec.status).toBe("unknown_hold");
+			expect(rec.reason).toBe("missing_proof");
+			await unverifiedFixture.store.verifyCoherence();
+		} finally {
+			unverifiedFixture.cleanup();
+		}
 	} finally {
 		fixture.cleanup();
 	}
 });
 
-test("PA-15/16: process loss before result persistence reconciles idempotently without double charge or stale lock stall", async () => {
-	const fixture = createIntentFixture({ ceiling: 200, defaultActualCost: 55 });
+test("PA-15/16: process loss before result persistence rolls back settlement coherently and reconciles without double charge", async () => {
+	const fixture = await createIntentFixture({
+		ceiling: 200,
+		defaultActualCost: 55,
+	});
 	const operationId = "op-loss-before-result-persistence";
 	try {
 		const crashRun = await runChild({
@@ -501,51 +647,67 @@ test("PA-15/16: process loss before result persistence reconciles idempotently w
 			"SIMULATED_PROCESS_LOSS:before_result_persistence",
 		);
 
-		// Reopen fresh with tracing disabled: stale lock must be reclaimed, intent is open,
-		// budget was already settled once, and authoritative lookup must finalize without double charge.
+		// Reopen fresh with tracing disabled: because settlement ran in ONE SQLite transaction,
+		// BOTH the settled event AND the budget debit rolled back coherently (spent=0, held=100).
 		const reopened = reopenIntentFixture(fixture.dir, {
 			lookupMode: "authoritative",
 			tracing: { enabled: false },
 		});
-		const pending = await reopened.broker.inspect(reopened.scope, operationId);
-		expect(pending?.status).toBe("intent_recorded");
-		expect(
-			reopened.destination.submissionCount(reopened.scope, operationId),
-		).toBe(1);
+		try {
+			await reopened.store.verifyCoherence();
+			const pending = await reopened.broker.inspect(
+				reopened.scope,
+				operationId,
+			);
+			expect(pending?.status).toBe("intent_recorded");
+			expect(await reopened.budgetSnapshot()).toMatchObject({
+				spent: 0,
+				held: 100,
+				available: 100,
+			});
+			expect(
+				reopened.destination.submissionCount(reopened.scope, operationId),
+			).toBe(1);
 
-		// Blind retry must be blocked.
-		const retry = await reopened.broker.dispatch({
-			...reopened.createRequest({ operationId, workerId: "worker-retry" }),
-			adapter: reopened.destination.createAdapter(),
-		});
-		expect(retry.status).toBe("duplicate_blocked");
-		expect(retry.invoked).toBe(false);
-		expect(
-			reopened.destination.submissionCount(reopened.scope, operationId),
-		).toBe(1);
+			const retry = await reopened.broker.dispatch({
+				...reopened.createRequest({ operationId, workerId: "worker-retry" }),
+				adapter: reopened.destination.createAdapter(),
+			});
+			expect(retry.status).toBe("duplicate_blocked");
+			expect(retry.invoked).toBe(false);
+			expect(
+				reopened.destination.submissionCount(reopened.scope, operationId),
+			).toBe(1);
 
-		const reconciled = await reopened.broker.reconcile({
-			scope: reopened.scope,
-			operationId,
-			workerId: "reconciler-result",
-		});
-		expect(reconciled.status).toBe("settled_completed");
-		expect(reconciled.actualCost).toBe(55);
-		expect(reconciled.externalReceiptId).toBeTruthy();
-		expect(reopened.destination.totalSubmissions()).toBe(1);
-		expect(reopened.budget.snapshot()).toMatchObject({
-			spent: 55,
-			held: 0,
-			released: 45,
-			available: 145,
-		});
+			const reconciled = await reopened.broker.reconcile({
+				scope: reopened.scope,
+				operationId,
+				workerId: "reconciler-result",
+			});
+			expect(reconciled.status).toBe("settled_completed");
+			expect(reconciled.actualCost).toBe(55);
+			expect(reconciled.externalReceiptId).toBeTruthy();
+			expect(reopened.destination.totalSubmissions()).toBe(1);
+			expect(await reopened.budgetSnapshot()).toMatchObject({
+				spent: 55,
+				held: 0,
+				released: 45,
+				available: 145,
+			});
+			await reopened.store.verifyCoherence();
+		} finally {
+			reopened.cleanup();
+		}
 	} finally {
 		fixture.cleanup();
 	}
 });
 
-test("PA-15/16: missing proof, lookup outage, and forged lookup proof preserve unknown holds across restarts", async () => {
-	const fixture = createIntentFixture({ ceiling: 200, defaultActualCost: 40 });
+test("PA-15/16: missing proof, lookup outage, forged or revision-mismatched lookup proof preserve unknown holds across restarts", async () => {
+	const fixture = await createIntentFixture({
+		ceiling: 200,
+		defaultActualCost: 40,
+	});
 	const operationId = "op-missing-proof-hold";
 	try {
 		const crashRun = await runChild({
@@ -559,77 +721,84 @@ test("PA-15/16: missing proof, lookup outage, and forged lookup proof preserve u
 		});
 		expect(crashRun.exitCode).toBe(86);
 
-		// Cycle through missing_proof, unknown, forged_proof, and lookup error across separate reopens.
 		for (const [mode, expectedReason] of [
 			["missing_proof", "missing_proof"],
 			["unknown", "lookup_unknown"],
 			["forged_proof", "missing_proof"],
+			["mismatched_revision_proof", "missing_proof"],
 			["error", "lookup_error"],
 		] as const) {
 			const reopened = reopenIntentFixture(fixture.dir, {
 				lookupMode: mode,
 				tracing: { enabled: false },
 			});
-			const res = await reopened.broker.reconcile({
-				scope: reopened.scope,
-				operationId,
-				workerId: `reconciler-${mode}`,
-			});
-			expect(res.status).toBe("unknown_hold");
-			expect(res.reason).toBe(expectedReason);
-			expect(res.holdRetained).toBe(true);
-			expect(res.externalReceiptId).toBeNull();
-			expect(reopened.budget.snapshot()).toMatchObject({
-				spent: 0,
-				held: 100,
-				available: 100,
-			});
+			try {
+				const res = await reopened.broker.reconcile({
+					scope: reopened.scope,
+					operationId,
+					workerId: `reconciler-${mode}`,
+				});
+				expect(res.status).toBe("unknown_hold");
+				expect(res.reason).toBe(expectedReason);
+				expect(res.holdRetained).toBe(true);
+				expect(res.externalReceiptId).toBeNull();
+				expect(await reopened.budgetSnapshot()).toMatchObject({
+					spent: 0,
+					held: 100,
+					available: 100,
+				});
 
-			// Blind retry stays blocked throughout unknown hold.
-			const blocked = await reopened.broker.dispatch({
-				...reopened.createRequest({ operationId, workerId: "worker-blind" }),
-				adapter: reopened.destination.createAdapter(),
-			});
-			expect(blocked.status).toBe("duplicate_blocked");
-			expect(blocked.invoked).toBe(false);
+				const blocked = await reopened.broker.dispatch({
+					...reopened.createRequest({ operationId, workerId: "worker-blind" }),
+					adapter: reopened.destination.createAdapter(),
+				});
+				expect(blocked.status).toBe("duplicate_blocked");
+				expect(blocked.invoked).toBe(false);
+			} finally {
+				reopened.cleanup();
+			}
 		}
 
-		// Verify hold and lookup attempt count survived restart cleanly.
 		const finalReopen = reopenIntentFixture(fixture.dir, {
 			lookupMode: "authoritative",
 			tracing: { enabled: false },
 		});
-		const persistedHold = await finalReopen.broker.inspect(
-			finalReopen.scope,
-			operationId,
-		);
-		expect(persistedHold?.status).toBe("unknown_hold");
-		expect(persistedHold?.holdRetained).toBe(true);
-		expect(persistedHold?.lookupAttempts).toBe(4);
+		try {
+			await finalReopen.store.verifyCoherence();
+			const persistedHold = await finalReopen.broker.inspect(
+				finalReopen.scope,
+				operationId,
+			);
+			expect(persistedHold?.status).toBe("unknown_hold");
+			expect(persistedHold?.holdRetained).toBe(true);
+			expect(persistedHold?.lookupAttempts).toBe(5);
 
-		// Once authoritative proof arrives, reconcile settles once with single submission.
-		const settled = await finalReopen.broker.reconcile({
-			scope: finalReopen.scope,
-			operationId,
-			workerId: "reconciler-final",
-		});
-		expect(settled.status).toBe("settled_completed");
-		expect(settled.actualCost).toBe(40);
-		expect(finalReopen.destination.totalSubmissions()).toBe(1);
-		expect(finalReopen.budget.snapshot()).toMatchObject({
-			spent: 40,
-			held: 0,
-			released: 60,
-			available: 160,
-		});
+			const settled = await finalReopen.broker.reconcile({
+				scope: finalReopen.scope,
+				operationId,
+				workerId: "reconciler-final",
+			});
+			expect(settled.status).toBe("settled_completed");
+			expect(settled.actualCost).toBe(40);
+			expect(finalReopen.destination.totalSubmissions()).toBe(1);
+			expect(await finalReopen.budgetSnapshot()).toMatchObject({
+				spent: 40,
+				held: 0,
+				released: 60,
+				available: 160,
+			});
+			await finalReopen.store.verifyCoherence();
+		} finally {
+			finalReopen.cleanup();
+		}
 	} finally {
 		fixture.cleanup();
 	}
 });
 
-test("PA-15/16: revocation before invoke prevents submission; revocation during dispatch holds until authoritative reconciliation", async () => {
-	// Part 1: Revoked after intent claim, strictly before adapter invocation.
-	const preInvokeFixture = createIntentFixture({
+test("PA-15/16: revocation before invoke atomically releases budget; revocation during dispatch holds until authoritative reconciliation", async () => {
+	// Part 1: Revoked after atomic admission, strictly before adapter invocation.
+	const preInvokeFixture = await createIntentFixture({
 		ceiling: 200,
 		faultMode: "revoke_before_invoke",
 	});
@@ -648,7 +817,7 @@ test("PA-15/16: revocation before invoke prevents submission; revocation during 
 		expect(res.holdRetained).toBe(false);
 		expect(preInvokeFixture.destination.snapshot().invocationAttempts).toBe(0);
 		expect(preInvokeFixture.destination.totalSubmissions()).toBe(0);
-		expect(preInvokeFixture.budget.snapshot()).toMatchObject({
+		expect(await preInvokeFixture.budgetSnapshot()).toMatchObject({
 			spent: 0,
 			held: 0,
 			released: 75,
@@ -660,13 +829,14 @@ test("PA-15/16: revocation before invoke prevents submission; revocation during 
 		);
 		expect(state?.status).toBe("aborted_before_invoke");
 		expect(state?.dispatched).toBe(false);
+		await preInvokeFixture.store.verifyCoherence();
 	} finally {
 		preInvokeFixture.cleanup();
 	}
 
 	// Part 2: Revoked DURING adapter dispatch -> unknown hold, no false success,
-	// authoritative lookup settles accounting even while execution remains revoked.
-	const duringFixture = createIntentFixture({
+	// authoritative lookup settles coherently even while execution remains revoked.
+	const duringFixture = await createIntentFixture({
 		ceiling: 200,
 		defaultActualCost: 30,
 	});
@@ -684,13 +854,12 @@ test("PA-15/16: revocation before invoke prevents submission; revocation during 
 		expect(res.invoked).toBe(true);
 		expect(res.holdRetained).toBe(true);
 		expect(res.externalReceiptId).toBeNull();
-		expect(duringFixture.budget.snapshot()).toMatchObject({
+		expect(await duringFixture.budgetSnapshot()).toMatchObject({
 			spent: 0,
 			held: 80,
 			available: 120,
 		});
 
-		// Any new dispatch under the revoked authority is denied with 0 invocations.
 		const newOp = await duringFixture.broker.dispatch({
 			...duringFixture.createRequest({ operationId: "op-after-revoke" }),
 			adapter: duringFixture.destination.createAdapter(),
@@ -698,7 +867,6 @@ test("PA-15/16: revocation before invoke prevents submission; revocation during 
 		expect(newOp.status).toBe("denied");
 		expect(newOp.invoked).toBe(false);
 
-		// Reconciliation settles the already-dispatched charge accurately without new submission.
 		const reconciled = await duringFixture.broker.reconcile({
 			scope: duringFixture.scope,
 			operationId: opId,
@@ -709,20 +877,21 @@ test("PA-15/16: revocation before invoke prevents submission; revocation during 
 		expect(
 			duringFixture.destination.submissionCount(duringFixture.scope, opId),
 		).toBe(1);
-		expect(duringFixture.budget.snapshot()).toMatchObject({
+		expect(await duringFixture.budgetSnapshot()).toMatchObject({
 			spent: 30,
 			held: 0,
 			released: 50,
 			available: 170,
 		});
+		await duringFixture.store.verifyCoherence();
 	} finally {
 		duringFixture.cleanup();
 	}
 });
 
-test("PA-15/16: duplicate workers in-process and across OS processes produce strictly one submission and one charge", async () => {
-	// Part 1: Concurrent in-process duplicate workers.
-	const inProcFixture = createIntentFixture({
+test("PA-15/16: concurrent admission deduplicates identical operations and enforces tight budget ceiling across workers and OS processes", async () => {
+	// Part 1: Concurrent in-process duplicate workers on same operationId.
+	const inProcFixture = await createIntentFixture({
 		ceiling: 500,
 		defaultActualCost: 45,
 	});
@@ -738,17 +907,18 @@ test("PA-15/16: duplicate workers in-process and across OS processes produce str
 					}),
 					adapter: inProcFixture.destination.createAdapter({
 						actualCost: 45,
-						delayMs: 30,
+						delayMs: 25,
 					}),
 				}),
 			),
 		);
-		const completed = results.filter((r) => r.status === "completed");
-		const blocked = results.filter(
-			(r) => r.status === "duplicate_blocked" || r.status === "already_settled",
-		);
-		expect(completed).toHaveLength(1);
-		expect(blocked).toHaveLength(4);
+		expect(results.filter((r) => r.status === "completed")).toHaveLength(1);
+		expect(
+			results.filter(
+				(r) =>
+					r.status === "duplicate_blocked" || r.status === "already_settled",
+			),
+		).toHaveLength(4);
 		expect(results.filter((r) => r.invoked)).toHaveLength(1);
 		expect(
 			inProcFixture.destination.submissionCount(
@@ -756,18 +926,19 @@ test("PA-15/16: duplicate workers in-process and across OS processes produce str
 				operationId,
 			),
 		).toBe(1);
-		expect(inProcFixture.budget.snapshot()).toMatchObject({
+		expect(await inProcFixture.budgetSnapshot()).toMatchObject({
 			spent: 45,
 			held: 0,
 			released: 55,
 			available: 455,
 		});
+		await inProcFixture.store.verifyCoherence();
 	} finally {
 		inProcFixture.cleanup();
 	}
 
 	// Part 2: Concurrent duplicate workers across separate OS processes.
-	const multiProcFixture = createIntentFixture({
+	const multiProcFixture = await createIntentFixture({
 		ceiling: 500,
 		defaultActualCost: 60,
 	});
@@ -782,13 +953,11 @@ test("PA-15/16: duplicate workers in-process and across OS processes produce str
 					workerId: `proc-worker-${index}`,
 					maximumCost: 100,
 					actualCost: 60,
-					delayMs: 40,
+					delayMs: 35,
 				}),
 			),
 		);
-		for (const run of runs) {
-			expect(run.exitCode).toBe(0);
-		}
+		for (const run of runs) expect(run.exitCode).toBe(0);
 		const statuses = runs.map((run) => run.parsed.result.status);
 		expect(statuses.filter((status) => status === "completed")).toHaveLength(1);
 		expect(
@@ -797,27 +966,66 @@ test("PA-15/16: duplicate workers in-process and across OS processes produce str
 					status === "duplicate_blocked" || status === "already_settled",
 			),
 		).toHaveLength(2);
-		expect(
-			multiProcFixture.destination.submissionCount(
-				multiProcFixture.scope,
-				operationId,
-			),
-		).toBe(1);
 		expect(multiProcFixture.destination.totalSubmissions()).toBe(1);
-		expect(multiProcFixture.budget.snapshot()).toMatchObject({
+		expect(await multiProcFixture.budgetSnapshot()).toMatchObject({
 			spent: 60,
 			held: 0,
 			released: 40,
 			available: 440,
 		});
+		await multiProcFixture.store.verifyCoherence();
 	} finally {
 		multiProcFixture.cleanup();
 	}
+
+	// Part 3: Distinct operations racing for a tight budget ceiling across OS processes.
+	// Ceiling=150, 4 concurrent processes each request maximumCost=100 -> strictly 1 admitted.
+	const tightBudgetFixture = await createIntentFixture({
+		ceiling: 150,
+		defaultActualCost: 90,
+	});
+	try {
+		const runs = await Promise.all(
+			Array.from({ length: 4 }, (_, index) =>
+				runChild({
+					mode: "dispatch",
+					dir: tightBudgetFixture.dir,
+					operationId: `op-ceiling-race-${index}`,
+					workerId: `ceiling-worker-${index}`,
+					maximumCost: 100,
+					actualCost: 90,
+					delayMs: 40,
+				}),
+			),
+		);
+		for (const run of runs) expect(run.exitCode).toBe(0);
+		const completed = runs.filter(
+			(run) => run.parsed.result.status === "completed",
+		);
+		const budgetDenied = runs.filter(
+			(run) =>
+				run.parsed.result.status === "denied" &&
+				run.parsed.result.reason === "budget_denied",
+		);
+		expect(completed).toHaveLength(1);
+		expect(budgetDenied).toHaveLength(3);
+		expect(tightBudgetFixture.destination.totalSubmissions()).toBe(1);
+		expect((await tightBudgetFixture.broker.replay()).operations.size).toBe(1);
+		expect(await tightBudgetFixture.budgetSnapshot()).toMatchObject({
+			ceiling: 150,
+			spent: 90,
+			held: 0,
+			released: 10,
+			available: 60,
+		});
+		await tightBudgetFixture.store.verifyCoherence();
+	} finally {
+		tightBudgetFixture.cleanup();
+	}
 });
 
-test("PA-15/16: invalid usage freezes accounting, retains maximum hold, and blocks further spending", async () => {
-	// Direct invalid usage (> maximumCost).
-	const directFixture = createIntentFixture({ ceiling: 300 });
+test("PA-15/16: invalid usage atomically freezes accounting, retains maximum hold, and blocks further spending", async () => {
+	const directFixture = await createIntentFixture({ ceiling: 300 });
 	try {
 		const opId = "op-invalid-usage-direct";
 		const res = await directFixture.broker.dispatch({
@@ -829,14 +1037,13 @@ test("PA-15/16: invalid usage freezes accounting, retains maximum hold, and bloc
 		expect(res.status).toBe("unknown_hold");
 		expect(res.reason).toBe("invalid_usage");
 		expect(res.holdRetained).toBe(true);
-		expect(directFixture.budget.snapshot()).toMatchObject({
+		expect(await directFixture.budgetSnapshot()).toMatchObject({
 			spent: 0,
 			held: 80,
 			frozen: true,
 			invalidReports: 1,
 		});
 
-		// Subsequent operation is denied while budget is frozen, with 0 invocations.
 		const blocked = await directFixture.broker.dispatch({
 			...directFixture.createRequest({
 				operationId: "op-blocked-by-freeze",
@@ -853,12 +1060,12 @@ test("PA-15/16: invalid usage freezes accounting, retains maximum hold, and bloc
 				"op-blocked-by-freeze",
 			),
 		).toBe(0);
+		await directFixture.store.verifyCoherence();
 	} finally {
 		directFixture.cleanup();
 	}
 
-	// Lookup invalid usage (negative cost).
-	const lookupFixture = createIntentFixture({ ceiling: 300 });
+	const lookupFixture = await createIntentFixture({ ceiling: 300 });
 	try {
 		const opId = "op-invalid-usage-lookup";
 		const crashRun = await runChild({
@@ -875,28 +1082,33 @@ test("PA-15/16: invalid usage freezes accounting, retains maximum hold, and bloc
 			lookupMode: "invalid_usage",
 			tracing: { enabled: false },
 		});
-		const res = await badLookup.broker.reconcile({
-			scope: badLookup.scope,
-			operationId: opId,
-			workerId: "reconciler-bad-usage",
-		});
-		expect(res.status).toBe("unknown_hold");
-		expect(res.reason).toBe("invalid_usage");
-		expect(res.holdRetained).toBe(true);
-		expect(badLookup.budget.snapshot()).toMatchObject({
-			spent: 0,
-			held: 90,
-			frozen: true,
-			invalidReports: 1,
-		});
+		try {
+			const res = await badLookup.broker.reconcile({
+				scope: badLookup.scope,
+				operationId: opId,
+				workerId: "reconciler-bad-usage",
+			});
+			expect(res.status).toBe("unknown_hold");
+			expect(res.reason).toBe("invalid_usage");
+			expect(res.holdRetained).toBe(true);
+			expect(await badLookup.budgetSnapshot()).toMatchObject({
+				spent: 0,
+				held: 90,
+				frozen: true,
+				invalidReports: 1,
+			});
+			await badLookup.store.verifyCoherence();
+		} finally {
+			badLookup.cleanup();
+		}
 	} finally {
 		lookupFixture.cleanup();
 	}
 });
 
-test("PA-15/16: storage failure before intent prevents invocation and releases budget; storage failure before result prevents false success", async () => {
-	// Case 1: Injected write failure before intent commit -> 0 invocations, budget released.
-	const failIntentFixture = createIntentFixture({
+test("PA-15/16: storage failure rolls back atomic admission or settlement coherently and prevents invocation", async () => {
+	// Case 1: Injected failure inside admitIntent transaction rolls back BOTH budget hold and intent.
+	const failIntentFixture = await createIntentFixture({
 		ceiling: 200,
 		faultMode: "storage_failure_before_intent",
 	});
@@ -914,36 +1126,41 @@ test("PA-15/16: storage failure before intent prevents invocation and releases b
 		expect(res.holdRetained).toBe(false);
 		expect(failIntentFixture.destination.snapshot().invocationAttempts).toBe(0);
 		expect(failIntentFixture.destination.totalSubmissions()).toBe(0);
-		expect(failIntentFixture.budget.snapshot()).toMatchObject({
+		expect((await failIntentFixture.broker.replay()).totalRecords).toBe(0);
+		expect(await failIntentFixture.budgetSnapshot()).toMatchObject({
 			spent: 0,
 			held: 0,
-			released: 100,
+			released: 0,
 			available: 200,
 		});
+		await failIntentFixture.store.verifyCoherence();
 	} finally {
 		failIntentFixture.cleanup();
 	}
 
-	// Case 2: Corrupted/truncated durable log on disk prevents invocation (fail closed).
-	const corruptedFixture = createIntentFixture({ ceiling: 200 });
+	// Case 2: Corrupted SQLite file on disk fails closed and prevents invocation.
+	const corruptedFixture = await createIntentFixture({ ceiling: 200 });
 	try {
-		corruptIntentLogForTest(corruptedFixture.dir, '{"version":1,"seq":1');
-		const res = await corruptedFixture.broker.dispatch({
-			...corruptedFixture.createRequest({
-				operationId: "op-corrupted-log",
-				maximumCost: 50,
-			}),
-			adapter: corruptedFixture.destination.createAdapter(),
+		corruptedFixture.store.close();
+		corruptIntentStoreForTest(corruptedFixture.dir, "not-a-valid-sqlite-db");
+		const reopenedCorrupt = reopenIntentFixture(corruptedFixture.dir, {
+			tracing: { enabled: false },
 		});
-		expect(res.status).toBe("storage_failed");
-		expect(res.reason).toBe("corrupted_log");
-		expect(res.invoked).toBe(false);
-		expect(corruptedFixture.destination.snapshot().invocationAttempts).toBe(0);
-		expect(corruptedFixture.budget.snapshot()).toMatchObject({
-			spent: 0,
-			held: 0,
-			available: 200,
-		});
+		try {
+			const res = await reopenedCorrupt.broker.dispatch({
+				...reopenedCorrupt.createRequest({
+					operationId: "op-corrupted-db",
+					maximumCost: 50,
+				}),
+				adapter: reopenedCorrupt.destination.createAdapter(),
+			});
+			expect(res.status).toBe("storage_failed");
+			expect(res.reason).toBe("corrupted_log");
+			expect(res.invoked).toBe(false);
+			expect(reopenedCorrupt.destination.snapshot().invocationAttempts).toBe(0);
+		} finally {
+			reopenedCorrupt.cleanup();
+		}
 	} finally {
 		corruptedFixture.cleanup();
 	}
@@ -953,15 +1170,14 @@ test("PA-15/16: storage failure before intent prevents invocation and releases b
 	try {
 		const blockerFile = join(tempRoot, "not-a-directory");
 		writeFileSync(blockerFile, "occupied", "utf8");
-		const baseFixture = createIntentFixture({ ceiling: 200 });
+		const baseFixture = await createIntentFixture({ ceiling: 200 });
 		try {
-			const blockedStore = createFileIntentStore({
+			const blockedStore = createSqliteIntentStore({
 				dir: join(blockerFile, "nested"),
 			});
 			const blockedBroker = createIntentBroker({
 				store: blockedStore,
 				identity: baseFixture.authority,
-				budget: baseFixture.budget,
 				lookup: baseFixture.destination.createLookup(),
 				proofVerifier: baseFixture.proofVerifier,
 				tracing: { enabled: false },
@@ -976,7 +1192,7 @@ test("PA-15/16: storage failure before intent prevents invocation and releases b
 			expect(res.status).toBe("storage_failed");
 			expect(res.invoked).toBe(false);
 			expect(baseFixture.destination.snapshot().invocationAttempts).toBe(0);
-			expect(baseFixture.budget.snapshot().held).toBe(0);
+			blockedStore.close();
 		} finally {
 			baseFixture.cleanup();
 		}
@@ -984,8 +1200,8 @@ test("PA-15/16: storage failure before intent prevents invocation and releases b
 		rmSync(tempRoot, { recursive: true, force: true });
 	}
 
-	// Case 4: Storage failure before result persistence -> no false success, reconciles cleanly on reopen.
-	const failResultFixture = createIntentFixture({
+	// Case 4: Storage failure inside settleOperation rolls back BOTH settled event and budget debit.
+	const failResultFixture = await createIntentFixture({
 		ceiling: 200,
 		defaultActualCost: 33,
 		faultMode: "storage_failure_before_result",
@@ -1004,34 +1220,49 @@ test("PA-15/16: storage failure before intent prevents invocation and releases b
 		expect(res.invoked).toBe(true);
 		expect(res.externalReceiptId).toBeNull();
 
-		// Reopen with working storage and tracing disabled: reconciles once, single commit, single charge.
+		// Budget was rolled back coherently with the uncommitted settlement (spent=0, held=100).
+		expect(await failResultFixture.budgetSnapshot()).toMatchObject({
+			spent: 0,
+			held: 100,
+			available: 100,
+		});
+
 		const recovered = reopenIntentFixture(failResultFixture.dir, {
 			lookupMode: "authoritative",
 			tracing: { enabled: false },
 		});
-		const reconciled = await recovered.broker.reconcile({
-			scope: recovered.scope,
-			operationId: opId,
-			workerId: "reconciler-after-storage-recovery",
-		});
-		expect(reconciled.status).toBe("settled_completed");
-		expect(reconciled.actualCost).toBe(33);
-		expect(recovered.destination.submissionCount(recovered.scope, opId)).toBe(
-			1,
-		);
-		expect(recovered.budget.snapshot()).toMatchObject({
-			spent: 33,
-			held: 0,
-			released: 67,
-			available: 167,
-		});
+		try {
+			await recovered.store.verifyCoherence();
+			const reconciled = await recovered.broker.reconcile({
+				scope: recovered.scope,
+				operationId: opId,
+				workerId: "reconciler-after-storage-recovery",
+			});
+			expect(reconciled.status).toBe("settled_completed");
+			expect(reconciled.actualCost).toBe(33);
+			expect(recovered.destination.submissionCount(recovered.scope, opId)).toBe(
+				1,
+			);
+			expect(await recovered.budgetSnapshot()).toMatchObject({
+				spent: 33,
+				held: 0,
+				released: 67,
+				available: 167,
+			});
+			await recovered.store.verifyCoherence();
+		} finally {
+			recovered.cleanup();
+		}
 	} finally {
 		failResultFixture.cleanup();
 	}
 });
 
-test("PA-15/16: replay detects hash tampering and persisted records exclude synthetic secrets", async () => {
-	const fixture = createIntentFixture({ ceiling: 200, defaultActualCost: 25 });
+test("PA-15/16: SQLite append-only triggers, coherence tamper detection, replay tamper detection, and secret hygiene", async () => {
+	const fixture = await createIntentFixture({
+		ceiling: 200,
+		defaultActualCost: 25,
+	});
 	const secretCanary = `secret-canary-${crypto.randomUUID()}`;
 	try {
 		const req = fixture.createRequest({
@@ -1047,11 +1278,10 @@ test("PA-15/16: replay detects hash tampering and persisted records exclude synt
 		});
 		expect(res.status).toBe("completed");
 
-		const rawLog = readFileSync(join(fixture.dir, INTENT_LOG_FILENAME), "utf8");
+		const rawLog = await fixture.store.exportNdjson();
 		expect(rawLog).not.toContain(secretCanary);
 		expect(JSON.stringify(res)).not.toContain(secretCanary);
 
-		// Verify replayPending returns empty once settled, and tampered log fails closed.
 		expect(
 			await fixture.broker.reconcilePending({
 				scope: fixture.scope,
@@ -1059,6 +1289,7 @@ test("PA-15/16: replay detects hash tampering and persisted records exclude synt
 			}),
 		).toEqual([]);
 
+		// Tampering exported NDJSON fails closed on replay.
 		const tampered = rawLog.replace('"actualCost":25', '"actualCost":1');
 		expect(() => replayIntentLog(tampered)).toThrow(IntentStoreError);
 		try {
@@ -1068,15 +1299,51 @@ test("PA-15/16: replay detects hash tampering and persisted records exclude synt
 			expect((error as IntentStoreError).code).toBe("corrupted_log");
 		}
 		expect(scopeKeyFor(fixture.scope)).toHaveLength(64);
+
+		// SQLite triggers structurally block UPDATE and DELETE on intent_events.
+		fixture.store.close();
+		const rawDb = new Database(join(fixture.dir, INTENT_DB_FILENAME));
+		try {
+			expect(() =>
+				rawDb.run(
+					"UPDATE intent_events SET event_kind = 'tampered' WHERE seq = 1",
+				),
+			).toThrow("intent_events is append-only");
+			expect(() =>
+				rawDb.run("DELETE FROM intent_events WHERE seq = 1"),
+			).toThrow("intent_events is append-only");
+
+			// Out-of-band budget drift is detected by coherence verification and blocks dispatch.
+			rawDb.run("UPDATE budget_accounts SET spent = 0");
+		} finally {
+			rawDb.close();
+		}
+
+		const drifted = reopenIntentFixture(fixture.dir, {
+			tracing: { enabled: false },
+		});
+		try {
+			const blocked = await drifted.broker.dispatch({
+				...drifted.createRequest({ operationId: "op-after-drift" }),
+				adapter: drifted.destination.createAdapter(),
+			});
+			expect(blocked.status).toBe("storage_failed");
+			expect(blocked.reason).toBe("corrupted_log");
+			expect(blocked.invoked).toBe(false);
+		} finally {
+			drifted.cleanup();
+		}
 	} finally {
 		fixture.cleanup();
 	}
 });
 
 test("PA-15/16: cancellation, cross-scope reconciliation isolation, confirmed failure accounting, and scope derivation", async () => {
-	const fixture = createIntentFixture({ ceiling: 300, defaultActualCost: 18 });
+	const fixture = await createIntentFixture({
+		ceiling: 300,
+		defaultActualCost: 18,
+	});
 	try {
-		// Derive scope safely from execution; missing sourceId yields null.
 		expect(operationScopeFromExecution(fixture.execution)).toEqual(
 			fixture.scope,
 		);
@@ -1084,7 +1351,6 @@ test("PA-15/16: cancellation, cross-scope reconciliation isolation, confirmed fa
 			operationScopeFromExecution({ ...fixture.execution, sourceId: null }),
 		).toBeNull();
 
-		// Pre-aborted signal denies before dispatch with zero invocations.
 		const preAborted = new AbortController();
 		preAborted.abort();
 		const cancelledBefore = await fixture.broker.dispatch({
@@ -1097,7 +1363,6 @@ test("PA-15/16: cancellation, cross-scope reconciliation isolation, confirmed fa
 		expect(cancelledBefore.invoked).toBe(false);
 		expect(fixture.destination.snapshot().invocationAttempts).toBe(0);
 
-		// Cancellation during dispatch holds as uncertain and prevents false success.
 		const midAbort = new AbortController();
 		const opMid = "op-cancel-during";
 		const cancelledDuring = await fixture.broker.dispatch({
@@ -1113,14 +1378,16 @@ test("PA-15/16: cancellation, cross-scope reconciliation isolation, confirmed fa
 		expect(cancelledDuring.status).toBe("unknown_hold");
 		expect(cancelledDuring.reason).toBe("cancelled_during_dispatch");
 		expect(cancelledDuring.holdRetained).toBe(true);
-		expect(fixture.budget.snapshot()).toMatchObject({
+		expect(await fixture.budgetSnapshot()).toMatchObject({
 			spent: 0,
 			held: 70,
 			available: 230,
 		});
 
-		// A different scope cannot inspect or reconcile the pending operation.
-		const foreignScope = { ...fixture.scope, workspaceId: "workspace-foreign" };
+		const foreignScope = {
+			...fixture.scope,
+			workspaceId: "workspace-foreign",
+		};
 		expect(await fixture.broker.inspect(foreignScope, opMid)).toBeNull();
 		const foreignReconcile = await fixture.broker.reconcile({
 			scope: foreignScope,
@@ -1135,25 +1402,29 @@ test("PA-15/16: cancellation, cross-scope reconciliation isolation, confirmed fa
 			}),
 		).toEqual([]);
 
-		// Reopen with confirmed_failed lookup: settles partial measured cost without false success.
 		const reopenedFailed = reopenIntentFixture(fixture.dir, {
 			lookupMode: "confirmed_failed",
 			tracing: { enabled: false },
 		});
-		const settledPending = await reopenedFailed.broker.reconcilePending({
-			scope: fixture.scope,
-			workerId: "reconciler-owner",
-		});
-		expect(settledPending).toHaveLength(1);
-		expect(settledPending[0]?.status).toBe("settled_failed");
-		expect(settledPending[0]?.actualCost).toBe(18);
-		expect(settledPending[0]?.reason).toBe("destination_confirmed_failure");
-		expect(reopenedFailed.budget.snapshot()).toMatchObject({
-			spent: 18,
-			held: 0,
-			released: 52,
-			available: 282,
-		});
+		try {
+			const settledPending = await reopenedFailed.broker.reconcilePending({
+				scope: fixture.scope,
+				workerId: "reconciler-owner",
+			});
+			expect(settledPending).toHaveLength(1);
+			expect(settledPending[0]?.status).toBe("settled_failed");
+			expect(settledPending[0]?.actualCost).toBe(18);
+			expect(settledPending[0]?.reason).toBe("destination_confirmed_failure");
+			expect(await reopenedFailed.budgetSnapshot()).toMatchObject({
+				spent: 18,
+				held: 0,
+				released: 52,
+				available: 282,
+			});
+			await reopenedFailed.store.verifyCoherence();
+		} finally {
+			reopenedFailed.cleanup();
+		}
 	} finally {
 		fixture.cleanup();
 	}

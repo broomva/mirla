@@ -18,16 +18,15 @@ import { join } from "node:path";
 import type { Authority, Execution } from "../../identity";
 import { createIntentBroker } from "./intent";
 import {
-	createFileIntentStore,
-	type FileIntentStoreOptions,
+	createSqliteIntentStore,
+	type SqliteIntentStoreOptions,
 } from "./intent-store";
 import {
 	type AdapterOutcome,
 	type AuthoritativeLookup,
 	type AuthoritativeLookupResult,
 	type AuthorityChecker,
-	type BudgetController,
-	type BudgetReserveResult,
+	type BudgetSnapshot,
 	computeRequestDigest,
 	type IntentBroker,
 	type IntentOperation,
@@ -40,17 +39,20 @@ import {
 	type OperationScope,
 	operationKeyFor,
 	type ProofVerifier,
+	type RevisionBinding,
 	scopeKeyFor,
 } from "./intent-types";
 
 export type IntentFaultMode =
 	| "none"
+	| "crash_before_admission_commit"
 	| "crash_before_commit"
 	| "crash_after_commit"
 	| "crash_after_fake_acceptance"
 	| "crash_before_result_persistence"
 	| "fake_acceptance_direct"
 	| "forged_proof_direct"
+	| "mismatched_revision_proof_direct"
 	| "storage_failure_before_intent"
 	| "storage_failure_before_result"
 	| "revoke_before_invoke"
@@ -63,6 +65,7 @@ export type SyntheticLookupMode =
 	| "missing_proof"
 	| "unknown"
 	| "forged_proof"
+	| "mismatched_revision_proof"
 	| "invalid_usage"
 	| "error";
 
@@ -83,41 +86,7 @@ interface AuthorityStateFile {
 	checks: number;
 }
 
-export interface BudgetEntry {
-	readonly reservationId: string;
-	readonly scopeKey: string;
-	readonly operationId: string;
-	readonly maximumCost: number;
-	state: "reserved" | "unknown_hold" | "settled" | "released" | "invalid";
-	actualCost: number | null;
-	releasedCost: number;
-	externalReceiptId: string | null;
-	reason: string | null;
-}
-
-export interface BudgetSnapshot {
-	readonly ceiling: number;
-	readonly spent: number;
-	readonly held: number;
-	readonly released: number;
-	readonly available: number;
-	readonly frozen: boolean;
-	readonly invalidReports: number;
-	readonly entries: Readonly<Record<string, BudgetEntry>>;
-}
-
-interface BudgetStateFile {
-	ceiling: number;
-	spent: number;
-	held: number;
-	released: number;
-	frozen: boolean;
-	invalidReports: number;
-	entries: Record<string, BudgetEntry>;
-}
-
-export interface DestinationCommittedRecord {
-	readonly grantRevision: string;
+export interface DestinationCommittedRecord extends RevisionBinding {
 	readonly externalReceiptId: string;
 	readonly operationId: string;
 	readonly scopeKey: string;
@@ -250,8 +219,7 @@ function mutateJsonState<T, R>(
 
 function signCommittedProof(
 	secret: string,
-	input: {
-		readonly grantRevision: string;
+	input: RevisionBinding & {
 		readonly operationId: string;
 		readonly destination: string;
 		readonly scopeKey: string;
@@ -265,6 +233,8 @@ function signCommittedProof(
 				"committed",
 				input.scopeKey,
 				input.grantRevision,
+				input.mandateRevision,
+				input.policyRevision,
 				input.operationId,
 				input.destination,
 				input.requestDigest,
@@ -275,6 +245,8 @@ function signCommittedProof(
 	return Object.freeze({
 		authoritative: true,
 		grantRevision: input.grantRevision,
+		mandateRevision: input.mandateRevision,
+		policyRevision: input.policyRevision,
 		operationId: input.operationId,
 		destination: input.destination,
 		scopeKey: input.scopeKey,
@@ -286,8 +258,7 @@ function signCommittedProof(
 
 function signNotCommittedProof(
 	secret: string,
-	input: {
-		readonly grantRevision: string;
+	input: RevisionBinding & {
 		readonly operationId: string;
 		readonly destination: string;
 		readonly scopeKey: string;
@@ -299,6 +270,8 @@ function signNotCommittedProof(
 				"not_committed",
 				input.scopeKey,
 				input.grantRevision,
+				input.mandateRevision,
+				input.policyRevision,
 				input.operationId,
 				input.destination,
 			]),
@@ -306,8 +279,10 @@ function signNotCommittedProof(
 		.digest("hex");
 	return Object.freeze({
 		authoritative: true,
-		grantRevision: input.grantRevision,
 		sealedAbsent: true,
+		grantRevision: input.grantRevision,
+		mandateRevision: input.mandateRevision,
+		policyRevision: input.policyRevision,
 		operationId: input.operationId,
 		destination: input.destination,
 		scopeKey: input.scopeKey,
@@ -322,12 +297,6 @@ export interface SyntheticAuthority extends AuthorityChecker {
 	setPaused(paused: boolean): void;
 	setOutage(outage: boolean): void;
 	snapshot(): Readonly<AuthorityStateFile>;
-}
-
-export interface SyntheticBudgetLedger extends BudgetController {
-	snapshot(): BudgetSnapshot;
-	setCeiling(ceiling: number): void;
-	unfreeze(): void;
 }
 
 export interface SyntheticDestination {
@@ -352,14 +321,27 @@ export interface IntentFixture {
 	readonly scope: OperationScope;
 	readonly execution: Execution;
 	readonly authority: SyntheticAuthority;
-	readonly budget: SyntheticBudgetLedger;
 	readonly destination: SyntheticDestination;
 	readonly proofVerifier: ProofVerifier;
 	readonly store: IntentStore;
 	readonly broker: IntentBroker;
+	budgetSnapshot(
+		personId?: string,
+		workspaceId?: string,
+	): Promise<BudgetSnapshot>;
+	configureBudget(
+		ceiling: number,
+		options?: {
+			readonly personId?: string;
+			readonly workspaceId?: string;
+			readonly unfreeze?: boolean;
+		},
+	): Promise<BudgetSnapshot>;
 	createRequest(overrides?: {
 		readonly operationId?: string;
 		readonly workerId?: string;
+		readonly mandateRevision?: string;
+		readonly policyRevision?: string;
 		readonly operation?: IntentOperation;
 		readonly destination?: string;
 		readonly payloadDigest?: string;
@@ -372,6 +354,8 @@ export interface IntentFixture {
 		readonly scope: OperationScope;
 		readonly operationId: string;
 		readonly workerId: string;
+		readonly mandateRevision: string;
+		readonly policyRevision: string;
 		readonly operation: IntentOperation;
 		readonly destination: string;
 		readonly requestDigest: string;
@@ -391,7 +375,8 @@ export interface CreateIntentFixtureOptions {
 	readonly faultMode?: IntentFaultMode;
 	readonly onCrash?: (point: string) => never;
 	readonly now?: () => number;
-	readonly storeOptions?: Partial<FileIntentStoreOptions>;
+	readonly storeOptions?: Partial<SqliteIntentStoreOptions>;
+	readonly omitProofVerifier?: boolean;
 }
 
 export const SYNTHETIC_DEFAULT_SCOPE: OperationScope = Object.freeze({
@@ -428,14 +413,13 @@ function openFixtureComponents(
 		readonly faultMode?: IntentFaultMode;
 		readonly onCrash?: (point: string) => never;
 		readonly now?: () => number;
-		readonly storeOptions?: Partial<FileIntentStoreOptions>;
+		readonly storeOptions?: Partial<SqliteIntentStoreOptions>;
+		readonly omitProofVerifier?: boolean;
 	},
 ): IntentFixture {
 	const metaPath = join(dir, "fixture-meta.json");
 	const authPath = join(dir, "authority.json");
 	const authLock = join(dir, "authority.lock");
-	const budgetPath = join(dir, "ledger.json");
-	const budgetLock = join(dir, "ledger.lock");
 	const destPath = join(dir, "destination.json");
 	const destLock = join(dir, "destination.lock");
 
@@ -499,195 +483,12 @@ function openFixtureComponents(
 		},
 	};
 
-	const budget: SyntheticBudgetLedger = {
-		async reserve(input): Promise<BudgetReserveResult> {
-			return mutateJsonState<BudgetStateFile, BudgetReserveResult>(
-				budgetPath,
-				budgetLock,
-				(state) => {
-					if (
-						!Number.isSafeInteger(input.maximumCost) ||
-						input.maximumCost < 0
-					) {
-						return { ok: false, reason: "invalid_amount" };
-					}
-					if (state.frozen) {
-						return { ok: false, reason: "frozen" };
-					}
-					const key = operationKeyFor(input.scopeKey, input.operationId);
-					const existing = state.entries[key];
-					if (
-						existing &&
-						(existing.state === "reserved" ||
-							existing.state === "unknown_hold" ||
-							existing.state === "settled" ||
-							existing.state === "invalid")
-					) {
-						return { ok: false, reason: "denied" };
-					}
-					if (state.spent + state.held + input.maximumCost > state.ceiling) {
-						return { ok: false, reason: "insufficient_budget" };
-					}
-					const reservationId = crypto.randomUUID();
-					state.held += input.maximumCost;
-					state.entries[key] = {
-						reservationId,
-						scopeKey: input.scopeKey,
-						operationId: input.operationId,
-						maximumCost: input.maximumCost,
-						state: "reserved",
-						actualCost: null,
-						releasedCost: 0,
-						externalReceiptId: null,
-						reason: null,
-					};
-					return {
-						ok: true,
-						reservation: {
-							reservationId,
-							operationId: input.operationId,
-							scopeKey: input.scopeKey,
-							maximumCost: input.maximumCost,
-						},
-					};
-				},
-			);
-		},
-		async release(input) {
-			mutateJsonState<BudgetStateFile, void>(
-				budgetPath,
-				budgetLock,
-				(state) => {
-					const key = operationKeyFor(input.scopeKey, input.operationId);
-					const entry = state.entries[key];
-					if (!entry || entry.reservationId !== input.reservationId) return;
-					if (entry.state !== "reserved") return;
-					state.held -= entry.maximumCost;
-					state.released += entry.maximumCost;
-					entry.state = "released";
-					entry.actualCost = 0;
-					entry.releasedCost = entry.maximumCost;
-					entry.reason = input.reason;
-				},
-			);
-		},
-		async settle(input) {
-			mutateJsonState<BudgetStateFile, void>(
-				budgetPath,
-				budgetLock,
-				(state) => {
-					const key = operationKeyFor(input.scopeKey, input.operationId);
-					const entry = state.entries[key];
-					if (!entry || entry.reservationId !== input.reservationId) {
-						throw new Error("Unknown reservation for settlement");
-					}
-					if (
-						!Number.isSafeInteger(input.actualCost) ||
-						input.actualCost < 0 ||
-						input.actualCost > entry.maximumCost
-					) {
-						state.frozen = true;
-						state.invalidReports++;
-						entry.state = "invalid";
-						throw new Error("Invalid settlement usage amount");
-					}
-					if (entry.state === "settled") {
-						if (
-							entry.actualCost === input.actualCost &&
-							entry.externalReceiptId === input.externalReceiptId
-						) {
-							return;
-						}
-						throw new Error("Conflicting duplicate settlement");
-					}
-					if (
-						entry.state !== "reserved" &&
-						entry.state !== "unknown_hold" &&
-						entry.state !== "invalid"
-					) {
-						throw new Error(
-							`Cannot settle reservation in state ${entry.state}`,
-						);
-					}
-					const released = entry.maximumCost - input.actualCost;
-					state.held -= entry.maximumCost;
-					state.spent += input.actualCost;
-					state.released += released;
-					entry.state = "settled";
-					entry.actualCost = input.actualCost;
-					entry.releasedCost = released;
-					entry.externalReceiptId = input.externalReceiptId;
-					entry.reason = "settled";
-				},
-			);
-		},
-		async retainUnknown(input) {
-			mutateJsonState<BudgetStateFile, void>(
-				budgetPath,
-				budgetLock,
-				(state) => {
-					const key = operationKeyFor(input.scopeKey, input.operationId);
-					const entry = state.entries[key];
-					if (!entry || entry.reservationId !== input.reservationId) return;
-					if (entry.state === "settled" || entry.state === "released") return;
-					entry.state = "unknown_hold";
-					entry.reason = input.reason;
-				},
-			);
-		},
-		async flagInvalidUsage(input) {
-			mutateJsonState<BudgetStateFile, void>(
-				budgetPath,
-				budgetLock,
-				(state) => {
-					const key = operationKeyFor(input.scopeKey, input.operationId);
-					const entry = state.entries[key];
-					state.frozen = true;
-					state.invalidReports++;
-					if (!entry || entry.reservationId !== input.reservationId) return;
-					if (entry.state === "settled" || entry.state === "released") return;
-					entry.state = "invalid";
-					entry.reason = input.reason;
-				},
-			);
-		},
-		snapshot(): BudgetSnapshot {
-			const state = readJsonState<BudgetStateFile>(budgetPath, budgetLock);
-			return {
-				ceiling: state.ceiling,
-				spent: state.spent,
-				held: state.held,
-				released: state.released,
-				available: state.ceiling - state.spent - state.held,
-				frozen: state.frozen,
-				invalidReports: state.invalidReports,
-				entries: state.entries,
-			};
-		},
-		setCeiling(ceiling) {
-			mutateJsonState<BudgetStateFile, void>(
-				budgetPath,
-				budgetLock,
-				(state) => {
-					state.ceiling = ceiling;
-				},
-			);
-		},
-		unfreeze() {
-			mutateJsonState<BudgetStateFile, void>(
-				budgetPath,
-				budgetLock,
-				(state) => {
-					state.frozen = false;
-				},
-			);
-		},
-	};
-
 	const proofVerifier: ProofVerifier = {
 		verifyCommitted(proof, intent, scopeKey, operationId) {
 			const expected = signCommittedProof(meta.proofSecret, {
 				grantRevision: intent.grantRevision,
+				mandateRevision: intent.mandateRevision,
+				policyRevision: intent.policyRevision,
 				operationId,
 				destination: intent.destination,
 				scopeKey,
@@ -699,6 +500,8 @@ function openFixtureComponents(
 		verifyNotCommitted(proof, intent, scopeKey, operationId) {
 			const expected = signNotCommittedProof(meta.proofSecret, {
 				grantRevision: intent.grantRevision,
+				mandateRevision: intent.mandateRevision,
+				policyRevision: intent.policyRevision,
 				operationId,
 				destination: intent.destination,
 				scopeKey,
@@ -783,6 +586,8 @@ function openFixtureComponents(
 						}
 						const record: DestinationCommittedRecord = {
 							grantRevision: context.grantRevision,
+							mandateRevision: context.mandateRevision,
+							policyRevision: context.policyRevision,
 							externalReceiptId: `ext-${crypto.randomUUID()}`,
 							operationId: context.operationId,
 							scopeKey: context.scopeKey,
@@ -801,7 +606,9 @@ function openFixtureComponents(
 					}
 
 					const proof = signCommittedProof(meta.proofSecret, {
-						grantRevision: committed.grantRevision,
+						grantRevision: context.grantRevision,
+						mandateRevision: context.mandateRevision,
+						policyRevision: context.policyRevision,
 						operationId: context.operationId,
 						destination: context.destination,
 						scopeKey: context.scopeKey,
@@ -818,6 +625,25 @@ function openFixtureComponents(
 								...proof,
 								proofDigest: "forged-digest",
 							},
+						};
+					}
+
+					if (faultMode === "mismatched_revision_proof_direct") {
+						const wrongProof = signCommittedProof(meta.proofSecret, {
+							grantRevision: context.grantRevision,
+							mandateRevision: `${context.mandateRevision}-stale`,
+							policyRevision: context.policyRevision,
+							operationId: context.operationId,
+							destination: context.destination,
+							scopeKey: context.scopeKey,
+							requestDigest: context.requestDigest,
+							externalReceiptId: committed.externalReceiptId,
+						});
+						return {
+							status: "completed",
+							externalReceiptId: committed.externalReceiptId,
+							actualCost: committed.actualCost,
+							proof: wrongProof,
 						};
 					}
 
@@ -873,6 +699,8 @@ function openFixtureComponents(
 					if (!snapshot) {
 						const proof = signNotCommittedProof(meta.proofSecret, {
 							grantRevision: input.grantRevision,
+							mandateRevision: input.mandateRevision,
+							policyRevision: input.policyRevision,
 							operationId: input.operationId,
 							destination: input.destination,
 							scopeKey: input.scopeKey,
@@ -884,6 +712,20 @@ function openFixtureComponents(
 								proof: { ...proof, proofDigest: "forged-absent-digest" },
 							};
 						}
+						if (mode === "mismatched_revision_proof") {
+							return {
+								status: "not_committed",
+								actualCost: 0,
+								proof: signNotCommittedProof(meta.proofSecret, {
+									grantRevision: input.grantRevision,
+									mandateRevision: input.mandateRevision,
+									policyRevision: `${input.policyRevision}-other`,
+									operationId: input.operationId,
+									destination: input.destination,
+									scopeKey: input.scopeKey,
+								}),
+							};
+						}
 						return {
 							status: "not_committed",
 							actualCost: 0,
@@ -893,6 +735,8 @@ function openFixtureComponents(
 
 					const proof = signCommittedProof(meta.proofSecret, {
 						grantRevision: snapshot.grantRevision,
+						mandateRevision: snapshot.mandateRevision,
+						policyRevision: snapshot.policyRevision,
 						operationId: input.operationId,
 						destination: input.destination,
 						scopeKey: input.scopeKey,
@@ -905,6 +749,22 @@ function openFixtureComponents(
 							status: "committed",
 							actualCost: snapshot.actualCost,
 							proof: { ...proof, proofDigest: "forged-committed-digest" },
+						};
+					}
+					if (mode === "mismatched_revision_proof") {
+						return {
+							status: "committed",
+							actualCost: snapshot.actualCost,
+							proof: signCommittedProof(meta.proofSecret, {
+								grantRevision: `${snapshot.grantRevision}-other`,
+								mandateRevision: snapshot.mandateRevision,
+								policyRevision: snapshot.policyRevision,
+								operationId: input.operationId,
+								destination: input.destination,
+								scopeKey: input.scopeKey,
+								requestDigest: input.requestDigest,
+								externalReceiptId: snapshot.externalReceiptId,
+							}),
 						};
 					}
 					if (mode === "invalid_usage") {
@@ -956,53 +816,52 @@ function openFixtureComponents(
 			throw new Error(`Simulated process loss at ${point}`);
 		});
 
-	const store = createFileIntentStore({
+	const store = createSqliteIntentStore({
 		dir,
 		now,
 		...options.storeOptions,
-		async onBeforeWrite(phase, event, scopeKey, operationId) {
-			if (options.storeOptions?.onBeforeWrite) {
-				await options.storeOptions.onBeforeWrite(
-					phase,
-					event,
-					scopeKey,
-					operationId,
-				);
+		onBeforeCommit(phase, envelope) {
+			if (options.storeOptions?.onBeforeCommit) {
+				options.storeOptions.onBeforeCommit(phase, envelope);
 			}
 			if (
 				faultMode === "storage_failure_before_intent" &&
-				phase === "claim_intent"
+				phase === "admit_intent"
 			) {
 				throw new IntentStoreError(
 					"storage_unavailable",
-					"Injected storage failure before intent persistence",
+					"Injected storage failure inside atomic admission transaction",
 				);
 			}
 			if (
+				faultMode === "crash_before_admission_commit" &&
+				phase === "admit_intent"
+			) {
+				crash("before_admission_commit");
+			}
+			if (
 				faultMode === "storage_failure_before_result" &&
-				phase === "append" &&
-				event.kind === "settled"
+				phase === "settle_operation"
 			) {
 				throw new IntentStoreError(
 					"storage_unavailable",
-					"Injected storage failure before result persistence",
+					"Injected storage failure inside settlement transaction",
 				);
 			}
 			if (
 				faultMode === "crash_before_result_persistence" &&
-				phase === "append" &&
-				event.kind === "settled"
+				phase === "settle_operation"
 			) {
 				crash("before_result_persistence");
 			}
 		},
-		async onAfterWrite(phase, envelope) {
-			if (options.storeOptions?.onAfterWrite) {
-				await options.storeOptions.onAfterWrite(phase, envelope);
+		onAfterCommit(phase, envelope) {
+			if (options.storeOptions?.onAfterCommit) {
+				options.storeOptions.onAfterCommit(phase, envelope);
 			}
 			if (
 				faultMode === "revoke_before_invoke" &&
-				phase === "claim_intent" &&
+				phase === "admit_intent" &&
 				envelope.event.kind === "intent"
 			) {
 				authority.revoke();
@@ -1013,9 +872,8 @@ function openFixtureComponents(
 	const broker = createIntentBroker({
 		store,
 		identity: authority,
-		budget,
 		lookup: destination.createLookup(options.lookupMode ?? "authoritative"),
-		proofVerifier,
+		proofVerifier: options.omitProofVerifier ? undefined : proofVerifier,
 		tracing: options.tracing ?? { enabled: false },
 		now,
 	});
@@ -1023,10 +881,41 @@ function openFixtureComponents(
 	const scope = SYNTHETIC_DEFAULT_SCOPE;
 	const execution = createSyntheticExecution(scope);
 
+	async function budgetSnapshot(
+		personId = scope.personId,
+		workspaceId = scope.workspaceId,
+	): Promise<BudgetSnapshot> {
+		const snapshot = await store.budgetSnapshot(personId, workspaceId);
+		if (!snapshot) {
+			throw new Error(
+				`Missing synthetic budget account ${personId}/${workspaceId}`,
+			);
+		}
+		return snapshot;
+	}
+
+	async function configureBudget(
+		ceiling: number,
+		config: {
+			readonly personId?: string;
+			readonly workspaceId?: string;
+			readonly unfreeze?: boolean;
+		} = {},
+	): Promise<BudgetSnapshot> {
+		return store.configureBudget({
+			personId: config.personId ?? scope.personId,
+			workspaceId: config.workspaceId ?? scope.workspaceId,
+			ceiling,
+			unfreeze: config.unfreeze,
+		});
+	}
+
 	function createRequest(
 		overrides: {
 			readonly operationId?: string;
 			readonly workerId?: string;
+			readonly mandateRevision?: string;
+			readonly policyRevision?: string;
 			readonly operation?: IntentOperation;
 			readonly destination?: string;
 			readonly payloadDigest?: string;
@@ -1047,6 +936,8 @@ function openFixtureComponents(
 			scope: targetScope,
 			operationId: overrides.operationId ?? `op-${crypto.randomUUID()}`,
 			workerId: overrides.workerId ?? "worker-1",
+			mandateRevision: overrides.mandateRevision ?? "mandate-rev-1",
+			policyRevision: overrides.policyRevision ?? "policy-rev-1",
 			operation,
 			destination: targetDestination,
 			requestDigest: computeRequestDigest({
@@ -1060,6 +951,7 @@ function openFixtureComponents(
 	}
 
 	function cleanup(): void {
+		store.close();
 		if (ownedTempDir) {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -1071,19 +963,20 @@ function openFixtureComponents(
 		scope,
 		execution,
 		authority,
-		budget,
 		destination,
 		proofVerifier,
 		store,
 		broker,
+		budgetSnapshot,
+		configureBudget,
 		createRequest,
 		cleanup,
 	};
 }
 
-export function createIntentFixture(
+export async function createIntentFixture(
 	options: CreateIntentFixtureOptions = {},
-): IntentFixture {
+): Promise<IntentFixture> {
 	const ownedTempDir = options.dir === undefined;
 	const dir = options.dir ?? mkdtempSync(join(tmpdir(), "mirla-intent-"));
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -1120,23 +1013,6 @@ export function createIntentFixture(
 		});
 	}
 
-	const budgetPath = join(dir, "ledger.json");
-	if (!existsSync(budgetPath)) {
-		const initialBudget: BudgetStateFile = {
-			ceiling: options.ceiling ?? 500,
-			spent: 0,
-			held: 0,
-			released: 0,
-			frozen: false,
-			invalidReports: 0,
-			entries: {},
-		};
-		writeFileSync(budgetPath, JSON.stringify(initialBudget, null, 2), {
-			encoding: "utf8",
-			mode: 0o600,
-		});
-	}
-
 	const destPath = join(dir, "destination.json");
 	if (!existsSync(destPath)) {
 		const initialDestination: DestinationStateFile = {
@@ -1153,7 +1029,9 @@ export function createIntentFixture(
 		});
 	}
 
-	return openFixtureComponents(dir, ownedTempDir, options);
+	const fixture = openFixtureComponents(dir, ownedTempDir, options);
+	await fixture.configureBudget(options.ceiling ?? 500);
+	return fixture;
 }
 
 export function reopenIntentFixture(
