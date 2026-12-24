@@ -11,3 +11,7 @@ Trusted callers may pass a dispatch ID and cancellation signal separately to `us
 Expose only the request fields over ephemeral worker RPC. Keep handles out of durable state, prompts and logs. Restart discards all grants. The broker discards adapter bodies and exceptions. It returns and records only a generated receipt ID, matched operation and outcome. An adapter may stage private data by receipt ID. A receipt grants no access. Any release of staged data requires independent authorization and integrity checks.
 
 Run `bun test packages/capabilities/broker` with the disposable PostgreSQL socket described in the identity package. A8 and A20 evidence covers the broker boundary, including serialized receipt snapshots. Actual sandbox files, provider transports, package installation, artifact publication and durable audit storage are outside this slice.
+
+## Durable intent and reconciliation
+
+Use [createIntentBroker](intent.ts) with [createSqliteIntentStore](intent-store.ts) for PA-15/16 external mutations. Persist the scoped operation intent and budget hold in a single SQLite `BEGIN IMMEDIATE` transaction before invoking the adapter, and settle confirmed results and budget charges coherently in one transaction. Reconcile uncertain outcomes against an authoritative lookup proof before retrying; missing or forged proof keeps the hold open across restarts. Local tests exercise synthetic SQLite stores, child processes and fake destinations only.
