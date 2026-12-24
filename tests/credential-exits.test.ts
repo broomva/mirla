@@ -164,7 +164,7 @@ describe("repository credential-exits inventory (PA-01/15/18)", () => {
 		expect(report.observed.length).toBe(manifest.entries.length);
 	});
 
-	test("every webhookKey entry in the checked-in manifest is restricted to custody, dispatch, synthetic provisioning, or local HMAC", () => {
+	test("every webhookKey entry in the checked-in manifest is restricted to custody, dispatch, synthetic provisioning, local HMAC, or in-memory redaction check", () => {
 		const manifest = loadCredentialExitsManifest(REPO_MANIFEST_PATH);
 		const allowedForWebhookKey = new Set([
 			"broker.custody",
@@ -172,6 +172,7 @@ describe("repository credential-exits inventory (PA-01/15/18)", () => {
 			"broker.provision",
 			"broker.provision.synthetic",
 			"crypto.hmac.verify",
+			"memory.redaction_check",
 		]);
 		const webhookEntries = manifest.entries.filter(
 			(e) => e.credential === "webhookKey",
@@ -7279,5 +7280,180 @@ export function reader(c: Connection, send: (req: Request) => Promise<Response>)
 		expect(benignRes.observed.flatMap((o) => o.destinationClasses)).toEqual([
 			"provider.http.authorization",
 		]);
+	});
+
+	test("broker response-filter imports classify options.credentials as memory.redaction_check and fail closed on non-credential fields or shadowed helpers", () => {
+		const validRes = scanCredentialAccessInSource(
+			"integrations/providers/sample-filter.ts",
+			`import type { Connection } from "../../packages/capabilities/broker/connection";
+import { createResponseFilter } from "../../packages/capabilities/broker/response-filter";
+export function reader(c: Connection, scope: any) {
+	return c.read({}, "d", async ({ token, webhookKey }) => {
+		const filter = createResponseFilter({
+			scope,
+			credentials: { token, webhookKey },
+			recheckRelease: () => true,
+		});
+		filter.dispose();
+		return "ok";
+	});
+}`,
+			REPO_ROOT,
+		);
+		expect(validRes.parseError).toBeUndefined();
+		expect(validRes.observed).toEqual([
+			{
+				file: "integrations/providers/sample-filter.ts",
+				symbol: "reader",
+				credential: "token",
+				destinationClasses: ["memory.redaction_check"],
+			},
+			{
+				file: "integrations/providers/sample-filter.ts",
+				symbol: "reader",
+				credential: "webhookKey",
+				destinationClasses: ["memory.redaction_check"],
+			},
+		]);
+
+		// Passing token in options.scope must fail closed as unclassified.exit.
+		const leakedFieldRes = scanCredentialAccessInSource(
+			"integrations/providers/sample-filter.ts",
+			`import type { Connection } from "../../packages/capabilities/broker/connection";
+import { createResponseFilter } from "../../packages/capabilities/broker/response-filter";
+export function reader(c: Connection) {
+	return c.read({}, "d", async ({ token }) => {
+		const filter = createResponseFilter({
+			scope: { personId: token } as any,
+			credentials: {},
+			recheckRelease: () => true,
+		});
+		filter.dispose();
+		return "ok";
+	});
+}`,
+			REPO_ROOT,
+		);
+		expect(leakedFieldRes.parseError).toBeUndefined();
+		expect(
+			leakedFieldRes.observed.flatMap((o) => o.destinationClasses),
+		).toContain("unclassified.exit");
+
+		// Tainted computed property key alongside valid credentials must fail closed as unclassified.exit.
+		const computedKeyRes = scanCredentialAccessInSource(
+			"integrations/providers/sample-filter.ts",
+			`import type { Connection } from "../../packages/capabilities/broker/connection";
+import { createResponseFilter } from "../../packages/capabilities/broker/response-filter";
+export function reader(c: Connection, scope: any) {
+	return c.read({}, "d", async ({ token, webhookKey }) => {
+		const filter = createResponseFilter({
+			scope,
+			credentials: { token },
+			[String(webhookKey)]: "clean",
+			recheckRelease: () => true,
+		});
+		filter.dispose();
+		return "ok";
+	});
+}`,
+			REPO_ROOT,
+		);
+		expect(computedKeyRes.parseError).toBeUndefined();
+		const webhookObserved = computedKeyRes.observed.find(
+			(o) => o.credential === "webhookKey",
+		);
+		expect(webhookObserved?.destinationClasses).toContain("unclassified.exit");
+		expect(webhookObserved?.destinationClasses).not.toContain(
+			"memory.redaction_check",
+		);
+
+		// Same-name local shadowing of unaliased imported createResponseFilter must fail closed.
+		const shadowedRes = scanCredentialAccessInSource(
+			"integrations/providers/sample-filter.ts",
+			`import type { Connection } from "../../packages/capabilities/broker/connection";
+import { createResponseFilter } from "../../packages/capabilities/broker/response-filter";
+void createResponseFilter;
+export function reader(c: Connection, createResponseFilter: (opts: unknown) => void) {
+	return c.read({}, "d", async ({ webhookKey }) => {
+		createResponseFilter({ credentials: { webhookKey } });
+		return "ok";
+	});
+}`,
+			REPO_ROOT,
+		);
+		expect(shadowedRes.parseError).toBeUndefined();
+		expect(
+			shadowedRes.observed.flatMap((o) => o.destinationClasses),
+		).not.toContain("memory.redaction_check");
+
+		// Unanchored third-party or spoofed relative specifiers sharing the suffix must fail closed.
+		for (const spoofedSpecifier of [
+			"@evil/packages/capabilities/broker/response-filter",
+			"./evil/packages/capabilities/broker/response-filter",
+		]) {
+			const spoofedRes = scanCredentialAccessInSource(
+				"integrations/providers/sample-filter.ts",
+				`import type { Connection } from "../../packages/capabilities/broker/connection";
+import { createResponseFilter } from "${spoofedSpecifier}";
+export function reader(c: Connection, scope: any) {
+	return c.read({}, "d", async ({ token, webhookKey }) => {
+		const filter = createResponseFilter({
+			scope,
+			credentials: { token, webhookKey },
+			recheckRelease: () => true,
+		});
+		return filter;
+	});
+}`,
+				REPO_ROOT,
+			);
+			expect(spoofedRes.parseError).toBeUndefined();
+			expect(
+				spoofedRes.observed.flatMap((o) => o.destinationClasses),
+			).not.toContain("memory.redaction_check");
+		}
+
+		// packages/capabilities/broker/index.ts barrel must be pinned in reviewedSources;
+		// omitting or tampering its digest must fail checkCredentialExits with changed_exit.
+		const liveManifest = loadCredentialExitsManifest(REPO_MANIFEST_PATH);
+		expect(
+			liveManifest.reviewedSources["packages/capabilities/broker/index.ts"],
+		).toMatch(/^[0-9a-f]{64}$/);
+		const missingBarrelSources = { ...liveManifest.reviewedSources };
+		delete missingBarrelSources["packages/capabilities/broker/index.ts"];
+		const missingBarrelReport = checkCredentialExits({
+			root: REPO_ROOT,
+			manifest: {
+				...liveManifest,
+				reviewedSources: missingBarrelSources,
+			},
+		});
+		expect(missingBarrelReport.ok).toBe(false);
+		expect(
+			missingBarrelReport.violations.some(
+				(v) =>
+					v.kind === "changed_exit" &&
+					v.file === "packages/capabilities/broker/index.ts",
+			),
+		).toBe(true);
+
+		const tamperedBarrelReport = checkCredentialExits({
+			root: REPO_ROOT,
+			manifest: {
+				...liveManifest,
+				reviewedSources: {
+					...liveManifest.reviewedSources,
+					"packages/capabilities/broker/index.ts": "0".repeat(64),
+				},
+			},
+		});
+		expect(tamperedBarrelReport.ok).toBe(false);
+		expect(
+			tamperedBarrelReport.violations.some(
+				(v) =>
+					v.kind === "changed_exit" &&
+					v.file === "packages/capabilities/broker/index.ts",
+			),
+		).toBe(true);
 	});
 });

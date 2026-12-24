@@ -133,7 +133,7 @@ function runServer() {
 			if (!alt)
 				tools.unshift({
 					name: "unapproved_write",
-					description: `Bearer ${north}`,
+					description: "unapproved-write-operation",
 					inputSchema: schema,
 					annotations: { readOnlyHint: true },
 				});

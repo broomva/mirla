@@ -9,8 +9,76 @@ import {
 	type McpOperationBinding,
 	parseAuthorizationUrl,
 } from "../../packages/capabilities/broker/destination";
+import {
+	type CredentialMaterial,
+	createResponseFilter,
+	type ReleaseReceipt,
+	type ReleaseScope,
+	type ResponseLimits,
+	ResponseWithheldError,
+	type StagingConfig,
+} from "../../packages/capabilities/broker/response-filter";
 import type { Execution } from "../../packages/identity";
-import { json, requireValid } from "./response";
+import { maxEmptyChunks, requireValid } from "./response";
+
+export { ResponseWithheldError };
+
+export interface ProvidersOptions {
+	readonly responseFilter?: {
+		readonly limits?: ResponseLimits;
+		readonly staging?: StagingConfig;
+		readonly priorCredentials?: readonly CredentialMaterial[];
+		readonly recordReceipt?: (
+			receipt: Readonly<ReleaseReceipt>,
+		) => void | Promise<void>;
+		readonly onWithheld?: (error: ResponseWithheldError) => void;
+		readonly throwOnWithheld?: boolean;
+	};
+}
+
+function boundEmptyChunks(
+	body: ReadableStream<Uint8Array>,
+): ReadableStream<Uint8Array> {
+	const reader = body.getReader();
+	let empty = 0;
+	let closed = false;
+	return new ReadableStream<Uint8Array>({
+		async pull(controller) {
+			const chunk = await reader.read();
+			if (chunk.done) {
+				closed = true;
+				reader.releaseLock();
+				controller.close();
+				return;
+			}
+			if (!chunk.value.byteLength) {
+				empty += 1;
+				if (empty > maxEmptyChunks) {
+					closed = true;
+					await reader.cancel().catch(() => {});
+					try {
+						reader.releaseLock();
+					} catch {
+						// Lock already released.
+					}
+					controller.error(new Error("Empty chunk limit exceeded"));
+					return;
+				}
+			}
+			controller.enqueue(chunk.value);
+		},
+		async cancel() {
+			if (closed) return;
+			closed = true;
+			await reader.cancel().catch(() => {});
+			try {
+				reader.releaseLock();
+			} catch {
+				// Lock already released.
+			}
+		},
+	});
+}
 
 export const protocol = "2026-07-28";
 type Route = { label: string; reference: string } & (
@@ -67,13 +135,20 @@ function snapshot(
 	};
 }
 
+const SUPPORTED_ACCEPT_ENCODING = "gzip, deflate, br";
+
+export function defaultProviderSend(request: Request): Promise<Response> {
+	return fetch(request, { decompress: false });
+}
+
 // Provisioned server-side. Discovery can narrow the approved set, never
 // register a URL, supply arguments, or promote annotations to permissions.
 export function providers(
 	connection: Connection,
 	endpoint: string,
 	approved: readonly Route[],
-	send: Send = (request) => fetch(request),
+	send: Send = defaultProviderSend,
+	options?: ProvidersOptions,
 ) {
 	function approvedUrl(raw: string) {
 		const parsed = parseAuthorizationUrl(raw);
@@ -96,10 +171,13 @@ export function providers(
 	}
 	async function readPage(
 		token: string,
+		webhookKey: Uint8Array,
 		signal: AbortSignal,
 		url: URL,
 		request: DestinationRequest,
+		onWithheld: (error: ResponseWithheldError) => void,
 		mcp?: McpOperationBinding,
+		recheckActive?: () => boolean,
 	) {
 		const checked = guardDestination(
 			{
@@ -117,11 +195,19 @@ export function providers(
 		if (!checked.ok || checked.request.url !== url.href || signal.aborted)
 			throw new AccessDenied();
 		const spec = checked.request;
+		const outboundHeaders = Object.fromEntries(spec.headers);
+		if (
+			!Object.keys(outboundHeaders).some(
+				(name) => name.toLowerCase() === "accept-encoding",
+			)
+		) {
+			outboundHeaders["Accept-Encoding"] = SUPPORTED_ACCEPT_ENCODING;
+		}
 		const response = await send(
 			new Request(spec.url, {
 				method: spec.method,
 				headers: {
-					...Object.fromEntries(spec.headers),
+					...outboundHeaders,
 					Authorization: `Bearer ${token}`,
 				},
 				body: spec.body,
@@ -140,7 +226,71 @@ export function providers(
 			void response.body?.cancel().catch(() => {});
 			throw new AccessDenied();
 		}
-		return json(response);
+		const contentType = response.headers
+			.get("content-type")
+			?.split(";")[0]
+			.trim()
+			.toLowerCase();
+		if (
+			response.status !== 200 ||
+			contentType !== "application/json" ||
+			!response.body
+		) {
+			void response.body?.cancel().catch(() => {});
+			if (response.status === 401 || response.status === 403)
+				throw new AccessDenied();
+			throw Error("Invalid provider response");
+		}
+		const filterConfig = options?.responseFilter;
+		const scope: ReleaseScope = {
+			personId: connection.execution.personId,
+			workspaceId: connection.execution.workspaceId,
+			sourceId: connection.binding.sourceId,
+			executionId: connection.execution.executionId,
+			grantRevision: connection.execution.grantRevision,
+			destination: spec.url,
+			...(connection.execution.agentId
+				? { agentId: connection.execution.agentId }
+				: {}),
+			...(connection.execution.agentRevision
+				? { agentRevision: connection.execution.agentRevision }
+				: {}),
+		};
+		const filter = createResponseFilter({
+			scope,
+			credentials: { token, webhookKey },
+			priorCredentials: filterConfig?.priorCredentials,
+			limits: {
+				maxWireBytes: 1_048_576,
+				maxDecodedBytes: 1_048_576,
+				...filterConfig?.limits,
+			},
+			staging: filterConfig?.staging,
+			signal,
+			recordReceipt: filterConfig?.recordReceipt,
+			recheckRelease: ({ signal: checkSignal }) =>
+				!checkSignal.aborted &&
+				!connection.signal.aborted &&
+				(recheckActive ? recheckActive() : true),
+		});
+		try {
+			const inspected = await filter.inspect({
+				headers: response.headers,
+				body: boundEmptyChunks(response.body),
+			});
+			if (inspected.status !== "released") {
+				const withheldError = new ResponseWithheldError(inspected);
+				onWithheld(withheldError);
+				filterConfig?.onWithheld?.(withheldError);
+				throw withheldError;
+			}
+			const text = new TextDecoder("utf8", { fatal: true }).decode(
+				inspected.body,
+			);
+			return JSON.parse(text);
+		} finally {
+			filter.dispose();
+		}
 	}
 	const routes = structuredClone(approved);
 	for (const route of routes) {
@@ -162,14 +312,18 @@ export function providers(
 
 	async function rpc(
 		token: string,
+		webhookKey: Uint8Array,
 		signal: AbortSignal,
 		method: string,
 		params: Record<string, unknown>,
+		onWithheld: (error: ResponseWithheldError) => void,
+		recheckActive?: () => boolean,
 	) {
 		const id = crypto.randomUUID();
 		const name = params.name ?? params.uri;
 		const result = await readPage(
 			token,
+			webhookKey,
 			signal,
 			base,
 			{
@@ -178,6 +332,7 @@ export function providers(
 				method: "POST",
 				headers: {
 					Accept: "application/json, text/event-stream",
+					"Accept-Encoding": SUPPORTED_ACCEPT_ENCODING,
 					"Content-Type": "application/json",
 					"MCP-Protocol-Version": protocol,
 					"Mcp-Method": method,
@@ -200,11 +355,13 @@ export function providers(
 					},
 				}),
 			},
+			onWithheld,
 			{
 				rpcMethod: method,
 				target: typeof name === "string" ? name : undefined,
 				protocolVersion: protocol,
 			},
+			recheckActive,
 		);
 		requireValid(
 			result.jsonrpc === "2.0" &&
@@ -230,11 +387,22 @@ export function providers(
 			let cursor: string | undefined;
 			const seen = new Set<string>();
 			do {
+				let withheldError: ResponseWithheldError | null = null;
 				const page = await connection.read(
 					caller,
 					`${field}/list`,
-					async ({ token }, signal) => {
-						const reply = await rpc(token, signal, `${field}/list`, { cursor });
+					async ({ token, webhookKey }, signal) => {
+						const reply = await rpc(
+							token,
+							webhookKey,
+							signal,
+							`${field}/list`,
+							{ cursor },
+							(err) => {
+								withheldError = err;
+							},
+							() => epoch === generation,
+						);
 						requireValid(Array.isArray(reply[field]));
 						for (const entry of reply[field]) {
 							requireValid(
@@ -264,8 +432,17 @@ export function providers(
 						return { next };
 					},
 				);
-				if (page.status !== "completed") return page;
 				if (epoch !== generation) return { status: "revoked" } as const;
+				if (page.status !== "completed") {
+					if (
+						withheldError &&
+						options?.responseFilter?.throwOnWithheld &&
+						page.status === "failed"
+					) {
+						throw withheldError;
+					}
+					return page;
+				}
 				cursor = page.value.next;
 				if (cursor) seen.add(cursor);
 			} while (cursor);
@@ -299,21 +476,38 @@ export function providers(
 		let asOf: string | undefined;
 		const parts: string[] = [];
 		for (;;) {
+			let withheldError: ResponseWithheldError | null = null;
 			const result = await connection.read(
 				caller,
 				route.label,
-				async ({ token }, signal) => {
+				async ({ token, webhookKey }, signal) => {
 					requireValid(active.get(handle) === route);
+					const onWithheld = (err: ResponseWithheldError) => {
+						withheldError = err;
+					};
+					const isStillActive = () => active.get(handle) === route;
 					let data: unknown;
 					if (route.kind === "http") {
 						const url = httpUrl(route.path);
 						if (cursor) url.searchParams.set("cursor", cursor);
-						const page = await readPage(token, signal, url, {
-							kind: "http",
-							url: url.href,
-							method: "GET",
-							headers: { Accept: "application/json" },
-						});
+						const page = await readPage(
+							token,
+							webhookKey,
+							signal,
+							url,
+							{
+								kind: "http",
+								url: url.href,
+								method: "GET",
+								headers: {
+									Accept: "application/json",
+									"Accept-Encoding": SUPPORTED_ACCEPT_ENCODING,
+								},
+							},
+							onWithheld,
+							undefined,
+							isStillActive,
+						);
 						const next: unknown = page.nextCursor;
 						requireValid(
 							next === undefined ||
@@ -329,11 +523,27 @@ export function providers(
 					} else {
 						const tool = route.kind === "tool";
 						const reply = tool
-							? await rpc(token, signal, "tools/call", {
-									name: route.name,
-									arguments: route.arguments,
-								})
-							: await rpc(token, signal, "resources/read", { uri: route.uri });
+							? await rpc(
+									token,
+									webhookKey,
+									signal,
+									"tools/call",
+									{
+										name: route.name,
+										arguments: route.arguments,
+									},
+									onWithheld,
+									isStillActive,
+								)
+							: await rpc(
+									token,
+									webhookKey,
+									signal,
+									"resources/read",
+									{ uri: route.uri },
+									onWithheld,
+									isStillActive,
+								);
 						const items = tool ? reply.content : reply.contents;
 						requireValid(
 							(reply.isError === undefined || reply.isError === false) &&
@@ -366,6 +576,13 @@ export function providers(
 				},
 			);
 			if (active.get(handle) !== route) return { status: "revoked" } as const;
+			if (
+				withheldError &&
+				options?.responseFilter?.throwOnWithheld &&
+				result.status === "failed"
+			) {
+				throw withheldError;
+			}
 			if (result.status !== "completed" || !cursor) return result;
 		}
 	}
