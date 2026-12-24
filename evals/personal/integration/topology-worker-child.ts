@@ -41,10 +41,10 @@ async function main() {
 
 	const runtime = await createTopologyRuntime({
 		...config,
-		onLocalSandboxRun(info) {
-			void runtime.db`
+		async onLocalSandboxRun(info) {
+			await runtime.db`
 				insert into topology_audit_log(kind,pid,operation_id,payload)
-				values('sandbox.local_env',${info.pid ?? process.pid},null,${JSON.stringify(info.envSnapshot)})`;
+				values('sandbox.local_env',${process.pid},null,${JSON.stringify(info.envSnapshot)})`;
 		},
 	});
 

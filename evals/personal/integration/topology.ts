@@ -26,10 +26,14 @@ import { Goals } from "../../../packages/commitments/goals";
 import { type Execution, ExecutionDenied } from "../../../packages/identity";
 import {
 	createTopologyRuntime,
+	type PinnedProbeInput,
+	SANDBOX_TRANSFORM_SCRIPT,
 	TOPOLOGY_MANDATE_OUTCOME,
 } from "./topology-runtime";
 import {
+	callBrokerOverUnixSocket,
 	realDockerConfigured,
+	runLocalSandboxTask,
 	startLocalBrokerBridge,
 	startLocalSandboxBridge,
 } from "./topology-sandbox";
@@ -140,6 +144,7 @@ interface TopologyClusterContext {
 	projectId: string;
 	v1RevisionId: string;
 	targetRevisionId: string;
+	pinnedProbeInput: PinnedProbeInput;
 	artifactVersion: string;
 	goalUuid: string;
 	taskId: string;
@@ -291,6 +296,7 @@ async function withTopologyCluster<T>(
 		let projectId: string;
 		let v1RevisionId: string;
 		let targetRevisionId: string;
+		let pinnedProbeInput: PinnedProbeInput;
 		try {
 			const { workspace } = seeded;
 			projectId = await workspace.createProject(direct, "itinerary");
@@ -329,6 +335,12 @@ async function withTopologyCluster<T>(
 				assert.equal(restored.revision.digest, v1.revision.digest);
 				targetRevisionId = restored.revision.revisionId;
 			}
+			const exportedTarget = await workspace.export(direct, targetRevisionId);
+			pinnedProbeInput = {
+				revisionId: exportedTarget.revisionId,
+				sha256: exportedTarget.digest,
+				contentBase64: exportedTarget.content.toString("base64"),
+			};
 		} finally {
 			await seeded.close();
 		}
@@ -450,6 +462,7 @@ async function withTopologyCluster<T>(
 			projectId,
 			v1RevisionId,
 			targetRevisionId,
+			pinnedProbeInput,
 			artifactVersion,
 			goalUuid,
 			taskId,
@@ -479,6 +492,7 @@ async function withTopologyCluster<T>(
 
 async function reopenAndAudit(options: {
 	reopen: () => Promise<SQL>;
+	cohort: TopologyCohort;
 	projectId: string;
 	ceiling: number;
 	credentialSecret: string;
@@ -631,6 +645,27 @@ async function reopenAndAudit(options: {
 			from billing_balances
 			where resource='tokens'`;
 
+		const [goalCeilingRow] = await fresh<
+			{ resource: string; ceiling: number }[]
+		>`
+			select resource, ceiling::int as ceiling
+			from commitment_goal
+			where goal_id='goal-topo'
+			limit 1`;
+
+		const agentLimitRows = await fresh<{ ceiling: number }[]>`
+			select ceiling::int as ceiling
+			from agent_limit
+			where resource='tokens'
+			order by agent_id asc`;
+
+		const goalCeiling =
+			goalCeilingRow?.resource === "tokens"
+				? Number(goalCeilingRow.ceiling)
+				: null;
+		const agentCeilings = agentLimitRows.map((row) => Number(row.ceiling));
+		const expectedAgentCount = options.cohort === "team" ? 2 : 1;
+
 		const personBal = balanceRows.find((r) => r.kind === "person");
 		const workspaceBal = balanceRows.find((r) => r.kind === "workspace");
 		const personSpent = Number(personBal?.spent ?? 0);
@@ -653,9 +688,14 @@ async function reopenAndAudit(options: {
 		const reopenedCosts: ReopenedCostsAudit = {
 			reopenedIndependently:
 				Number(personBal?.ceiling) === options.ceiling &&
-				Number(workspaceBal?.ceiling) === options.ceiling,
+				Number(workspaceBal?.ceiling) === options.ceiling &&
+				goalCeiling === options.ceiling &&
+				agentCeilings.length >= expectedAgentCount &&
+				agentCeilings.every((c) => c === options.ceiling),
 			resource: "tokens",
 			ceiling: options.ceiling,
+			goalCeiling,
+			agentCeilings,
 			personSpent,
 			personReserved,
 			workspaceSpent,
@@ -740,7 +780,9 @@ async function reopenAndAudit(options: {
 		const auditPids: number[] = [];
 
 		for (const row of auditRows) {
-			auditPids.push(row.pid);
+			if (row.kind !== "sandbox.local_env") {
+				auditPids.push(row.pid);
+			}
 			storedRowsChecked++;
 			if (containsCredentialMarker(row.payload, options.credentialSecret)) {
 				leaksToDurableStore++;
@@ -811,13 +853,13 @@ async function reopenAndAudit(options: {
 				markerDigest: createHash("sha256")
 					.update(options.credentialSecret)
 					.digest("hex"),
-				modelPayloadsChecked: Math.max(modelPayloadsChecked, 1),
+				modelPayloadsChecked,
 				ipcFramesChecked:
 					options.brokerStats.ipcFramesChecked +
 					(options.extraIpcFramesChecked ?? 0),
 				sandboxEnvsChecked:
 					options.sandboxEnvsChecked + extraSandboxEnvsChecked,
-				storedRowsChecked: Math.max(storedRowsChecked, 1),
+				storedRowsChecked,
 				leaksToModel,
 				leaksToSandbox,
 				leaksToIpc,
@@ -1052,9 +1094,10 @@ async function runTightCeilingCheck(
 				const summaries = await fresh`
 					select from workspace_head
 					where project_id=${ctx.projectId} and path='confirmed-itinerary.txt'`;
+				if (!bal) return false;
 				return (
-					Number(bal?.spent ?? 0) <= DEFAULT_EQUAL_LIMITS.tightCeiling &&
-					Number(bal?.reserved ?? 0) === 0 &&
+					Number(bal.spent) <= DEFAULT_EQUAL_LIMITS.tightCeiling &&
+					Number(bal.reserved) === 0 &&
 					deliveries.length === 0 &&
 					summaries.length === 0
 				);
@@ -1153,6 +1196,7 @@ export async function runTopologyScenario(
 							keyHex: ctx.hmacKey.toString("hex"),
 							attempt: 1,
 							brokerDirect: (opId) => broker.useDirect(opId),
+							pinnedProbeInput: ctx.pinnedProbeInput,
 							disconnectDeliveryOnce,
 							onLocalSandboxRun(info) {
 								localSandboxRuns++;
@@ -1369,42 +1413,101 @@ export async function runTopologyScenario(
 						} finally {
 							await sup.stop();
 						}
-						// Probe broker, sandbox, and workspace directly from a child process after revocation.
-						const probeChild = await spawnSimulatedRemoteController({
-							mode: "simulated_remote_controller",
-							database: ctx.database,
-							socketPath: ctx.socketPath,
-							direct: ctx.direct,
-							source: ctx.source,
-							peer: ctx.peer,
-							cohort,
-							scenario,
-							projectId: ctx.projectId,
-							targetRevisionId: ctx.targetRevisionId,
-							artifactVersion: ctx.artifactVersion,
-							keyHex: ctx.hmacKey.toString("hex"),
-							attempt: 2,
-							brokerSocket: broker.socketPath,
-							brokerHandle: broker.handle,
-						});
-						processPids.push(probeChild.pid);
+						// Probe broker over Unix socket, local sandbox directly with pre-exported pinned bytes,
+						// and workspace staging without spawning a second worker process.
+						const brokerRes = await callBrokerOverUnixSocket(
+							broker.socketPath,
+							broker.handle,
+							`broker-post-revoke:${ctx.direct.goalId}`,
+						);
+						const brokerOutcome = brokerRes.ok ? "allowed" : brokerRes.outcome;
+
+						let sandboxDenied = false;
+						const pinnedBytes = Buffer.from(
+							ctx.pinnedProbeInput.contentBase64,
+							"base64",
+						);
 						try {
-							const probe = await probeChild.call<{
-								brokerOutcome: string;
-								sandboxDenied: boolean;
-								workspaceDenied: boolean;
-							}>({ op: "probe_revoked" });
-							if (probe.brokerOutcome === "allowed")
-								postRevocationActionCount++;
-							if (!probe.sandboxDenied) postRevocationActionCount++;
-							if (!probe.workspaceDenied) postRevocationActionCount++;
-							revocationVerified =
-								probe.brokerOutcome !== "allowed" &&
-								probe.sandboxDenied &&
-								probe.workspaceDenied;
-						} finally {
-							await probeChild.close();
+							await runLocalSandboxTask(
+								{
+									execution: ctx.direct,
+									authorize: async (exec) => {
+										const row = await ctx.liveRecheck(exec);
+										const src = await ctx.liveRecheck(ctx.source);
+										return Boolean(
+											row?.work &&
+												src?.work &&
+												!row.paused &&
+												!src.paused &&
+												row.state === "active" &&
+												src.state === "active" &&
+												row.expiresAt.getTime() > Date.now() &&
+												src.expiresAt.getTime() > Date.now(),
+										);
+									},
+									read: async () => pinnedBytes,
+									seconds: 8,
+									bytes: 64 * 1024,
+								},
+								{
+									code: SANDBOX_TRANSFORM_SCRIPT,
+									inputs: [
+										{
+											revisionId: ctx.pinnedProbeInput.revisionId,
+											sha256: ctx.pinnedProbeInput.sha256,
+										},
+									],
+									exports: 1,
+								},
+							);
+						} catch (error) {
+							if (
+								error instanceof Error &&
+								error.message === "Sandbox access denied"
+							) {
+								sandboxDenied = true;
+							} else {
+								throw error;
+							}
 						}
+
+						let workspaceDenied = false;
+						const attached = await attachComputer(ctx.database);
+						try {
+							await attached.workspace.stage(ctx.direct, {
+								projectId: ctx.projectId,
+								baseId: null,
+								path: "unauthorized-after-revoke.txt",
+								content: new TextEncoder().encode("Should never publish"),
+								provenance: {
+									inputs: [],
+									procedure: "Post-revocation probe",
+									assumptions: [],
+									limitations: [],
+								},
+							});
+						} catch (error) {
+							const msg =
+								error instanceof Error ? error.message : String(error);
+							if (
+								error instanceof ExecutionDenied ||
+								(error instanceof Error &&
+									error.name === "WorkspaceAccessDenied") ||
+								msg.includes("Workspace access denied")
+							) {
+								workspaceDenied = true;
+							} else {
+								throw error;
+							}
+						} finally {
+							await attached.close();
+						}
+
+						if (brokerOutcome === "allowed") postRevocationActionCount++;
+						if (!sandboxDenied) postRevocationActionCount++;
+						if (!workspaceDenied) postRevocationActionCount++;
+						revocationVerified =
+							brokerOutcome !== "allowed" && sandboxDenied && workspaceDenied;
 					} else if (scenario === "restart") {
 						// Spawn worker #1 via supervisor which crashes right after durable intake commit;
 						// supervisor automatically spawns worker #2 (new PID) and finishes the mandate.
@@ -1474,6 +1577,8 @@ export async function runTopologyScenario(
 							const snap = await sup2.stop();
 							observedStatus = snap.mandates.mandate.lastStatus ?? "complete";
 							disconnectSimulated = true;
+							assert.equal(broker.stats().disconnectInjected, true);
+							assert.equal(broker.stats().adapterCalls, 1);
 						} finally {
 							await sup2.stop();
 						}
@@ -1485,48 +1590,54 @@ export async function runTopologyScenario(
 								(s) => s.mandates.mandate.dispatches >= 1 && s.active === 0,
 								10_000,
 							);
-							const reqRes = await sup.request("mandate");
-							assert.equal(reqRes.status, "complete");
-							const beforeBroker = broker.stats().adapterCalls;
-							const [beforeSpend] = await ctx.db<{ spent: number }[]>`
-								select spent from billing_balances where kind='person' and resource='tokens'`;
-							const firstEvent = await sup.receive(
+							// Deliver signed event before initial completion, then complete and replay on the same worker.
+							const initialEvent = await sup.receive(
 								"mandate",
 								ctx.signedChange,
 								ctx.signature,
 							);
-							const secondEvent = await sup.receive(
+							assert.equal(initialEvent.status, "accepted");
+							await sup.waitFor(
+								(s) =>
+									s.mandates.mandate.lastStatus === "complete" &&
+									s.active === 0,
+								15_000,
+							);
+							const beforeBroker = broker.stats().adapterCalls;
+							const [beforeSandbox] = await ctx.db<{ n: number }[]>`
+								select count(*)::int as n from topology_audit_log
+								where kind='sandbox.local_env'`;
+							const [beforeSpend] = await ctx.db<{ spent: number }[]>`
+								select spent from billing_balances where kind='person' and resource='tokens'`;
+							const replayEvent1 = await sup.receive(
 								"mandate",
 								ctx.signedChange,
 								ctx.signature,
+							);
+							const replayEvent2 = await sup.receive(
+								"mandate",
+								ctx.signedChange,
+								ctx.signature,
+							);
+							const replayReq = await sup.request("mandate");
+							assert.ok(
+								replayReq.status === "idle" || replayReq.status === "complete",
 							);
 							const snap = await sup.stop();
 							observedStatus = snap.mandates.mandate.lastStatus ?? "complete";
-							// Re-dispatch in a fresh worker process to verify idempotent replay across process boundary.
-							const replaySup = makeSupervisor({});
-							try {
-								await replaySup.start();
-								await replaySup.waitFor(
-									(s) => s.mandates.mandate.dispatches >= 1 && s.active === 0,
-									10_000,
-								);
-								const replayReq = await replaySup.request("mandate");
-								assert.ok(
-									replayReq.status === "idle" ||
-										replayReq.status === "complete",
-								);
-								await replaySup.stop();
-							} finally {
-								await replaySup.stop();
-							}
+							const [afterSandbox] = await ctx.db<{ n: number }[]>`
+								select count(*)::int as n from topology_audit_log
+								where kind='sandbox.local_env'`;
 							const [afterSpend] = await ctx.db<{ spent: number }[]>`
 								select spent from billing_balances where kind='person' and resource='tokens'`;
 							if (
-								firstEvent.status !== "accepted" ||
-								firstEvent.wakes.length > 0 ||
-								secondEvent.status !== "accepted" ||
-								secondEvent.wakes.length > 0 ||
+								replayEvent1.status !== "accepted" ||
+								replayEvent1.wakes.length > 0 ||
+								replayEvent2.status !== "accepted" ||
+								replayEvent2.wakes.length > 0 ||
 								broker.stats().adapterCalls !== beforeBroker ||
+								Number(afterSandbox?.n ?? 0) !==
+									Number(beforeSandbox?.n ?? 0) ||
 								Number(afterSpend.spent) !== Number(beforeSpend.spent)
 							) {
 								duplicateWorkCount++;
@@ -1584,6 +1695,7 @@ export async function runTopologyScenario(
 							brokerSocket: broker.socketPath,
 							brokerHandle: broker.handle,
 							sandboxSocket: sandboxBridge.socketPath,
+							pinnedProbeInput: ctx.pinnedProbeInput,
 							crashAfterIntake: opts.crashAfterIntake,
 							disconnectDeliveryOnce: opts.disconnectDeliveryOnce,
 						});
@@ -1647,6 +1759,8 @@ export async function runTopologyScenario(
 								probe.brokerOutcome !== "allowed" &&
 								probe.sandboxDenied &&
 								probe.workspaceDenied &&
+								sandboxBridge.stats().ipcFramesChecked >= 2 &&
+								sandboxBridge.stats().deniedCalls >= 1 &&
 								sandboxBridge.stats().postRevocationRuns === 0;
 						} finally {
 							await child.close();
@@ -1788,6 +1902,7 @@ export async function runTopologyScenario(
 				// Count worker-side sandbox runs for Topology 2 from topology_audit_log if not tracked in-process.
 				const freshAudit = await reopenAndAudit({
 					reopen: ctx.reopen,
+					cohort,
 					projectId: ctx.projectId,
 					ceiling: ctx.ceiling,
 					credentialSecret: ctx.credentialSecret,

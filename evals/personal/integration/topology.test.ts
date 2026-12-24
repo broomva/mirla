@@ -45,6 +45,25 @@ local("portable topology evaluation — public synthetic solo cohort", () => {
 				expect(result.reopenedCosts.withinCeiling).toBe(true);
 				expect(result.reopenedEffects.reopenedIndependently).toBe(true);
 				expect(result.reopenedEffects.agentEventCount).toBe(0);
+				if (scenario === "revoke") {
+					expect(result.credentialHygiene.modelPayloadsChecked).toBe(0);
+					if (topology === "simulated_remote_controller_local_sandbox") {
+						expect(
+							result.credentialHygiene.ipcFramesChecked,
+						).toBeGreaterThanOrEqual(4);
+					}
+				} else {
+					expect(
+						result.credentialHygiene.modelPayloadsChecked,
+					).toBeGreaterThanOrEqual(1);
+				}
+				if (
+					topology === "split_control_worker" &&
+					scenario !== "restart" &&
+					scenario !== "disconnect"
+				) {
+					expect(result.distinctProcessCount).toBe(1);
+				}
 				results.push(result);
 			}
 
@@ -101,6 +120,23 @@ local("portable topology evaluation — public synthetic team cohort", () => {
 					expect(
 						result.reopenedEffects.terminalBranchEventCount,
 					).toBeGreaterThanOrEqual(1);
+					expect(
+						result.credentialHygiene.modelPayloadsChecked,
+					).toBeGreaterThanOrEqual(1);
+				} else {
+					expect(result.credentialHygiene.modelPayloadsChecked).toBe(0);
+					if (topology === "simulated_remote_controller_local_sandbox") {
+						expect(
+							result.credentialHygiene.ipcFramesChecked,
+						).toBeGreaterThanOrEqual(4);
+					}
+				}
+				if (
+					topology === "split_control_worker" &&
+					scenario !== "restart" &&
+					scenario !== "disconnect"
+				) {
+					expect(result.distinctProcessCount).toBe(1);
 				}
 				results.push(result);
 			}
@@ -108,6 +144,17 @@ local("portable topology evaluation — public synthetic team cohort", () => {
 			if (scenario !== "revoke") {
 				const digests = new Set(results.map((r) => r.reopenedFiles.headDigest));
 				expect(digests.size).toBe(1);
+			}
+
+			if (scenario === "restart") {
+				const split = results.find(
+					(r) => r.topology === "split_control_worker",
+				);
+				const remoteSim = results.find(
+					(r) => r.topology === "simulated_remote_controller_local_sandbox",
+				);
+				expect(split?.distinctProcessCount).toBeGreaterThanOrEqual(2);
+				expect(remoteSim?.distinctProcessCount).toBeGreaterThanOrEqual(2);
 			}
 		}, 60_000);
 	}

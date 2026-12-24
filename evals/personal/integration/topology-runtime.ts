@@ -36,6 +36,12 @@ export const SANDBOX_TRANSFORM_SCRIPT = [
 	`printf "CONFIRMED|%s|status=confirmed${BS}n" "$line" > "$MIRLA_SANDBOX_STAGE/0"`,
 ].join(NL);
 
+export interface PinnedProbeInput {
+	revisionId: string;
+	sha256: string;
+	contentBase64: string;
+}
+
 export interface TopologyRuntimeConfig {
 	database: string;
 	socketPath: string;
@@ -61,13 +67,16 @@ export interface TopologyRuntimeConfig {
 	brokerHandle?: string;
 	// Sandbox access: either local in-process runner (Topologies 1 & 2) or local sandbox host bridge (Topology 3).
 	sandboxSocket?: string;
+	// Pre-exported/pinned input bytes for post-revocation sandbox probing so
+	// workspace.export denial cannot mask sandbox authorization enforcement.
+	pinnedProbeInput?: PinnedProbeInput;
 	disconnectDeliveryOnce?: boolean;
 	crashAfterIntake?: boolean;
 	onLocalSandboxRun?: (info: {
 		mode: "local_process_simulation" | "real_local_docker";
 		envSnapshot: Record<string, string>;
 		pid: number | null;
-	}) => void;
+	}) => void | Promise<void>;
 }
 
 export interface TopologyRuntimeHandle {
@@ -243,7 +252,7 @@ export async function createTopologyRuntime(
 				exports: 1,
 			},
 		);
-		config.onLocalSandboxRun?.({
+		await config.onLocalSandboxRun?.({
 			mode: localRes.mode,
 			envSnapshot: localRes.envSnapshot,
 			pid: localRes.pid,
@@ -652,23 +661,52 @@ export async function createTopologyRuntime(
 		);
 		const brokerOutcome = brokerResult.ok ? "allowed" : brokerResult.outcome;
 
+		const pinned = config.pinnedProbeInput;
+		if (!pinned) {
+			throw Error("Missing pinnedProbeInput for post-revocation sandbox probe");
+		}
+		const opId = `sandbox-post-revoke:${config.direct.goalId}`;
 		let sandboxDenied = false;
-		try {
-			await runSandboxForRevision(
-				config.targetRevisionId,
-				`sandbox-post-revoke:${config.direct.goalId}`,
-			);
-		} catch (error) {
-			const msg = error instanceof Error ? error.message : String(error);
-			if (
-				error instanceof ExecutionDenied ||
-				msg.includes("Sandbox access denied") ||
-				msg.includes("denied") ||
-				msg.includes("Denied")
-			) {
-				sandboxDenied = true;
-			} else {
-				throw error;
+		if (config.sandboxSocket) {
+			const remoteRes = await callSandboxOverUnixSocket(config.sandboxSocket, {
+				operationId: opId,
+				code: SANDBOX_TRANSFORM_SCRIPT,
+				exports: 1,
+				inputs: [pinned],
+			});
+			if (!remoteRes.ok) {
+				if (remoteRes.error === "Sandbox access denied") {
+					sandboxDenied = true;
+				} else {
+					throw Error(`Unexpected sandbox denial error: ${remoteRes.error}`);
+				}
+			}
+		} else {
+			const pinnedBytes = Buffer.from(pinned.contentBase64, "base64");
+			try {
+				await runLocalSandboxTask(
+					{
+						execution: config.direct,
+						authorize: authorizeSandbox,
+						read: async () => pinnedBytes,
+						seconds: 8,
+						bytes: 64 * 1024,
+					},
+					{
+						code: SANDBOX_TRANSFORM_SCRIPT,
+						inputs: [{ revisionId: pinned.revisionId, sha256: pinned.sha256 }],
+						exports: 1,
+					},
+				);
+			} catch (error) {
+				if (
+					error instanceof Error &&
+					error.message === "Sandbox access denied"
+				) {
+					sandboxDenied = true;
+				} else {
+					throw error;
+				}
 			}
 		}
 

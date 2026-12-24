@@ -263,6 +263,8 @@ export interface ReopenedCostsAudit {
 	reopenedIndependently: boolean;
 	resource: "tokens";
 	ceiling: number;
+	goalCeiling: number | null;
+	agentCeilings: number[];
 	personSpent: number;
 	personReserved: number;
 	workspaceSpent: number;

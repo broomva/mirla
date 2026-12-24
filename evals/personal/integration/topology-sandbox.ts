@@ -479,6 +479,7 @@ export async function callBrokerOverUnixSocket(
 export interface SandboxBridgeStats {
 	mode: "local_process_simulation" | "real_local_docker";
 	runs: number;
+	deniedCalls: number;
 	postRevocationRuns: number;
 	ipcFramesChecked: number;
 	sandboxEnvsChecked: number;
@@ -510,6 +511,7 @@ export function startLocalSandboxBridge(options: {
 	bytes?: number;
 }): LocalSandboxBridge {
 	let runs = 0;
+	let deniedCalls = 0;
 	let postRevocationRuns = 0;
 	let revoked = false;
 	let disconnectOnce = false;
@@ -562,10 +564,19 @@ export function startLocalSandboxBridge(options: {
 				// Live reauthorization is still required before releasing cached result.
 				const revs = (body.inputs ?? []).map((item) => item.revisionId);
 				if (!(await options.authorize(options.execution, revs))) {
-					return Response.json(
-						{ ok: false, error: "Sandbox access denied" },
-						{ status: 403 },
-					);
+					deniedCalls++;
+					const serialized = JSON.stringify({
+						ok: false,
+						error: "Sandbox access denied",
+					});
+					ipcFramesChecked++;
+					if (containsCredentialMarker(serialized, options.credentialSecret)) {
+						leaksToIpc++;
+					}
+					return new Response(serialized, {
+						status: 403,
+						headers: { "content-type": "application/json" },
+					});
 				}
 				const serialized = JSON.stringify({
 					ok: true,
@@ -660,6 +671,9 @@ export function startLocalSandboxBridge(options: {
 			} catch (error) {
 				const message =
 					error instanceof Error ? error.message : "Sandbox failed";
+				if (message === "Sandbox access denied") {
+					deniedCalls++;
+				}
 				const serialized = JSON.stringify({ ok: false, error: message });
 				ipcFramesChecked++;
 				if (containsCredentialMarker(serialized, options.credentialSecret)) {
@@ -686,6 +700,7 @@ export function startLocalSandboxBridge(options: {
 			return {
 				mode,
 				runs,
+				deniedCalls,
 				postRevocationRuns,
 				ipcFramesChecked,
 				sandboxEnvsChecked,

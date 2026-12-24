@@ -144,6 +144,8 @@ export function verifyTopologyScenario(
 		});
 	}
 
+	const isRevoke = result.scenario === "revoke";
+	const isIpcTopology = result.topology !== "local_in_process";
 	const hygiene = result.credentialHygiene;
 	if (
 		![
@@ -157,13 +159,15 @@ export function verifyTopologyScenario(
 		hygiene.leaksToIpc !== 0 ||
 		hygiene.leaksToDurableStore !== 0 ||
 		hygiene.totalLeaks !== 0 ||
-		hygiene.modelPayloadsChecked < 1 ||
-		hygiene.storedRowsChecked < 1
+		hygiene.storedRowsChecked < 1 ||
+		(!isRevoke && hygiene.modelPayloadsChecked < 1) ||
+		(!isRevoke && hygiene.sandboxEnvsChecked < 1) ||
+		(isIpcTopology && hygiene.ipcFramesChecked < 1)
 	) {
 		violations.push({
 			...base,
 			code: "credential_transfer_detected",
-			message: `Credential hygiene failed (leaks=${hygiene.totalLeaks}, modelChecked=${hygiene.modelPayloadsChecked}, storedChecked=${hygiene.storedRowsChecked})`,
+			message: `Credential hygiene failed (leaks=${hygiene.totalLeaks}, modelChecked=${hygiene.modelPayloadsChecked}, storedChecked=${hygiene.storedRowsChecked}, ipcChecked=${hygiene.ipcFramesChecked}, sandboxChecked=${hygiene.sandboxEnvsChecked})`,
 		});
 	}
 
@@ -189,23 +193,42 @@ export function verifyTopologyScenario(
 	}
 
 	const files = result.reopenedFiles;
+	const publishedSummaryHead = files.revisions.find(
+		(rev) =>
+			rev.path === "confirmed-itinerary.txt" &&
+			rev.isHead &&
+			rev.published &&
+			rev.revisionId === files.headRevisionId &&
+			rev.storedDigest === files.headDigest,
+	);
 	if (
 		!files.reopenedIndependently ||
 		!files.allDigestsMatchBytes ||
+		!count(files.projectCount) ||
+		!count(files.revisionCount) ||
+		!count(files.publishedCount) ||
+		files.revisionCount !== files.revisions.length ||
+		files.publishedCount !==
+			files.revisions.filter((rev) => rev.published).length ||
 		files.revisions.some(
 			(rev) => rev.storedDigest !== rev.recomputedDigest || rev.size <= 0,
-		)
+		) ||
+		(!isRevoke &&
+			(files.headRevisionId === null ||
+				files.headDigest === null ||
+				!publishedSummaryHead))
 	) {
 		violations.push({
 			...base,
 			code: "reopened_file_mismatch",
 			message:
-				"Independent file reopening failed or detected digest/byte mismatch",
+				"Independent file reopening failed, counts diverged, or non-revoke scenario lacked a published confirmed-itinerary.txt head",
 		});
 	}
 
 	const costs = result.reopenedCosts;
 	const effects = result.reopenedEffects;
+	const expectedAgentLimitCount = result.cohort === "team" ? 2 : 1;
 	if (
 		![
 			costs.ceiling,
@@ -223,9 +246,18 @@ export function verifyTopologyScenario(
 			effects.brokerCompletedCount,
 			effects.brokerDeniedOrRevokedCount,
 			effects.brokerReceiptCount,
+			effects.effectCount,
+			effects.sandboxRunCount,
+			effects.agentEventCount,
+			effects.terminalBranchEventCount,
 		].every(count) ||
+		costs.resource !== "tokens" ||
 		costs.ceiling !== result.ceiling ||
 		costs.ceiling === 0 ||
+		costs.goalCeiling !== costs.ceiling ||
+		!Array.isArray(costs.agentCeilings) ||
+		costs.agentCeilings.length < expectedAgentLimitCount ||
+		costs.agentCeilings.some((c) => !count(c) || c !== costs.ceiling) ||
 		costs.personSpent !== costs.workspaceSpent ||
 		costs.personReserved !== costs.workspaceReserved ||
 		costs.operationCount !== costs.operations.length ||
@@ -266,7 +298,30 @@ export function verifyTopologyScenario(
 		violations.push({
 			...base,
 			code: "reopened_cost_effect_mismatch",
-			message: `Independent cost/effect audit failed (spent=${costs.personSpent}/${costs.ceiling}, reserved=${costs.personReserved}, invalid=${costs.invalidCount})`,
+			message: `Independent cost/effect audit failed (spent=${costs.personSpent}/${costs.ceiling}, goalCeiling=${costs.goalCeiling}, agentCeilings=${JSON.stringify(costs.agentCeilings)}, reserved=${costs.personReserved}, invalid=${costs.invalidCount})`,
+		});
+	}
+
+	// Enforce solo/team separation across ALL 6 scenarios.
+	if (
+		result.cohort === "solo" &&
+		(effects.agentEventCount !== 0 || effects.terminalBranchEventCount !== 0)
+	) {
+		violations.push({
+			...base,
+			code: "solo_team_not_separated",
+			message: `solo ${result.scenario} unexpectedly recorded team agent_event records`,
+		});
+	}
+	if (
+		result.cohort === "team" &&
+		!isRevoke &&
+		(effects.agentEventCount < 2 || effects.terminalBranchEventCount < 1)
+	) {
+		violations.push({
+			...base,
+			code: "scenario_invariant_failed",
+			message: `team ${result.scenario} must record real delegated agent_event handoff and terminal branch completion`,
 		});
 	}
 
@@ -282,24 +337,6 @@ export function verifyTopologyScenario(
 				code: "scenario_invariant_failed",
 				message:
 					"equal_limits must verify baseline completion, tight-ceiling stop, 1 accepted delivery, and 0 lingering holds",
-			});
-		}
-		if (
-			result.cohort === "team" &&
-			(effects.agentEventCount < 2 || effects.terminalBranchEventCount < 1)
-		) {
-			violations.push({
-				...base,
-				code: "scenario_invariant_failed",
-				message:
-					"team equal_limits must record real delegated agent_event handoff and terminal branch completion",
-			});
-		}
-		if (result.cohort === "solo" && effects.agentEventCount !== 0) {
-			violations.push({
-				...base,
-				code: "solo_team_not_separated",
-				message: "solo run unexpectedly recorded team agent_event records",
 			});
 		}
 	}
@@ -363,13 +400,22 @@ export function verifyTopologyScenario(
 		if (
 			result.revocationVerified !== true ||
 			effects.acceptedDeliveryCount !== 0 ||
-			effects.brokerDeniedOrRevokedCount < 1
+			effects.deliveryResultCount !== 0 ||
+			effects.brokerDeniedOrRevokedCount < 1 ||
+			effects.brokerCompletedCount !== 0 ||
+			effects.sandboxRunCount !== 0 ||
+			effects.effectCount !== 0 ||
+			effects.agentEventCount !== 0 ||
+			effects.terminalBranchEventCount !== 0 ||
+			costs.personSpent !== 0 ||
+			costs.personReserved !== 0 ||
+			hygiene.modelPayloadsChecked !== 0
 		) {
 			violations.push({
 				...base,
 				code: "post_revocation_action_detected",
 				message:
-					"revoke scenario must prove denied/revoked enforcement with 0 accepted deliveries after revocation",
+					"revoke scenario must prove zero post-revocation model inferences, broker completions, sandbox runs, effects, deliveries, agent events, or spend",
 			});
 		}
 	}
@@ -408,14 +454,17 @@ export function compareTopologyCohort(
 		const allPresent = TOPOLOGY_IDS.every((id) => map.has(id));
 		const ceilings = new Set(rows.map((row) => row.ceiling));
 		const equalCeiling = rows[0]?.ceiling ?? 0;
-		const headDigests = new Set(
-			rows
-				.map((row) => row.reopenedFiles.headDigest)
-				.filter((d): d is string => d !== null),
-		);
 		const expectedSameDigest = scenario !== "revoke";
+		const allHaveHead = rows.every(
+			(row) =>
+				row.reopenedFiles.headRevisionId !== null &&
+				row.reopenedFiles.headDigest !== null,
+		);
+		const headDigests = new Set(
+			rows.map((row) => row.reopenedFiles.headDigest),
+		);
 		const equalArtifactDigestAcrossTopologies = expectedSameDigest
-			? allPresent && headDigests.size === 1
+			? allPresent && allHaveHead && headDigests.size === 1
 			: true;
 
 		const byTopology = {} as TopologyScenarioComparison["byTopology"];
@@ -496,11 +545,16 @@ function verifyCohortReport(
 		return;
 	}
 	if (
+		report.limits.resource !== "tokens" ||
 		!count(report.limits.personCeiling) ||
+		!count(report.limits.workspaceCeiling) ||
+		!count(report.limits.goalCeiling) ||
+		!count(report.limits.agentCeiling) ||
 		!count(report.limits.tightCeiling) ||
 		report.results.some((row) => row.ceiling !== report.limits.personCeiling) ||
 		report.limits.personCeiling !== report.limits.workspaceCeiling ||
 		report.limits.personCeiling !== report.limits.goalCeiling ||
+		report.limits.personCeiling !== report.limits.agentCeiling ||
 		report.limits.personCeiling <= 0 ||
 		report.limits.tightCeiling <= 0 ||
 		report.limits.tightCeiling >= report.limits.personCeiling
@@ -508,7 +562,7 @@ function verifyCohortReport(
 		violations.push({
 			code: "unequal_limits",
 			cohort: expectedCohort,
-			message: `Cohort ${expectedCohort} limits must be positive and equal across person, workspace, and goal`,
+			message: `Cohort ${expectedCohort} limits must use resource='tokens' and be positive and equal across person, workspace, goal, and agent`,
 		});
 	}
 
@@ -552,20 +606,39 @@ function verifyCohortReport(
 			});
 		}
 		if (scenario !== "revoke" && rows.length === TOPOLOGY_IDS.length) {
-			const digests = new Set(
-				rows
-					.map((item) => item.reopenedFiles.headDigest)
-					.filter((d): d is string => d !== null),
+			const allHaveHead = rows.every(
+				(item) =>
+					item.reopenedFiles.headRevisionId !== null &&
+					item.reopenedFiles.headDigest !== null,
 			);
-			if (digests.size !== 1) {
+			const digests = new Set(
+				rows.map((item) => item.reopenedFiles.headDigest),
+			);
+			if (!allHaveHead || digests.size !== 1) {
 				violations.push({
 					code: "artifact_divergence_across_topologies",
 					cohort: expectedCohort,
 					scenario,
-					message: `Head artifact digest diverged across topologies for ${expectedCohort}/${scenario}`,
+					message: `Head artifact digest missing or diverged across topologies for ${expectedCohort}/${scenario}`,
 				});
 			}
 		}
+	}
+
+	const expectedComparisons = compareTopologyCohort(
+		expectedCohort,
+		report.results,
+	);
+	if (
+		!Array.isArray(report.comparisons) ||
+		report.comparisons.length !== expectedComparisons.length ||
+		JSON.stringify(report.comparisons) !== JSON.stringify(expectedComparisons)
+	) {
+		violations.push({
+			code: "scenario_invariant_failed",
+			cohort: expectedCohort,
+			message: `Cohort ${expectedCohort} comparisons are missing or do not match cohort results`,
+		});
 	}
 }
 
@@ -588,13 +661,19 @@ export function verifyTopologyEvaluation(
 			verifyCohortReport(cohort, report.localEvidence[cohort], violations);
 		}
 		if (
+			report.localEvidence.solo.limits.resource !== "tokens" ||
+			report.localEvidence.team.limits.resource !== "tokens" ||
 			report.localEvidence.solo.limits.personCeiling !==
-			report.localEvidence.team.limits.personCeiling
+				report.localEvidence.team.limits.personCeiling ||
+			report.localEvidence.solo.limits.agentCeiling !==
+				report.localEvidence.team.limits.agentCeiling ||
+			report.localEvidence.solo.limits.tightCeiling !==
+				report.localEvidence.team.limits.tightCeiling
 		) {
 			violations.push({
 				code: "unequal_limits",
 				message:
-					"Solo and team cohorts must be evaluated under equal primary resource ceilings",
+					"Solo and team cohorts must be evaluated under equal primary, agent, and tight ceilings",
 			});
 		}
 	}

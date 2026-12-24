@@ -172,6 +172,8 @@ function makePassingScenario(
 			reopenedIndependently: true,
 			resource: "tokens",
 			ceiling: 24,
+			goalCeiling: 24,
+			agentCeilings: cohort === "team" ? [24, 24] : [24],
 			personSpent: isRevoke ? 0 : cohort === "team" ? 9 : 6,
 			personReserved: 0,
 			workspaceSpent: isRevoke ? 0 : cohort === "team" ? 9 : 6,
@@ -215,8 +217,8 @@ function makePassingScenario(
 		},
 		credentialHygiene: {
 			markerDigest: digest("synthetic-secret"),
-			modelPayloadsChecked: 3,
-			ipcFramesChecked: topology === "local_in_process" ? 0 : 4,
+			modelPayloadsChecked: isRevoke ? 0 : 3,
+			ipcFramesChecked: topology === "local_in_process" ? 0 : isRevoke ? 2 : 4,
 			sandboxEnvsChecked: isRevoke ? 0 : 1,
 			storedRowsChecked: 6,
 			leaksToModel: 0,
@@ -254,13 +256,13 @@ function makePassingReport(): TopologyEvaluationReport {
 		localEvidence: {
 			solo: {
 				cohort: "solo",
-				limits,
+				limits: { ...limits },
 				results: soloResults,
 				comparisons: compareTopologyCohort("solo", soloResults),
 			},
 			team: {
 				cohort: "team",
-				limits,
+				limits: { ...limits },
 				results: teamResults,
 				comparisons: compareTopologyCohort("team", teamResults),
 			},
@@ -434,6 +436,246 @@ describe("topology placement matrix and red/green invariant verifier", () => {
 		expect(
 			verdict.violations.some(
 				(v) => v.code === "artifact_divergence_across_topologies",
+			),
+		).toBe(true);
+	});
+
+	test("RED: null headDigest or headRevisionId on non-revoke scenario fails closed", () => {
+		const report = makePassingReport();
+		const row = report.localEvidence.solo.results.find(
+			(r) => r.scenario === "disconnect" && r.topology === "local_in_process",
+		);
+		expect(row).toBeDefined();
+		if (row) {
+			row.reopenedFiles.headDigest = null;
+			row.reopenedFiles.headRevisionId = null;
+		}
+		report.localEvidence.solo.comparisons = compareTopologyCohort(
+			"solo",
+			report.localEvidence.solo.results,
+		);
+
+		const verdict = verifyTopologyEvaluation(report);
+		expect(verdict.ok).toBe(false);
+		expect(
+			verdict.violations.some(
+				(v) =>
+					v.code === "reopened_file_mismatch" ||
+					v.code === "artifact_divergence_across_topologies",
+			),
+		).toBe(true);
+	});
+
+	test("RED: modelPayloadsChecked and storedRowsChecked enforce exact revoke vs non-revoke bounds", () => {
+		// Non-revoke with 0 model payloads checked must fail closed.
+		const nonRevokeReport = makePassingReport();
+		nonRevokeReport.localEvidence.solo.results[0].credentialHygiene.modelPayloadsChecked = 0;
+		const v1 = verifyTopologyEvaluation(nonRevokeReport);
+		expect(v1.ok).toBe(false);
+		expect(
+			v1.violations.some((v) => v.code === "credential_transfer_detected"),
+		).toBe(true);
+
+		// Revoke with >=1 model payload checked (post-revocation model inference) must fail closed.
+		const revokeReport = makePassingReport();
+		const revokeRow = revokeReport.localEvidence.solo.results.find(
+			(r) => r.scenario === "revoke",
+		);
+		expect(revokeRow).toBeDefined();
+		if (revokeRow) revokeRow.credentialHygiene.modelPayloadsChecked = 1;
+		const v2 = verifyTopologyEvaluation(revokeReport);
+		expect(v2.ok).toBe(false);
+		expect(
+			v2.violations.some((v) => v.code === "post_revocation_action_detected"),
+		).toBe(true);
+
+		// storedRowsChecked=0 must fail closed.
+		const zeroStored = makePassingReport();
+		zeroStored.localEvidence.solo.results[0].credentialHygiene.storedRowsChecked = 0;
+		const v3 = verifyTopologyEvaluation(zeroStored);
+		expect(v3.ok).toBe(false);
+		expect(
+			v3.violations.some((v) => v.code === "credential_transfer_detected"),
+		).toBe(true);
+	});
+
+	test("RED: solo/team separation enforced across non-equal_limits and revoke scenarios", () => {
+		// Solo recording agent events on disconnect must fail closed.
+		const soloBleed = makePassingReport();
+		const soloDisconnect = soloBleed.localEvidence.solo.results.find(
+			(r) => r.scenario === "disconnect",
+		);
+		expect(soloDisconnect).toBeDefined();
+		if (soloDisconnect) soloDisconnect.reopenedEffects.agentEventCount = 2;
+		const v1 = verifyTopologyEvaluation(soloBleed);
+		expect(v1.ok).toBe(false);
+		expect(
+			v1.violations.some((v) => v.code === "solo_team_not_separated"),
+		).toBe(true);
+
+		// Team missing delegation events on disconnect must fail closed.
+		const teamMissing = makePassingReport();
+		const teamDisconnect = teamMissing.localEvidence.team.results.find(
+			(r) => r.scenario === "disconnect",
+		);
+		expect(teamDisconnect).toBeDefined();
+		if (teamDisconnect) {
+			teamDisconnect.reopenedEffects.agentEventCount = 0;
+			teamDisconnect.reopenedEffects.terminalBranchEventCount = 0;
+		}
+		const v2 = verifyTopologyEvaluation(teamMissing);
+		expect(v2.ok).toBe(false);
+		expect(
+			v2.violations.some((v) => v.code === "scenario_invariant_failed"),
+		).toBe(true);
+
+		// Team recording delegation events on revoke must fail closed.
+		const teamRevoke = makePassingReport();
+		const teamRevokeRow = teamRevoke.localEvidence.team.results.find(
+			(r) => r.scenario === "revoke",
+		);
+		expect(teamRevokeRow).toBeDefined();
+		if (teamRevokeRow) teamRevokeRow.reopenedEffects.agentEventCount = 2;
+		const v3 = verifyTopologyEvaluation(teamRevoke);
+		expect(v3.ok).toBe(false);
+		expect(
+			v3.violations.some((v) => v.code === "post_revocation_action_detected"),
+		).toBe(true);
+	});
+
+	test("RED: unequal agentCeiling, tightCeiling, resource, or reopened goal/agent ceilings fail closed", () => {
+		const badAgent = makePassingReport();
+		badAgent.localEvidence.solo.limits.agentCeiling = 12;
+		expect(
+			verifyTopologyEvaluation(badAgent).violations.some(
+				(v) => v.code === "unequal_limits",
+			),
+		).toBe(true);
+
+		const badTight = makePassingReport();
+		badTight.localEvidence.team.limits.tightCeiling = 2;
+		expect(
+			verifyTopologyEvaluation(badTight).violations.some(
+				(v) => v.code === "unequal_limits",
+			),
+		).toBe(true);
+
+		const badResource = makePassingReport();
+		(badResource.localEvidence.solo.limits as { resource: string }).resource =
+			"toolCalls";
+		expect(
+			verifyTopologyEvaluation(badResource).violations.some(
+				(v) => v.code === "unequal_limits",
+			),
+		).toBe(true);
+
+		const badReopenedGoal = makePassingReport();
+		badReopenedGoal.localEvidence.team.results[0].reopenedCosts.goalCeiling = 10;
+		expect(
+			verifyTopologyEvaluation(badReopenedGoal).violations.some(
+				(v) => v.code === "reopened_cost_effect_mismatch",
+			),
+		).toBe(true);
+
+		const badReopenedAgents = makePassingReport();
+		badReopenedAgents.localEvidence.team.results[0].reopenedCosts.agentCeilings =
+			[24];
+		expect(
+			verifyTopologyEvaluation(badReopenedAgents).violations.some(
+				(v) => v.code === "reopened_cost_effect_mismatch",
+			),
+		).toBe(true);
+	});
+
+	test("RED: revoke rejects non-zero brokerCompletedCount, sandboxRunCount, effectCount, deliveryResultCount, or spend", () => {
+		for (const mutate of [
+			(r: TopologyScenarioResult) => {
+				r.reopenedEffects.brokerCompletedCount = 1;
+				r.reopenedEffects.brokerReceiptCount = 2;
+			},
+			(r: TopologyScenarioResult) => {
+				r.reopenedEffects.sandboxRunCount = 1;
+			},
+			(r: TopologyScenarioResult) => {
+				r.reopenedEffects.effectCount = 1;
+			},
+			(r: TopologyScenarioResult) => {
+				r.reopenedEffects.deliveryResultCount = 1;
+				r.reopenedEffects.nonAcceptedDeliveryCount = 1;
+			},
+			(r: TopologyScenarioResult) => {
+				r.reopenedCosts.personSpent = 1;
+				r.reopenedCosts.workspaceSpent = 1;
+				r.reopenedCosts.operationCount = 1;
+				r.reopenedCosts.settledCount = 1;
+				r.reopenedCosts.operations = [
+					{
+						operationId: "post-revoke-spend",
+						parentId: null,
+						resource: "tokens",
+						state: "settled",
+						maximum: 1,
+						spent: 1,
+						held: 0,
+						invalid: false,
+					},
+				];
+			},
+		]) {
+			const report = makePassingReport();
+			const row = report.localEvidence.solo.results.find(
+				(r) => r.scenario === "revoke",
+			);
+			expect(row).toBeDefined();
+			if (row) mutate(row);
+			report.localEvidence.solo.comparisons = compareTopologyCohort(
+				"solo",
+				report.localEvidence.solo.results,
+			);
+			const verdict = verifyTopologyEvaluation(report);
+			expect(verdict.ok).toBe(false);
+			expect(
+				verdict.violations.some(
+					(v) => v.code === "post_revocation_action_detected",
+				),
+			).toBe(true);
+		}
+	});
+
+	test("RED: tampered comparisons, mismatched file counts, and zero IPC/sandbox env checks fail closed", () => {
+		const tamperedComparisons = makePassingReport();
+		tamperedComparisons.localEvidence.solo.comparisons = [];
+		expect(
+			verifyTopologyEvaluation(tamperedComparisons).violations.some(
+				(v) => v.code === "scenario_invariant_failed",
+			),
+		).toBe(true);
+
+		const badFileCounts = makePassingReport();
+		badFileCounts.localEvidence.solo.results[0].reopenedFiles.revisionCount = 99;
+		expect(
+			verifyTopologyEvaluation(badFileCounts).violations.some(
+				(v) => v.code === "reopened_file_mismatch",
+			),
+		).toBe(true);
+
+		const zeroIpc = makePassingReport();
+		const splitRow = zeroIpc.localEvidence.solo.results.find(
+			(r) => r.topology === "split_control_worker",
+		);
+		expect(splitRow).toBeDefined();
+		if (splitRow) splitRow.credentialHygiene.ipcFramesChecked = 0;
+		expect(
+			verifyTopologyEvaluation(zeroIpc).violations.some(
+				(v) => v.code === "credential_transfer_detected",
+			),
+		).toBe(true);
+
+		const zeroSandboxEnv = makePassingReport();
+		zeroSandboxEnv.localEvidence.solo.results[0].credentialHygiene.sandboxEnvsChecked = 0;
+		expect(
+			verifyTopologyEvaluation(zeroSandboxEnv).violations.some(
+				(v) => v.code === "credential_transfer_detected",
 			),
 		).toBe(true);
 	});
