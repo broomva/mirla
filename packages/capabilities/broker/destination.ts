@@ -300,7 +300,7 @@ const SUBREQUEST_INDICATOR_KEYS = new Set([
 ]);
 
 const HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
-const MCP_TOKEN_PATTERN = /^[!-~]+$/;
+const MCP_TOKEN_PATTERN = /^(?!.*,)[!-~]+$/;
 const DNS_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const IPV4_PATTERN = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 const NUMERIC_OR_SHORTHAND_IP_PATTERN =
@@ -405,13 +405,6 @@ function decodePathSegment(segment: string): string | null {
 	}
 }
 
-function isBatchSegment(segment: string): boolean {
-	const decoded = decodePathSegment(segment);
-	if (decoded === null) return false;
-	const lower = decoded.toLowerCase();
-	return lower === "$batch" || lower === "batch";
-}
-
 function validateStrictPath(rawPath: string):
 	| Readonly<{ ok: true; path: string }>
 	| Readonly<{
@@ -463,7 +456,11 @@ function validateStrictPath(rawPath: string):
 			j += 2;
 		}
 
-		if (isBatchSegment(segment))
+		const decoded = decodePathSegment(segment);
+		if (decoded === null)
+			return { ok: false, reason: "ambiguous_normalization" };
+		const lowerDecoded = decoded.toLowerCase();
+		if (lowerDecoded === "$batch" || lowerDecoded === "batch")
 			return { ok: false, reason: "batch_disallowed" };
 	}
 
@@ -702,6 +699,22 @@ function transportAgrees(
 	);
 }
 
+const TARGETLESS_LIST_MCP_METHODS = new Set([
+	"tools/list",
+	"resources/list",
+	"resources/templates/list",
+	"prompts/list",
+]);
+
+function isTargetedMcpMethod(rpcMethod: string): boolean {
+	if (TARGETLESS_LIST_MCP_METHODS.has(rpcMethod)) return false;
+	return (
+		rpcMethod.startsWith("tools/") ||
+		rpcMethod.startsWith("resources/") ||
+		rpcMethod.startsWith("prompts/")
+	);
+}
+
 /**
  * Validate and freeze a trusted destination binding.
  * Returns `null` if any bound field is invalid or ambiguous.
@@ -745,6 +758,9 @@ export function normalizeBinding(
 			!MCP_TOKEN_PATTERN.test(rpcMethod) ||
 			rpcMethod.startsWith(":")
 		)
+			return null;
+		if (isTargetedMcpMethod(rpcMethod) && target === undefined) return null;
+		if (TARGETLESS_LIST_MCP_METHODS.has(rpcMethod) && target !== undefined)
 			return null;
 		if (
 			target !== undefined &&
@@ -1069,7 +1085,12 @@ function inspectBody(
 		if (binding.mcp) {
 			if (obj.method !== binding.mcp.rpcMethod)
 				return { ok: false, reason: "mcp_mismatch" };
-			if (binding.mcp.target !== undefined && target !== binding.mcp.target)
+			if (
+				binding.mcp.target === undefined &&
+				(params?.name !== undefined || params?.uri !== undefined)
+			)
+				return { ok: false, reason: "mcp_mismatch" };
+			if (target !== binding.mcp.target)
 				return { ok: false, reason: "mcp_mismatch" };
 			if (binding.mcp.protocolVersion !== undefined) {
 				const headerVersion = headers.get("mcp-protocol-version");
@@ -1240,6 +1261,7 @@ export function guardDestination(
 }
 
 function isRedirectResponse(response: Response, expectedUrl: string): boolean {
+	if (response.type === "opaqueredirect") return true;
 	if (response.redirected === true) return true;
 	if (response.status >= 300 && response.status < 400) return true;
 	if (response.url && response.url !== expectedUrl) return true;
@@ -1370,6 +1392,10 @@ export function createDestinationTransport<T = Response>(
 			return deny("failed", "transport_error");
 		}
 		if (!outbound) return deny("denied", "disallowed_header");
+
+		// Re-verify grant after async credential injection before calling transport.
+		const afterInject = await checkGrant();
+		if (!afterInject.ok) return deny(afterInject.status, afterInject.reason);
 
 		let response: Response;
 		try {
@@ -1514,6 +1540,14 @@ export function bindBrokerDestination<T = Response>(
 						failure.reason = "disallowed_header";
 						failure.hardDenied = true;
 						throw new Error("Disallowed header");
+					}
+					if (now() >= expiresAt) {
+						failure.reason = "grant_expired";
+						throw new Error("Destination grant expired");
+					}
+					if (abort.aborted || signal.aborted) {
+						failure.reason = "grant_revoked";
+						throw new Error("Destination call aborted");
 					}
 					const response = await transport(outbound);
 					if (isRedirectResponse(response, rechecked.destination.url)) {

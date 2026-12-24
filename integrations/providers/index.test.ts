@@ -665,6 +665,41 @@ test("PA-15/20 provider readPage denies redirected and 3xx responses and cancels
 			).status,
 		).toBe("denied");
 		expect(cancelledRedirected).toBe(true);
+
+		let cancelledOpaque = false;
+		const sendOpaque = async () => {
+			const response = new Response(
+				new ReadableStream({
+					cancel() {
+						cancelledOpaque = true;
+					},
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+			Object.defineProperty(response, "type", { value: "opaqueredirect" });
+			return response;
+		};
+		const providerOpaque = providers(
+			connection,
+			`${base}/mcp`,
+			[
+				{
+					kind: "http",
+					path: "/reports",
+					label: "report",
+					reference: "report",
+				},
+			],
+			sendOpaque,
+		);
+		const listedOpaque = await providerOpaque.discover(execution);
+		if (listedOpaque.status !== "completed" || !listedOpaque.value[0])
+			throw Error();
+		expect(
+			(await providerOpaque.read(execution, listedOpaque.value[0].handle))
+				.status,
+		).toBe("denied");
+		expect(cancelledOpaque).toBe(true);
 	} finally {
 		connection.disconnect();
 	}

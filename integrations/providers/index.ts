@@ -130,6 +130,7 @@ export function providers(
 			}),
 		);
 		if (
+			response.type === "opaqueredirect" ||
 			response.redirected === true ||
 			(response.status >= 300 && response.status < 400) ||
 			(response.url && response.url !== spec.url)

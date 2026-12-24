@@ -2125,3 +2125,380 @@ test("PA-15/20 regression: bindBrokerDestination re-checks expiry before readRes
 	expect(cancelled4).toBe(1);
 	assertDenialHasNoPayload(rawRedirectOutcome, [token, secretText]);
 });
+
+test("PA-15/20 regression (review2): reject unbound targeted MCP bindings and smuggled targets on targetless bindings", async () => {
+	for (const rpcMethod of [
+		"tools/call",
+		"resources/read",
+		"prompts/get",
+		"resources/subscribe",
+		"resources/unsubscribe",
+		"tools/custom",
+		"resources/custom",
+		"prompts/custom",
+	]) {
+		expect(
+			normalizeBinding({
+				...mcpBinding,
+				mcp: { rpcMethod, protocolVersion: "2026-07-28" },
+			}),
+			rpcMethod,
+		).toBeNull();
+	}
+
+	for (const rpcMethod of [
+		"tools/list",
+		"resources/list",
+		"resources/templates/list",
+		"prompts/list",
+	]) {
+		expect(
+			normalizeBinding({
+				...mcpBinding,
+				mcp: {
+					rpcMethod,
+					target: "unexpected",
+					protocolVersion: "2026-07-28",
+				},
+			}),
+			rpcMethod,
+		).toBeNull();
+	}
+
+	// Unbound targeted MCP binding fails closed with invalid_binding and zero transport calls.
+	const unboundFx = createFakeTransportFixture({
+		...mcpBinding,
+		mcp: { rpcMethod: "tools/call", protocolVersion: "2026-07-28" },
+	});
+	const unboundOutcome = await unboundFx.guarded.send({
+		kind: "mcp",
+		url: "https://mcp.example.test/mcp",
+		method: "POST",
+		headers: { "MCP-Protocol-Version": "2026-07-28" },
+		body: {
+			jsonrpc: "2.0",
+			id: "1",
+			method: "tools/call",
+			params: { name: "delete_all" },
+		},
+	});
+	expect(unboundOutcome.ok).toBe(false);
+	if (!unboundOutcome.ok) expect(unboundOutcome.reason).toBe("invalid_binding");
+	expect(unboundFx.calls).toHaveLength(0);
+	expect(unboundFx.injections).toBe(0);
+
+	// Targetless custom MCP method rejects smuggled params.name or params.uri.
+	const customFx = createFakeTransportFixture({
+		...mcpBinding,
+		mcp: { rpcMethod: "custom/ping", protocolVersion: "2026-07-28" },
+	});
+	for (const params of [
+		{ name: "evil" },
+		{ uri: "secret://vault/item" },
+		{ name: null },
+		{ uri: null },
+	]) {
+		const smuggled = await customFx.guarded.send({
+			kind: "mcp",
+			url: "https://mcp.example.test/mcp",
+			method: "POST",
+			headers: { "MCP-Protocol-Version": "2026-07-28" },
+			body: {
+				jsonrpc: "2.0",
+				id: "1",
+				method: "custom/ping",
+				params,
+			},
+		});
+		expect(smuggled.ok).toBe(false);
+		if (!smuggled.ok) expect(smuggled.reason).toBe("mcp_mismatch");
+		assertDenialHasNoPayload(smuggled, [customFx.token, customFx.secretBody]);
+	}
+	expect(customFx.calls).toHaveLength(0);
+	expect(customFx.injections).toBe(0);
+
+	// Control: targetless custom MCP method without name/uri succeeds.
+	const cleanCustom = await customFx.guarded.send({
+		kind: "mcp",
+		url: "https://mcp.example.test/mcp",
+		method: "POST",
+		headers: { "MCP-Protocol-Version": "2026-07-28" },
+		body: {
+			jsonrpc: "2.0",
+			id: "1",
+			method: "custom/ping",
+			params: { seq: 1 },
+		},
+	});
+	expect(cleanCustom.ok).toBe(true);
+	expect(customFx.calls).toHaveLength(1);
+});
+
+test("PA-15/20 regression (review2): fail closed on invalid and overlong UTF-8 percent-encoded path segments", async () => {
+	const fx = createFakeTransportFixture(httpBinding);
+	const malformedUtf8Paths = [
+		"https://api.example.test/v1/reports/%c0%afadmin",
+		"https://api.example.test/v1/reports/%80",
+		"https://api.example.test/v1/reports/%e0%80%af",
+		"https://api.example.test/v1/reports/%c0%a4batch",
+		"https://api.example.test/v1/reports/%ff",
+	];
+	for (const url of malformedUtf8Paths) {
+		const outcome = await fx.guarded.send({
+			kind: "http",
+			url,
+			method: "GET",
+		});
+		expect(outcome.ok, url).toBe(false);
+		if (!outcome.ok)
+			expect(outcome.reason, url).toBe("ambiguous_normalization");
+		assertDenialHasNoPayload(outcome, [fx.token, fx.secretBody]);
+	}
+	expect(fx.calls).toHaveLength(0);
+	expect(fx.injections).toBe(0);
+
+	expect(
+		normalizeBinding({ ...httpBinding, pathPrefix: "/v1/%c0%af" }),
+	).toBeNull();
+	expect(
+		normalizeBinding({ ...httpBinding, pathPrefix: "/v1/%80" }),
+	).toBeNull();
+});
+
+test("PA-15/20 regression (review2): reject opaqueredirect responses with stream cancellation and no payload", async () => {
+	const fx = createFakeTransportFixture(httpBinding, {
+		respond() {
+			const res = fx.cancelledStreamResponse({ status: 200 });
+			Object.defineProperty(res, "type", { value: "opaqueredirect" });
+			Object.defineProperty(res, "status", { value: 0 });
+			Object.defineProperty(res, "redirected", { value: false });
+			return res;
+		},
+	});
+	const outcome = await fx.guarded.send({
+		kind: "http",
+		url: "https://api.example.test/v1/reports/q1",
+		method: "GET",
+	});
+	expect(outcome.ok).toBe(false);
+	if (!outcome.ok) {
+		expect(outcome.status).toBe("denied");
+		expect(outcome.reason).toBe("redirect_disallowed");
+	}
+	expect(fx.cancelledBodies).toBe(1);
+	assertDenialHasNoPayload(outcome, [fx.token, fx.secretBody]);
+});
+
+test("PA-15/20 regression (review2): re-check grant expiry and revocation after async credential injection before calling transport", async () => {
+	// 1. createDestinationTransport: clock expires during async injectCredentials -> 0 transport calls.
+	let now1 = 1_000;
+	let calls1 = 0;
+	const expiring = createDestinationTransport({
+		binding: httpBinding,
+		grant: { expiresAt: 2_000 },
+		now: () => now1,
+		async injectCredentials(headers) {
+			await Promise.resolve();
+			now1 = 2_000;
+			headers.set("Authorization", "Bearer synthetic-expired");
+		},
+		async transport() {
+			calls1++;
+			return Response.json({ leaked: true });
+		},
+	});
+	const expiredOutcome = await expiring.send({
+		kind: "http",
+		url: "https://api.example.test/v1/reports",
+		method: "GET",
+	});
+	expect(expiredOutcome.ok).toBe(false);
+	if (!expiredOutcome.ok) {
+		expect(expiredOutcome.status).toBe("expired");
+		expect(expiredOutcome.reason).toBe("grant_expired");
+	}
+	expect(calls1).toBe(0);
+	assertDenialHasNoPayload(expiredOutcome, ["leaked", "synthetic-expired"]);
+
+	// 2. createDestinationTransport: signal aborted during async injectCredentials -> 0 transport calls.
+	const abort2 = new AbortController();
+	let calls2 = 0;
+	const revoking = createDestinationTransport({
+		binding: httpBinding,
+		grant: { expiresAt: 5_000, signal: abort2.signal },
+		now: () => 1_000,
+		async injectCredentials(headers) {
+			await Promise.resolve();
+			abort2.abort();
+			headers.set("Authorization", "Bearer synthetic-revoked");
+		},
+		async transport() {
+			calls2++;
+			return Response.json({ leaked: true });
+		},
+	});
+	const revokedOutcome = await revoking.send({
+		kind: "http",
+		url: "https://api.example.test/v1/reports",
+		method: "GET",
+	});
+	expect(revokedOutcome.ok).toBe(false);
+	if (!revokedOutcome.ok) {
+		expect(revokedOutcome.status).toBe("revoked");
+		expect(revokedOutcome.reason).toBe("grant_revoked");
+	}
+	expect(calls2).toBe(0);
+	assertDenialHasNoPayload(revokedOutcome, ["leaked", "synthetic-revoked"]);
+
+	// 3. bindBrokerDestination: expiry and revocation during async injectCredentials -> 0 transport calls.
+	const execution: Execution = {
+		personId: "owner",
+		workspaceId: "desk",
+		goalId: "report",
+		sourceId: "archive",
+		agentId: "mirla",
+		agentRevision: "rev-1",
+		grantRevision: "1/2",
+		executionId: crypto.randomUUID(),
+	};
+	const authority: Authority = {
+		work: true,
+		initiative: false,
+		notify: false,
+		state: "active",
+		paused: false,
+		expiresAt: new Date(10_000),
+		role: "editor",
+	};
+	let now3 = 1_000;
+	let calls3 = 0;
+	const broker3 = createBroker(
+		{
+			async recheck() {
+				return authority;
+			},
+		},
+		() => {},
+		() => now3,
+	);
+	const abort3 = new AbortController();
+	const wiredExpired = bindBrokerDestination(broker3, execution, {
+		binding: httpBinding,
+		sourceId: "archive",
+		operation: "connector.read",
+		expiresAt: 2_000,
+		signal: abort3.signal,
+		now: () => now3,
+		async injectCredentials(headers) {
+			await Promise.resolve();
+			now3 = 2_000;
+			headers.set("Authorization", "Bearer synthetic-broker-expired");
+		},
+		async transport() {
+			calls3++;
+			return Response.json({ leaked: true });
+		},
+	});
+	const wiredExpiredOutcome = await wiredExpired.send(execution, {
+		kind: "http",
+		url: "https://api.example.test/v1/reports",
+		method: "GET",
+	});
+	expect(wiredExpiredOutcome.ok).toBe(false);
+	if (!wiredExpiredOutcome.ok) {
+		expect(wiredExpiredOutcome.status).toBe("expired");
+		expect(wiredExpiredOutcome.reason).toBe("grant_expired");
+	}
+	expect(calls3).toBe(0);
+	assertDenialHasNoPayload(wiredExpiredOutcome, [
+		"leaked",
+		"synthetic-broker-expired",
+	]);
+
+	const abort4 = new AbortController();
+	let calls4 = 0;
+	const broker4 = createBroker(
+		{
+			async recheck() {
+				return authority;
+			},
+		},
+		() => {},
+		() => 1_000,
+	);
+	const wiredRevoked = bindBrokerDestination(broker4, execution, {
+		binding: httpBinding,
+		sourceId: "archive",
+		operation: "connector.read",
+		expiresAt: 5_000,
+		signal: abort4.signal,
+		now: () => 1_000,
+		async injectCredentials(headers) {
+			await Promise.resolve();
+			abort4.abort();
+			headers.set("Authorization", "Bearer synthetic-broker-revoked");
+		},
+		async transport() {
+			calls4++;
+			return Response.json({ leaked: true });
+		},
+	});
+	const wiredRevokedOutcome = await wiredRevoked.send(execution, {
+		kind: "http",
+		url: "https://api.example.test/v1/reports",
+		method: "GET",
+	});
+	expect(wiredRevokedOutcome.ok).toBe(false);
+	if (!wiredRevokedOutcome.ok) {
+		expect(wiredRevokedOutcome.status).toBe("revoked");
+		expect(wiredRevokedOutcome.reason).toBe("grant_revoked");
+	}
+	expect(calls4).toBe(0);
+	assertDenialHasNoPayload(wiredRevokedOutcome, [
+		"leaked",
+		"synthetic-broker-revoked",
+	]);
+});
+
+test("PA-15/20 regression (review2): MCP_TOKEN_PATTERN rejects commas consistently at binding and request time", async () => {
+	expect(
+		normalizeBinding({
+			...mcpBinding,
+			mcp: { rpcMethod: "tools/call,list", target: "lookup" },
+		}),
+	).toBeNull();
+	expect(
+		normalizeBinding({
+			...mcpBinding,
+			mcp: { rpcMethod: "tools/call", target: "lookup,evil" },
+		}),
+	).toBeNull();
+	expect(
+		normalizeBinding({
+			...mcpBinding,
+			mcp: {
+				rpcMethod: "tools/call",
+				target: "lookup",
+				protocolVersion: "2026-07-28,2025-01-01",
+			},
+		}),
+	).toBeNull();
+
+	const fx = createFakeTransportFixture(mcpBinding);
+	const commaTarget = await fx.guarded.send({
+		kind: "mcp",
+		url: "https://mcp.example.test/mcp",
+		method: "POST",
+		headers: { "MCP-Protocol-Version": "2026-07-28" },
+		body: {
+			jsonrpc: "2.0",
+			id: "1",
+			method: "tools/call",
+			params: { name: "lookup,evil" },
+		},
+	});
+	expect(commaTarget.ok).toBe(false);
+	if (!commaTarget.ok) expect(commaTarget.reason).toBe("mcp_mismatch");
+	expect(fx.calls).toHaveLength(0);
+	expect(fx.injections).toBe(0);
+});
