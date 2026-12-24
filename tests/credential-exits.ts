@@ -8401,7 +8401,7 @@ export function validateCredentialExitsManifest(
 				) ||
 				path.split("/").includes("..") ||
 				typeof hash !== "string" ||
-				!/^[a-f0-9]{64}$/.test(hash),
+				!/^(?:sha256:)?[a-f0-9]{64}$/.test(hash),
 		)
 	)
 		throw new Error("Expected reviewed source digests.");
@@ -8642,10 +8642,14 @@ export function checkCredentialExits(options?: {
 		...Object.keys(manifest.reviewedSources),
 	])) {
 		const ctx = cache.get(file);
+		const expectedDigest = manifest.reviewedSources[file]?.replace(
+			/^sha256:/,
+			"",
+		);
 		if (
 			required.has(file) &&
 			ctx &&
-			Bun.SHA256.hash(ctx.source, "hex") === manifest.reviewedSources[file]
+			Bun.SHA256.hash(ctx.source, "hex") === expectedDigest
 		)
 			continue;
 		// Unparseable files already have an authoritative parse_error diagnosis;
