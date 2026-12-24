@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	type AbortBeforeInvokeInput,
+	type AbortBeforeInvokeResult,
 	type AdmitIntentInput,
 	type AdmitIntentResult,
 	accountKeyFor,
@@ -20,8 +21,10 @@ import {
 	isNonEmptyString,
 	type OperationScope,
 	type RecordUnknownHoldInput,
+	type RecordUnknownHoldResult,
 	type ReplayedOperationState,
 	type ReplaySummary,
+	type SettledEvent,
 	type SettleOperationInput,
 	type SettleOperationResult,
 	scopeKeyFor,
@@ -36,7 +39,11 @@ export const INTENT_GENESIS_HASH = "genesis";
 const LINE_FEED = String.fromCharCode(10);
 
 export type StoreWritePhase =
-	"admit_intent" | "abort_before_invoke" | "unknown_hold" | "settle_operation";
+	| "configure_budget"
+	| "admit_intent"
+	| "abort_before_invoke"
+	| "unknown_hold"
+	| "settle_operation";
 
 export interface SqliteIntentStoreOptions {
 	readonly dir: string;
@@ -173,10 +180,53 @@ function validateEnvelopeShape(raw: unknown): IntentRecordEnvelope {
 	return raw as unknown as IntentRecordEnvelope;
 }
 
+function isValidSettlementResolution(
+	value: unknown,
+): value is SettledEvent["resolution"] {
+	return (
+		value === "completed" || value === "failed" || value === "not_committed"
+	);
+}
+
+function budgetAccountScope(
+	personId: string,
+	workspaceId: string,
+): OperationScope {
+	return Object.freeze({
+		personId,
+		workspaceId,
+		goalId: "$account",
+		agentId: null,
+		sourceId: "$budget",
+	});
+}
+
 function applyEnvelope(
 	operations: Map<string, ReplayedOperationState>,
 	envelope: IntentRecordEnvelope,
 ): void {
+	const { event } = envelope;
+
+	if (event.kind === "budget_configured") {
+		if (
+			!isNonEmptyString(event.personId) ||
+			!isNonEmptyString(event.workspaceId) ||
+			event.personId !== envelope.scope.personId ||
+			event.workspaceId !== envelope.scope.workspaceId ||
+			!Number.isSafeInteger(event.ceiling) ||
+			event.ceiling < 0 ||
+			typeof event.unfreeze !== "boolean" ||
+			!Number.isSafeInteger(event.unfrozenReports) ||
+			event.unfrozenReports < 0
+		) {
+			throw new IntentStoreError(
+				"corrupted_log",
+				`Invalid budget_configured record at sequence ${envelope.seq}`,
+			);
+		}
+		return;
+	}
+
 	const key = durableKeyFor(envelope.scope, envelope.operationId);
 	const current = operations.get(key);
 	if (current && current.scopeKey !== envelope.scopeKey) {
@@ -185,7 +235,6 @@ function applyEnvelope(
 			"Operation belongs to a different mandate",
 		);
 	}
-	const { event } = envelope;
 
 	switch (event.kind) {
 		case "denied_before_dispatch": {
@@ -361,6 +410,12 @@ function applyEnvelope(
 					`Invalid settled transition for ${envelope.operationId}`,
 				);
 			}
+			if (!isValidSettlementResolution(event.resolution)) {
+				throw new IntentStoreError(
+					"corrupted_log",
+					`Unrecognized settlement resolution for ${envelope.operationId}`,
+				);
+			}
 			if (
 				!Number.isSafeInteger(event.actualCost) ||
 				event.actualCost < 0 ||
@@ -374,12 +429,31 @@ function applyEnvelope(
 				);
 			}
 			if (
+				event.resolution === "not_committed" &&
+				(event.actualCost !== 0 || event.externalReceiptId !== null)
+			) {
+				throw new IntentStoreError(
+					"corrupted_log",
+					`not_committed settlement must carry actualCost=0 and externalReceiptId=null for ${envelope.operationId}`,
+				);
+			}
+			if (
 				event.resolution === "completed" &&
 				!isNonEmptyString(event.externalReceiptId)
 			) {
 				throw new IntentStoreError(
 					"corrupted_log",
 					`Completed settlement missing externalReceiptId for ${envelope.operationId}`,
+				);
+			}
+			if (
+				event.resolution === "failed" &&
+				event.externalReceiptId !== null &&
+				!isNonEmptyString(event.externalReceiptId)
+			) {
+				throw new IntentStoreError(
+					"corrupted_log",
+					`Failed settlement has malformed externalReceiptId for ${envelope.operationId}`,
 				);
 			}
 			const status =
@@ -848,10 +922,49 @@ export function createSqliteIntentStore(
 		const envelopes = readEnvelopesUnlocked(conn);
 		const summary = replayIntentEnvelopes(envelopes);
 
-		const invalidUsageByAccount = new Map<string, number>();
+		const expectedAccounts = new Map<
+			string,
+			{
+				ceiling: number;
+				invalidReports: number;
+				unfrozenReports: number;
+				frozen: number;
+			}
+		>();
 		const invalidUsageOperations = new Set<string>();
 		for (const envelope of envelopes) {
-			if (
+			if (envelope.event.kind === "budget_configured") {
+				const aKey = accountKeyFor(
+					envelope.event.personId,
+					envelope.event.workspaceId,
+				);
+				const prev = expectedAccounts.get(aKey) ?? {
+					ceiling: envelope.event.ceiling,
+					invalidReports: 0,
+					unfrozenReports: 0,
+					frozen: 0,
+				};
+				const expectedUnfrozen = envelope.event.unfreeze
+					? prev.invalidReports
+					: prev.unfrozenReports;
+				if (envelope.event.unfrozenReports !== expectedUnfrozen) {
+					throw new IntentStoreError(
+						"corrupted_log",
+						`Inconsistent unfrozenReports in budget_configured at seq ${envelope.seq}`,
+					);
+				}
+				const nextFrozen = envelope.event.unfreeze
+					? 0
+					: prev.invalidReports > expectedUnfrozen
+						? 1
+						: 0;
+				expectedAccounts.set(aKey, {
+					ceiling: envelope.event.ceiling,
+					invalidReports: prev.invalidReports,
+					unfrozenReports: expectedUnfrozen,
+					frozen: nextFrozen,
+				});
+			} else if (
 				envelope.event.kind === "unknown_hold" &&
 				envelope.event.reason === "invalid_usage"
 			) {
@@ -859,10 +972,15 @@ export function createSqliteIntentStore(
 					envelope.scope.personId,
 					envelope.scope.workspaceId,
 				);
-				invalidUsageByAccount.set(
-					aKey,
-					(invalidUsageByAccount.get(aKey) ?? 0) + 1,
-				);
+				const prev = expectedAccounts.get(aKey);
+				if (!prev) {
+					throw new IntentStoreError(
+						"corrupted_log",
+						`invalid_usage event without configured budget account ${aKey}`,
+					);
+				}
+				prev.invalidReports += 1;
+				prev.frozen = 1;
 				invalidUsageOperations.add(
 					durableKeyFor(envelope.scope, envelope.operationId),
 				);
@@ -990,25 +1108,36 @@ export function createSqliteIntentStore(
 			}
 		}
 
-		// Account totals, invalid report counts, and freeze status must match the durable log.
+		// Account existence, ceiling, totals, invalid reports, unfrozen watermark,
+		// and freeze status must match the append-only hash-chained log exactly.
+		if (accounts.length !== expectedAccounts.size) {
+			throw new IntentStoreError(
+				"corrupted_log",
+				"Budget accounts table diverged from append-only intent_events log",
+			);
+		}
 		for (const account of accounts) {
+			const expected = expectedAccounts.get(account.account_key);
+			if (!expected) {
+				throw new IntentStoreError(
+					"corrupted_log",
+					`Unanchored budget account ${account.account_key}`,
+				);
+			}
 			const totals = totalsByAccount.get(account.account_key) ?? {
 				spent: 0,
 				held: 0,
 				released: 0,
 			};
-			const expectedInvalidReports =
-				invalidUsageByAccount.get(account.account_key) ?? 0;
-			const expectedFrozen =
-				expectedInvalidReports > account.unfrozen_reports ? 1 : 0;
 			if (
+				account.ceiling !== expected.ceiling ||
 				account.spent !== totals.spent ||
 				account.held !== totals.held ||
 				account.released !== totals.released ||
 				account.spent + account.held > account.ceiling ||
-				account.invalid_reports !== expectedInvalidReports ||
-				account.unfrozen_reports > expectedInvalidReports ||
-				account.frozen !== expectedFrozen
+				account.invalid_reports !== expected.invalidReports ||
+				account.unfrozen_reports !== expected.unfrozenReports ||
+				account.frozen !== expected.frozen
 			) {
 				throw new IntentStoreError(
 					"corrupted_log",
@@ -1127,8 +1256,9 @@ export function createSqliteIntentStore(
 				"Invalid budget account configuration",
 			);
 		}
-		return withImmediateTx((conn) => {
-			verifyCoherenceUnlocked(conn);
+		let committedEnvelope: IntentRecordEnvelope | null = null;
+		const snapshot = await withImmediateTx((conn) => {
+			const summary = verifyCoherenceUnlocked(conn);
 			const key = accountKeyFor(input.personId, input.workspaceId);
 			const existing = conn
 				.query<BudgetAccountRow, [string]>(
@@ -1137,6 +1267,8 @@ export function createSqliteIntentStore(
 					 WHERE account_key = ?`,
 				)
 				.get(key);
+			const unfreeze = input.unfreeze === true;
+			let nextUnfrozenReports = 0;
 			if (!existing) {
 				conn.run(
 					`INSERT INTO budget_accounts (
@@ -1151,8 +1283,8 @@ export function createSqliteIntentStore(
 						"Cannot lower budget ceiling below spent plus active holds",
 					);
 				}
-				const nextFrozen = input.unfreeze ? 0 : existing.frozen;
-				const nextUnfrozenReports = input.unfreeze
+				const nextFrozen = unfreeze ? 0 : existing.frozen;
+				nextUnfrozenReports = unfreeze
 					? existing.invalid_reports
 					: existing.unfrozen_reports;
 				conn.run(
@@ -1162,19 +1294,44 @@ export function createSqliteIntentStore(
 					[input.ceiling, nextFrozen, nextUnfrozenReports, key],
 				);
 			}
-			const snapshot = readBudgetSnapshotUnlocked(
+			const scope = budgetAccountScope(input.personId, input.workspaceId);
+			const envelope = insertEnvelopeUnlocked(
+				conn,
+				summary,
+				scope,
+				scopeKeyFor(scope),
+				"$budget",
+				{
+					kind: "budget_configured",
+					personId: input.personId,
+					workspaceId: input.workspaceId,
+					ceiling: input.ceiling,
+					unfreeze,
+					unfrozenReports: nextUnfrozenReports,
+				},
+			);
+			if (options.onBeforeCommit) {
+				options.onBeforeCommit("configure_budget", envelope);
+			}
+			verifyCoherenceUnlocked(conn);
+			const nextSnapshot = readBudgetSnapshotUnlocked(
 				conn,
 				input.personId,
 				input.workspaceId,
 			);
-			if (!snapshot) {
+			if (!nextSnapshot) {
 				throw new IntentStoreError(
 					"storage_unavailable",
 					"Configured budget account missing",
 				);
 			}
-			return snapshot;
+			committedEnvelope = envelope;
+			return nextSnapshot;
 		});
+		if (committedEnvelope && options.onAfterCommit) {
+			options.onAfterCommit("configure_budget", committedEnvelope);
+		}
+		return snapshot;
 	}
 
 	async function budgetSnapshot(
@@ -1480,7 +1637,7 @@ export function createSqliteIntentStore(
 
 	async function abortBeforeInvoke(
 		input: AbortBeforeInvokeInput,
-	): Promise<ReplayedOperationState> {
+	): Promise<AbortBeforeInvokeResult> {
 		if (!validateScope(input.scope) || !isNonEmptyString(input.operationId)) {
 			throw new IntentStoreError(
 				"invalid_record",
@@ -1492,12 +1649,20 @@ export function createSqliteIntentStore(
 		const aKey = accountKeyFor(input.scope.personId, input.scope.workspaceId);
 
 		let committedEnvelope: IntentRecordEnvelope | null = null;
-		const state = await withImmediateTx<ReplayedOperationState>((conn) => {
+		const result = await withImmediateTx<AbortBeforeInvokeResult>((conn) => {
 			const summary = verifyCoherenceUnlocked(conn);
 			const current = summary.operations.get(dKey);
+			if (!current || current.scopeKey !== scopeKey) {
+				throw new IntentStoreError(
+					"conflict",
+					`Cannot abort operation ${input.operationId} before invoke`,
+				);
+			}
+			if (current.settled) {
+				conn.run("DELETE FROM active_dispatches WHERE durable_key = ?", [dKey]);
+				return { kind: "already_settled", state: current };
+			}
 			if (
-				!current ||
-				current.scopeKey !== scopeKey ||
 				current.status !== "intent_recorded" ||
 				current.attemptId !== input.attemptId ||
 				current.reservationId !== input.reservationId
@@ -1550,18 +1715,18 @@ export function createSqliteIntentStore(
 				);
 			}
 			committedEnvelope = envelope;
-			return updated;
+			return { kind: "aborted", state: updated };
 		});
 
 		if (committedEnvelope && options.onAfterCommit) {
 			options.onAfterCommit("abort_before_invoke", committedEnvelope);
 		}
-		return state;
+		return result;
 	}
 
 	async function recordUnknownHold(
 		input: RecordUnknownHoldInput,
-	): Promise<ReplayedOperationState> {
+	): Promise<RecordUnknownHoldResult> {
 		if (!validateScope(input.scope) || !isNonEmptyString(input.operationId)) {
 			throw new IntentStoreError(
 				"invalid_record",
@@ -1573,12 +1738,20 @@ export function createSqliteIntentStore(
 		const aKey = accountKeyFor(input.scope.personId, input.scope.workspaceId);
 
 		let committedEnvelope: IntentRecordEnvelope | null = null;
-		const state = await withImmediateTx<ReplayedOperationState>((conn) => {
+		const result = await withImmediateTx<RecordUnknownHoldResult>((conn) => {
 			const summary = verifyCoherenceUnlocked(conn);
 			const current = summary.operations.get(dKey);
+			if (!current || current.scopeKey !== scopeKey) {
+				throw new IntentStoreError(
+					"conflict",
+					`Cannot record unknown hold for operation ${input.operationId}`,
+				);
+			}
+			if (current.settled) {
+				conn.run("DELETE FROM active_dispatches WHERE durable_key = ?", [dKey]);
+				return { kind: "already_settled", state: current };
+			}
 			if (
-				!current ||
-				current.scopeKey !== scopeKey ||
 				(current.status !== "intent_recorded" &&
 					current.status !== "unknown_hold") ||
 				current.reservationId !== input.reservationId
@@ -1648,13 +1821,13 @@ export function createSqliteIntentStore(
 				);
 			}
 			committedEnvelope = envelope;
-			return updated;
+			return { kind: "held", state: updated };
 		});
 
 		if (committedEnvelope && options.onAfterCommit) {
 			options.onAfterCommit("unknown_hold", committedEnvelope);
 		}
-		return state;
+		return result;
 	}
 
 	async function settleOperation(
@@ -1664,6 +1837,12 @@ export function createSqliteIntentStore(
 			throw new IntentStoreError(
 				"invalid_record",
 				"Invalid scope or operationId for settleOperation",
+			);
+		}
+		if (!isValidSettlementResolution(input.resolution)) {
+			throw new IntentStoreError(
+				"invalid_record",
+				`Unrecognized settlement resolution for ${input.operationId}`,
 			);
 		}
 		const scopeKey = scopeKeyFor(input.scope);
@@ -1681,6 +1860,7 @@ export function createSqliteIntentStore(
 				);
 			}
 			if (current.settled) {
+				conn.run("DELETE FROM active_dispatches WHERE durable_key = ?", [dKey]);
 				return { kind: "already_settled", state: current };
 			}
 			if (
@@ -1724,12 +1904,31 @@ export function createSqliteIntentStore(
 				);
 			}
 			if (
+				input.resolution === "not_committed" &&
+				(input.actualCost !== 0 || input.externalReceiptId !== null)
+			) {
+				throw new IntentStoreError(
+					"invalid_record",
+					`not_committed settlement must carry actualCost=0 and externalReceiptId=null for ${input.operationId}`,
+				);
+			}
+			if (
 				input.resolution === "completed" &&
 				!isNonEmptyString(input.externalReceiptId)
 			) {
 				throw new IntentStoreError(
 					"invalid_record",
 					`Completed settlement missing externalReceiptId for ${input.operationId}`,
+				);
+			}
+			if (
+				input.resolution === "failed" &&
+				input.externalReceiptId !== null &&
+				!isNonEmptyString(input.externalReceiptId)
+			) {
+				throw new IntentStoreError(
+					"invalid_record",
+					`Failed settlement has malformed externalReceiptId for ${input.operationId}`,
 				);
 			}
 

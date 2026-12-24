@@ -140,7 +140,17 @@ export interface SettledEvent {
 	readonly reason: string | null;
 }
 
+export interface BudgetConfiguredEvent {
+	readonly kind: "budget_configured";
+	readonly personId: string;
+	readonly workspaceId: string;
+	readonly ceiling: number;
+	readonly unfreeze: boolean;
+	readonly unfrozenReports: number;
+}
+
 export type IntentEvent =
+	| BudgetConfiguredEvent
 	| IntentRecordedEvent
 	| DeniedBeforeDispatchEvent
 	| AbortedBeforeInvokeEvent
@@ -381,6 +391,26 @@ export type ClaimReconciliationResult =
 			readonly state: ReplayedOperationState;
 	  };
 
+export type AbortBeforeInvokeResult =
+	| {
+			readonly kind: "aborted";
+			readonly state: ReplayedOperationState;
+	  }
+	| {
+			readonly kind: "already_settled";
+			readonly state: ReplayedOperationState;
+	  };
+
+export type RecordUnknownHoldResult =
+	| {
+			readonly kind: "held";
+			readonly state: ReplayedOperationState;
+	  }
+	| {
+			readonly kind: "already_settled";
+			readonly state: ReplayedOperationState;
+	  };
+
 export interface IntentStore {
 	configureBudget(input: ConfigureBudgetInput): Promise<BudgetSnapshot>;
 	budgetSnapshot(
@@ -409,10 +439,10 @@ export interface IntentStore {
 	}): Promise<void>;
 	abortBeforeInvoke(
 		input: AbortBeforeInvokeInput,
-	): Promise<ReplayedOperationState>;
+	): Promise<AbortBeforeInvokeResult>;
 	recordUnknownHold(
 		input: RecordUnknownHoldInput,
-	): Promise<ReplayedOperationState>;
+	): Promise<RecordUnknownHoldResult>;
 	settleOperation(input: SettleOperationInput): Promise<SettleOperationResult>;
 	close(): void;
 }
@@ -594,6 +624,9 @@ export function isNonEmptyString(value: unknown): value is string {
 }
 
 export function validateScope(scope: OperationScope): boolean {
+	if (scope === null || typeof scope !== "object" || Array.isArray(scope)) {
+		return false;
+	}
 	return (
 		isNonEmptyString(scope.personId) &&
 		isNonEmptyString(scope.workspaceId) &&
@@ -606,6 +639,13 @@ export function validateScope(scope: OperationScope): boolean {
 export function operationScopeFromExecution(
 	execution: Execution,
 ): OperationScope | null {
+	if (
+		execution === null ||
+		typeof execution !== "object" ||
+		Array.isArray(execution)
+	) {
+		return null;
+	}
 	if (!isNonEmptyString(execution.sourceId)) return null;
 	const scope: OperationScope = Object.freeze({
 		personId: execution.personId,
@@ -621,7 +661,14 @@ export function executionMatchesScope(
 	execution: Execution,
 	scope: OperationScope,
 ): boolean {
-	if (!validateScope(scope)) return false;
+	if (
+		!validateScope(scope) ||
+		execution === null ||
+		typeof execution !== "object" ||
+		Array.isArray(execution)
+	) {
+		return false;
+	}
 	const executionAgentId = execution.agentId ?? null;
 	return (
 		isNonEmptyString(execution.executionId) &&

@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,9 +14,12 @@ import {
 	INTENT_DB_FILENAME,
 	IntentStoreError,
 	type IntentTraceEvent,
+	type OperationScope,
 	operationScopeFromExecution,
 	replayIntentLog,
+	type SettledEvent,
 	scopeKeyFor,
+	validateScope,
 } from "./intent";
 import type { IntentChildCommand } from "./intent-child";
 import {
@@ -112,7 +116,8 @@ test("PA-15/16: recheck authority and budget before dispatch and enforce scoped 
 		expect(
 			await fixture.broker.inspect(fixture.scope, "op-over-budget"),
 		).toBeNull();
-		expect((await fixture.broker.replay()).totalRecords).toBe(0);
+		expect((await fixture.broker.replay()).operations.size).toBe(0);
+		expect((await fixture.broker.replay()).totalRecords).toBe(1);
 		expect(fixture.destination.snapshot().invocationAttempts).toBe(0);
 
 		// Authorized dispatch within ceiling commits once and settles coherently.
@@ -226,7 +231,8 @@ test("PA-15/16: recheck authority and budget before dispatch and enforce scoped 
 		// Exported NDJSON log replays deterministically and matches store coherence.
 		const rawLog = await fixture.store.exportNdjson();
 		const replayed = replayIntentLog(rawLog);
-		expect(replayed.totalRecords).toBe(4);
+		expect(replayed.totalRecords).toBe(6);
+		expect(replayed.operations.size).toBe(2);
 		expect(replayed.settled).toHaveLength(2);
 		expect(replayed.pendingReconciliation).toHaveLength(0);
 		await fixture.store.verifyCoherence();
@@ -268,7 +274,8 @@ test("PA-15/16: process loss before atomic admission commit rolls back both budg
 			expect(
 				await reopened.broker.inspect(reopened.scope, operationId),
 			).toBeNull();
-			expect((await reopened.broker.replay()).totalRecords).toBe(0);
+			expect((await reopened.broker.replay()).operations.size).toBe(0);
+			expect((await reopened.broker.replay()).totalRecords).toBe(1);
 			expect(await reopened.budgetSnapshot()).toMatchObject({
 				spent: 0,
 				held: 0,
@@ -1130,7 +1137,8 @@ test("PA-15/16: storage failure rolls back atomic admission or settlement cohere
 		expect(res.holdRetained).toBe(false);
 		expect(failIntentFixture.destination.snapshot().invocationAttempts).toBe(0);
 		expect(failIntentFixture.destination.totalSubmissions()).toBe(0);
-		expect((await failIntentFixture.broker.replay()).totalRecords).toBe(0);
+		expect((await failIntentFixture.broker.replay()).operations.size).toBe(0);
+		expect((await failIntentFixture.broker.replay()).totalRecords).toBe(1);
 		expect(await failIntentFixture.budgetSnapshot()).toMatchObject({
 			spent: 0,
 			held: 0,
@@ -1434,11 +1442,15 @@ test("PA-15/16: cancellation, cross-scope reconciliation isolation, confirmed fa
 	}
 });
 
-test("PA-15/16: dispatch() returns already_settled without contradictory settled trace when reconciled concurrently", async () => {
+test("PA-15/16: dispatch() returns already_settled under a strictly monotonic forward clock without contradictory settled or storage_failed traces", async () => {
 	let currentTime = 1_000;
+	const advanceClock = (next: number) => {
+		expect(next).toBeGreaterThanOrEqual(currentTime);
+		currentTime = next;
+	};
 	const traces: IntentTraceEvent[] = [];
 	const fixture = await createIntentFixture({
-		ceiling: 200,
+		ceiling: 300,
 		defaultActualCost: 30,
 		expiresAtMs: 500_000,
 		now: () => currentTime,
@@ -1450,18 +1462,11 @@ test("PA-15/16: dispatch() returns already_settled without contradictory settled
 		},
 	});
 	try {
-		const operationId = "op-dispatch-already-settled";
-		const req = fixture.createRequest({
-			operationId,
-			maximumCost: 100,
-			expiresAt: 10_000,
-		});
-
-		// Adapter invokes while lease is live, commits externally, then before
-		// dispatch() reaches settleOperation(), time advances past lease expiry
-		// and a reconciler settles the operation via authoritative lookup (still
-		// keeping execution authority valid via extended expiresAt on the check).
-		const reconcileAfterInvoke = createIntentBroker({
+		// Case 1: Worker A commits externally, clock advances monotonically past lease expiry,
+		// reconciler settles confirmed_failed; Worker A returns from invoke at t=20_000
+		// (authority expired) and must return already_settled with holdRetained=false and zero storage_failed traces.
+		const opCommitted = "op-dispatch-already-settled-post-invoke";
+		const reconcileFailed = createIntentBroker({
 			store: fixture.store,
 			identity: fixture.authority,
 			lookup: fixture.destination.createLookup("confirmed_failed"),
@@ -1471,35 +1476,91 @@ test("PA-15/16: dispatch() returns already_settled without contradictory settled
 		});
 
 		const baseAdapter = fixture.destination.createAdapter({ actualCost: 30 });
-		const dispatchResult = await fixture.broker.dispatch({
-			...req,
+		const postInvokeResult = await fixture.broker.dispatch({
+			...fixture.createRequest({
+				operationId: opCommitted,
+				maximumCost: 100,
+				expiresAt: 10_000,
+			}),
 			adapter: {
 				async invoke(context) {
 					const outcome = await baseAdapter.invoke(context);
-					// Advance clock past lease expiry so reconciler takes over and settles
-					// as confirmed_failed, then restore clock before postInvokeAuth so
-					// dispatch() reaches store.settleOperation() with a conflicting local outcome.
-					currentTime = 20_000;
-					const rec = await reconcileAfterInvoke.reconcile({
+					advanceClock(20_000);
+					const rec = await reconcileFailed.reconcile({
 						scope: fixture.scope,
-						operationId,
-						workerId: "reconciler-won",
+						operationId: opCommitted,
+						workerId: "reconciler-won-post",
 					});
 					expect(rec.status).toBe("settled_failed");
-					currentTime = 5_000;
 					return outcome;
 				},
 			},
 		});
 
-		expect(dispatchResult.status).toBe("already_settled");
-		expect(dispatchResult.invoked).toBe(true);
-		expect(dispatchResult.holdRetained).toBe(false);
-		expect(dispatchResult.reason).toBe("settled_failed");
-		expect(dispatchResult.actualCost).toBe(30);
-		expect(dispatchResult.state?.status).toBe("settled_failed");
-		// No contradictory "settled" trace may be emitted by dispatch() for its unpersisted local outcome.
-		expect(traces.filter((event) => event.stage === "settled")).toHaveLength(0);
+		expect(postInvokeResult.status).toBe("already_settled");
+		expect(postInvokeResult.invoked).toBe(true);
+		expect(postInvokeResult.holdRetained).toBe(false);
+		expect(postInvokeResult.reason).toBe("settled_failed");
+		expect(postInvokeResult.actualCost).toBe(30);
+		expect(postInvokeResult.state?.status).toBe("settled_failed");
+		expect(
+			traces.filter(
+				(event) =>
+					event.operationId === opCommitted &&
+					(event.stage === "settled" || event.stage === "storage_failed"),
+			),
+		).toHaveLength(0);
+
+		// Case 2: Worker A is mid-invoke before destination commit; clock advances monotonically
+		// past lease expiry, reconciler settles not_committed & seals absent; destination rejects
+		// late commit and dispatch() returns already_settled with zero commits and zero storage_failed traces.
+		const opMidInvoke = "op-dispatch-already-settled-mid-invoke";
+		const reconcileAbsent = createIntentBroker({
+			store: fixture.store,
+			identity: fixture.authority,
+			lookup: fixture.destination.createLookup("authoritative"),
+			proofVerifier: fixture.proofVerifier,
+			tracing: { enabled: false },
+			now: () => currentTime,
+		});
+
+		const midInvokeResult = await fixture.broker.dispatch({
+			...fixture.createRequest({
+				operationId: opMidInvoke,
+				maximumCost: 100,
+				expiresAt: 30_000,
+			}),
+			adapter: {
+				async invoke(context) {
+					advanceClock(40_000);
+					const rec = await reconcileAbsent.reconcile({
+						scope: fixture.scope,
+						operationId: opMidInvoke,
+						workerId: "reconciler-won-mid",
+					});
+					expect(rec.status).toBe("settled_not_committed");
+					return baseAdapter.invoke(context);
+				},
+			},
+		});
+
+		expect(midInvokeResult.status).toBe("already_settled");
+		expect(midInvokeResult.invoked).toBe(true);
+		expect(midInvokeResult.holdRetained).toBe(false);
+		expect(midInvokeResult.reason).toBe("settled_not_committed");
+		expect(midInvokeResult.actualCost).toBe(0);
+		expect(midInvokeResult.state?.status).toBe("settled_not_committed");
+		expect(
+			fixture.destination.submissionCount(fixture.scope, opMidInvoke),
+		).toBe(0);
+		expect(
+			traces.filter(
+				(event) =>
+					event.operationId === opMidInvoke &&
+					(event.stage === "settled" || event.stage === "storage_failed"),
+			),
+		).toHaveLength(0);
+
 		await fixture.store.verifyCoherence();
 	} finally {
 		fixture.cleanup();
@@ -1756,14 +1817,26 @@ test("PA-15/16: active dispatch lease blocks concurrent reconcile/reconcilePendi
 		liveFixture.cleanup();
 	}
 
-	// Part 2: Expired lease between admitIntent() and adapter.invoke() -> reconciler
-	// settles not_committed & seals absent; paused Worker A refuses to invoke adapter.
+	// Part 2: Expired lease between admitIntent() and adapter.invoke() under a strictly
+	// monotonic forward clock -> reconciler settles not_committed & seals absent;
+	// paused Worker A sees already_settled cleanly and refuses to invoke adapter.
 	let currentTime = 1_000;
+	const advanceClock = (next: number) => {
+		expect(next).toBeGreaterThanOrEqual(currentTime);
+		currentTime = next;
+	};
+	const preInvokeTraces: IntentTraceEvent[] = [];
 	const expiryFixture = await createIntentFixture({
 		ceiling: 200,
 		defaultActualCost: 40,
 		expiresAtMs: 500_000,
 		now: () => currentTime,
+		tracing: {
+			enabled: true,
+			emit(event) {
+				preInvokeTraces.push(event);
+			},
+		},
 	});
 	try {
 		const opId = "op-expired-before-invoke";
@@ -1775,18 +1848,15 @@ test("PA-15/16: active dispatch lease blocks concurrent reconcile/reconcilePendi
 				authChecks++;
 				const result = await expiryFixture.authority.recheck(execution);
 				if (authChecks === 2) {
-					// Worker A is between admitIntent() and verifyDispatchActive()!
-					// Advance clock past lease expiry and let reconciler settle not_committed.
-					currentTime = 20_000;
+					// Worker A is paused in preInvokeAuth after admitIntent()!
+					// Advance clock monotonically past lease expiry and let reconciler settle not_committed.
+					advanceClock(20_000);
 					const rec = await expiryFixture.broker.reconcile({
 						scope: expiryFixture.scope,
 						operationId: opId,
 						workerId: "reconciler-expired",
 					});
 					expect(rec.status).toBe("settled_not_committed");
-					// Restore clock so preInvokeAuth itself succeeds, proving verifyDispatchActive()
-					// blocks adapter.invoke() even if authority appears valid.
-					currentTime = 5_000;
 				}
 				return result;
 			},
@@ -1796,7 +1866,12 @@ test("PA-15/16: active dispatch lease blocks concurrent reconcile/reconcilePendi
 			identity: slowAuthority,
 			lookup: expiryFixture.destination.createLookup("authoritative"),
 			proofVerifier: expiryFixture.proofVerifier,
-			tracing: { enabled: false },
+			tracing: {
+				enabled: true,
+				emit(event) {
+					preInvokeTraces.push(event);
+				},
+			},
 			now: () => currentTime,
 		});
 
@@ -1813,7 +1888,11 @@ test("PA-15/16: active dispatch lease blocks concurrent reconcile/reconcilePendi
 
 		expect(dispatchResult.status).toBe("already_settled");
 		expect(dispatchResult.invoked).toBe(false);
+		expect(dispatchResult.holdRetained).toBe(false);
 		expect(dispatchResult.reason).toBe("settled_not_committed");
+		expect(
+			preInvokeTraces.filter((event) => event.stage === "storage_failed"),
+		).toHaveLength(0);
 		expect(expiryFixture.destination.snapshot().invocationAttempts).toBe(0);
 		expect(expiryFixture.destination.totalSubmissions()).toBe(0);
 
@@ -2015,5 +2094,313 @@ test("PA-15/16: coherence checks detect frozen/invalid_reports/reservation tampe
 		await runtimeFixture.store.verifyCoherence();
 	} finally {
 		runtimeFixture.cleanup();
+	}
+});
+
+test("PA-15/16: two-column budget unfreeze and ceiling SQLite tampers fail coherence and exportNdjson while logged unfreeze passes", async () => {
+	const fixture = await createIntentFixture({ ceiling: 200 });
+	try {
+		const res = await fixture.broker.dispatch({
+			...fixture.createRequest({
+				operationId: "op-two-col-tamper",
+				maximumCost: 80,
+			}),
+			adapter: fixture.destination.createAdapter({
+				faultMode: "invalid_usage_direct",
+			}),
+		});
+		expect(res.status).toBe("unknown_hold");
+		expect(res.reason).toBe("invalid_usage");
+		expect(await fixture.budgetSnapshot()).toMatchObject({
+			ceiling: 200,
+			frozen: true,
+			invalidReports: 1,
+		});
+		fixture.store.close();
+
+		const dbPath = join(fixture.dir, INTENT_DB_FILENAME);
+
+		// Two-column tamper: set frozen=0 AND unfrozen_reports=invalid_reports without append-only budget_configured event.
+		{
+			const rawDb = new Database(dbPath);
+			rawDb.run(
+				"UPDATE budget_accounts SET frozen = 0, unfrozen_reports = invalid_reports",
+			);
+			rawDb.close();
+			const check = reopenIntentFixture(fixture.dir, {
+				tracing: { enabled: false },
+			});
+			try {
+				await expect(check.store.verifyCoherence()).rejects.toThrow(
+					IntentStoreError,
+				);
+				await expect(check.store.exportNdjson()).rejects.toThrow(
+					IntentStoreError,
+				);
+			} finally {
+				check.cleanup();
+			}
+			const restoreDb = new Database(dbPath);
+			restoreDb.run(
+				"UPDATE budget_accounts SET frozen = 1, unfrozen_reports = 0",
+			);
+			restoreDb.close();
+		}
+
+		// Ceiling tamper: inflate ceiling in SQLite without an append-only budget_configured event.
+		{
+			const rawDb = new Database(dbPath);
+			rawDb.run("UPDATE budget_accounts SET ceiling = 99999");
+			rawDb.close();
+			const check = reopenIntentFixture(fixture.dir, {
+				tracing: { enabled: false },
+			});
+			try {
+				await expect(check.store.verifyCoherence()).rejects.toThrow(
+					IntentStoreError,
+				);
+				await expect(check.store.exportNdjson()).rejects.toThrow(
+					IntentStoreError,
+				);
+			} finally {
+				check.cleanup();
+			}
+			const restoreDb = new Database(dbPath);
+			restoreDb.run("UPDATE budget_accounts SET ceiling = 200");
+			restoreDb.close();
+		}
+
+		// Legitimate configureBudget({ unfreeze: true }) appends budget_configured and passes coherence + exportNdjson.
+		const legit = reopenIntentFixture(fixture.dir, {
+			tracing: { enabled: false },
+		});
+		try {
+			const updated = await legit.configureBudget(250, { unfreeze: true });
+			expect(updated).toMatchObject({
+				ceiling: 250,
+				frozen: false,
+				invalidReports: 1,
+			});
+			await legit.store.verifyCoherence();
+			const exported = await legit.store.exportNdjson();
+			const summary = replayIntentLog(exported);
+			expect(summary.totalRecords).toBeGreaterThanOrEqual(4);
+		} finally {
+			legit.cleanup();
+		}
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("PA-15/16: store-boundary settlement resolution/not_committed invariants and nullish runtime scope guards fail closed", async () => {
+	// Part 1: Nullish / non-object runtime scopes fail closed cleanly without raw TypeError.
+	for (const badScope of [null, undefined, "scope", 42, []]) {
+		expect(validateScope(badScope as unknown as OperationScope)).toBe(false);
+		expect(
+			operationScopeFromExecution(
+				badScope as unknown as Parameters<
+					typeof operationScopeFromExecution
+				>[0],
+			),
+		).toBeNull();
+	}
+
+	const fixture = await createIntentFixture({ ceiling: 200 });
+	try {
+		const req = fixture.createRequest({ operationId: "op-null-scope" });
+		const badDispatch = await fixture.broker.dispatch({
+			...req,
+			scope: null as unknown as OperationScope,
+			adapter: fixture.destination.createAdapter(),
+		});
+		expect(badDispatch.status).toBe("denied");
+		expect(badDispatch.reason).toBe("invalid_input");
+		expect(badDispatch.invoked).toBe(false);
+
+		const badReconcile = await fixture.broker.reconcile({
+			scope: null as unknown as OperationScope,
+			operationId: "op-null-scope",
+			workerId: "w-1",
+		});
+		expect(badReconcile.status).toBe("not_found");
+		expect(badReconcile.reason).toBe("invalid_input");
+
+		expect(
+			await fixture.store.get(
+				null as unknown as OperationScope,
+				"op-null-scope",
+			),
+		).toBeNull();
+
+		await expect(
+			fixture.store.admitIntent({
+				scope: null as unknown as OperationScope,
+				operationId: "op-null-scope",
+				attemptId: "att-1",
+				workerId: "w-1",
+				executionId: "exec-1",
+				grantRevision: "g-1",
+				mandateRevision: "m-1",
+				policyRevision: "p-1",
+				agentRevision: "a-1",
+				operation: "connector.read",
+				destination: "docs/x",
+				requestDigest: "digest-1",
+				maximumCost: 50,
+				expiresAt: Date.now() + 60_000,
+			}),
+		).rejects.toThrow(IntentStoreError);
+
+		// Part 2: settleOperation() rejects unrecognized resolution strings and
+		// rejects not_committed carrying non-zero actualCost or non-null externalReceiptId.
+		const opId = "op-store-boundary-settle";
+		const admitted = await fixture.store.admitIntent({
+			scope: fixture.scope,
+			operationId: opId,
+			attemptId: "att-boundary",
+			workerId: "worker-boundary",
+			executionId: fixture.execution.executionId,
+			grantRevision: fixture.execution.grantRevision,
+			mandateRevision: "mandate-rev-1",
+			policyRevision: "policy-rev-1",
+			agentRevision: fixture.execution.agentRevision ?? null,
+			operation: "connector.read",
+			destination: "docs/boundary",
+			requestDigest: "digest-boundary",
+			maximumCost: 80,
+			expiresAt: Date.now() + 60_000,
+		});
+		expect(admitted.kind).toBe("admitted");
+		if (admitted.kind !== "admitted") throw new Error("Expected admission");
+
+		await expect(
+			fixture.store.settleOperation({
+				scope: fixture.scope,
+				operationId: opId,
+				attemptId: "att-boundary",
+				workerId: "worker-boundary",
+				reservationId: admitted.reservationId,
+				resolution: "bogus_resolution" as unknown as SettledEvent["resolution"],
+				source: "dispatch",
+				externalReceiptId: "ext-1",
+				proofDigest: "proof-1",
+				actualCost: 10,
+				reason: null,
+			}),
+		).rejects.toThrow(IntentStoreError);
+
+		await expect(
+			fixture.store.settleOperation({
+				scope: fixture.scope,
+				operationId: opId,
+				attemptId: "att-boundary",
+				workerId: "worker-boundary",
+				reservationId: admitted.reservationId,
+				resolution: "not_committed",
+				source: "dispatch",
+				externalReceiptId: null,
+				proofDigest: "proof-1",
+				actualCost: 10,
+				reason: null,
+			}),
+		).rejects.toThrow(IntentStoreError);
+
+		await expect(
+			fixture.store.settleOperation({
+				scope: fixture.scope,
+				operationId: opId,
+				attemptId: "att-boundary",
+				workerId: "worker-boundary",
+				reservationId: admitted.reservationId,
+				resolution: "not_committed",
+				source: "dispatch",
+				externalReceiptId: "ext-unexpected",
+				proofDigest: "proof-1",
+				actualCost: 0,
+				reason: null,
+			}),
+		).rejects.toThrow(IntentStoreError);
+
+		// Part 3: replayIntentLog() rejects forged settled envelopes with unrecognized
+		// resolution or not_committed carrying non-zero cost / non-null externalReceiptId.
+		const validNdjson = await fixture.store.exportNdjson();
+		const validLines = validNdjson.trim().split("\n");
+		const lastEnv = JSON.parse(validLines[validLines.length - 1] ?? "{}") as {
+			seq: number;
+			recordHash: string;
+		};
+
+		const makeSignedSettled = (event: Record<string, unknown>) => {
+			const base = {
+				version: 1,
+				seq: lastEnv.seq + 1,
+				prevHash: lastEnv.recordHash,
+				recordedAt: Date.now(),
+				scopeKey: scopeKeyFor(fixture.scope),
+				scope: fixture.scope,
+				operationId: opId,
+				event,
+			};
+			const recordHash = createHash("sha256")
+				.update(JSON.stringify(base))
+				.digest("hex");
+			return `${validNdjson}${JSON.stringify({ ...base, recordHash })}\n`;
+		};
+
+		for (const badEvent of [
+			{
+				kind: "settled",
+				attemptId: "att-boundary",
+				workerId: "w",
+				reservationId: admitted.reservationId,
+				resolution: "bogus_resolution",
+				source: "dispatch",
+				externalReceiptId: "ext-1",
+				proofDigest: "proof-1",
+				actualCost: 0,
+				releasedCost: 80,
+				reason: null,
+			},
+			{
+				kind: "settled",
+				attemptId: "att-boundary",
+				workerId: "w",
+				reservationId: admitted.reservationId,
+				resolution: "not_committed",
+				source: "lookup",
+				externalReceiptId: null,
+				proofDigest: "proof-1",
+				actualCost: 15,
+				releasedCost: 65,
+				reason: null,
+			},
+			{
+				kind: "settled",
+				attemptId: "att-boundary",
+				workerId: "w",
+				reservationId: admitted.reservationId,
+				resolution: "not_committed",
+				source: "lookup",
+				externalReceiptId: "ext-should-be-null",
+				proofDigest: "proof-1",
+				actualCost: 0,
+				releasedCost: 80,
+				reason: null,
+			},
+		]) {
+			let caught: unknown = null;
+			try {
+				replayIntentLog(makeSignedSettled(badEvent));
+			} catch (error) {
+				caught = error;
+			}
+			expect(caught).toBeInstanceOf(IntentStoreError);
+			expect((caught as IntentStoreError).code).toBe("corrupted_log");
+		}
+
+		await fixture.store.verifyCoherence();
+	} finally {
+		fixture.cleanup();
 	}
 });
