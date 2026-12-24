@@ -357,6 +357,10 @@ type FileContext = {
 	credentialsTypeNames: Set<string>;
 	createHmacIds: Set<string>;
 	cryptoNamespaces: Set<string>;
+	responseFilterIds: Map<
+		string,
+		"createResponseFilter" | "inspectStagedResponse"
+	>;
 	topCryptoBoundNames: Set<string>;
 	moduleNonFnShadows: Set<string>;
 	reassignedNames: Set<string>;
@@ -375,6 +379,9 @@ type FileContext = {
 };
 
 const BROKER_CONNECTION_FILE = "packages/capabilities/broker/connection.ts";
+const BROKER_RESPONSE_FILTER_FILE =
+	"packages/capabilities/broker/response-filter.ts";
+const BROKER_INDEX_FILE = "packages/capabilities/broker/index.ts";
 const SOURCE_EXTENSIONS = [
 	".ts",
 	".tsx",
@@ -565,6 +572,12 @@ function resolveRelativeModule(
 	) {
 		return BROKER_CONNECTION_FILE;
 	}
+	if (
+		base === "packages/capabilities/broker/response-filter" ||
+		base === BROKER_RESPONSE_FILTER_FILE
+	) {
+		return BROKER_RESPONSE_FILTER_FILE;
+	}
 	return null;
 }
 
@@ -580,6 +593,30 @@ function isBrokerConnectionSpecifier(
 		normalized.endsWith("packages/capabilities/broker/connection") ||
 		(normalizePosix(fromRelFile).startsWith("packages/capabilities/broker/") &&
 			normalized === "./connection")
+	);
+}
+
+const BROKER_WORKSPACE_RESPONSE_FILTER_SPECIFIERS = new Set([
+	"@mirla/capabilities/broker",
+	"@mirla/capabilities/broker/index",
+	"@mirla/capabilities/broker/response-filter",
+]);
+
+function isBrokerResponseFilterSpecifier(
+	root: string,
+	fromRelFile: string,
+	specifier: string,
+): boolean {
+	const normalized = normalizePosix(specifier).replace(/\.[cm]?[jt]s$/, "");
+	if (BROKER_WORKSPACE_RESPONSE_FILTER_SPECIFIERS.has(normalized)) {
+		return true;
+	}
+	if (!specifier.startsWith(".")) {
+		return false;
+	}
+	const resolved = resolveRelativeModule(root, fromRelFile, specifier);
+	return (
+		resolved === BROKER_RESPONSE_FILTER_FILE || resolved === BROKER_INDEX_FILE
 	);
 }
 
@@ -818,6 +855,7 @@ function parseFileContext(
 		credentialsTypeNames: new Set<string>(["__Credentials__"]),
 		createHmacIds: new Set<string>(),
 		cryptoNamespaces: new Set<string>(),
+		responseFilterIds: new Map(),
 		topCryptoBoundNames: new Set<string>(),
 		moduleNonFnShadows: new Set<string>(),
 		reassignedNames: collectReassignedIdentifiers(program),
@@ -839,6 +877,11 @@ function parseFileContext(
 		if (stmt.type === "ImportDeclaration" && isAstNode(stmt.source)) {
 			const specifier = String(stmt.source.value ?? "");
 			const isBroker = isBrokerConnectionSpecifier(root, relPath, specifier);
+			const isResponseFilter = isBrokerResponseFilterSpecifier(
+				root,
+				relPath,
+				specifier,
+			);
 			if (isBroker) ctx.importsBrokerModule = true;
 			if (isBrokerPackageSpecifier(specifier)) ctx.importsBrokerPackage = true;
 			const isCrypto = specifier === "node:crypto" || specifier === "crypto";
@@ -882,6 +925,13 @@ function parseFileContext(
 						if (importedName === "createHmac") ctx.createHmacIds.add(localName);
 						else if (!isTypeOnlyImport && importedName !== "timingSafeEqual")
 							ctx.moduleNonFnShadows.add(localName);
+					} else if (
+						isResponseFilter &&
+						!isTypeOnlyImport &&
+						(importedName === "createResponseFilter" ||
+							importedName === "inspectStagedResponse")
+					) {
+						ctx.responseFilterIds.set(localName, importedName);
 					} else if (resolvedLocal && !isTypeOnlyImport) {
 						ctx.relativeImports.set(localName, {
 							targetFile: resolvedLocal,
@@ -3332,6 +3382,61 @@ function analyzeCallbackTaint(
 						) {
 							record(["webhookKey"], "crypto.hmac.verify");
 						} else {
+							record(taint.kinds, "unclassified.exit");
+						}
+					}
+					return undefined;
+				}
+				if (
+					!isCryptoShadowed(callee) &&
+					callee?.type === "Identifier" &&
+					typeof callee.name === "string" &&
+					ctx.responseFilterIds.has(callee.name)
+				) {
+					const canonical = ctx.responseFilterIds.get(callee.name);
+					const optionsIndex = canonical === "createResponseFilter" ? 0 : 1;
+					for (const { index, taint } of taintedArgs) {
+						if (index !== optionsIndex) {
+							record(taint.kinds, "unclassified.exit");
+							continue;
+						}
+						const optArg = unwrapNoAwait(args[optionsIndex]);
+						if (optArg?.type !== "ObjectExpression") {
+							record(taint.kinds, "unclassified.exit");
+							continue;
+						}
+						let recordedAny = false;
+						for (const prop of (optArg.properties as AstNode[]) ?? []) {
+							if (prop.type === "SpreadElement") {
+								record(taint.kinds, "unclassified.exit");
+								recordedAny = true;
+								continue;
+							}
+							if (prop.type !== "Property") continue;
+							if (prop.computed) {
+								const keyTaint = evalTaint(prop.key as AstNode | undefined);
+								if (keyTaint) {
+									record(keyTaint.kinds, "unclassified.exit");
+									recordedAny = true;
+								}
+							}
+							const key = propertyKeyName(
+								prop.key as AstNode,
+								Boolean(prop.computed),
+							);
+							const propTaint = evalTaint(prop.value as AstNode | undefined);
+							if (!propTaint) continue;
+							recordedAny = true;
+							if (
+								prop.kind === "init" &&
+								(key === "credentials" || key === "priorCredentials")
+							) {
+								record(propTaint.kinds, "memory.redaction_check");
+							} else {
+								record(propTaint.kinds, "unclassified.exit");
+							}
+						}
+						if (!recordedAny) {
 							record(taint.kinds, "unclassified.exit");
 						}
 					}
@@ -7997,7 +8102,12 @@ function analyzeFile(
 
 			if (isUnclaimedWebhookRead) {
 				const sym = enclosingSymbol(parents);
-				addObservation(ctx.readSites, sym, "webhookKey", "unclassified.exit");
+				const dest: DestinationClass =
+					ctx.relPath === BROKER_RESPONSE_FILTER_FILE &&
+					sym === "extractSecrets"
+						? "memory.redaction_check"
+						: "unclassified.exit";
+				addObservation(ctx.readSites, sym, "webhookKey", dest);
 			}
 			return undefined;
 		});
@@ -8517,10 +8627,15 @@ export function checkCredentialExits(options?: {
 			ctx.credentialHelper ||
 			ctx.connectIds.size ||
 			ctx.brokerNamespaces.size ||
+			ctx.responseFilterIds.size ||
 			ctx.connectionTypeNames.size > 1 ||
 			ctx.credentialsTypeNames.size > 1
 		)
 			required.add(ctx.relPath);
+		if (ctx.responseFilterIds.size) {
+			required.add(BROKER_RESPONSE_FILTER_FILE);
+			required.add(BROKER_INDEX_FILE);
+		}
 	}
 	for (const file of new Set([
 		...required,
