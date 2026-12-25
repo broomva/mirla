@@ -1,9 +1,0 @@
-{
-	"name": "@mirla/billing",
-	"private": true,
-	"type": "module",
-	"exports": "./index.ts",
-	"scripts": {
-		"test": "bun --no-env-file test"
-	}
-}

@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
-<title>Mirla</title>
-<path fill="#10354b" d="M0 0h100v100H0z"/>
-<path fill="white" d="M10 86C38 55 20 21 55 21q15 0 21 16l-6 9C64 59 91 78 54 86Z"/>
-<path fill="#bfdae0" d="M10 86q36-35 48-28-5 15-48 28"/>
-<path fill="#ffbf34" d="m70 34 24-1-24 12Z"/>
-<circle cx="58" cy="37" r="9" fill="#10354b" stroke="#ffbf34" stroke-width="4"/>
-</svg>
