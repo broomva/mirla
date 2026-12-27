@@ -65,6 +65,7 @@ These seven contracts govern `packages/broker` (`PA-01`, `PA-12`, `PA-15`, `PA-1
 - **2-step `__Host-` browser handoff (zero silent session escalation):**
   - When Mirla sends an approval or workspace link over WhatsApp (or another external channel), opening the URL sets only a single-use, short-lived, `HttpOnly` + `Secure` + `SameSite=Lax` `__Host-` staging cookie (`confirmed: false`) and renders a non-sensitive summary of the pending action.
   - **Clicking Confirm on an unauthenticated browser NEVER mints a full owner Better Auth session.** Executing the action or upgrading to the workspace requires either (a) an already-authenticated Better Auth owner session in that browser OR (b) explicit owner re-authentication (e.g., Passkey / Better Auth sign-in) bound to `handoff_token.user_id`. A forwarded link cannot silently authenticate or hijack another browser.
+  - **CSRF, clickjacking & remote privilege ceiling:** All approval and handoff endpoints enforce `Origin` / `Sec-Fetch-Site` verification, single-use tokens, and `Content-Security-Policy: frame-ancestors 'none'` (`X-Frame-Options: DENY`). Remote messaging channels (such as Kapso WhatsApp on a phone that can be lost) default to a **narrower privilege ceiling** than local interactive sessions until explicitly widened per grant.
 - **Short-lived revocable wakeup tickets:** Live SSE/notification streams authenticate with short-lived tickets bound to `(user_id, audience, grant_revision)` — distinct from long-lived session tokens — and terminate immediately upon grant revocation.
 - **Guest access & `"Never shared"` override (`PA-26`–`PA-28`):**
   - Keep identity linking strictly separate from sharing.
@@ -86,6 +87,8 @@ These seven contracts govern `packages/broker` (`PA-01`, `PA-12`, `PA-15`, `PA-1
 4. **TOTP / 2FA seed custody in vault (`login.totp`):** Agent-held second factors delete the human authentication checkpoint.
 5. **Leaking raw `thinking`, internal screenshots, or CUA action logs into user/shared conversation streams.**
 6. **Blind retries on unknown external effects** or releasing unresolved budget holds without authoritative proof.
+7. **Untrusted-source memory poisoning:** Allowing text from files, web pages, emails, or tool results to author standing rules or instructions in `memory_entry` without code-verified user-message provenance.
+8. **Prefix-only workspace path checks:** Authorizing file writes by string prefix rather than canonical `realpath` segment comparison just before open/write.
 
 ## 6. Future Payment & Browser Session Guardrails
 

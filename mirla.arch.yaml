@@ -1,0 +1,288 @@
+name: Mirla v1
+description: Dedicated personal agent on Vercel Eve 1.27+ (Node >=24) with Turborepo, PostgreSQL (Drizzle), Better Auth, and Mirla's broker security kernel.
+
+nodes:
+  # ── Actors
+  - { id: owner, type: actor, label: Owner (Carlos), note: "Single dedicated owner per deployment; interacts via Eve TUI/HTTP/Web (Slice 1) and Kapso WhatsApp (Slice 3)." }
+
+  # ── Journeys (contained steps)
+  - { id: j_turn, type: journey, label: "Slice 1 · General Turn & Sandbox Work" }
+  - { id: s_msg,      type: step, label: "Send message (TUI / HTTP / Web)", parent: j_turn }
+  - { id: s_auth,     type: step, label: "Verify Better Auth session (fail-closed 401)", parent: j_turn }
+  - { id: s_recall,   type: step, label: "Recall PG memory & run Eve loop (pre-flight budget)", parent: j_turn }
+  - { id: s_sandbox,  type: step, label: "Run allowlisted tool in isolated /workspace (realpath)", parent: j_turn }
+  - { id: s_audit,    type: step, label: "Emit PA-31 presence, grounded report & audit receipt", parent: j_turn }
+
+  - { id: j_broker, type: journey, label: "Slice 2 · Brokered Call & Crash Recovery" }
+  - { id: s_hitl,     type: step, label: "Pause for Eve HITL approval + inline draft", parent: j_broker }
+  - { id: s_pin,      type: step, label: "Pin destination & reserve PG intent + 24h budget", parent: j_broker }
+  - { id: s_egress,   type: step, label: "Invoke external MCP/HTTP (OAuth 2.1 PKCE)", parent: j_broker }
+  - { id: s_filter,   type: step, label: "Inspect staged response (withhold secret echoes)", parent: j_broker }
+  - { id: s_reconcile,type: step, label: "Append single-terminal settlement or unknown_hold", parent: j_broker }
+
+  - { id: j_wake, type: journey, label: "Slice 2-3 · Silence-Gated Wake & Kapso Handoff", status: target }
+  - { id: s_sched,    type: step, label: "Evaluate watch predicate (0 tokens if idle/satisfied)", parent: j_wake, status: target }
+  - { id: s_silence,  type: step, label: "Gate outbound contact via notify_owner (quiet hours)", parent: j_wake, status: target }
+  - { id: s_kapso,    type: step, label: "Deliver via Kapso WA + 2-step __Host- CSRF link", parent: j_wake, status: target }
+
+  # ── System boundaries & components
+  - { id: b_eve, type: boundary, label: "Trusted App Runtime · apps/agent (Eve 1.27+ · Node >=24)" }
+  - { id: eve_channel,  type: component, label: "eveChannel() · TUI / HTTP / Web", parent: b_eve, layer: interface, note: "Ordered auth walk [betterAuthSession(), localDev()] (localDev guarded by dev+loopback+no proxy); immutable session IDs & cursor reconnect." }
+  - { id: wa_channel,   type: component, label: "whatsapp.ts · Kapso Channel",     parent: b_eve, layer: interface, status: target, note: "Slice 3: @kapso/whatsapp-cloud-api, constant-time HMAC verification, narrower remote privilege ceiling, 2-step __Host- CSRF handoff." }
+  - { id: eve_agent,    type: component, label: "defineAgent() · AI Gateway Loop", parent: b_eve, layer: domain, note: "defaultTools: false; primary + secondary models wrapped in LanguageModelMiddleware (AsyncLocalStorage scope + rolling 24h PG budget); owns turns/compaction/background tasks." }
+  - { id: eve_tools,    type: component, label: "agent/tools/ · Allowlisted Tools", parent: b_eve, layer: domain, note: "Allowlisted sandbox tools (bash/read/write/edit/glob/grep) with canonical realpath confinement, harness-grounded report tracking & grouped Mirla tools." }
+  - { id: eve_hitl,     type: component, label: "HITL Approvals · always() / auto()", parent: b_eve, layer: domain, note: "Zero-compute durable pause/resume; auto({ model: withBudgetGuard(...) }); structured inline-editable draft records (PA-02, PA-31)." }
+  - { id: eve_hooks,    type: component, label: "defineHook() · Presence & 4-Layer Log", parent: b_eve, layer: domain, note: "Observes session.started, turn.settled, call.settled; emits grounded PA-31 presence, 4-layer fault evidence & redacted audit receipts." }
+  - { id: eve_schedules,type: component, label: "agent/schedules/ · Proactive Wakes", parent: b_eve, layer: domain, status: target, note: "Slice 2: Deterministic PG pre-check, positive-evidence watches (satisfied/pending/failed), external dead-man's switch, silence-gated notify_owner." }
+
+  - { id: b_sandbox, type: boundary, label: "Isolated Sandbox · Zero process.env / Zero Secrets" }
+  - { id: sandbox_exec, type: component, label: "/workspace · Vercel Sandbox / Docker", parent: b_sandbox, layer: domain, note: "Hardware/container-isolated shell & code execution; zero credentials, canonical realpath confinement, zero direct DB or broker access (PA-04, PA-15)." }
+
+  - { id: b_kernel, type: boundary, label: "Mirla Governance & Security Kernel · packages/*" }
+  - { id: pkg_auth,   type: component, label: "packages/auth · Better Auth + Trust", parent: b_kernel, layer: domain, note: "Better Auth (drizzleAdapter), channel_identity trust ledger, narrower authority_grant revisions, 2-step __Host- CSRF handoff, guest 'Never shared' guard." }
+  - { id: pkg_broker, type: component, label: "packages/broker · Custody & Budget",  parent: b_kernel, layer: domain, note: "LanguageModelMiddleware (rolling 24h sliding window), atomic PG operation_intent + single-terminal operation_settlement, destination.ts, response-filter.ts, mcp-oauth.ts." }
+  - { id: pkg_memory, type: component, label: "packages/memory · PG Memory + Dream", parent: b_kernel, layer: domain, note: "defineMemoryProvider: user-span provenance guard against memory poisoning, capture() source back-tagging, instant forget checkpoint scrub, structured decision_record compaction." }
+  - { id: pkg_audit,  type: component, label: "packages/audit · Private Owner Audit", parent: b_kernel, layer: domain, note: "Read-only canonical export & PA-31 presence projection; 0 mutations, 0 inference, strictly separated from operator traces (PA-12)." }
+  - { id: pkg_db,     type: component, label: "packages/db · Drizzle + postgres.js", parent: b_kernel, layer: data, note: "Node >=24 typed PostgreSQL schema & atomic transactions; zero Bun.sql or bun:sqlite coupling." }
+
+  - { id: b_future, type: boundary, label: "Slice 4 · Isolated Teams & Living World", status: target }
+  - { id: team_roster,  type: component, label: "Persistent Teams (PA-24..28, SC1..6)", parent: b_future, layer: domain, status: target, note: "Distinct principal identities & separate sandboxes; harness-grounded worker reports; never Eve's shared-sandbox subagents/." }
+  - { id: living_world, type: component, label: "Living World & Workspace UI (PA-29..33)", parent: b_future, layer: interface, status: target, note: "Optional hand-painted world & inspectable previews over PG events; 0 execution on preview, 100% plain-view parity." }
+
+  # ── Externals
+  - { id: ai_gateway, type: external, label: "Vercel AI Gateway (Frontier Models)" }
+  - { id: ext_mcp,    type: external, label: "Remote MCP & HTTP Providers", status: target }
+  - { id: kapso_wa,   type: external, label: "Kapso WhatsApp Cloud API", status: target }
+  - { id: otel_sink,  type: external, label: "Minimized Telemetry & Dead-Man Switch" }
+
+  # ── Data
+  - { id: pg_db,       type: datastore, label: "Dedicated PostgreSQL (Neon / Railway)", layer: data }
+  - { id: e_identity,  type: entity, label: "user / session / channel_identity / handoff" }
+  - { id: e_grants,    type: entity, label: "authority_grant (monotonic revisions)" }
+  - { id: e_intent,    type: entity, label: "operation_intent + operation_settlement (single terminal)" }
+  - { id: e_budget,    type: entity, label: "budget_account (rolling 24h / spent / held / unknown)" }
+  - { id: e_events,    type: entity, label: "interaction_event / presence_state (dual cursor)" }
+  - { id: e_memory,    type: entity, label: "memory_entry / decision_record / dream_proposal / skill" }
+  - { id: e_artifacts, type: entity, label: "workspace_artifact / revision / share_grant" }
+  - { id: e_mandates,  type: entity, label: "mandate / schedule_watch / domain_event" }
+
+  # ── Infra
+  - { id: inf_node,    type: infra, label: "Single-User Node >=24 Runtime (Vercel / Railway)" }
+  - { id: inf_sandbox, type: infra, label: "Per-Session Sandbox (Vercel Sandbox / Docker)" }
+  - { id: inf_pg,      type: infra, label: "Dedicated Single-User PostgreSQL Instance" }
+  - { id: inf_ci,      type: infra, label: "CI Rails · Turborepo + /correct + /checkable" }
+
+decisions:
+  - id: adr_custom_bun
+    label: "Custom Bun runtime & 86k synthetic evals (v0.5-v0.7)"
+    status: superseded
+    context: "Early Bun 1.4 start and Node/Bun split kept Vercel Eve quarantined in scripts/eve-compat/ while 134 PRs went into custom worker & synthetic mocks."
+    consequences: "Archived read-only at broomva/mirla-v0-archive (tag v0.7-final, 4f25624); only the broker security primitives are cherry-picked."
+    governs: []
+  - id: adr_eve_native
+    label: "Vercel Eve 1.27+ (Node >=24) as canonical harness"
+    status: accepted
+    supersedes: adr_custom_bun
+    context: "Eve natively owns model turns, streaming, compaction, background tasks, HITL pauses, sandbox lifecycle, memory provider, hooks, and TUI/HTTP/Web channels."
+    consequences: "Eliminates ~29k LOC custom loop; requires Node >=24 runtime (Bun remains package manager + Biome) and pins exact eve versions."
+    governs: [eve_agent, eve_channel, eve_tools, eve_hitl, eve_hooks, sandbox_exec]
+  - id: adr_single_user
+    label: "Dedicated single-user single-process deployment first"
+    status: accepted
+    context: "Proving single-owner economics, recovery, and ergonomics before multi-tenancy avoids premature tenant-pooling blast radius and dual-daemon RPC friction."
+    consequences: "Hardware/DB/sandbox isolation per user by construction; packages/broker interface stays a two-way door to out-of-process isolation later."
+    governs: [inf_node, inf_pg, pkg_broker]
+  - id: adr_pg_auth
+    label: "PostgreSQL (Drizzle) + Better Auth + Turborepo from commit 1"
+    status: accepted
+    context: "Starting on SQLite + anonymous dev auth forces an immediate rewrite at first deploy; Better Auth ships native Drizzle PostgreSQL support and plugs into eveChannel()."
+    consequences: "Requires local Postgres for eve dev (1-command compose); identical local and deployed schema, transactions, and fail-closed 401 auth."
+    governs: [pkg_db, pkg_auth, pg_db]
+  - id: adr_broker_kernel
+    label: "Close all 7 Eve blindspots via Mirla broker & audit kernel"
+    status: accepted
+    context: "Eve does not provide pre-flight rolling-24h budget middleware, destination/MCP pinning, response-echo withholding, user-span memory provenance, or isolated teammates."
+    consequences: "Cherry-picks destination.ts, response-filter.ts, mcp-oauth.ts from v0.7-final; permanently bans auth:none, defaultTools:true, anySite, sandboxAccess, and TOTP-in-vault."
+    governs: [pkg_broker, pkg_memory, pkg_audit, team_roster]
+  - id: adr_kapso
+    label: "Channel-agnostic core · Eve defaults first, Kapso WhatsApp Slice 3"
+    status: accepted
+    context: "Agent capabilities must emerge from first principles independent of transport; Kapso provides managed WhatsApp Cloud API + WABA setup links without credential handoff."
+    consequences: "Immediate live dogfooding via eve dev TUI/HTTP/Web in Slice 1; adding whatsapp.ts in Slice 3 requires zero changes to agent/agent.ts."
+    governs: [eve_channel, wa_channel, kapso_wa]
+  - id: adr_rails
+    label: "Non-blocking autonomous velocity via /correct + /checkable"
+    status: accepted
+    context: "Agents should work autonomously at full parallel speed without human bottlenecks, while CI mechanically prevents repeating v0.7's custom-loop/mock/bloat drift."
+    consequences: "Base-pinned slice statements (checkable.py replay + SIGKILL mutation checks) + replayed mistake-class rules (correct.py check --ci --base origin/main) guard every PR."
+    governs: [inf_ci]
+
+qualities:
+  - id: q_sandbox_isolation
+    label: "Zero credentials in sandbox, realpath confinement & zero echoes"
+    kind: security
+    target: "0 process.env vars in /workspace; realpath segment check; response-filter withholds raw/case/URL/Base64/chunk/compressed echoes"
+    applies_to: [sandbox_exec, eve_tools, pkg_broker]
+  - id: q_fail_closed_auth
+    label: "Fail-closed auth, CSRF & 2-step cross-channel handoff"
+    kind: security
+    target: "401 on unauth non-local requests; Origin/Sec-Fetch-Site + frame-ancestors none; forwarded WA link cannot mint session"
+    applies_to: [eve_channel, wa_channel, pkg_auth]
+  - id: q_atomic_budget
+    label: "Pre-flight rolling 24h budget & SIGKILL-safe atomic settlement"
+    kind: reliability
+    target: "0 duplicate external submissions & 0 stranded holds across 4 SIGKILL crash boundaries; single-terminal settlement uniqueness"
+    applies_to: [pkg_broker, pkg_db]
+  - id: q_zero_idle
+    label: "Zero-token 24h idle, positive-evidence watches & dead-man switch"
+    kind: efficiency
+    target: "0 model tokens, 0 sandbox boots, 0 outbound notices during 24h idle; missing evidence past deadline = failed"
+    applies_to: [eve_schedules, eve_agent]
+  - id: q_audit_privacy
+    label: "Read-only owner audit, user-span provenance & turn-buffer scrub"
+    kind: privacy
+    target: "0 mutations/inference on audit; 0 tool-sourced standing rules; forget excises capture & recalled turns from active session"
+    applies_to: [pkg_audit, pkg_memory, eve_hooks, living_world]
+  - id: q_channel_parity
+    label: "Channel-agnostic capability parity & narrower remote defaults"
+    kind: portability
+    target: "Identical core tools/memory/audit across Eve TUI/HTTP/Web and Kapso WA, with narrower remote default privilege ceiling"
+    applies_to: [eve_channel, wa_channel, eve_agent]
+  - id: q_autonomy_rails
+    label: "High autonomous velocity without architectural drift"
+    kind: evolvability
+    target: "100% PRs pass eve info/build + correct.py --ci + checkable.py replay; 3/n bound resets on model/prompt/tool change"
+    applies_to: [inf_ci, eve_agent]
+
+rules:
+  - id: sandbox-never-touches-db
+    rule: forbid-dep
+    from: { id: sandbox_exec }
+    to:   { layer: data }
+    why: "Sandbox has zero DB credentials and must never touch pkg_db or PostgreSQL directly."
+  - id: sandbox-never-touches-broker
+    rule: forbid-dep
+    from: { id: sandbox_exec }
+    to:   { id: pkg_broker }
+    why: "Untrusted sandbox code cannot reach broker credentials or custody paths."
+  - id: audit-is-readonly
+    rule: forbid-dep
+    from: { id: pkg_audit }
+    to:   { layer: data }
+    via:  [writes, uses]
+    why: "PA-12 owner audit must be strictly read-only (reads only; never writes or broad uses on data layer)."
+  - id: world-is-readonly-projection
+    rule: forbid-dep
+    from: { id: living_world }
+    to:   { layer: data }
+    via:  [writes, uses]
+    why: "PA-29..33 visual world is a projection over verified events and never mutates the data layer directly."
+  - id: steps-via-components
+    rule: forbid-dep
+    from: { type: step }
+    to:   { type: datastore }
+    why: "Journey steps always pass through trusted components, never raw datastores."
+  - id: acyclic-runtime
+    rule: no-cycle
+    via:  [calls, uses, depends-on]
+  - id: clean-layering
+    rule: layer-order
+    layers: [interface, domain, data]
+    via:  [calls, reads, writes, uses]
+
+edges:
+  # ── Journey flows & touches
+  - { from: owner, to: j_turn,   type: uses }
+  - { from: owner, to: j_broker, type: uses }
+  - { from: owner, to: j_wake,   type: uses }
+
+  - { from: s_msg,     to: s_auth,    type: next }
+  - { from: s_auth,    to: s_recall,  type: next }
+  - { from: s_recall,  to: s_sandbox, type: next }
+  - { from: s_sandbox, to: s_audit,   type: next }
+  - { from: s_msg,     to: eve_channel,  type: touches }
+  - { from: s_auth,    to: pkg_auth,     type: touches }
+  - { from: s_recall,  to: eve_agent,    type: touches }
+  - { from: s_sandbox, to: sandbox_exec, type: touches }
+  - { from: s_audit,   to: eve_hooks,    type: touches }
+
+  - { from: s_hitl,   to: s_pin,       type: next }
+  - { from: s_pin,    to: s_egress,    type: next }
+  - { from: s_egress, to: s_filter,    type: next }
+  - { from: s_filter, to: s_reconcile, type: next }
+  - { from: s_hitl,      to: eve_hitl,   type: touches }
+  - { from: s_pin,       to: pkg_broker, type: touches }
+  - { from: s_egress,    to: ext_mcp,    type: touches }
+  - { from: s_filter,    to: pkg_broker, type: touches }
+  - { from: s_reconcile, to: pkg_broker, type: touches }
+
+  - { from: s_sched,   to: s_silence, type: next }
+  - { from: s_silence, to: s_kapso,   type: next }
+  - { from: s_sched,   to: eve_schedules, type: touches }
+  - { from: s_silence, to: eve_tools,     type: touches }
+  - { from: s_kapso,   to: wa_channel,    type: touches }
+
+  # ── System interactions (strict interface -> domain -> data layering)
+  - { from: eve_channel,  to: pkg_auth,    type: calls }
+  - { from: eve_channel,  to: eve_agent,   type: calls }
+  - { from: wa_channel,   to: kapso_wa,    type: uses }
+  - { from: wa_channel,   to: pkg_auth,    type: calls }
+  - { from: wa_channel,   to: eve_agent,   type: calls }
+  - { from: living_world, to: pkg_audit,   type: calls }
+  - { from: living_world, to: eve_channel, type: calls }
+
+  - { from: eve_agent,     to: ai_gateway,   type: calls }
+  - { from: eve_agent,     to: eve_tools,    type: calls }
+  - { from: eve_agent,     to: pkg_memory,   type: calls }
+  - { from: eve_agent,     to: pkg_broker,   type: calls }
+  - { from: eve_agent,     to: eve_hooks,    type: emits }
+  - { from: eve_tools,     to: eve_hitl,     type: calls }
+  - { from: eve_tools,     to: sandbox_exec, type: calls }
+  - { from: eve_tools,     to: pkg_broker,   type: calls }
+  - { from: eve_schedules, to: eve_agent,    type: calls }
+  - { from: eve_schedules, to: pkg_memory,   type: calls }
+  - { from: eve_schedules, to: otel_sink,    type: emits }
+  - { from: eve_hooks,     to: otel_sink,    type: emits }
+  - { from: pkg_broker,    to: ext_mcp,      type: calls }
+  - { from: team_roster,   to: pkg_auth,     type: calls }
+  - { from: team_roster,   to: pkg_broker,   type: calls }
+
+  # ── Kernel -> DB layer
+  - { from: pkg_auth,      to: pkg_db, type: uses }
+  - { from: pkg_broker,    to: pkg_db, type: uses }
+  - { from: pkg_memory,    to: pkg_db, type: uses }
+  - { from: pkg_audit,     to: pkg_db, type: reads }
+  - { from: eve_hooks,     to: pkg_db, type: writes }
+  - { from: eve_schedules, to: pkg_db, type: reads }
+  - { from: eve_hitl,      to: pkg_db, type: writes }
+
+  # ── Data ownership & storage
+  - { from: pkg_db, to: pg_db, type: writes }
+  - { from: pkg_db, to: pg_db, type: reads }
+  - { from: pg_db, to: e_identity,  type: stores }
+  - { from: pg_db, to: e_grants,    type: stores }
+  - { from: pg_db, to: e_intent,    type: stores }
+  - { from: pg_db, to: e_budget,    type: stores }
+  - { from: pg_db, to: e_events,    type: stores }
+  - { from: pg_db, to: e_memory,    type: stores }
+  - { from: pg_db, to: e_artifacts, type: stores }
+  - { from: pg_db, to: e_mandates,  type: stores }
+
+  - { from: pkg_auth,      to: e_identity,  type: owns }
+  - { from: pkg_auth,      to: e_grants,    type: owns }
+  - { from: pkg_broker,    to: e_intent,    type: owns }
+  - { from: pkg_broker,    to: e_budget,    type: owns }
+  - { from: eve_hooks,     to: e_events,    type: writes }
+  - { from: pkg_audit,     to: e_events,    type: reads }
+  - { from: pkg_memory,    to: e_memory,    type: owns }
+  - { from: eve_tools,     to: e_artifacts, type: writes }
+  - { from: eve_schedules, to: e_mandates,  type: owns }
+
+  # ── Infra deployment
+  - { from: eve_agent,    to: inf_node,    type: deploys-to }
+  - { from: eve_channel,  to: inf_node,    type: deploys-to }
+  - { from: pkg_broker,   to: inf_node,    type: runs-on }
+  - { from: pkg_auth,     to: inf_node,    type: runs-on }
+  - { from: sandbox_exec, to: inf_sandbox, type: runs-on }
+  - { from: pg_db,        to: inf_pg,      type: runs-on }
+  - { from: inf_ci,       to: inf_node,    type: governs }
