@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Verify modular specification suite, cross-file links, and TOC #anchors
+      - name: Verify modular specification suite, mirla.arch.yaml, cross-file links, and TOC/cross-file #anchors
         run: |
           python3 - <<'PY'
           import re
@@ -25,22 +25,35 @@ jobs:
           def gh_slug(heading: str) -> str:
               s = heading.strip().lower()
               s = re.sub(r'[`*_]', '', s)
-              # GitHub removes punctuation except spaces and hyphens, then turns each space into '-'
               s = re.sub(r'[^\w\s-]', '', s)
               s = s.replace(' ', '-')
               return s
 
-          files = ["SPEC.md", "ARCHITECTURE.md", "SECURITY.md", "DESIGN.md", "ACCEPTANCE.md"]
-          for name in files:
-              p = Path(name)
-              assert p.exists(), f"Missing required spec file: {name}"
-              text = p.read_text()
-              headings = {gh_slug(m) for m in re.findall(r'^#{1,6}\s+(.+)$', text, re.M)}
-              for target in re.findall(r'\]\(([A-Z0-9._-]+\.md)(?:#[^)]+)?\)', text):
-                  assert Path(target).exists(), f"Broken file link in {name} -> {target}"
-              for anc in re.findall(r'\]\(#([^)]+)\)', text):
-                  assert anc in headings, f"Broken TOC anchor in {name} -> #{anc} (headings: {sorted(headings)})"
-          print("All 5 spec files, cross-file links, and TOC #anchors verified.")
+          md_files = ["SPEC.md", "ARCHITECTURE.md", "SECURITY.md", "DESIGN.md", "ACCEPTANCE.md"]
+          for req in [*md_files, "mirla.arch.yaml"]:
+              assert Path(req).exists(), f"Missing required file: {req}"
+
+          headings_by_file = {}
+          for name in md_files:
+              text = Path(name).read_text()
+              headings_by_file[name] = {gh_slug(m) for m in re.findall(r'^#{1,6}\s+(.+)$', text, re.M)}
+
+          link_re = re.compile(r'\]\(([^)\s]+)\)')
+          for name in md_files:
+              text = Path(name).read_text()
+              for raw in link_re.findall(text):
+                  if raw.startswith(("http://", "https://", "mailto:")):
+                      continue
+                  if raw.startswith("#"):
+                      anc = raw[1:]
+                      assert anc in headings_by_file[name], f"Broken same-file anchor in {name} -> #{anc}"
+                  else:
+                      path_part, _, frag = raw.partition("#")
+                      target = Path(path_part)
+                      assert target.exists(), f"Broken local file link in {name} -> {path_part}"
+                      if frag and path_part in headings_by_file:
+                          assert frag in headings_by_file[path_part], f"Broken cross-file anchor in {name} -> {path_part}#{frag}"
+          print("All 5 spec files, mirla.arch.yaml, local file links, and same/cross-file #anchors verified.")
           PY
 
   security:
