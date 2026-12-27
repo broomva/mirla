@@ -158,8 +158,8 @@ rules:
   - id: sandbox-never-touches-db
     rule: forbid-dep
     from: { id: sandbox_exec }
-    to:   { id: pg_db }
-    why: "Sandbox has zero DB credentials and must never touch PostgreSQL directly."
+    to:   { layer: data }
+    why: "Sandbox has zero DB credentials and must never touch pkg_db or PostgreSQL directly."
   - id: sandbox-never-touches-broker
     rule: forbid-dep
     from: { id: sandbox_exec }
@@ -168,15 +168,15 @@ rules:
   - id: audit-is-readonly
     rule: forbid-dep
     from: { id: pkg_audit }
-    to:   { id: pg_db }
-    via:  [writes]
-    why: "PA-12 owner audit must be strictly read-only with zero mutation."
+    to:   { layer: data }
+    via:  [writes, uses]
+    why: "PA-12 owner audit must be strictly read-only (reads only; never writes or broad uses on data layer)."
   - id: world-is-readonly-projection
     rule: forbid-dep
     from: { id: living_world }
-    to:   { id: pg_db }
-    via:  [writes]
-    why: "PA-29..33 visual world is a projection over verified events and never mutates state directly."
+    to:   { layer: data }
+    via:  [writes, uses]
+    why: "PA-29..33 visual world is a projection over verified events and never mutates the data layer directly."
   - id: steps-via-components
     rule: forbid-dep
     from: { type: step }
@@ -219,7 +219,7 @@ edges:
   - { from: s_sched,   to: s_silence, type: next }
   - { from: s_silence, to: s_kapso,   type: next }
   - { from: s_sched,   to: eve_schedules, type: touches }
-  - { from: s_silence, to: pkg_audit,     type: touches }
+  - { from: s_silence, to: eve_tools,     type: touches }
   - { from: s_kapso,   to: wa_channel,    type: touches }
 
   # ── System interactions (strict interface -> domain -> data layering)
