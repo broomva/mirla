@@ -14,14 +14,14 @@ Parent spec: **[SPEC.md](SPEC.md)** · Architecture: **[ARCHITECTURE.md](ARCHITE
 
 ## 1. Surface Staging
 
-Mirla's product experience is **channel-agnostic**:
-- **Slices 1–2 (Live Dogfooding):** Use Vercel Eve's default interfaces (`eve dev` TUI, authenticated HTTP / Web Chat, ACP) so capability and reliability are proven first without UI delays. All underlying event, presence (`PA-31`), draft, consent, and audit records are persisted in PostgreSQL from Slice 1 so any future interface reads the exact same source of truth.
-- **Slice 3:** Add Kapso WhatsApp (`agent/channels/whatsapp.ts`) with full capability parity and safe 2-step `__Host-` handoff links for rich approvals/previews.
-- **Slice 4 (Living World & Inspectable Computer):** Build the optional visual world and composed workspace directly over the verified Slice 1–3 event, artifact, and audit substrate (`PA-29`–`PA-33`). Plain-view / chat-only mode always retains 100% parity with scenery hidden.
+Provide the following controls through authorized plain text or authenticated requests before any custom UI. Test cancellation, receipt inspection, correction, export and revocation without model availability.
+- **Slices 1–2.** First prove authenticated HTTP. Qualify the TUI, Web Chat and optional ACP individually against the same identity and records. Test forbidden routes too. A local development login cannot stand in for an owner session.
+- **Slice 3.** Narrow remote privileges, show withholding explicitly and offer safe two-step handoff where needed. A queued reply proves neither acceptance nor receipt.
+- **Slice 4.** Product UI remains held for explicit owner release. Build the optional visual world on verified records only. Plain view retains all controls and authorized outcomes without scenery.
 
 ## 2. Brand Identity & Visual Design Tokens
 
-Preserved verbatim from Mirla's alpha visual design study (`broomva/mirla-v0-archive` `docs/design/DESIGN.md`):
+Adapt the earlier visual study to accessible roles. On paper, gold (about 1.62:1) is ornamental and line (about 3.62:1) is for boundaries only. Use ink or qualifying semantic text. Check final composited states for 4.5:1 normal text and 3:1 large text, focus and essential non-text indicators. Supply an opaque alternative and pair color with explicit wording.
 
 - **Constant visual anchor:** Mirla is recognizable as the **white thrush with a golden bill (`#FFBF34`) and golden orbital ring**, rendered with natural light, painterly detail, accessible opaque reading surfaces, and calm focus.
 - **What varies per person:** Geography, landmarks, habitats, companions, objects, gestures, atmosphere, and task-composed workspace layouts — keeping one coherent artistic language across distinct personal worlds.
@@ -49,18 +49,22 @@ Preserved verbatim from Mirla's alpha visual design study (`broomva/mirla-v0-arc
 
 ## 4. Grounded Presence, Consent Cards & Inline Drafts
 
-Applies to **`PA-31`**. One verified PostgreSQL/hook state feeds Home, the portrait, composer status, and Activity. **Never infer progress from elapsed timers; suspend motion when the connection goes stale.**
+Applies to **PA-31**. Project from the authorized journal, leases and observer coverage. Keep task state, freshness, consent, billing and delivery independent. A verified private result may coexist with an unknown charge or a blocked send. Show the last confirmed fact and its time. Stop motion and withhold unsafe actions on loss of evidence.
+
+- Disconnected or missing observer — show stale or unavailable, allow safe reconnect, never infer quiet or success.
+- Partial or contradictory evidence — preserve both authorized versions, identify the missing check and disable retry until reconciled.
+- Denied, expired or withdrawn — remove stale previews, explain the scope and offer fresh authorization only where allowed. Never infer approval from dismissal.
 
 | Observed Condition | Required Presentation & Controls |
 |---|---|
 | **Idle / waiting** | Show rest and the next eligible wake condition (an open commitment can be idle with zero tokens) |
-| **Running / delegated** | Show exact performer (`origin_agent_id`) and verb; direct link to inspect or cancel that task alone |
+| **Running / delegated** | Require a live lease and current work evidence. Show performer, action and direct task-specific inspect or cancel controls. |
 | **Awaiting consent** | Structured consent card showing action summary, consequences, actor, audience, limits, and expiry; dismissal leaves action unapproved |
 | **Paused / denied / exhausted** | End motion immediately; state cause; keep inspection, cancellation, and revocation reachable; distinguish spent, reserved, unresolved, and available budget |
 | **Interrupted / uncertain** | Preserve verified checkpoint; reconcile unknown effects/charges before offering retry |
 | **Complete** | Link verified evidence/artifact revision; at most one trace per verified outcome; private results may remain quiet |
 
-- **Inline editable drafts:** High-stakes outbound actions (emails, messages, calendar invites, proposals) present structured editable fields (`label`, `before`, `proposed`, `user_value`, `user_edited_at`). User edits persist privately across reconnects, trigger conflict comparison if edited on two devices, and feed direct-correction memory.
+- **Inline editable drafts.** Preserve private before, proposed, user value, label and edit time across reconnects. Detect concurrent changes, invalidate previous approval and require new consent. An edit corrects that draft. Ask for explicit endorsement before persisting it as a standing preference.
 - **Unified multi-agent conversation (Slice 4):** Selecting a teammate switches recipient without forwarding private context; each thread preserves its own draft, attachments, bookmarks, scroll state, and stop target.
 
 ## 5. Living World & Inspectable Computer Primitives
@@ -76,3 +80,6 @@ Applies to **`PA-29`, `PA-30`, `PA-32`, `PA-33`**.
 
 - **Candidate authoring operations (Slice 4):** `world.compose`, `world.evolve`, `world.restore` (revalidates sources, skips withdrawn data, never replays work or charges), `entity.design`, `entity.place`, `behavior.compose`, `environment.adjust`, `interface.compose`, `artifact.present`. All carry schema version, idempotency key, base revision, scoped evidence refs, and readable fallback; server validates authority, provenance, layout, accessibility, and rejects executable payloads or arbitrary external URLs.
 - **Accessibility floor (`W8`):** Verified at `320px`, `390px`, `728px`, and `1080px` viewports, `200%` text zoom, full keyboard navigation, visible focus ring (`#1751BC`), `>= 44px` touch targets, `>= 4.5:1` body contrast on opaque reading surfaces, `prefers-reduced-motion` still status, and 100% functional parity with scenery hidden.
+
+
+Repeat W1–W13 with art visible and hidden. For a later authorized voice trial, report each interruption and the fraction of qualifying acknowledgements within 500 ms, with start, end, missing observations and sample count. Voice is outside the initial pilot.
