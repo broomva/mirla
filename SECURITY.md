@@ -15,8 +15,15 @@ Parent spec: **[SPEC.md](SPEC.md)** · Architecture: **[ARCHITECTURE.md](ARCHITE
 ## 1. Trust Boundaries & Closing Eve's 7 Blindspots
 
 This is the target threat model. Qualify the exact build, all generated routes and the deployed configuration before relying on any control.
-- **App runtime.** Trusted code runs in Node with distinct least-privilege roles for authentication, migration, World, admission, signing, dispatch, reconciliation and read-only inspection. Expose secrets only to approved consumers. In-process modules share compromise risk. Move a boundary out of process if role separation cannot be demonstrated.
+- **App runtime.** Trusted code runs in Node with distinct least-privilege roles for authentication, migration, World, admission, signing, dispatch, reconciliation and read-only inspection. Expose secrets only to approved consumers. In-process modules share compromise risk. The limited L09 demonstration accepts this shared risk. Enforce the custody requirements below before a private pilot.
 - **Untrusted compute.** Start offline with no host secrets, host mounts, control sockets, ambient tokens or metadata access. Enforce network denial at the runtime, including DNS and private routes. Configure Vercel Sandbox explicitly because the default permits egress. Use disposable isolated roots, bounded quotas and race-safe file handles. Test symlink substitution after validation, archive escape, teardown and restored scratch. A path string or `realpath` alone is insufficient.
+
+<a id="custody"></a>
+### Secret custody and independent inspection
+
+L09 may exercise a scoped, disposable model credential on invented input only. Keep migration roles outside the application. The private profile requires an independently credentialed signing and dispatch process. Give it restricted read and claim procedures for committed outbox rows, never general database access. Accept only authenticated references to authorized attempts. Recheck fingerprints, fences, destination and current grant before submission. Do not accept app-supplied arbitrary bytes for signing. Deny direct provider egress from the application and sandbox. If the model transport cannot enforce this, leave that profile disabled. Test revoked callers, old leases and attempts to dispatch without admission.
+
+At L19 a separate verifier reads a restricted view of committed receipts and records the ordered prefix, sequence, prior checkpoint and digest in an append-only store under independent custody. Only the verifier has the witness signing key. No application, sandbox, provider signer or ordinary database writer may replace the checkpoint or use its key. Verify against the independently retained latest checkpoint and pinned verifier identity after restart and key rotation. Detect prefix replacement, deletion and rollback. Keep uncovered suffixes pending. A witness cannot establish truth before observation. Exclude content, personal identifiers and recoverable secrets from this store. D05 must specify retention, key loss and recovery owners.
 
 These seven controls require independent negative and positive evidence. Exercise them with a fresh environment, lost responses and revoked permission.
 

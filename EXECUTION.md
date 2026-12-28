@@ -6,13 +6,13 @@ Technical dependencies establish the earliest safe start. Each unit has an accou
 
 **Start four independent decisions together.** D01 owns scope and historical deltas. D02 owns the graph and counterexamples. D04 owns an admissible runtime matrix. D05 owns every place data may travel. D03 joins D01 and D02 into CI. D06 freezes observer inputs after D01. Split authorship by artifact. One integrator reconciles routes, lockfiles, migrations and merged verification. The role labels describe responsibility and do not appoint people or launch workers.
 
-**Earliest demonstration path.** L01 and L02 can proceed together once the relevant controls and stack are reviewed. L03, L04 and L08 can then overlap. L05 and L06 meet the stop path L07 at L09. In parallel prepare disposable compute L11 and versioned bytes L12. Follow L15 with scoped memory, continuity, independent audit and deployment proof for L21. A failure in the deployment comparison need not stop local evidence. If the first two real tasks require bespoke runner changes, stop expanding scope and redesign the generic tool contract.
+**Earliest demonstration path.** L01 and L02 can proceed together once the relevant controls and stack are reviewed. L03, L04 and L08 can then overlap. L05 meets the stop path L07 at L09. Concurrent reconciliation L06 feeds the crash matrix L10. D06 freezes the unseen task set for L15. In parallel prepare disposable compute L11 and versioned bytes L12. Follow L15 with scoped memory, continuity, independent audit and deployment proof for L21. A failure in the deployment comparison need not stop local evidence. If the first two real tasks require bespoke runner changes, stop expanding scope and redesign the generic tool contract.
 
-**Keep that first path small.** L09 has 14 preceding definitions and work units in the graph, including six design decisions. Treat them as four integrated demonstrations, never 14 independent approvals or infrastructure projects. First, freeze the initial contract and prove the pinned interface. Second, sign in against a disposable database with every external tool absent. Third, admit exactly one capped request, preserve a lost response and demonstrate a no-cost stop. Fourth, run the actual supervised question through the same path. At each stage implement only the parts used in this transaction. A real provider call on invented input can precede full hosted certification. Defer the full crash matrix, parser environment, long memory and both host trials until that question works. If even this route turns into a platform effort, cut enabled capability before relaxing the controls.
+**Keep that first path small.** L09 has 12 predecessors, including five design decisions. Treat them as four integrated demonstrations, never 12 independent approvals or infrastructure projects. First, freeze the initial contract and prove the pinned interface. Second, sign in against a disposable database with every external tool absent. Third, admit exactly one capped request, preserve a lost response and demonstrate a no-cost stop. Fourth, run the actual supervised question through the same path. At each stage implement only the parts used in this transaction. A real provider call on invented input can precede full hosted certification. Defer the full crash matrix, parser environment, long memory and both host trials until that question works. If even this route turns into a platform effort, cut enabled capability before relaxing the controls.
 
 Split implementation when verifier, trust boundary or rollback differs. Keep the positive and adverse case together. At handoff record base and integrated revisions, actual command or inspection, [evidence](CONTRACTS.md#receipt), limits, held amounts, exclusions and rollback. A proposal, a green build or an accepted notification alone cannot close a behavioral claim.
 
-**Scope changes since the previous baseline.** D01 restores prior adverse cases in the matrix. Treat A1, A7, A16, A25 and A26 as split obligations. Core identity, accounting, withdrawal, revision and pause tests run locally. Re-test the additional channel, delivery, dream, sharing and connector paths at their specified gates. C06 is conditional. E05 owns cross-family transfer, T05 the four SC6 arms. W03 repeats the experience checks with art hidden. Keep historical receipts attributed to the original run.
+**Scope changes since the previous baseline.** D01 restores prior adverse cases in the matrix. Treat A1, A7, A16, A25 and A26 as split obligations. Core identity, accounting, withdrawal, revision and pause tests run locally. Re-test the additional channel, delivery, dream, sharing and connector paths at their specified gates. Trace references identify contributions. Only the complete case at its release gate earns credit. C06 and W01–W03 are conditional and cannot block the remaining review. E05 owns cross-family transfer, T05 the four SC6 arms. W03 repeats the experience checks with art hidden. Keep historical receipts attributed to the original run.
 
 ## Milestones
 
@@ -64,7 +64,7 @@ mirla.arch.yaml. Add World, signer, admission, object store, dispatch, recovery,
 
 Dependency decision record with registry publication times, integrity, exact Node, Bun, Eve, AI SDK, World, auth, ORM and tools.
 
-- **Verify** — Record versions from a fresh policy-compliant resolution and lock. Run type probes on exact exports before selecting a model path.
+- **Verify** — Record versions from a fresh policy-compliant resolution and lock. Run type probes on exact exports before selecting a model path. Independently verify age and digest for every resolved artifact including exact pins. Reproduce the premature Eve 1.27.0 selection on a disposable dry run and show a too-young lock is rejected before execution.
 - **Adverse control** — Unsupported World spec, blocked dependency or unpinned resolution fails preflight. Never lower package age.
 - **Recovery** — Use reviewed admissible pin after rerunning API checks or defer that install. Other design work continues.
 - **Trace** — G1 G2 · PA-13 PA-19
@@ -74,7 +74,7 @@ Dependency decision record with registry publication times, integrity, exact Nod
 
 [BRO-4613](https://linear.app/broomva/issue/BRO-4613/mirla-v1-d05-define-the-data-and-authority-inventory) · Privacy · Prerequisites — – · planned scope
 
-SECURITY.md. Rows for app, World, trace, sandbox, uploads, model, backup, identity and browser. Name controller, access, TTL, deletion evidence and consent per copy.
+SECURITY.md. Rows for app, World, trace, sandbox, uploads, model, backup, identity and browser. Name controller, access, TTL, deletion evidence and consent per copy. Include the signer, independent audit witness and their distinct key custodians.
 
 - **Verify** — Walk a forgotten fact and revoked grant from intake to every sink, including caches and restore. Separate user instruction, quoted text and learned suggestion.
 - **Adverse control** — A sink with no owner, deletion path or approved exception disallows private inputs there.
@@ -137,7 +137,7 @@ packages/auth and agent/channels/eve.ts. Bind stable principal and session. Enum
 
 [BRO-4618](https://linear.app/broomva/issue/BRO-4618/mirla-v1-l04-commit-authorization-and-reserve-together) · Ledger · Prerequisites — L02 · planned scope
 
-packages/db and packages/broker/admit. Durable logical key, fingerprint, unique attempt, integer ceilings and outbox. Lock person then workspace then mandate.
+packages/db and packages/broker/admit. Durable logical key, fingerprint, unique attempt, integer ceilings and outbox. Lock person then workspace then mandate. Persist the single-attempt terminal result or an unresolved hold without resubmission. Leave concurrent reconciliation to L06.
 
 - **Verify** — Two clients compete for final unit. At every commit spending plus open reservations fits both caps. Replaying same key returns same state.
 - **Adverse control** — Stop before commit and after it. No orphan reservation. Changed payload with same ID conflicts. Missing scope cannot spend.
@@ -151,7 +151,7 @@ packages/db and packages/broker/admit. Durable logical key, fingerprint, unique 
 
 agent/agent.ts and packages/broker/model. One approved route, bounded input and output, no optional classifiers, background tasks, automatic fallback or unaccounted retries.
 
-- **Verify** — Compare trusted outbound count to durable attempts for stream, normal completion, error and abort. Rehydrate identity across step restart.
+- **Verify** — Compare trusted outbound count to durable attempts for stream, normal completion, error and abort. Rehydrate identity across step restart. On known success settle once. On loss after dispatch retain the maximum hold, freeze automatic retry and withhold the answer.
 - **Adverse control** — Unbound SDK call, unknown price, missing context, paused account or second automatic dispatch must fail before new spend.
 - **Recovery** — Disable that route. Keep questionable spend held.
 - **Trace** — A7-core A26-core G2 · PA-02 PA-11 PA-13 PA-19
@@ -195,14 +195,14 @@ agent/instrumentation and host routing. Disable exports explicitly, restrict loc
 <a id="unit-l09"></a>
 ### L09 · First live answer and proof of control
 
-[BRO-4623](https://linear.app/broomva/issue/BRO-4623/mirla-v1-l09-first-live-answer-and-proof-of-control) · Verification · Prerequisites — L03 L05 L06 L07 L08 D06 · planned scope
+[BRO-4623](https://linear.app/broomva/issue/BRO-4623/mirla-v1-l09-first-live-answer-and-proof-of-control) · Verification · Prerequisites — L03 L05 L07 L08 · planned scope
 
 One clean local app, actual hosted inference with invented data under a valid allowance. Record model and actual route. No external tools.
 
-- **Verify** — Ask an unseen plain question through authenticated channel. Observe a useful answer, no tool start, bounded cost, then pause and repeat with zero new calls. Reopen after restart.
+- **Verify** — Ask an unseen plain question through authenticated channel. Observe a useful answer, no tool start, bounded cost, then pause and repeat with zero new calls. Reopen after restart. Compare independent outbound count, cost and saved state. Test ambiguous loss separately on a disposable receiver. Do not certify compaction here.
 - **Adverse control** — Remove grant or charge evidence. Second principal cannot see answer. Incomplete accounting blocks progression.
 - **Recovery** — End the session and suspend new work. A rehearsal without a provider cannot prove a live answer.
-- **Trace** — A13 A26-core G2 · PA-01 PA-02 PA-11 PA-13
+- **Trace** — A26-core G2 · PA-01 PA-02 PA-11 PA-13
 
 <a id="phase-1b"></a>
 ## 1b · Useful computer
@@ -253,7 +253,7 @@ Interaction records and non-executing attachment viewer in existing channels. Bi
 - **Verify** — Edit draft offline, reopen revision, decline or approve once. Preview and export consume no compute and return expected bytes.
 - **Adverse control** — Edit after consent, wrong audience, expired token, active document or double response cannot publish. Dismissal grants nothing.
 - **Recovery** — Offer inert metadata or download under fresh auth. Disable active preview.
-- **Trace** — A25-core A8 C1 · PA-02 PA-05 PA-18 PA-31 PA-33
+- **Trace** — A25-core A8 · PA-02 PA-05 PA-18 PA-31 PA-33
 
 <a id="unit-l14"></a>
 ### L14 · Correct and stop running work
@@ -265,19 +265,19 @@ agent/tools and mandate lease. Carry revision fences into background completion,
 - **Verify** — Interrupt a long task and correct its input. Observe primary response before completion, new result bound to new inputs, unrelated question leaves task intact.
 - **Adverse control** — Stale or expired worker cannot update head, release content or notify. Exercise timeout both sides of promotion.
 - **Recovery** — Cancel obsolete branches, keep verified partial output private.
-- **Trace** — A8 A13 A21 · PA-08 PA-13 PA-16 PA-31
+- **Trace** — A8 · PA-08 PA-13 PA-16 PA-31
 
 <a id="unit-l15"></a>
 ### L15 · First useful computer checkpoint
 
-[BRO-4629](https://linear.app/broomva/issue/BRO-4629/mirla-v1-l15-first-useful-computer-checkpoint) · Verification · Prerequisites — L09 L10 L13 L14 · planned scope
+[BRO-4629](https://linear.app/broomva/issue/BRO-4629/mirla-v1-l15-first-useful-computer-checkpoint) · Verification · Prerequisites — L09 L10 L13 L14 D06 · planned scope
 
 Owner-chosen unfamiliar workbook pair or equivalent real work with cleared inputs. A second task uses another format and different goal. Avoid core edits.
 
 - **Verify** — Independently open, recalculate, edit and restore a deliverable after restart. Check cited ranges and underlying revisions. Compare with and without optional skill.
 - **Adverse control** — Hidden row, broken formula, unsupported format, fake completion and unavailable suggested tool cannot earn success.
 - **Recovery** — Keep basic chat available. Use invented inputs until full private-data clearance.
-- **Trace** — A2 A11 A17 A19 · PA-03 PA-04 PA-05 PA-13 PA-14
+- **Trace** — A2 A11 A19 · PA-03 PA-04 PA-05 PA-13 PA-14
 
 <a id="phase-1c"></a>
 ## 1c · Private pilot
@@ -309,14 +309,14 @@ packages/memory/forget and session map. Increment epoch, stop old jobs, invalida
 <a id="unit-l18"></a>
 ### L18 · Survive compaction and model changes
 
-[BRO-4632](https://linear.app/broomva/issue/BRO-4632/mirla-v1-l18-survive-compaction-and-model-changes) · Runtime · Prerequisites — L05 L16 L17 · planned scope
+[BRO-4632](https://linear.app/broomva/issue/BRO-4632/mirla-v1-l18-survive-compaction-and-model-changes) · Runtime · Prerequisites — L05 L16 L17 L13 · planned scope
 
 agent config and checkpoint projector. Persist decision facts, constraints, pending approvals and evidence pointers before loss. Account summary calls.
 
-- **Verify** — Force two compactions, shrink context window and restart cold. Observe current deadline, authorized sources, draft and unresolved operation exactly once. Compare cold and warm reads.
+- **Verify** — Force two compactions, shrink context window and restart cold. Observe current deadline, authorized sources, draft and unresolved operation exactly once. Compare cold and warm reads. Repeat a direct tool-free question. Interrupt a long task with a correction across compaction and verify no superseded result escaped.
 - **Adverse control** — Failed summary, missing original, silent provider change or lost approval fails closed. No required fact should exist only in a summary.
 - **Recovery** — Rebuild from last verified projection or stop with named missing source.
-- **Trace** — A15 A18 · PA-06 PA-08 PA-11 PA-14 PA-19
+- **Trace** — A13 A15 · PA-06 PA-08 PA-11 PA-13 PA-14 PA-19
 
 <a id="unit-l19"></a>
 ### L19 · Reconstruct owner activity from independent facts
@@ -326,18 +326,18 @@ agent config and checkpoint projector. Persist decision facts, constraints, pend
 packages/audit and restricted database views. Assemble actor, grants, calls, releases, amounts, idle intervals and gaps. Document tamper threat and independent checkpoint.
 
 - **Verify** — After process loss or disabled tracing, compare read-only export to reopened journal and actual artifact. Show denied, uncertain, pending and quiet separately.
-- **Adverse control** — Remove receipt, alter actor or redact source. Mark incomplete or conflicting. Audit reads trigger no inference, delivery or business writes.
+- **Adverse control** — Remove receipt, alter actor or redact source. Mark incomplete or conflicting. Audit reads trigger no inference, delivery or business writes. Roll back a witnessed prefix or alter one event. The independently held checkpoint must detect both. Unwitnessed history stays pending.
 - **Recovery** — Disable untrusted projection. Preserve separately verifiable facts only.
 - **Trace** — A9 G3 · PA-11 PA-12 PA-18 PA-31
 
 <a id="unit-l20"></a>
 ### L20 · Test deployment topologies with disposable data
 
-[BRO-4634](https://linear.app/broomva/issue/BRO-4634/mirla-v1-l20-test-deployment-topologies-with-disposable-data) · Platform · Prerequisites — L09 L11 L12 · planned scope
+[BRO-4634](https://linear.app/broomva/issue/BRO-4634/mirla-v1-l20-test-deployment-topologies-with-disposable-data) · Platform · Prerequisites — L09 L10 L11 L12 L19 · planned scope
 
-Two cost-bounded runbooks for self-hosted Node plus PG World and Vercel plus Neon and managed Workflow. Isolate build, schema, network and recovery variables.
+Two cost-bounded runbooks for self-hosted Node plus PG World and Vercel plus Neon and managed Workflow. Isolate build, schema, network and recovery variables. Wire the isolated signer to the committed outbox. Keep migration, witness and provider keys inaccessible to the app and sandbox. Qualify control latency and recovery against the provisional thresholds in CONTRACTS.
 
-- **Verify** — On each eligible target record cold and warm timings, pool high water, canary outputs, restart, workflow upgrade, restore, egress, cleanup and idle cost. Include old-run routing.
+- **Verify** — On each eligible target record cold and warm timings, pool high water, canary outputs, restart, workflow upgrade, restore, egress, cleanup and idle cost. Include old-run routing. Restore pending approval, revoked grant, deleted source, changed bytes and unresolved operation. Defer the timer drill to P11.
 - **Adverse control** — Lost volume, two schedulers, key rotation or stranded version cannot reissue work or bypass grants. Untested candidate stays unknown.
 - **Recovery** — Keep local pilot. Choose one qualified host or record no qualified host. Never deploy as a replay side effect.
 - **Trace** — G2 G6 · PA-04 PA-08 PA-11 PA-19
@@ -349,7 +349,7 @@ Two cost-bounded runbooks for self-hosted Node plus PG World and Vercel plus Neo
 
 Slice 1 replay and independent installation. Separate consent for owner data, specific providers, deployment scope and limits. External sends and schedules off.
 
-- **Verify** — Fresh checkout reproduces the answer and edited artifact locally and on selected dedicated host. Owner can correct, stop, forget and inspect across restart.
+- **Verify** — Fresh checkout reproduces the answer and edited artifact locally and on selected dedicated host. Owner can correct, stop, forget and inspect across restart. Verify signer isolation, refusal of uncommitted attempts, external checkpoint continuity and independently measured recovery time on the exact deployment.
 - **Adverse control** — Denied role, ambiguous charge or retained revoked context blocks new scope. Replay every applicable adverse receipt on pinned head.
 - **Recovery** — Return to last qualified configuration. Retain local-only checkpoint and disclose exclusions.
 - **Trace** — G1 G2 G3 G6 · PA-01 PA-02 PA-03 PA-04 PA-05 PA-06 PA-08 PA-11 PA-12 PA-13 PA-14 PA-15 PA-16 PA-18 PA-31 PA-33
@@ -391,7 +391,7 @@ Read-only observer outside the process. Separate liveness, lag, last successful 
 - **Verify** — Two idle profiles run simulated time then independently observed elapsed 24 h. Count worker starts, model attempts, sandbox opens and notices separately. Report gaps.
 - **Adverse control** — Kill scheduler, block source and miss deadline with healthy heartbeat. Show unknown or failed per evidence. A gap never earns idle credit.
 - **Recovery** — Use internal observer and show external coverage pending. Disable affected watches.
-- **Trace** — A10 W6 G4 · PA-08 PA-10 PA-11 PA-12 PA-17
+- **Trace** — A10 G4 · PA-08 PA-10 PA-11 PA-12 PA-17
 
 <a id="unit-p04"></a>
 ### P04 · Let useful work stay private
@@ -427,7 +427,7 @@ packages/broker/response-filter. Stage bounded headers, body, errors and streams
 - **Verify** — Clean response released once. Accepted but withheld response settles only corroborated cost and effect. Reopen after process loss.
 - **Adverse control** — Synthetic markers in allowed test encodings, compressed streams, chunks, headers and errors withheld. Ambiguous or oversize data also withheld. No second call.
 - **Recovery** — Keep sealed and unresolved as appropriate. Disable unsafe content types.
-- **Trace** — A20 A7-delivery G4 · PA-11 PA-12 PA-15 PA-16
+- **Trace** — A20 G4 · PA-11 PA-12 PA-15 PA-16
 
 <a id="unit-p07"></a>
 ### P07 · Authorize one revocable source
@@ -448,10 +448,10 @@ Broker OAuth and agent/connections. Pin metadata, issuer, resource, client, redi
 
 Model and compute choices from approved bounded options. Charge requested renewals to shared ceiling. Store method failure and next useful step.
 
-- **Verify** — Easy and difficult task, loss of provider, compact, new instruction, denied renewal and restart. Independently reopen corrected partial or final work.
+- **Verify** — Easy and difficult task, loss of provider, compact, new instruction, denied renewal and restart. Independently reopen corrected partial or final work. Replay unchanged then edit the input mid-turn. Observe no duplicate expensive retrieval, fresh delta and accounted cache occupancy.
 - **Adverse control** — Incompatible model, unsupported effort, lost usage, repeated failed step or late lease cannot consume new allowance or publish.
 - **Recovery** — Return supported partial outcome. No silent downgrade or fallback.
-- **Trace** — A27 A31 A32 · PA-08 PA-11 PA-13 PA-14 PA-16 PA-19 PA-21 PA-22
+- **Trace** — A18 A27 A31 A32 · PA-08 PA-11 PA-12 PA-13 PA-14 PA-16 PA-19 PA-21 PA-22
 
 <a id="unit-p09"></a>
 ### P09 · Learn without silently acquiring rights
@@ -484,7 +484,7 @@ Skill versions, capability manifests and independent replay. Compare three confi
 
 One authorized, read-only source plus deadline on chosen runtime. Private results first. Deliver a local notice only within granted scope.
 
-- **Verify** — Record useful changed work without a new user prompt. Confirm unchanged silence, correct timing, restart, budget and inspection. Obtain separate feedback on value and needless interruption.
+- **Verify** — Record useful changed work without a new user prompt. Confirm unchanged silence, correct timing, restart, budget and inspection. Obtain separate feedback on value and needless interruption. Repeat L20 restoration with a due timer, coalesced work and revoked source. Observe no stale effect or duplicate processing.
 - **Adverse control** — Remove source, pause, expire allowance or stop listener. No post-revocation reads, no queued flood after resume and no claimed human receipt from acceptance alone.
 - **Recovery** — Revoke watch and adapter, retain supervised computer and inspection.
 - **Trace** — A3 A6 A10 A26-connectors A30 A31 A38 G4 G6 · PA-02 PA-08 PA-09 PA-10 PA-11 PA-15 PA-17 PA-20 PA-21 PA-22 PA-23
@@ -497,7 +497,7 @@ One authorized, read-only source plus deadline on chosen runtime. Private result
 
 [BRO-4647](https://linear.app/broomva/issue/BRO-4647/mirla-v1-c01-bind-a-remote-endpoint-without-inheriting-local-power) · Identity · Prerequisites — P07 L13 · planned scope
 
-Channel identity and handoff handlers. Verify provider signature over exact bytes, deduplicate within account, bind initiating user, expiry and current trust.
+Channel identity and handoff handlers. Verify provider signature over exact bytes, deduplicate within account, bind initiating user, expiry and current trust. Decide whether direct Meta or Kapso meets the approved data, recovery and account constraints before integrating either.
 
 - **Verify** — Simulate verified phone, forwarded link, revoke and re-link. Owner-authenticated confirmation consumes once. Check audience and device step-up.
 - **Adverse control** — Unverified sender, stale link, cross-origin request, preview fetch and lost device grant no access. No second factor stored by agent.
@@ -538,7 +538,7 @@ Channel adapter and durable send intent. Prove provider-specific idempotency or 
 - **Verify** — Use controlled sink first. Lose acknowledgement after acceptance. Reopen operation across channel switch. Show one accepted effect or an explicit unresolved case.
 - **Adverse control** — Duplicate webhook, second sender, rate limit, expired window, no lookup and mismatched receipt trigger no blind retry or substitution.
 - **Recovery** — Suppress further contact. Preserve private result and unknown receipt for reconciliation.
-- **Trace** — A7-delivery A15 A46 G5 · PA-02 PA-10 PA-11 PA-16 PA-18 PA-28
+- **Trace** — A7-delivery A15 G5 · PA-02 PA-10 PA-11 PA-16 PA-18
 
 <a id="unit-c05"></a>
 ### C05 · Run an authorized continuity pilot
@@ -643,7 +643,7 @@ Roster migration, immutable actor identifiers, one primary, grant ceilings and r
 - **Verify** — Migrate twice and race final slot and primary transfers. Restart with one primary and one requested named teammate. Reuse names without reusing identity.
 - **Adverse control** — Ungrantable creation becomes proposal. Reject expired and onward creation, stale transfer and temporary worker persistence.
 - **Recovery** — Stop new creation. Restore prior valid routing under current permissions.
-- **Trace** — A40 A41 A42 W3 · PA-01 PA-16 PA-24 PA-25
+- **Trace** — A40 A41 A42 · PA-01 PA-16 PA-24 PA-25
 
 <a id="unit-t02"></a>
 ### T02 · Prove actor isolation and explicit sharing
@@ -738,9 +738,9 @@ Held design branch. Private proposals tied to current source and budget, shared-
 <a id="unit-r01"></a>
 ### R01 · Decide scope by independently qualified capability
 
-[BRO-4666](https://linear.app/broomva/issue/BRO-4666/mirla-v1-r01-decide-scope-by-independently-qualified-capability) · Verification · Prerequisites — C05 T05 W03 · planned scope
+[BRO-4666](https://linear.app/broomva/issue/BRO-4666/mirla-v1-r01-decide-scope-by-independently-qualified-capability) · Verification · Prerequisites — C05 T05 · planned scope
 
-Release record per enabled scope. Record excluded optional guest gate separately. Run recovery, live consent and support exercises on exact release tuple.
+Release record per enabled scope. Require separate C06 evidence for guests and W03 evidence for product UI only if released and claimed. Otherwise list each as excluded. Run recovery, live consent and support exercises on the exact release tuple.
 
 - **Verify** — Independent verifier reopens receipts for each claimed cell and control. Person can inspect, pause, restore and revoke without a working model.
 - **Adverse control** — Missing live scope, elapsed trial, privacy proof, stale approval or failed rollback blocks that claim. Never infer full delivery from a subset.

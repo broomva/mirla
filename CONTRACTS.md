@@ -20,6 +20,13 @@ Companion to the [specification](SPEC.md) and [work register](EXECUTION.md). The
 
 The proposal in ACCEPTANCE §1 sets 800 lines per file, 1,500 net lines per PR and an owner exception. Keep those proposed limits until deliberately changed. Also measure touched scope. A small patch altering a dispatch boundary deserves tighter review than a large static reference. Define how generated files, locks, binary fixtures, deletions and renames are counted before activating the rule. Never split merely to hide coupling.
 
+<a id="qualification"></a>
+### Qualify the dependency closure
+
+Reproduce the December 28 observation in an empty directory with a manifest containing only `{"dependencies":{"eve":"1.27.0"}}`. Run `bun install --dry-run --ignore-scripts --minimum-release-age 604800` with Bun 1.4.2. Record selection and UTC audit time. The original observation was a resolver probe only. Once the release ages, replay a fixture whose publication instant is one second too recent. Test the exact eligibility boundary separately.
+
+For D04 compare every direct and transitive resolution, including optional packages for each supported platform, to trusted publication metadata, an approved registry, an independently checked integrity digest and the effective age policy. Verify at the recorded instant. Fail closed on unknown age, unsupported provenance, missing bytes, digest mismatch or a younger exact pin. Inspect an inert candidate lock before allowing install scripts. Prove a frozen clean install and isolated build only on the qualified lock. Record versions and policy with the release tuple. Reopen affected later assumptions if the chosen release changes an interface.
+
 ### Verification bootstrapping
 
 1. On a trusted base, select the exact reviewed distribution and digest of Correct, Checkable, Tekton, PyYAML, secret scanner and runner. No dependence on a developer home. Require actual merge-base objects, a full enough checkout and pinned base SHA. In the current workflow, the document job does not obtain a PR base by default.
@@ -34,6 +41,23 @@ python3 -I "$CHECKABLE" replay "$STATEMENT" --cwd "$PWD" --timeout "$TEST_LIMIT"
 
 4. Verify the intended proof and reject commands on the same feature, including a deliberate regression that the check detects. Checkable verifies the statement and executes declared commands. It cannot establish semantic equivalence or publish an agent by itself. Execute only trusted commands in disposable isolated runners without production secrets, billing credentials or a deployment token.
 5. Separate build and verification from publication. Resolve only the workspace CLI. Recheck `status` and `diagnostics.errors`, inventory generated tools and channels and independently exercise every permitted and denied route. Record exact runtime, configuration, migration and artifact digests. Deploy a qualified artifact through the authorized release mechanism. Independently open it and perform the live checkpoint. No release from untrusted PR code.
+
+<a id="controls"></a>
+## Owner controls without a model
+
+Use the same authenticated API from a terminal or browser under `/v1`. The terminal takes credentials from protected session storage. Browser writes require a trusted origin and session-bound CSRF proof. Resolve owner and role from the session. Recheck resource scope on reads, streams and every write. Never put secrets in URLs. No product UI is required.
+
+| Unit | Request | Observable result |
+|---|---|---|
+| L07 | `GET /runs/{id}` | Return revision and ETag, state, last durable progress, current grant epoch, operation references, known charge and open exposure. Show uncertainty separately from quiet or completed. |
+| L07 | `POST /runs/{id}/pause` or `/cancel`, `POST /grants/{id}/revoke` | Commit the fence first. Return new revision and affected operations. Block new effects and stale publication. Return 202 and a status URL while a prior submission remains unresolved. Never claim that a remote operation was undone. |
+| L12 | `POST /artifacts` with bounded bytes, media type and digest | Stage under owner scope, verify length, format and digest, then commit immutable revision and provenance. Return 201, artifact ID, revision, digest and ETag. Reject oversize with 413 and invalid content with 422. Expire abandoned staging. |
+| L12 | `GET /artifacts/{id}/revisions/{rev}` and `POST /artifacts/{id}/restore` with source revision | Serve authorized bytes as inert attachments with digest. Restore by appending a new current revision. Preserve the previous revision, invalidate superseded approvals and deny erased or unauthorized inputs. |
+| L13 | `PATCH /drafts/{id}` with bounded edit and `POST /drafts/{id}/approve` or `/reject` | Return a new draft revision on edit. Bind an approval to its exact digest, recipient, action, grant epoch, expiry, amount and nonce. Rejection permanently closes that proposal. Approval alone sends nothing. |
+
+Require `Idempotency-Key` on every mutation and a strong `If-Match` on existing resources (428 if absent). After authentication and current authorization, resolve exact retries before rechecking the old precondition. Return the authorized stored outcome once or a current status reference, never a second write. Reject a changed fingerprint with 409 and a stale revision with 412. Preserve conflicting drafts for explicit resolution. Invalid sessions return 401, prohibited actions 403 and invisible IDs 404. Return 503 when the durable store cannot confirm state. Do not expose foreign IDs or raw exceptions.
+
+Test with inference disabled. Inspect a run, pause at its ETag, lose the response, replay, then attempt an edit from a second client holding the old revision. Reopen the database from a fresh connection. Require one fence, zero model calls, preserved authorized edits and no superseded release. Repeat with a revoked session and a foreign artifact.
 
 <a id="account"></a>
 ## Attempt accounting and approval
@@ -59,7 +83,7 @@ python3 -I "$CHECKABLE" replay "$STATEMENT" --cwd "$PWD" --timeout "$TEST_LIMIT"
 
 Represent money in bounded integer minor units small enough for model pricing. Store the rate version and currency. Validate finite nonnegative amounts, upper bounds and arithmetic overflow. Reserve for maximum authorized input, output, reasoning, tool time, cache policy, platform fees and every possible billable retry. Do not assume a cache discount. If the supplier cannot expose or bound hidden multiplicity, disallow the path for a hard-cap profile. Provider consumption above a trusted bound is an incident. Freeze new admissions, preserve actual spend and reconcile the discrepancy.
 
-**Invariant after each committed prefix** for each applicable budget = settled exposure plus open reservation maxima never exceeds the accepted ceiling. Unknown holds are a subset of open reservations. Record them once. For a rolling window use a database-clock interval with stated inclusive and exclusive endpoints, windowed settled exposure plus all unresolved reservations, including pre-window holds. Distinguish rolling limits from lifetime or per-goal caps. A tightened limit below already committed exposure freezes further spend. Race the boundary at midnight and at the true 24-hour expiry. Use a deterministic lock discipline or retry complete serializable transactions as described by [PostgreSQL isolation](https://www.postgresql.org/docs/current/transaction-iso.html).
+**Invariant after each committed prefix** for each applicable budget = settled exposure plus open reservation maxima never exceeds the accepted ceiling. Unknown holds are a subset of open reservations. Record them once. For a rolling window use a database-clock interval with stated inclusive and exclusive endpoints, windowed settled exposure plus all unresolved reservations, including pre-window holds. Distinguish rolling limits from lifetime or per-goal caps. A tightened limit below already committed exposure freezes further spend. For a rolling 24-hour cap sum settlements in (now minus 24 hours, now] plus every open hold. Midnight never resets this cap. Race both midnight and the true expiry under the same account lock. Use a deterministic lock discipline or retry complete serializable transactions as described by [PostgreSQL isolation](https://www.postgresql.org/docs/current/transaction-iso.html).
 
 <a id="recovery"></a>
 ## Crash matrix
@@ -136,7 +160,11 @@ Use the [self-hosting guide](https://eve.dev/docs/guides/deployment/self-hosted-
 
 **Record for each qualified profile** first authenticated response, sandbox readiness, accepted cancellation, last authorized work after revoke, restart-to-resume, work preserved, failed and dropped attempts, startup versus warm times, pool high water, missed due events, observer gaps, actual settled and outstanding liability per used result. Define preapproved ceilings for cost, privacy, retention, recovery goals and acceptable delay before choosing a winner. Record p50 and p95 with sample sizes when informative. Avoid estimating a tail from a handful of runs. Any control breach disqualifies the configuration. Among qualified profiles prefer lower operating burden and cost at the required responsiveness. If neither qualifies, retain local-only evidence.
 
-**Restoration drill.** Snapshot during pending approval, unresolved provider operation, changed artifact and pending timer. After the snapshot, revoke a grant and delete a source. Restore into a disconnected environment with outbound effects off. Reapply newer fences from an independent recovery source. If unavailable, remain closed. Reconcile external effects read-only, compare file digests, reauthenticate, inspect new due set, then explicitly enable only previously permitted work. Document measured recovery time and recoverable data loss. Never discard a newer real ledger to recover a historical app version.
+**Provisional engineering thresholds.** On each eligible host run at least 100 authenticated inspection and pause requests under two competing workers. Report p95 separately per operation with cold starts identified. Target at most two seconds to return durable state or fence acknowledgement. Timeouts and unconfirmed writes fail the run. Aim to restore a disconnected, inspectable instance in at most 30 minutes with zero loss of acknowledged grants, revocations, effects and holds. Reconcile those against the independent journal before any reactivation. Record actual recovery time and lost revisions, including noncritical work. These are proposed qualification thresholds, subject to revision before measurements.
+
+Before paid use record the approved maximum per attempt, total pilot spend, monthly idle ceiling, currency, expiry and billing account. Treat an unset limit as zero. Reject a candidate when its measured and conservatively projected charges exceed any applicable bound or cannot be established. No spend or deployment is approved by these targets.
+
+**Restoration drill.** At L20 snapshot during pending approval, unresolved provider operation and changed artifact. Repeat at P11 with a pending timer after P02. After the snapshot, revoke a grant and delete a source. Restore into a disconnected environment with outbound effects off. Reapply newer fences from an independent recovery source. If unavailable, remain closed. Reconcile external effects read-only, compare file digests, reauthenticate, inspect new due set, then explicitly enable only previously permitted work. Document measured recovery time and recoverable data loss. Never discard a newer real ledger to recover a historical app version.
 
 <a id="receipt"></a>
 ## Minimum release receipt

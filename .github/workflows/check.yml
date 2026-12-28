@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -18,15 +18,16 @@ jobs:
           persist-credentials: false
       - name: Install PyYAML in isolated runner venv
         run: |
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet PyYAML==6.0.3
+          python3.12 -m venv "$RUNNER_TEMP/venv"
+          echo 'PyYAML==6.0.3 --hash=sha256:ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc' |
+            "$RUNNER_TEMP/venv/bin/pip" install --only-binary=:all: --require-hashes -r /dev/stdin
       - name: Verify spec links, coverage, dependency graph and adverse controls
         run: |
           "$RUNNER_TEMP/venv/bin/python" -B scripts/check_spec.py
           "$RUNNER_TEMP/venv/bin/python" -B scripts/test_spec.py
 
   security:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

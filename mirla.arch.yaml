@@ -3,7 +3,7 @@ description: Dedicated personal agent on Vercel Eve 1.27.0 reference (Node >=24)
 
 nodes:
   # ── Actors
-  - { id: owner, type: actor, layer: interface, label: Owner (Carlos), note: "Single dedicated owner per deployment; interacts via Eve TUI/HTTP/Web (Slice 1) and Kapso WhatsApp (Slice 3).", status: target }
+  - { id: owner, type: actor, layer: interface, label: Owner (Carlos), note: "Single dedicated owner per deployment; interacts via Eve TUI/HTTP/Web (Slice 1) and WhatsApp (Slice 3).", status: target }
 
   # ── Journeys (contained steps)
   - { id: j_turn, type: journey, layer: interface, label: "Slice 1 · General Turn & Sandbox Work", status: target }
@@ -20,17 +20,17 @@ nodes:
   - { id: s_filter,   type: step, label: "Inspect staged response (withhold secret echoes)", parent: j_broker, status: target }
   - { id: s_reconcile,type: step, label: "Append single-terminal settlement or unknown_hold", parent: j_broker, status: target }
 
-  - { id: j_wake, type: journey, layer: interface, label: "Slice 2-3 · Silence-Gated Wake & Kapso Handoff", status: target }
+  - { id: j_wake, type: journey, layer: interface, label: "Slice 2-3 · Silence-Gated Wake & authorized handoff", status: target }
   - { id: s_sched,    type: step, label: "Evaluate watch predicate (0 tokens if idle/satisfied)", parent: j_wake, status: target }
   - { id: s_silence,  type: step, label: "Gate outbound contact via notify_owner (quiet hours)", parent: j_wake, status: target }
-  - { id: s_kapso,    type: step, label: "Deliver via Kapso WA + 2-step __Host- CSRF link", parent: j_wake, status: target }
+  - { id: s_kapso,    type: step, label: "Deliver via approved WA + 2-step __Host- CSRF link", parent: j_wake, status: target }
 
   # ── System boundaries & components
   - { id: b_eve, type: boundary, label: "Trusted App Runtime · apps/agent (Eve 1.27.0 reference · Node >=24)", status: target }
   - { id: eve_channel,  type: component, label: "eveChannel() · TUI / HTTP / Web", parent: b_eve, layer: interface, note: "Owner auth only. No localDev fallback. Test each enabled client and reconnect.", status: target }
-  - { id: wa_channel,   type: component, label: "whatsapp.ts · Kapso Channel",     parent: b_eve, layer: interface, status: target, note: "Slice 3: @kapso/whatsapp-cloud-api, constant-time HMAC verification, narrower remote privilege ceiling, 2-step __Host- CSRF handoff." }
+  - { id: wa_channel,   type: component, label: "whatsapp.ts · authorized channel",     parent: b_eve, layer: interface, status: target, note: "Slice 3 candidate: @kapso/whatsapp-cloud-api, constant-time HMAC verification, narrower remote privilege ceiling, 2-step __Host- CSRF handoff." }
   - { id: eve_agent,    type: component, label: "defineAgent() · Admitted turns", parent: b_eve, layer: domain, note: "No ambient tools. Durable authorization for every attempt, including fallback and compaction.", status: target }
-  - { id: eve_tools,    type: component, label: "agent/tools/ · Allowlisted Tools", parent: b_eve, layer: domain, note: "Allowlisted sandbox tools (bash/read/write/edit/glob/grep) with canonical realpath confinement, harness-grounded report tracking & grouped Mirla tools.", status: target }
+  - { id: eve_tools,    type: component, label: "agent/tools/ · Allowlisted Tools", parent: b_eve, layer: domain, note: "Allowlisted sandbox tools (bash/read/write/edit/glob/grep) with race-safe, root-bound file handles, harness-grounded report tracking & grouped Mirla tools.", status: target }
   - { id: eve_hitl,     type: component, label: "Bound consent", parent: b_eve, layer: domain, note: "Approval bound to effect and authority epoch. No automatic classifier by default.", status: target }
   - { id: eve_hooks,    type: component, label: "defineHook() · Optional observations", parent: b_eve, layer: domain, note: "Observations after save can be lost. Reconcile independently.", status: target }
   - { id: eve_schedules,type: component, label: "agent/schedules/ · Proactive Wakes", parent: b_eve, layer: domain, status: target, note: "Slice 2: Deterministic PG pre-check, positive-evidence watches (satisfied/pending/failed), external dead-man's switch, silence-gated notify_owner." }
@@ -50,13 +50,13 @@ nodes:
   - { id: living_world, type: component, label: "Living World & Workspace UI (PA-29..33)", parent: b_future, layer: interface, status: target, note: "Optional hand-painted world & inspectable previews over PG events; 0 execution on preview, 100% plain-view parity." }
 
   # ── Externals
-  - { id: ai_gateway, type: external, layer: data, label: "Vercel AI Gateway (Frontier Models)", status: target }
+  - { id: ai_gateway, type: external, layer: data, label: "Authorized model route (direct or approved gateway)", status: target }
   - { id: ext_mcp,    type: external, layer: data, label: "Remote MCP & HTTP Providers", status: target }
-  - { id: kapso_wa,   type: external, layer: data, label: "Kapso WhatsApp Cloud API", status: target }
+  - { id: kapso_wa,   type: external, layer: data, label: "WhatsApp Cloud API", status: target }
   - { id: otel_sink,  type: external, layer: data, label: "Minimized Telemetry & Dead-Man Switch", status: target }
 
   # ── Data
-  - { id: pg_db,       type: datastore, label: "Dedicated PostgreSQL (Neon / Railway)", layer: data, status: target }
+  - { id: pg_db,       type: datastore, label: "Dedicated PostgreSQL (self-hosted / Neon)", layer: data, status: target }
   - { id: e_identity,  type: entity, label: "user / session / channel_identity / handoff", layer: data, status: target }
   - { id: e_grants,    type: entity, label: "authority_grant (monotonic revisions)", layer: data, status: target }
   - { id: e_intent,    type: entity, label: "operation_intent + operation_settlement (one terminal per attempt)", layer: data, status: target }
@@ -67,7 +67,7 @@ nodes:
   - { id: e_mandates,  type: entity, label: "mandate / schedule_watch / domain_event", layer: data, status: target }
 
   # ── Infra
-  - { id: inf_node,    type: infra, label: "Single-User Node >=24 Runtime (Vercel / Railway)", status: target }
+  - { id: inf_node,    type: infra, label: "Single-User Node >=24 Runtime (self-hosted / Vercel)", status: target }
   - { id: inf_sandbox, type: infra, label: "Per-Session Sandbox (Vercel Sandbox / Docker)", status: target }
   - { id: inf_pg,      type: infra, label: "Dedicated Single-User PostgreSQL Instance", status: target }
   - { id: inf_ci,      type: infra, label: "CI Rails · Turborepo + /correct + /checkable", status: target }
@@ -82,10 +82,13 @@ nodes:
   - { id: s_private, type: step, label: "Retain private result without contact", parent: j_wake, status: target }
   - { id: admission, type: component, label: "Check epoch and commit intent plus reservation", parent: b_kernel, layer: domain, status: target }
   - { id: dispatch, type: component, label: "Claim outbox and recheck before submission", parent: b_kernel, layer: domain, status: target }
-  - { id: signer, type: component, label: "Scoped provider signing and dispatch", parent: b_kernel, layer: domain, status: target }
+  - { id: telemetry, type: component, label: "Allowlist after enrichment · opt-in sink only", parent: b_kernel, layer: domain, status: target }
+  - { id: signer, type: component, label: "Scoped provider signer · separate process before private use", parent: b_kernel, layer: domain, status: target }
   - { id: recovery, type: component, label: "Read proof and conditionally settle", parent: b_kernel, layer: domain, status: target }
   - { id: projection, type: component, label: "Project journal and live lease", parent: b_kernel, layer: domain, status: target }
   - { id: observer, type: component, label: "Independent read-only receipt observer", parent: b_kernel, layer: domain, status: target }
+  - { id: witness, type: component, label: "Independent prefix verifier and checkpoint signer", layer: domain, status: target }
+  - { id: checkpoint, type: datastore, label: "Externally controlled append-only receipt checkpoints", layer: data, status: target }
   - { id: release, type: component, label: "Revalidate and release authorized revision", parent: b_kernel, layer: domain, status: target }
   - { id: world_store, type: datastore, label: "Encrypted Workflow World", layer: data, status: target }
   - { id: object_store, type: datastore, label: "Authorized immutable object versions", layer: data, status: target }
@@ -93,7 +96,7 @@ nodes:
 
 decisions:
   - id: adr_custom_bun
-    label: "Custom Bun runtime & 86k synthetic evals (v0.5-v0.7)"
+    label: "Custom Bun runtime and historical evaluation code (v0.5-v0.7)"
     status: superseded
     context: "Past work included a separate custom worker and synthetic scenarios."
     consequences: "Use historical cases as controls, with no automatic pass transfer."
@@ -124,10 +127,10 @@ decisions:
     consequences: "Requalify destination, response filtering and provider custody on the new stack."
     governs: [pkg_broker, pkg_memory, pkg_audit, team_roster]
   - id: adr_kapso
-    label: "Channel-agnostic core · Eve defaults first, Kapso WhatsApp Slice 3"
+    label: "Channel-agnostic core · Eve defaults first, WhatsApp Slice 3"
     status: proposed
     context: "Agent capabilities must emerge from first principles independent of transport; Kapso provides managed WhatsApp Cloud API + WABA setup links without credential handoff."
-    consequences: "Prove HTTP first. Qualify remote routes separately."
+    consequences: "Prove HTTP first. C01 compares direct Meta and Kapso. The kapso_wa ID represents one conditional transport."
     governs: [eve_channel, wa_channel, kapso_wa]
   - id: adr_rails
     label: "Non-blocking autonomous velocity via /correct + /checkable"
@@ -139,7 +142,7 @@ decisions:
 qualities:
   # Tekton treats qualities as current definitions. Targets require separate runtime proof.
   - id: q_sandbox_isolation
-    label: "Zero credentials in sandbox, realpath confinement & zero echoes"
+    label: "Zero credentials in sandbox, race-safe file access & zero echoes"
     kind: security
     target: "No host secrets, offline isolated roots and race-safe opens; response-filter withholds raw/case/URL/Base64/chunk/compressed echoes"
     applies_to: [sandbox_exec, eve_tools, pkg_broker]
@@ -166,7 +169,7 @@ qualities:
   - id: q_channel_parity
     label: "Equal grants and common records & narrower remote defaults"
     kind: portability
-    target: "Common authorized records across Eve TUI/HTTP/Web and Kapso WA, with narrower remote default privilege ceiling"
+    target: "Common authorized records across Eve TUI/HTTP/Web and approved WA, with narrower remote default privilege ceiling"
     applies_to: [eve_channel, wa_channel, eve_agent]
   - id: q_autonomy_rails
     label: "High autonomous velocity without architectural drift"
@@ -257,8 +260,9 @@ edges:
   - { from: eve_tools,     to: pkg_broker,   type: calls }
   - { from: eve_schedules, to: eve_agent,    type: calls }
   - { from: eve_schedules, to: pkg_memory,   type: calls }
-  - { from: eve_schedules, to: otel_sink,    type: emits }
-  - { from: eve_hooks,     to: otel_sink,    type: emits }
+  - { from: eve_schedules, to: telemetry, type: calls }
+  - { from: eve_hooks, to: telemetry, type: calls }
+  - { from: telemetry, to: otel_sink, type: calls }
   - { from: team_roster,   to: pkg_auth,     type: calls }
   - { from: team_roster,   to: pkg_broker,   type: calls }
 
@@ -343,3 +347,6 @@ edges:
   - { from: projection, to: e_events, type: reads }
   - { from: projection, to: observer, type: reads }
   - { from: pkg_audit, to: projection, type: reads }
+  - { from: witness, to: observer, type: reads }
+  - { from: witness, to: checkpoint, type: writes }
+  - { from: observer, to: checkpoint, type: reads }

@@ -24,12 +24,14 @@ Parent spec: **[SPEC.md](SPEC.md)** · Architecture: **[ARCHITECTURE.md](ARCHITE
 
 ### Scope and promotion
 
+The release review evaluates qualified scope. Exclude guest access and the visual experience until separately authorized and proven. A held capability cannot block a review of the others or receive credit from it. Apply the channel cases to the one route selected at C01. A vendor change restarts channel qualification. Two-owner fixtures check isolation only.
+
 | Checkpoint | Evidence required | Scope limit |
 |---|---|---|
 | D03 | Frozen contracts, named adverse fixtures, verified runner provenance and positive controls | No product credit |
 | L09 | G1, G2, enabled G3 controls, one supervised live answer, restart and pause | Invented input, no tools, no private pilot |
 | L15 | L09 plus real crash tests, corrected reopened deliverable and unrelated task | Local only, no blanket G3 or G6 pass |
-| S1 · L21 | G1, G2, full S1 G3, 13 S1 rows, dedicated deployment and G6 | A15 uses a local ambiguous effect. Repeat on actual delivery later. |
+| S1 · L21 | G1, G2, full S1 G3, 13 S1 rows, dedicated deployment and G6 | Require [custody separation](SECURITY.md#custody) and independent checkpoint verification. A15 uses a local ambiguous effect. Repeat on actual delivery later. |
 | S2 · P11 | S1 plus G4, 22 S2 rows, intervention, elapsed silence and fresh G6 | No phone, guest or persistent team claim |
 | S3 · C05 | S2 plus G5, A1-channels, A7-delivery, A22, C1–C3 and fresh G6 | Restricted to approved endpoints. A25-sharing additionally requires C06. |
 | S4 · E05, T05, W03 | Applicable earlier gates and fresh G6 per profile. E05 covers A33–36 and A39. T05 covers A40–48 and SC1–6. W03 covers W1–13 after UI release. | Teams need P11 and transfer proof. Remote claims need C05. Report each independently. |
@@ -42,7 +44,7 @@ R01 reviews full scope. Explicit exclusions, pending evidence and failed control
 | **G2 · Runtime and auth** | All runtime profiles | From `apps/agent` run local `eve info --json` (ready status, `diagnostics.errors` zero) and `eve build`. Independently inspect generated tools and auth configuration, then exercise allowed and forbidden routes, streams, internal callbacks and reconnect. Only a declared inert health check can be public. |
 | **G3 · S1 integrity** | S1+ | Run local Turbo tests against clean PostgreSQL with no skipped security cases. Test wrong identity, quota, pause, recovery at [five process cuts](CONTRACTS.md#recovery), source withdrawal, warm and cold contexts, poisoning, shell containment and redacted read-only inspection. For L09 scope controls to identity, one admitted route, lost outcome, pause, ledger and data exits. |
 | **G4 · Broker egress, OAuth & silence red-controls** | Slice 2+ | `destination.ts` (redirect/prefix/batch/dual-MCP refusal), `response-filter.ts` (literal/case/URL/Base64/chunk/compressed echo withholding), `mcp-oauth.ts` (PKCE `S256`/state/resource/serialized refresh), CI `credential-exits` manifest fail-closed, positive-evidence watch deadline (`satisfied`/`pending`/`failed`) + dead-man's switch ping, skill trigger precision/recall classifier evals, harness-grounded report completeness checks, and actual 24h idle observation plus a separate clock advance consuming `0` tokens, `0` sandbox boots, & `0` notifications |
-| **G5 · Kapso WhatsApp, continuity & `skip_*` checks** | Slice 3+ | Constant-time webhook verification, unverified endpoint denial, 2-step `__Host-` handoff refusal on unauthenticated forwarded link + `Origin`/`Sec-Fetch-Site` CSRF & `frame-ancestors 'none'` enforcement, narrower remote privilege defaults, cross-device draft conflict preservation (`C1`), revocable wakeup replay (`C2`), `409` epoch-fenced `skip_*` exclusion (`C3`), and equivalent outcomes under equal grants and tested step-up for restricted channels |
+| **G5 · WhatsApp, continuity & `skip_*` checks** | Slice 3+ | Constant-time webhook verification, unverified endpoint denial, 2-step `__Host-` handoff refusal on unauthenticated forwarded link + `Origin`/`Sec-Fetch-Site` CSRF & `frame-ancestors 'none'` enforcement, narrower remote privilege defaults, cross-device draft conflict preservation (`C1`), revocable wakeup replay (`C2`), `409` epoch-fenced `skip_*` exclusion (`C3`), and equivalent outcomes under equal grants and tested step-up for restricted channels |
 | **G6 · Qualified release** | Each slice | Replay the frozen statement including adverse fixtures. Separately authorize and deploy the verified digest, independently open it, execute the promised live task and retain a [release receipt](CONTRACTS.md#receipt) with stop and rollback results. Replay alone publishes nothing. |
 
 ## 3. Core Acceptance Matrix (`A1`–`A48`)
@@ -92,12 +94,12 @@ The 48 base cases occupy 53 independently evaluated rows. The split cases retain
 | **A37** | Learn from corrections, transfer to new task, then `forget` on request; interrupt between save and cleanup; retry with zero revived derivatives or duplicate merges. Inspect actual retrieval, downstream payloads, future behavior and caches after interrupted cleanup. | PA-06, 07, 14, 23 |
 | **A38** | With discovery enabled and no assigned task, pair useful change, noise, and revoked grant: useful private initiative, selective escalation, silence, and zero idle inference. Race two private results for one notice. A reset alone initiates no work. Reopen both under fresh permission. | PA-01, 10, 17, 21, 23 |
 
-### Slice 3 · Kapso WhatsApp, Cross-Channel Convergence & Sharing
+### Slice 3 · WhatsApp, Cross-Channel Convergence & Sharing
 | ID | Scenario & Pass Condition | PA |
 |---|---|---|
-| **A1-channels** | After restart and a role change, re-link a verified Kapso WhatsApp endpoint in `channel_identity` and deny an unverified endpoint; verified endpoint sees authorized state with zero leakage to unverified numbers. | PA-01, 18 |
-| **A7-delivery** | Lose acknowledgement between Kapso acceptance and receipt persistence. Preserve one person-wide allowance across channels. Reconcile once or keep a visible hold without resending. | PA-10, 11 |
-| **A22** | Change deadline in one channel (e.g. HTTP/TUI) and cancel in another (Kapso WhatsApp) while a task runs: both views converge, obsolete wake cannot publish, unrelated goals remain operable. | PA-02, 08, 16, 18 |
+| **A1-channels** | After restart and a role change, re-link a verified WhatsApp endpoint in `channel_identity` and deny an unverified endpoint; verified endpoint sees authorized state with zero leakage to unverified numbers. | PA-01, 18 |
+| **A7-delivery** | Lose acknowledgement between authorized channel acceptance and receipt persistence. Preserve one person-wide allowance across channels. Reconcile once or keep a visible hold without resending. | PA-10, 11 |
+| **A22** | Change deadline in one channel (e.g. HTTP/TUI) and cancel in another (WhatsApp) while a task runs: both views converge, obsolete wake cannot publish, unrelated goals remain operable. | PA-02, 08, 16, 18 |
 | **A25-sharing** | *(Conditional on C06)* Share one artifact revision with a verified guest while publishing a newer private revision; guest sees only the shared revision with zero write/spend/search tools and loses access immediately on revocation. After revocation neither revision is accessible through the service. Live guests remain optional and gated. | PA-01, 05, 18, 26 |
 
 ### Slice 4 · Diverse Transfer Portfolio (`A33`–`A36`, `A39`) & Isolated Persistent Teams (`A40`–`A48`)
