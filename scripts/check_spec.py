@@ -78,7 +78,7 @@ def coverage(docs):
         require(block.strip(), "unit", "empty block")
         unit = block.split()[0]
         require(unit not in seen and f'id="unit-{unit.lower()}"' in docs["EXECUTION.md"], "unit", unit)
-        ticket = re.search(r"\[(BRO-\d+)\]\(https://linear.app/broomva/issue/\1/", block)
+        ticket = re.search(r"\[(BRO-\d+)\]\(https://linear\.app/broomva/issue/\1/", block)
         require(ticket and ticket[1] not in tickets, "ticket", unit)
         tickets.add(ticket[1])
         matches = re.findall(r"Prerequisites — ([^·\n]+) ·", block)
@@ -196,23 +196,26 @@ def graph(model):
 
 # The private profile has three independent credential domains and a protected checkpoint.
 HOSTS = {
-    "admission": "inf_node", "recovery": "inf_node", "release": "inf_node",
+    "pkg_auth": "inf_node", "admission": "inf_node", "recovery": "inf_node", "release": "inf_node",
     "projection": "inf_node", "telemetry": "inf_node",
     "dispatch": "inf_submission", "signer": "inf_submission",
     "observer": "inf_verification", "witness": "inf_verification",
-    "checkpoint": "inf_checkpoint",
+    "checkpoint": "inf_checkpoint", "sandbox_exec": "inf_sandbox",
+    "claim_proc": "inf_pg", "pg_db": "inf_pg",
 }
 
 
 def placement(nodes, edges):
     protected = set(HOSTS.values()) - {"inf_node"}
     actual = Counter()
-    for unit, host in HOSTS.items():
+    for host in set(HOSTS.values()):
         require(nodes.get(host, {}).get("type") == "infra", "placement", host)
-        if host in {"inf_submission", "inf_verification"}:
-            boundary = host.replace("inf_", "b_")
-            require(nodes.get(boundary, {}).get("type") == "boundary" and
-                    nodes.get(unit, {}).get("parent") == boundary, "custody-boundary", unit)
+    for host in ("inf_submission", "inf_verification", "inf_sandbox"):
+        boundary = host.replace("inf_", "b_")
+        members = {k for k, n in nodes.items() if n.get("parent") == boundary}
+        expected = {k for k, h in HOSTS.items() if h == host}
+        require(nodes.get(boundary, {}).get("type") == "boundary" and members == expected,
+                "custody-boundary", (boundary, members ^ expected))
     for edge in edges:
         a, b, kind = edge["from"], edge["to"], edge["type"]
         if b in protected or (a in HOSTS and kind in {"runs-on", "deploys-to"}):
@@ -226,22 +229,29 @@ def paths(edges):
     inputs = {
         "otel_sink": "telemetry", "telemetry": "eve_schedules eve_hooks",
         "model_route": "signer", "ext_mcp": "signer", "remote_transport": "signer",
-        "signer": "dispatch", "sandbox_exec": "dispatch", "release": "dispatch",
+        "signer": "dispatch", "claim_proc": "dispatch", "sandbox_exec": "admission", "release": "admission",
         "dispatch": "admission", "admission": "pkg_broker eve_hitl",
     }
     reads = {"pkg_audit", "projection", "observer", "living_world"}
     required = set("s_auth:s_denied s_recall:s_answer s_auth:s_forget s_egress:s_unknown "
                    "s_unknown:s_recover s_sched:s_idle s_silence:s_private".split())
     actual = defaultdict(set)
-    # Only admission may enqueue. Dispatch claims a committed item through a restricted
-    # read, and signing has no database path. Check both additions and missing edges.
-    outbox = Counter((e["from"], e["type"]) for e in edges if e["to"] == "outbox")
-    require(outbox == Counter({("admission", "writes"): 1, ("dispatch", "reads"): 1,
-                               ("recovery", "reads"): 1}), "outbox", outbox)
-    journal_edges = Counter((e["from"], e["type"]) for e in edges if e["to"] == "e_events")
-    require(journal_edges == Counter({("pkg_db", "writes"): 1, ("pg_db", "stores"): 1,
-                                      ("projection", "reads"): 1, ("pkg_audit", "reads"): 1}),
-            "journal", journal_edges)
+    # The submission role can only claim by reference and sign. No application callbacks.
+    def exact(key, node, code, *expected):
+        other = "from" if key == "to" else "to"
+        actual = Counter((e[other], e["type"]) for e in edges if e[key] == node)
+        require(actual == Counter(expected), code, actual)
+    exact("to", "outbox", "outbox", ("admission", "writes"), ("claim_proc", "reads"), ("recovery", "reads"))
+    exact("to", "e_claim", "claim-writer", ("pg_db", "stores"), ("claim_proc", "writes"))
+    exact("from", "admission", "admission-scope", ("inf_node", "runs-on"), ("pkg_auth", "calls"),
+          ("pkg_db", "uses"), ("outbox", "writes"), ("dispatch", "calls"), ("sandbox_exec", "calls"), ("release", "calls"))
+    exact("from", "release", "release-scope", ("inf_node", "runs-on"), ("pkg_auth", "calls"),
+          ("object_store", "writes"), ("e_artifacts", "writes"))
+    exact("from", "dispatch", "dispatch-egress", ("inf_submission", "runs-on"), ("claim_proc", "calls"), ("signer", "calls"))
+    exact("from", "claim_proc", "claim-scope", ("inf_pg", "runs-on"), ("outbox", "reads"),
+          ("e_grants", "reads"), ("e_intent", "reads"), ("e_claim", "writes"))
+    exact("to", "e_events", "journal", ("pkg_db", "writes"), ("pg_db", "stores"),
+          ("projection", "reads"), ("pkg_audit", "reads"))
     witness_edges = {("witness", "observer", "reads"), ("witness", "checkpoint", "writes"),
                      ("observer", "checkpoint", "reads")}
     present = set()
@@ -251,10 +261,7 @@ def paths(edges):
             continue  # Verified deployment metadata grants no business access.
         if a == "signer":
             require(kind == "calls" and inputs.get(b) == "signer", "signer-egress", e)
-        if a == "dispatch":
-            require((kind, b) == ("reads", "outbox") or
-                    (kind == "calls" and b in {"pkg_auth", "signer", "sandbox_exec", "release"}),
-                    "dispatch-egress", e)
+        require(a not in {"e_claim", "e_grants", "e_intent", "outbox"}, "claim-relay", e)
         if {a, b} & {"witness", "checkpoint"}:
             require((a, b, kind) in witness_edges, "custody", e)
             present.add((a, b, kind))
@@ -263,8 +270,7 @@ def paths(edges):
                     (a,b) == ("s_unknown","s_recover"), "terminal", e)
             required.discard(f"{a}:{b}")
         # Only deployment metadata leaves the isolated sandbox. Reject the first hop of a relay.
-        if a == "sandbox_exec":
-            require((kind,b) == ("runs-on","inf_sandbox"), "sandbox-egress", e)
+        require(a != "sandbox_exec", "sandbox-egress", e)
         if a in reads:
             require((a == "living_world" and (kind,b) == ("calls","pkg_audit")) or
                     (kind == "reads" and b in {"pkg_db","pg_db","e_events","world_store",

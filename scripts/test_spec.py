@@ -26,17 +26,30 @@ class SpecTests(unittest.TestCase):
     def test_baseline(self):
         check(self.docs, self.model, self.files)
 
-    def test_direct_db(self):
-        self.edge("sandbox_exec", "pkg_db")
-        self.reject("sandbox-never-touches-db")
-
-    def test_audit_database(self):
-        self.edge("pkg_audit", "pkg_db", "writes")
-        self.reject("audit-is-readonly")
-
-    def test_audit_entity(self):
-        self.edge("pkg_audit", "e_budget", "writes")
-        self.reject("audit-is-readonly")
+    def test_forbidden_edges(self):
+        cases = [
+            ("sandbox_exec", "pkg_db", "uses", "sandbox-never-touches-db"),
+            ("pkg_audit", "pkg_db", "writes", "audit-is-readonly"),
+            ("pkg_audit", "e_budget", "writes", "audit-is-readonly"),
+            ("eve_agent", "model_route", "calls", "mediation"),
+            ("signer", "pg_db", "uses", "signer-egress"),
+            ("dispatch", "pkg_db", "uses", "dispatch-egress"),
+            ("dispatch", "pkg_auth", "calls", "dispatch-egress"),
+            ("dispatch", "release", "calls", "dispatch-egress"),
+            ("dispatch", "sandbox_exec", "calls", "dispatch-egress"),
+            ("claim_proc", "pkg_db", "uses", "claim-scope"),
+            ("e_claim", "pg_db", "reads", "claim-relay"),
+            ("eve_agent", "claim_proc", "calls", "mediation"),
+            ("eve_agent", "e_claim", "writes", "claim-writer"),
+            ("eve_agent", "outbox", "writes", "outbox"),
+            ("eve_hooks", "e_events", "writes", "journal"),
+            ("eve_hooks", "otel_sink", "emits", "mediation"),
+        ]
+        for source, target, kind, code in cases:
+            with self.subTest(source=source, target=target):
+                self.model["edges"] = self.baseline["edges"].copy()
+                self.edge(source, target, kind)
+                self.reject(code)
 
     def test_indirect_db(self):
         self.model["nodes"].append(dict(id="helper", type="component", status="target", layer="domain"))
@@ -56,10 +69,6 @@ class SpecTests(unittest.TestCase):
     def test_weakened_rule(self):
         self.model["rules"][0]["to"] = {"id": "unreachable"}
         self.reject("rule-shape")
-
-    def test_direct_gateway(self):
-        self.edge("eve_agent", "model_route", "calls")
-        self.reject("mediation")
 
     def test_direct_code(self):
         self.files.add("apps/agent/agent/agent.ts")
@@ -87,17 +96,13 @@ class SpecTests(unittest.TestCase):
                 self.reject("owner-auth")
                 self.docs[doc] = Path(doc).read_text()
 
-    def test_signer_database(self):
-        self.edge("signer", "pg_db")
-        self.reject("signer-egress")
-
-    def test_unrestricted_dispatch(self):
-        self.edge("dispatch", "pkg_db")
-        self.reject("dispatch-egress")
-
-    def test_direct_enqueue(self):
-        self.edge("eve_agent", "outbox", "writes")
-        self.reject("outbox")
+    def test_missing_grant_check(self):
+        for source, target, code in [("claim_proc", "e_grants", "claim-scope"),
+                                     ("admission", "pkg_auth", "admission-scope"),
+                                     ("release", "pkg_auth", "release-scope")]:
+            with self.subTest(source=source):
+                self.model["edges"] = [e for e in self.baseline["edges"] if (e["from"], e["to"]) != (source, target)]
+                self.reject(code)
 
     def test_missing_admission_write(self):
         self.model["edges"] = [e for e in self.model["edges"]
@@ -107,10 +112,6 @@ class SpecTests(unittest.TestCase):
     def test_no_journal_writer(self):
         self.model["edges"] = [e for e in self.model["edges"]
                                if (e["to"], e["type"]) != ("e_events", "writes")]
-        self.reject("journal")
-
-    def test_optional_hook_writes_journal(self):
-        self.edge("eve_hooks", "e_events", "writes")
         self.reject("journal")
 
     def test_decision_without_evidence(self):
@@ -130,10 +131,6 @@ class SpecTests(unittest.TestCase):
         self.model["edges"][0].pop("type")
         self.reject("shape")
 
-    def test_unfiltered_telemetry(self):
-        self.edge("eve_hooks", "otel_sink", "emits")
-        self.reject("mediation")
-
     def test_premature_claim(self):
         for unit, case in [("L09", "A7-delivery"), ("L09", "A13"), ("L15", "A17"),
                            ("P03", "W6"), ("L13", "C1"), ("T01", "W3"), ("C04", "A46")]:
@@ -143,6 +140,17 @@ class SpecTests(unittest.TestCase):
                     "**Trace** — ", f"**Trace** — {case} ", 1)
                 self.reject("premature")
 
+    def test_ticket_host(self):
+        self.docs["EXECUTION.md"] = self.docs["EXECUTION.md"].replace(
+            "linear.app/broomva/issue/", "linearXapp/broomva/issue/", 1)
+        self.reject("ticket")
+
+    def test_app_in_protected_boundary(self):
+        for boundary in ("b_submission", "b_verification", "b_sandbox"):
+            with self.subTest(boundary=boundary):
+                next(n for n in self.model["nodes"] if n["id"] == "eve_agent")["parent"] = boundary
+                self.reject("custody-boundary")
+
     def test_signer_in_application(self):
         next(n for n in self.model["nodes"] if n["id"] == "signer")["parent"] = "b_kernel"
         self.reject("custody-boundary")
@@ -151,10 +159,12 @@ class SpecTests(unittest.TestCase):
         self.edge("signer", "inf_node", "runs-on")
         self.reject("placement")
 
-    def test_missing_verifier_runtime(self):
-        self.model["edges"] = [e for e in self.model["edges"]
-                               if (e["from"], e["type"]) != ("witness", "runs-on")]
-        self.reject("placement")
+    def test_missing_runtime(self):
+        for component in ("sandbox_exec", "witness", "claim_proc"):
+            with self.subTest(component=component):
+                self.model["edges"] = [e for e in self.baseline["edges"]
+                                       if (e["from"], e["type"]) != (component, "runs-on")]
+                self.reject("placement")
 
     def test_app_in_submission_runtime(self):
         self.edge("eve_agent", "inf_submission", "deploys-to")

@@ -86,7 +86,9 @@ nodes:
   - { id: s_idle, type: step, label: "Skip and record eligibility without work", parent: j_wake, status: target }
   - { id: s_private, type: step, label: "Retain private result without contact", parent: j_wake, status: target }
   - { id: admission, type: component, label: "Check epoch and commit intent plus reservation", parent: b_kernel, layer: domain, status: target }
-  - { id: dispatch, type: component, label: "Claim outbox and recheck before submission", parent: b_submission, layer: domain, status: target }
+  - { id: e_claim, type: entity, label: "Exclusive provider claim per admitted attempt", layer: data, status: target }
+  - { id: claim_proc, type: component, label: "Restricted PostgreSQL procedure · verify current grant and fence, claim once", layer: data, status: target }
+  - { id: dispatch, type: component, label: "Request claim by reference and verify before signing", parent: b_submission, layer: domain, status: target }
   - { id: telemetry, type: component, label: "Allowlist after enrichment · opt-in sink only", parent: b_kernel, layer: domain, status: target }
   - { id: signer, type: component, label: "Scoped provider signer · separate process before private use", parent: b_submission, layer: domain, status: target }
   - { id: recovery, type: component, label: "Read proof and conditionally settle", parent: b_kernel, layer: domain, status: target }
@@ -284,6 +286,7 @@ edges:
   - { from: pg_db, to: e_identity,  type: stores }
   - { from: pg_db, to: e_grants,    type: stores }
   - { from: pg_db, to: e_intent,    type: stores }
+  - { from: pg_db, to: e_claim,     type: stores }
   - { from: pg_db, to: e_budget,    type: stores }
   - { from: pg_db, to: e_events,    type: stores }
   - { from: pg_db, to: e_memory,    type: stores }
@@ -343,11 +346,15 @@ edges:
   - { from: admission, to: pkg_db, type: uses }
   - { from: admission, to: outbox, type: writes }
   - { from: admission, to: dispatch, type: calls }
-  - { from: dispatch, to: outbox, type: reads }
-  - { from: dispatch, to: pkg_auth, type: calls }
+  - { from: dispatch, to: claim_proc, type: calls }
+  - { from: claim_proc, to: inf_pg, type: runs-on }
+  - { from: claim_proc, to: outbox, type: reads }
+  - { from: claim_proc, to: e_grants, type: reads }
+  - { from: claim_proc, to: e_intent, type: reads }
+  - { from: claim_proc, to: e_claim, type: writes }
   - { from: dispatch, to: signer, type: calls }
-  - { from: dispatch, to: sandbox_exec, type: calls }
-  - { from: dispatch, to: release, type: calls }
+  - { from: admission, to: sandbox_exec, type: calls }
+  - { from: admission, to: release, type: calls }
   - { from: signer, to: model_route, type: calls }
   - { from: signer, to: ext_mcp, type: calls }
   - { from: signer, to: remote_transport, type: calls }
