@@ -23,7 +23,7 @@ The proposal in ACCEPTANCE §1 sets 800 lines per file, 1,500 net lines per PR a
 <a id="qualification"></a>
 ### Qualify the dependency closure
 
-Reproduce the December 28 observation in an empty directory with a manifest containing only `{"dependencies":{"eve":"1.27.0"}}`. Run `bun install --dry-run --ignore-scripts --minimum-release-age 604800` with Bun 1.4.2. Record selection and UTC audit time. The original observation was a resolver probe only. Once the release ages, replay a fixture whose publication instant is one second too recent. Test the exact eligibility boundary separately.
+Reproduce the 2026-12-28 UTC observation in an empty directory with a manifest containing only `{"dependencies":{"eve":"1.27.0"}}`. Run `bun install --dry-run --ignore-scripts --minimum-release-age 604800` with Bun 1.4.2. Record selection and UTC audit time. The original observation was a resolver probe only. Once the release ages, replay a fixture whose publication instant is one second too recent. Test the exact eligibility boundary separately.
 
 For D04 compare every direct and transitive resolution, including optional packages for each supported platform, to trusted publication metadata, an approved registry, an independently checked integrity digest and the effective age policy. Verify at the recorded instant. Fail closed on unknown age, unsupported provenance, missing bytes, digest mismatch or a younger exact pin. Inspect an inert candidate lock before allowing install scripts. Prove a frozen clean install and isolated build only on the qualified lock. Record versions and policy with the release tuple. Reopen affected later assumptions if the chosen release changes an interface.
 

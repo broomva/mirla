@@ -18,17 +18,17 @@ nodes:
   - { id: s_pin,      type: step, label: "Pin destination & reserve PG intent + 24h budget", parent: j_broker, status: target }
   - { id: s_egress,   type: step, label: "Invoke external MCP/HTTP (OAuth 2.1 PKCE)", parent: j_broker, status: target }
   - { id: s_filter,   type: step, label: "Inspect staged response (withhold secret echoes)", parent: j_broker, status: target }
-  - { id: s_reconcile,type: step, label: "Append single-terminal settlement or unknown_hold", parent: j_broker, status: target }
+  - { id: s_reconcile,type: step, label: "Settle an attempt once or retain its unresolved hold", parent: j_broker, status: target }
 
   - { id: j_wake, type: journey, layer: interface, label: "Slice 2-3 · Silence-Gated Wake & authorized handoff", status: target }
   - { id: s_sched,    type: step, label: "Evaluate watch predicate (0 tokens if idle/satisfied)", parent: j_wake, status: target }
   - { id: s_silence,  type: step, label: "Gate outbound contact via notify_owner (quiet hours)", parent: j_wake, status: target }
-  - { id: s_kapso,    type: step, label: "Deliver via approved WA + 2-step __Host- CSRF link", parent: j_wake, status: target }
+  - { id: s_remote,    type: step, label: "Deliver via approved WA + 2-step __Host- CSRF link", parent: j_wake, status: target }
 
   # ── System boundaries & components
   - { id: b_eve, type: boundary, label: "Trusted App Runtime · apps/agent (Eve 1.27.0 reference · Node >=24)", status: target }
   - { id: eve_channel,  type: component, label: "eveChannel() · TUI / HTTP / Web", parent: b_eve, layer: interface, note: "Owner auth only. No localDev fallback. Test each enabled client and reconnect.", status: target }
-  - { id: wa_channel,   type: component, label: "whatsapp.ts · authorized channel",     parent: b_eve, layer: interface, status: target, note: "Slice 3 candidate: @kapso/whatsapp-cloud-api, constant-time HMAC verification, narrower remote privilege ceiling, 2-step __Host- CSRF handoff." }
+  - { id: wa_channel,   type: component, label: "whatsapp.ts · authorized channel",     parent: b_eve, layer: interface, status: target, note: "C01 selects the adapter. Require constant-time verification of webhook signatures, narrower remote privilege ceiling, 2-step __Host- CSRF handoff." }
   - { id: eve_agent,    type: component, label: "defineAgent() · Admitted turns", parent: b_eve, layer: domain, note: "No ambient tools. Durable authorization for every attempt, including fallback and compaction.", status: target }
   - { id: eve_tools,    type: component, label: "agent/tools/ · Allowlisted Tools", parent: b_eve, layer: domain, note: "Allowlisted sandbox tools (bash/read/write/edit/glob/grep) with race-safe, root-bound file handles, harness-grounded report tracking & grouped Mirla tools.", status: target }
   - { id: eve_hitl,     type: component, label: "Bound consent", parent: b_eve, layer: domain, note: "Approval bound to effect and authority epoch. No automatic classifier by default.", status: target }
@@ -38,9 +38,11 @@ nodes:
   - { id: b_sandbox, type: boundary, label: "Isolated Sandbox · No host environment / Zero Secrets", status: target }
   - { id: sandbox_exec, type: component, label: "/workspace · Vercel Sandbox / Docker", parent: b_sandbox, layer: domain, note: "Offline disposable root. No host secrets. No direct store, network or broker access.", status: target }
 
+  - { id: b_submission, type: boundary, label: "Restricted submission process · private profile", status: target }
+  - { id: b_verification, type: boundary, label: "Independent receipt verification", status: target }
   - { id: b_kernel, type: boundary, label: "Mirla Governance & Security Kernel · packages/*", status: target }
   - { id: pkg_auth,   type: component, label: "packages/auth · Better Auth + Trust", parent: b_kernel, layer: domain, note: "Better Auth (drizzleAdapter), channel_identity trust ledger, narrower authority_grant revisions, 2-step __Host- CSRF handoff, guest 'Never shared' guard.", status: target }
-  - { id: pkg_broker, type: component, label: "packages/broker · Custody & Budget",  parent: b_kernel, layer: domain, note: "LanguageModelMiddleware (rolling 24h sliding window), atomic PG operation_intent + single-terminal operation_settlement, destination.ts, response-filter.ts, mcp-oauth.ts.", status: target }
+  - { id: pkg_broker, type: component, label: "packages/broker · Custody & Budget",  parent: b_kernel, layer: domain, note: "Atomic intent, reservation and outbox. Append evidence and settle each attempt once under rolling and lifetime caps. Keep ambiguous holds open.", status: target }
   - { id: pkg_memory, type: component, label: "packages/memory · PG Memory + Dream", parent: b_kernel, layer: domain, note: "Append source links. Require endorsement, epoch checks and clean-session rematerialization.", status: target }
   - { id: pkg_audit,  type: component, label: "packages/audit · Private Owner Audit", parent: b_kernel, layer: domain, note: "Read-only canonical export & PA-31 presence projection; 0 mutations, 0 inference, strictly separated from operator traces (PA-12).", status: target }
   - { id: pkg_db,     type: component, label: "packages/db · Drizzle + postgres.js", parent: b_kernel, layer: data, note: "Node >=24 typed PostgreSQL schema & atomic transactions; zero Bun.sql or bun:sqlite coupling.", status: target }
@@ -50,9 +52,9 @@ nodes:
   - { id: living_world, type: component, label: "Living World & Workspace UI (PA-29..33)", parent: b_future, layer: interface, status: target, note: "Optional hand-painted world & inspectable previews over PG events; 0 execution on preview, 100% plain-view parity." }
 
   # ── Externals
-  - { id: ai_gateway, type: external, layer: data, label: "Authorized model route (direct or approved gateway)", status: target }
+  - { id: model_route, type: external, layer: data, label: "Authorized model route (direct or approved gateway)", status: target }
   - { id: ext_mcp,    type: external, layer: data, label: "Remote MCP & HTTP Providers", status: target }
-  - { id: kapso_wa,   type: external, layer: data, label: "WhatsApp Cloud API", status: target }
+  - { id: remote_transport,   type: external, layer: data, label: "WhatsApp Cloud API", status: target }
   - { id: otel_sink,  type: external, layer: data, label: "Minimized Telemetry & Dead-Man Switch", status: target }
 
   # ── Data
@@ -61,13 +63,16 @@ nodes:
   - { id: e_grants,    type: entity, label: "authority_grant (monotonic revisions)", layer: data, status: target }
   - { id: e_intent,    type: entity, label: "operation_intent + operation_settlement (one terminal per attempt)", layer: data, status: target }
   - { id: e_budget,    type: entity, label: "budget_account (rolling 24h / spent / held / unknown)", layer: data, status: target }
-  - { id: e_events,    type: entity, label: "interaction_event / presence_state (commit-ordered cursor and epoch)", layer: data, status: target }
+  - { id: e_events,    type: entity, label: "interaction_event · committed journal with cursor and epoch", layer: data, status: target }
   - { id: e_memory,    type: entity, label: "memory_entry / decision_record / dream_proposal / skill", layer: data, status: target }
   - { id: e_artifacts, type: entity, label: "workspace_artifact / revision / share_grant", layer: data, status: target }
   - { id: e_mandates,  type: entity, label: "mandate / schedule_watch / domain_event", layer: data, status: target }
 
   # ── Infra
   - { id: inf_node,    type: infra, label: "Single-User Node >=24 Runtime (self-hosted / Vercel)", status: target }
+  - { id: inf_submission, type: infra, label: "Provider signing and dispatch runtime", status: target }
+  - { id: inf_verification, type: infra, label: "Independently administered verifier", status: target }
+  - { id: inf_checkpoint, type: infra, label: "Separate append-only storage authority", status: target }
   - { id: inf_sandbox, type: infra, label: "Per-Session Sandbox (Vercel Sandbox / Docker)", status: target }
   - { id: inf_pg,      type: infra, label: "Dedicated Single-User PostgreSQL Instance", status: target }
   - { id: inf_ci,      type: infra, label: "CI Rails · Turborepo + /correct + /checkable", status: target }
@@ -81,13 +86,13 @@ nodes:
   - { id: s_idle, type: step, label: "Skip and record eligibility without work", parent: j_wake, status: target }
   - { id: s_private, type: step, label: "Retain private result without contact", parent: j_wake, status: target }
   - { id: admission, type: component, label: "Check epoch and commit intent plus reservation", parent: b_kernel, layer: domain, status: target }
-  - { id: dispatch, type: component, label: "Claim outbox and recheck before submission", parent: b_kernel, layer: domain, status: target }
+  - { id: dispatch, type: component, label: "Claim outbox and recheck before submission", parent: b_submission, layer: domain, status: target }
   - { id: telemetry, type: component, label: "Allowlist after enrichment · opt-in sink only", parent: b_kernel, layer: domain, status: target }
-  - { id: signer, type: component, label: "Scoped provider signer · separate process before private use", parent: b_kernel, layer: domain, status: target }
+  - { id: signer, type: component, label: "Scoped provider signer · separate process before private use", parent: b_submission, layer: domain, status: target }
   - { id: recovery, type: component, label: "Read proof and conditionally settle", parent: b_kernel, layer: domain, status: target }
-  - { id: projection, type: component, label: "Project journal and live lease", parent: b_kernel, layer: domain, status: target }
-  - { id: observer, type: component, label: "Independent read-only receipt observer", parent: b_kernel, layer: domain, status: target }
-  - { id: witness, type: component, label: "Independent prefix verifier and checkpoint signer", layer: domain, status: target }
+  - { id: projection, type: component, label: "presence_state · read-only view of journal and live lease", parent: b_kernel, layer: domain, status: target }
+  - { id: observer, type: component, label: "Independent read-only receipt observer", parent: b_verification, layer: domain, status: target }
+  - { id: witness, type: component, label: "Independent prefix verifier and checkpoint signer", parent: b_verification, layer: domain, status: target }
   - { id: checkpoint, type: datastore, label: "Externally controlled append-only receipt checkpoints", layer: data, status: target }
   - { id: release, type: component, label: "Revalidate and release authorized revision", parent: b_kernel, layer: domain, status: target }
   - { id: world_store, type: datastore, label: "Encrypted Workflow World", layer: data, status: target }
@@ -115,7 +120,7 @@ decisions:
     consequences: "Qualify process, credential, worker and store isolation independently."
     governs: [inf_node, inf_pg, pkg_broker]
   - id: adr_pg_auth
-    label: "PostgreSQL (Drizzle) + Better Auth + Turborepo from commit 1"
+    label: "PostgreSQL (Drizzle) + Better Auth from the first authenticated path"
     status: proposed
     context: "Bind the Better Auth PostgreSQL adapter through an application-owned Eve authenticator."
     consequences: "Requires local Postgres for eve dev (1-command compose); identical local and deployed schema, transactions, and fail-closed 401 auth."
@@ -126,12 +131,12 @@ decisions:
     context: "Eve does not provide pre-flight rolling-24h budget middleware, destination/MCP pinning, response-echo withholding, endorsed memory provenance, or isolated teammates."
     consequences: "Requalify destination, response filtering and provider custody on the new stack."
     governs: [pkg_broker, pkg_memory, pkg_audit, team_roster]
-  - id: adr_kapso
+  - id: adr_channel
     label: "Channel-agnostic core · Eve defaults first, WhatsApp Slice 3"
     status: proposed
-    context: "Agent capabilities must emerge from first principles independent of transport; Kapso provides managed WhatsApp Cloud API + WABA setup links without credential handoff."
-    consequences: "Prove HTTP first. C01 compares direct Meta and Kapso. The kapso_wa ID represents one conditional transport."
-    governs: [eve_channel, wa_channel, kapso_wa]
+    context: "Keep authorization and workflow state independent of transport. A remote route adds a processor and requires separate qualification."
+    consequences: "Prove HTTP first. C01 compares direct Meta and Kapso. The remote_transport ID represents one conditional transport."
+    governs: [eve_channel, wa_channel, remote_transport]
   - id: adr_rails
     label: "Non-blocking autonomous velocity via /correct + /checkable"
     status: proposed
@@ -149,7 +154,7 @@ qualities:
   - id: q_fail_closed_auth
     label: "Fail-closed auth, CSRF & 2-step cross-channel handoff"
     kind: security
-    target: "401 on unauth non-local requests; Origin/Sec-Fetch-Site + frame-ancestors none; forwarded WA link cannot mint session"
+    target: "401 for missing owner authentication on local and remote endpoints; Origin/Sec-Fetch-Site + frame-ancestors none; forwarded WA link cannot mint session"
     applies_to: [eve_channel, wa_channel, pkg_auth]
   - id: q_atomic_budget
     label: "Pre-flight rolling 24h budget & SIGKILL-safe atomic settlement"
@@ -240,10 +245,10 @@ edges:
   - { from: s_reconcile, to: pkg_broker, type: touches }
 
   - { from: s_sched,   to: s_silence, type: next }
-  - { from: s_silence, to: s_kapso,   type: next }
+  - { from: s_silence, to: s_remote,   type: next }
   - { from: s_sched,   to: eve_schedules, type: touches }
   - { from: s_silence, to: eve_tools,     type: touches }
-  - { from: s_kapso,   to: wa_channel,    type: touches }
+  - { from: s_remote,   to: wa_channel,    type: touches }
 
   # ── System interactions (strict interface -> domain -> data layering)
   - { from: eve_channel,  to: pkg_auth,    type: calls }
@@ -289,6 +294,7 @@ edges:
   - { from: pkg_auth,      to: e_grants,    type: owns }
   - { from: pkg_broker,    to: e_intent,    type: owns }
   - { from: pkg_broker,    to: e_budget,    type: owns }
+  - { from: pkg_db,        to: e_events,    type: writes }
   - { from: pkg_audit,     to: e_events,    type: reads }
   - { from: pkg_memory,    to: e_memory,    type: owns }
   - { from: eve_schedules, to: e_mandates,  type: owns }
@@ -298,6 +304,16 @@ edges:
   - { from: eve_channel,  to: inf_node,    type: deploys-to }
   - { from: pkg_broker,   to: inf_node,    type: runs-on }
   - { from: pkg_auth,     to: inf_node,    type: runs-on }
+  - { from: admission, to: inf_node, type: runs-on }
+  - { from: recovery, to: inf_node, type: runs-on }
+  - { from: release, to: inf_node, type: runs-on }
+  - { from: projection, to: inf_node, type: runs-on }
+  - { from: telemetry, to: inf_node, type: runs-on }
+  - { from: dispatch, to: inf_submission, type: runs-on }
+  - { from: signer, to: inf_submission, type: runs-on }
+  - { from: observer, to: inf_verification, type: runs-on }
+  - { from: witness, to: inf_verification, type: runs-on }
+  - { from: checkpoint, to: inf_checkpoint, type: runs-on }
   - { from: sandbox_exec, to: inf_sandbox, type: runs-on }
   - { from: pg_db,        to: inf_pg,      type: runs-on }
   - { from: inf_ci,       to: inf_node,    type: governs }
@@ -332,9 +348,9 @@ edges:
   - { from: dispatch, to: signer, type: calls }
   - { from: dispatch, to: sandbox_exec, type: calls }
   - { from: dispatch, to: release, type: calls }
-  - { from: signer, to: ai_gateway, type: calls }
+  - { from: signer, to: model_route, type: calls }
   - { from: signer, to: ext_mcp, type: calls }
-  - { from: signer, to: kapso_wa, type: calls }
+  - { from: signer, to: remote_transport, type: calls }
   - { from: release, to: pkg_auth, type: calls }
   - { from: release, to: object_store, type: writes }
   - { from: release, to: e_artifacts, type: writes }

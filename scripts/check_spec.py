@@ -75,12 +75,15 @@ def coverage(docs):
     seen, roots, tickets, covered = set(), set(), set(), set()
     ancestors, traces = {}, {}
     for block in re.split(r"^### ", docs["EXECUTION.md"], flags=re.M)[1:]:
+        require(block.strip(), "unit", "empty block")
         unit = block.split()[0]
         require(unit not in seen and f'id="unit-{unit.lower()}"' in docs["EXECUTION.md"], "unit", unit)
         ticket = re.search(r"\[(BRO-\d+)\]\(https://linear.app/broomva/issue/\1/", block)
         require(ticket and ticket[1] not in tickets, "ticket", unit)
         tickets.add(ticket[1])
-        deps = re.search(r"Prerequisites — ([^·]+) ·", block)[1].split()
+        matches = re.findall(r"Prerequisites — ([^·\n]+) ·", block)
+        require(len(matches) == 1 and matches[0].strip(), "prerequisites", unit)
+        deps = matches[0].split()
         if deps != ["–"]:
             require(set(deps) <= seen and len(deps) == len(set(deps)), "dependency", unit)
             ancestors[unit] = set(deps).union(*(ancestors[d] for d in deps))
@@ -90,7 +93,9 @@ def coverage(docs):
         seen.add(unit)
         for key in ("Verify", "Adverse control", "Recovery", "Trace"):
             require(f"- **{key}** — " in block, "brief", (unit, key))
-        trace = re.search(r"^- \*\*Trace\*\* — (.+)$", block, re.M)[1].replace("·", "").split()
+        trace_lines = re.findall(r"^- \*\*Trace\*\* — (.+)$", block, re.M)
+        require(len(trace_lines) == 1 and trace_lines[0].strip(), "brief", (unit, "Trace"))
+        trace = trace_lines[0].replace("·", "").split()
         lane = unit[0]
         require(lane in {*rank_by_lane, "D", "R"} and re.fullmatch(r"[A-Z]\d{2}", unit), "lane", unit)
         traces[unit] = set(trace)
@@ -128,33 +133,48 @@ def coverage(docs):
 
 
 def graph(model):
+    require(isinstance(model, dict), "model")
+    for name in ("edges", "nodes", "decisions", "qualities", "rules"):
+        require(isinstance(model.get(name), list), "section", name)
+        fields = ("from", "to", "type") if name == "edges" else ("id",)
+        for item in model[name]:
+            require(isinstance(item, dict) and all(isinstance(item.get(k), str) and
+                    item[k].strip() for k in fields), "shape", name)
     nodes, edges = {}, list(model["edges"])
     for section, references in (("nodes", None), ("decisions", "governs"), ("qualities", "applies_to")):
         for item in model[section]:
             key = item["id"]
             require(key not in nodes, "duplicate-id", key)
             nodes[key] = item
+            if section == "decisions":
+                status = "superseded" if key == "adr_custom_bun" else "proposed"
+                require(item.get("status") == status, "decision-status", key)
+                require(not item.get("supersedes") or isinstance(item["supersedes"], str),
+                        "references", key)
             if references:
+                require(isinstance(item.get(references), list) and
+                        all(isinstance(x, str) for x in item[references]), "references", key)
                 for dest in item[references]:
                     edges.append({"from":key, "to":dest, "type":"governs"})
                 if item.get("supersedes"):
                     edges.append({"from":key, "to":item["supersedes"], "type":"supersedes"})
             else:
                 require(item.get("status") == "target", "lifecycle", key)
+                require(isinstance(item.get("type"), str), "node-type", key)
                 if item["type"] in {"entity", "datastore"} or key == "pkg_db":
                     require(item.get("layer") == "data", "data-layer", key)
     for n in model["nodes"]:
         if "parent" in n:
-            require(n["parent"] in nodes, "parent", n["id"])
+            require(isinstance(n["parent"], str) and n["parent"] in nodes, "parent", n["id"])
 
     require(Counter(r["id"] for r in model["rules"]) == Counter(RULES.keys()), "rule-set")
     order = TopologicalSorter()
     for r in model["rules"]:
         rid = r["id"]
-        signature = (r["rule"], r.get("from"), r.get("to"), r.get("via", []))
+        signature = (r.get("rule"), r.get("from"), r.get("to"), r.get("via", []))
         require(signature == RULES[rid], "rule-shape", rid)
         if rid == "clean-layering":
-            require(r["layers"] == LAYERS, "layer-order")
+            require(r.get("layers") == LAYERS, "layer-order")
         for edge in edges:
             a, b, t = edge["from"], edge["to"], edge["type"]
             require(a in nodes and b in nodes, "endpoint", edge)
@@ -170,14 +190,42 @@ def graph(model):
                 require(all(x in LAYERS for x in layers), "layer-missing", edge)
                 require(LAYERS.index(layers[0]) <= LAYERS.index(layers[1]), rid, edge)
     order.prepare()
+    placement(nodes, model["edges"])
     paths(model["edges"])
+
+
+# The private profile has three independent credential domains and a protected checkpoint.
+HOSTS = {
+    "admission": "inf_node", "recovery": "inf_node", "release": "inf_node",
+    "projection": "inf_node", "telemetry": "inf_node",
+    "dispatch": "inf_submission", "signer": "inf_submission",
+    "observer": "inf_verification", "witness": "inf_verification",
+    "checkpoint": "inf_checkpoint",
+}
+
+
+def placement(nodes, edges):
+    protected = set(HOSTS.values()) - {"inf_node"}
+    actual = Counter()
+    for unit, host in HOSTS.items():
+        require(nodes.get(host, {}).get("type") == "infra", "placement", host)
+        if host in {"inf_submission", "inf_verification"}:
+            boundary = host.replace("inf_", "b_")
+            require(nodes.get(boundary, {}).get("type") == "boundary" and
+                    nodes.get(unit, {}).get("parent") == boundary, "custody-boundary", unit)
+    for edge in edges:
+        a, b, kind = edge["from"], edge["to"], edge["type"]
+        if b in protected or (a in HOSTS and kind in {"runs-on", "deploys-to"}):
+            require(kind == "runs-on" and HOSTS.get(a) == b, "placement", edge)
+            actual[a] += 1
+    require(actual == Counter(HOSTS.keys()), "placement", actual)
 
 
 def paths(edges):
     # This slice has a closed surface. Check every inbound capability, even via new helpers.
     inputs = {
         "otel_sink": "telemetry", "telemetry": "eve_schedules eve_hooks",
-        "ai_gateway": "signer", "ext_mcp": "signer", "kapso_wa": "signer",
+        "model_route": "signer", "ext_mcp": "signer", "remote_transport": "signer",
         "signer": "dispatch", "sandbox_exec": "dispatch", "release": "dispatch",
         "dispatch": "admission", "admission": "pkg_broker eve_hitl",
     }
@@ -185,11 +233,28 @@ def paths(edges):
     required = set("s_auth:s_denied s_recall:s_answer s_auth:s_forget s_egress:s_unknown "
                    "s_unknown:s_recover s_sched:s_idle s_silence:s_private".split())
     actual = defaultdict(set)
+    # Only admission may enqueue. Dispatch claims a committed item through a restricted
+    # read, and signing has no database path. Check both additions and missing edges.
+    outbox = Counter((e["from"], e["type"]) for e in edges if e["to"] == "outbox")
+    require(outbox == Counter({("admission", "writes"): 1, ("dispatch", "reads"): 1,
+                               ("recovery", "reads"): 1}), "outbox", outbox)
+    journal_edges = Counter((e["from"], e["type"]) for e in edges if e["to"] == "e_events")
+    require(journal_edges == Counter({("pkg_db", "writes"): 1, ("pg_db", "stores"): 1,
+                                      ("projection", "reads"): 1, ("pkg_audit", "reads"): 1}),
+            "journal", journal_edges)
     witness_edges = {("witness", "observer", "reads"), ("witness", "checkpoint", "writes"),
                      ("observer", "checkpoint", "reads")}
     present = set()
     for e in edges:
         a, b, kind = e["from"], e["to"], e["type"]
+        if kind == "runs-on" and HOSTS.get(a) == b:
+            continue  # Verified deployment metadata grants no business access.
+        if a == "signer":
+            require(kind == "calls" and inputs.get(b) == "signer", "signer-egress", e)
+        if a == "dispatch":
+            require((kind, b) == ("reads", "outbox") or
+                    (kind == "calls" and b in {"pkg_auth", "signer", "sandbox_exec", "release"}),
+                    "dispatch-egress", e)
         if {a, b} & {"witness", "checkpoint"}:
             require((a, b, kind) in witness_edges, "custody", e)
             present.add((a, b, kind))
@@ -216,8 +281,13 @@ def paths(edges):
 
 def check(docs, model, files):
     require(set(files) == FILES, "spec-only", sorted(set(files) ^ FILES))
-    configs = re.findall(r"eveChannel\s*\(\s*\{\s*auth\s*:\s*\[([^\]]*)\]", docs["SPEC.md"])
-    require([re.sub(r"\s+", "", v) for v in configs] == ["betterAuthSession()"], "owner-auth")
+    # Check literal channel examples throughout the documents. D03 checks actual source.
+    owner = "eveChannel({auth:[betterAuthSession()]})"
+    for name, text in docs.items():
+        compact = re.sub(r"\s+", "", text)
+        if name == "SPEC.md":
+            require(owner in compact, "owner-auth", name)
+        require("eveChannel({" not in compact.replace(owner, ""), "owner-auth", name)
     links(docs)
     coverage(docs)
     graph(model)

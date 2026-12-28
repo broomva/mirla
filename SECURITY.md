@@ -92,7 +92,7 @@ These seven contracts govern `packages/broker` (`PA-01`, `PA-12`, `PA-15`, `PA-1
 
 ## 5. Permanently Rejected Patterns
 
-1. **`auth: none`** on any non-local HTTP or channel endpoint.
+1. **`auth: none`** on any owner endpoint, local or remote. Loopback alone never authenticates an owner.
 2. **`defaultTools: true`** exposing unreviewed ambient tools without explicit allowlisting.
 3. **Instinct `anySite` / `sandboxAccess`:** Wildcard website credentials or passing broker secrets into sandbox environments.
 4. **TOTP / 2FA seed custody in vault (`login.totp`):** Agent-held second factors delete the human authentication checkpoint.

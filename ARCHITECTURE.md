@@ -10,7 +10,7 @@ Parent spec: **[SPEC.md](SPEC.md)** · Security: **[SECURITY.md](SECURITY.md)** 
 5. [Pre-Flight Budget Interception & Zero-Token Scheduling](#5-pre-flight-budget-interception--zero-token-scheduling)
 6. [Memory, Turn-Buffer Scrubbing, Dreaming & Skill Evolution](#6-memory-turn-buffer-scrubbing-dreaming--skill-evolution)
 7. [Steering, Coalescing, Adaptive Effort & Cross-Device Continuity](#7-steering-coalescing-adaptive-effort--cross-device-continuity)
-8. [Kapso WhatsApp Channel Contract (Slice 3)](#8-kapso-whatsapp-channel-contract-slice-3)
+8. [WhatsApp Channel Contract (Slice 3)](#8-whatsapp-channel-contract-slice-3)
 9. [Persistent Agent Teams & Shared Project Context (Slice 4)](#9-persistent-agent-teams--shared-project-context-slice-4)
 
 ---
@@ -48,7 +48,7 @@ mirla/
 │           ├── tools/          # Explicitly allowlisted Eve sandbox tools + grouped Mirla tools
 │           ├── skills/         # On-demand markdown skills (general, user-extensible)
 │           ├── hooks/          # Optional event observations, never recovery authority
-│           ├── channels/       # eve.ts (owner session only); Slice 3: whatsapp.ts (Kapso)
+│           ├── channels/       # eve.ts (owner session only); Slice 3: whatsapp.ts (C01 selection)
 │           ├── connections/    # Slice 2: Broker-mediated external MCP/HTTP connections
 │           ├── memory/         # PostgreSQL defineMemoryProvider (recall, capture, forget + scrub)
 │           ├── schedules/      # Slice 2: Deterministic PG pre-check + silence-gated wakes
@@ -83,7 +83,9 @@ Exclude `localDev()` from every owner profile. An isolated development profile m
 
 ## 3. Dedicated Single-User Deployment Topology
 
-Dedicate one logical deployment and data boundary to each owner. Begin with one trusted Node application for the limited L09 proof. Workflow workers and sandbox processes can coexist. Before the private pilot enforce the separate signer and witness boundaries in [Security](SECURITY.md#custody). Concurrent invocations must still share one admission transaction per attempt. The [owner control interface](CONTRACTS.md#controls) remains available without inference.
+Dedicate one logical deployment and data boundary to each owner. Begin with one trusted Node application for the limited L09 proof. Workflow workers and sandbox processes can coexist. Before the private pilot enforce the separate signer and witness boundaries in [Security](SECURITY.md#custody). Concurrent invocations must still share one admission transaction per attempt. The [architecture graph](mirla.arch.yaml) models the private deployment. Its runtime boundaries name credential domains. They may share hardware only if isolation is independently verified. The app commits intent and may request dispatch by reference. The submission process alone claims the outbox and signs provider calls. Independent verification reads restricted receipts. A separate append-only store retains signed checkpoints. No application credential can replace them. L09 may share the app process for its invented-input probe but never qualifies this deployment.
+
+The [owner control interface](CONTRACTS.md#controls) remains available without inference.
 
 - **Workflow World.** Local defaults are disposable. Self-hosted durable runs require an explicit compatible PostgreSQL World, schema bootstrap, isolated role and pool, authenticated internal callbacks, queue recovery, encryption keys, rotation and retention. A managed World must pass equivalent replay and deletion tests. Deny public access to internal operational routes.
 - **Data plane.** Separate app tables, Workflow storage, immutable object versions, ephemeral scratch and minimized traces. Limit connections across web, background and recovery pools with capacity reserved for stop and inspection. Record restore order and key custody. Separate signer, dispatcher, recovery and read-only observer privileges.
@@ -105,8 +107,8 @@ PostgreSQL (Drizzle and `postgres.js`) owns business state, with a compatible Be
   - `operation_intent` is immutable and unique per owner and logical operation. Bind the canonical fingerprint, actor, current revisions, route and audience. `operation_attempt` distinguishes billable tries under durable call IDs. `dispatch_outbox` and fencing claims survive workflow replay.
   - `operation_settlement` keeps append-only evidence and enforces one terminal transition per attempt with the balance update. Preserve effect deduplication across attempts. Approval consumption, intent, reservation and outbox commit together. [Transaction contract](CONTRACTS.md#account) defines locking and reconciliation.
 - **Interaction, Consent, Drafts & Presence (`PA-12`, `PA-16`, `PA-18`, `PA-31`):**
-  - `interaction_event` appends scoped causes, edits, consent, attribution and tombstones with actor, audience, source revisions, typed state and protected payload references. Keep secret or erasable data outside immutable metadata.
-  - `presence_state` projects committed evidence plus current leases and observer coverage. Report work, billing, publication and delivery separately per [projection contract](CONTRACTS.md#initiative).
+  - The `packages/db` transaction writes `interaction_event` in the same commit as the change it records. A hook may observe the result but cannot author history. Append scoped causes, edits, consent, attribution and tombstones with actor, audience, source revisions, typed state and protected payload references. Keep secret or erasable data outside immutable metadata.
+  - `presence_state` is a read-only projection of committed evidence plus current leases and observer coverage. Report work, billing, publication and delivery separately per [projection contract](CONTRACTS.md#initiative).
 - **Memory, Dreaming & Skills (`packages/memory`, `PA-06`, `PA-07`, `PA-32`):**
   - `memory_entry`: `(id, user_id, agent_id, kind [fact|preference|correction|decision|unfinished], content, source_ref, source_user_event_id, source_span, provenance_kind, endorsement_event_id, endorsed_at, confidence, never_shared, supersedes_id, erased_at)` — standing rules/preferences require `source_user_event_id` + verbatim `source_span` verified in code against a user-authored `interaction_event`.
   - `decision_record` preserves public decision facts, alternatives, observed evidence and source IDs independently of compaction. Never store private reasoning. Recheck underlying originals and authority before use.
@@ -150,17 +152,17 @@ Every path follows [admission and recovery](CONTRACTS.md#account). Hooks supply 
 - **Event coalescing (`PA-17`, `A23`):** Deduplicate events by `(source, event_id)`, coalesce bursts per `(mandate, resource)` without dropping distinct obligations or deadlines, and tag Mirla's own writes so saving an artifact never recursively wakes its own watch.
 - **Adaptive effort (`PA-22`, `A32`, Slice 2):** Simple queries answer directly with zero unnecessary tool calls (`A13`); hard tasks may request higher model reasoning tiers or background sandbox compute within shared PostgreSQL budget ceilings.
 - **Conversation continuity across devices & channels (`PA-18`, Slice 3+):**
-  - Use short-lived audience and grant-bound invalidation tickets. Reconnect via an authorized snapshot, commit-ordered event position and scope epoch. Stop on revoke and discard stale partial state. Never advance from a timestamp or sequence allocation alone. See [cursor experiment](CONTRACTS.md#sync).
-  - Live wakeup streams use short-lived tickets bound to `(user_id, audience, grant_revision)` purely as invalidation hints; revocation immediately terminates the stream, and reconnects replay both `after` (append) and `since` (edits/deletes) cursors through an authorized snapshot boundary (`C2`).
+  - Record each request, wake, queued reply, provider acceptance and delivery receipt separately. A queued reply can still fail. Keep delivery unknown until independent confirmation.
+  - Treat live wakeups as content-free invalidation hints (`C2`). Bind short-lived tickets to `(user_id, audience, grant_revision)`. Stop on revocation and discard stale partial state. On reconnect authorize a snapshot and replay appends, edits and deletions by commit position within the current scope epoch. Never advance on timestamps or sequence allocation alone. See the [cursor experiment](CONTRACTS.md#sync).
   - Unsent draft edits stay private across reconnects; if two devices edit the same draft, preserve both authorized versions and require fresh consent before sending (`C1`).
   - **Client-side `skip_*` exclusion sync (Slice 3+, `C3`):** Foreground and chunked history sync endpoints bind to a single sync epoch (`409 Conflict` returns `{ epoch, skip_* }` so `"Never shared"` sources are filtered **before** leaving the device, and re-enforced on receipt).
 
-## 8. Kapso WhatsApp Channel Contract (Slice 3)
+## 8. WhatsApp Channel Contract (Slice 3)
 
-- This section specifies the Kapso candidate only. C01 must compare direct Meta and qualify one route. For this candidate target a single Kapso adapter with disabled default responses. Apply endpoint-specific privilege limits to the same underlying records. Bind one sender account, verified recipient, permitted messaging window or approved template and stable operation ID. Reconcile callbacks by independent provider reference. Unknown acceptance blocks automatic resend.
+- C01 compares direct Meta and Kapso. Select at most one authorized adapter and disable default responses. Apply endpoint-specific privilege limits to the same underlying records. Bind one sender account, verified recipient, permitted messaging window or approved template and stable operation ID. Reconcile callbacks by independent provider reference. Unknown acceptance blocks automatic resend.
 - **Ingress security:** Constant-time HMAC webhook signature verification, `(source, message_id)` replay deduplication, and `channel_identity` lookup/trust verification before waking a turn.
-- **Onboarding:** Uses Kapso Setup Links for WABA onboarding so users connect WhatsApp without pasting raw Meta tokens into prompts or chat.
-- **Tool ergonomics:** External/channel tool surfaces follow Kapso's grouped self-describing `action` schema pattern to keep the model's tool list compact and predictable.
+- **Onboarding.** Verify sender ownership in the approved provider flow. For the Kapso candidate test Setup Links. Never paste raw tokens into prompts or chat.
+- **Tool ergonomics.** Expose only the authorized actions through a compact, typed channel interface. Never let a model switch providers.
 - **Approval & workspace links over WhatsApp:** Any link sent to WhatsApp pointing to a web approval or artifact view uses the 2-step `__Host-` handoff contract ([SECURITY.md](SECURITY.md) §3).
 
 ## 9. Persistent Agent Teams & Shared Project Context (Slice 4)
